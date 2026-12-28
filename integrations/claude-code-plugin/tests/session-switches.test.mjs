@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
+import { unsharedNotice } from "../lib/session-env.mjs";
 import { newRecord, offholdPath, sessionView } from "../lib/session-lineage.mjs";
 import {
   A_OFF,
@@ -23,14 +24,23 @@ import {
   noRecallNow,
   noteLineSpans,
   offAt,
+  offStartAnswer,
   offView,
   parseSwitch,
   promptKey,
   promptText,
+  protectedPromptNotice,
   restKey,
   stripSwitch,
   VERBATIM_MAX,
 } from "../lib/session-switches.mjs";
+import {
+  PROTECTED_LINE,
+  bindProtectionAlias,
+  createProtectionRoot,
+  protectSession,
+  unkeptNotice,
+} from "../lib/session-protection.mjs";
 import { withTmpdir } from "./host-env.mjs";
 
 const WINDOWS = process.platform === "win32";
@@ -60,6 +70,89 @@ function box(t) {
   const read = (sid = "s1") => readDurable(durablePath("sessions", sid, { env }));
   return { dir, env, tmp, sessions, run, apply, view, read };
 }
+
+// --- the session rule -------------------------------------------------------------
+
+test("a session the session rule flags reads off; nothing typed lifts it, and its start says so once", {
+  skip: WINDOWS,
+}, (t) => {
+  const b = box(t);
+  const root = createProtectionRoot({ base: path.join(os.homedir(), ".loom", "session-protection", "v1") });
+  bindProtectionAlias(root, "claude-code", "kept-1");
+  const view = (opts = {}) => b.run(() => offView({ session_id: "kept-1" }, { env: b.env, ...opts }));
+  assert.equal(view().off, false);
+  protectSession(root);
+  const flagged = view();
+  assert.deepEqual(
+    [flagged.off, flagged.protected, flagged.offRecord, flagged.spans],
+    [true, true, false, [[0, null]]],
+  );
+  // The tool hold reads the person's switch alone.
+  assert.equal(view({ protection: false }).off, false);
+  const first = offStartAnswer(flagged, { systemMessage: true });
+  assert.deepEqual([first.section, first.notice], ["", PROTECTED_LINE]);
+  assert.equal(offStartAnswer(flagged, { systemMessage: true }).notice, "");
+  // A further notice comes once the flagged line is said.
+  const unshared = unsharedNotice("kept-1");
+  assert.equal(offStartAnswer(flagged, { systemMessage: true, also: unshared }).notice, unshared.text);
+  assert.equal(offStartAnswer(flagged, { systemMessage: true, also: unshared }).notice, "");
+  for (const prompt of ["loom: on-record", "loom: save", 'loom: save "keep this"', "loom: work api"]) {
+    const answer = b.apply(prompt, { sid: "kept-1" });
+    assert.equal(answer.person, PROTECTED_LINE, prompt);
+    assert.equal(answer.action, undefined, prompt);
+    assert.equal(answer.view.protected, true, prompt);
+  }
+  assert.equal(b.read("kept-1").state, "missing");
+  assert.match(b.apply("loom: help", { sid: "kept-1" }).person, /This session: keeping nothing automatically\./);
+  // Off the record as well: the off-record start, whose agent line holds the tools.
+  b.apply("loom: off-record", { sid: "kept-1" });
+  const both = view();
+  assert.deepEqual([both.protected, both.offRecord], [true, true]);
+  assert.match(offStartAnswer(both, { systemMessage: true }).section, /Do not call Loom tools/);
+  // A start whose state could not be kept says why after the off-the-record line.
+  const unkept = offStartAnswer(both, { systemMessage: true, notice: unkeptNotice(true) }).notice;
+  assert.ok(unkept.startsWith("Loom: still off the record;"), unkept);
+  assert.ok(unkept.endsWith(` ${unkeptNotice(true).text}`), unkept);
+  // `on-record` lifts the person's switch alone: the tool hold lets the agent's calls go on.
+  const on = b.apply("loom: on-record", { sid: "kept-1" });
+  assert.deepEqual([on.person, on.agent], [PROTECTED_LINE, agentLine("T-ON-PROTECTED")]);
+  assert.deepEqual([on.view.protected, on.view.offRecord], [true, false]);
+  assert.equal(view({ protection: false }).off, false);
+});
+
+test("a flagged session's prompt says the rule's line once, and a switch that answers with it says it", {
+  skip: WINDOWS,
+}, (t) => {
+  const b = box(t);
+  const flag = (sid) => {
+    const root = createProtectionRoot({ base: path.join(os.homedir(), ".loom", "session-protection", "v1") });
+    bindProtectionAlias(root, "claude-code", sid);
+    protectSession(root);
+  };
+  const notice = (sid) => protectedPromptNotice({ protected: true }, sid, { systemMessage: true });
+  assert.equal(protectedPromptNotice({ protected: false }, "kept-2", { systemMessage: true }), null);
+  // A switch with a prompt after it, and one alone, which the hooks answer with its line
+  // and nothing else: either says it, so no later prompt says it again.
+  b.apply("loom: off-record", { sid: "kept-6" });
+  const prompts = [
+    ["kept-2", "loom: save\nfix the bug", false],
+    ["kept-3", "loom: on-record\nfix the bug", false],
+    ["kept-4", "loom: save", true],
+    ["kept-5", "loom: work api", true],
+    // Off by the person's own switch too: `on-record` lifts it and answers with the line.
+    ["kept-6", "loom: on-record", true],
+  ];
+  for (const [sid, prompt, alone] of prompts) {
+    flag(sid);
+    const switched = b.apply(prompt, { sid });
+    assert.deepEqual([switched.person, switched.block], [PROTECTED_LINE, alone], prompt);
+    assert.equal(notice(sid), null, prompt);
+  }
+  // Another session's first prompt says it, once.
+  flag("kept-7");
+  assert.deepEqual(notice("kept-7"), { systemMessage: PROTECTED_LINE });
+  assert.equal(notice("kept-7"), null);
+});
 
 // --- the grammar ---------------------------------------------------------------
 
@@ -513,6 +606,8 @@ test("agent line by outcome", () => {
     "T-UNREAD": still,
     "T-UNREAD-DOUBLE": still,
     "T-ON": "Loom: back on the record from this prompt; Loom tools work again.",
+    "T-ON-PROTECTED": "Loom: Loom tools work again; this session still keeps nothing automatically.",
+    "T-PROTECTED": "",
     "T-NR": nr,
     "T-NR-NEXT": nr,
     "T-NR-PART": nr,

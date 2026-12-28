@@ -65,6 +65,7 @@ from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.api.models_lifecycle import MemoryPromoteInput
 from server.memory.api.models_procedure import ProcedureReviseInput
 from server.memory.app.provenance import deciding_actor
+from server.memory.domain import review_policy
 from server.memory.domain.delete_marks import correction_trace
 from server.memory.domain.grounding import CITED
 from server.memory.domain.procedure_graph import graph_digest
@@ -189,6 +190,7 @@ async def _found_again(
     published it, whether its row is written and only its promotion is left). A
     definition's row is published once the shared layer holds its content."""
     from server.memory.app import definition_review
+    from server.memory.app.procedure import served_revision
     from server.memory.app.procedure_evolve import pending_revision
 
     if head is None or not plans.own_write(row["correction_id"], item, head):
@@ -198,7 +200,7 @@ async def _found_again(
         return _revised(
             item,
             version=int(head.version or 0),
-            revision=int(value.get("revision") or 1),
+            revision=served_revision(value),
             digest=graph_digest(plans.proposed_graph(item)),
             under_test=pending_revision(value) is not None,
         ), False
@@ -283,7 +285,7 @@ def _judged(
         elif head is None:
             at = None
         else:
-            at = {"version": head.version, "content_sha256": head.content_sha256}
+            at = plans.row_read(head)
         why = plan_rules.stale_reason(item, at, answers)
         if why:
             stale.append(plan_rules.outcome(item["item"], plan_rules.ITEM_STALE, reason=why))
@@ -518,9 +520,10 @@ async def _report_line(
     report as stored now, None when the reviewer reads none. One that is resolved or
     dismissed is settled as it is. Otherwise the item that fixes it must be applied and
     still be what readers are served: a procedure serves the item's graph with no
-    revision under test, and is named at the row version read here, since each
-    evaluation rewrites the row; a row added for a report with no target is still the
-    head its outcome names. Then the report record resolves it."""
+    revision under test, from a row a procedure write goes over (`plans.in_loom_shape`),
+    and is named at the row version read here, since each evaluation rewrites the row; a
+    row added for a report with no target is still the head its outcome names. Then the
+    report record resolves it."""
     from server.memory.app.procedure_evolve import pending_revision
 
     if report is None:
@@ -544,12 +547,14 @@ async def _report_line(
     if item["action"] == plan_rules.PROCEDURE:
         head = await plans.exact_row(row, item["target"])
         serving = plans.serving_digest(head)
-        under_test = (
-            head is not None
-            and serving is not None
-            and pending_revision(dict(head.value)) is not None  # type: ignore[arg-type]
+        unreadable = under_test = False
+        if head is not None and serving is not None:
+            # The digest alone does not say the row serves the item's graph.
+            unreadable = not plans.in_loom_shape(head)
+            under_test = pending_revision(dict(head.value)) is not None  # type: ignore[arg-type]
+        why = plan_rules.revision_reason(
+            serving, published["digest"], unreadable=unreadable, under_test=under_test
         )
-        why = plan_rules.revision_reason(serving, published["digest"], under_test=under_test)
         if why or head is None:
             return _open(ident, why)
         revision = int(head.version or 0)
@@ -686,7 +691,7 @@ async def handle_knowledge_corrections_apply(
             # actor of each row the accept writes and of each promotion: the token's,
             # else the single user deciding from the HTTP op transport, whom no token
             # names (`deciding_actor`).
-            with pipeline_actor(deciding_actor()):
+            with pipeline_actor(deciding_actor()), review_policy.require_publication():
                 row, checks = await _accept(await admitted(), caller, started_s)
     except leases.ClaimExpired as e:
         # The outcomes stored so far stay; the same call goes on from the resume read.
@@ -694,7 +699,7 @@ async def handle_knowledge_corrections_apply(
             "the accept ran out of its time; send it again to go on", retry_after_s=1
         ) from e
     return KnowledgeCorrectionsApplyOutput(
-        correction=await corrections.served_to(row, caller, checks),
+        correction=await corrections.served_to(row, caller, checks, written=True),
         outcomes=corrections.served_outcomes(row),
         reports=corrections.served_reports(row),
     )

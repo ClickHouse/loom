@@ -10,12 +10,15 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.domain.legal_holds import (
     MAX_REASON,
     MAX_TARGETS,
     hold_label,
     parse_hold_label,
 )
+from server.operations.arguments import PerItemInput
 from server.operations.base import EXAMPLE_HIDDEN
 
 # A request's target list: twice a hold's targets, so a list with repeats still reaches
@@ -70,7 +73,8 @@ class HoldTargetOut(BaseModel):
     # removed; null for a `document` or `repository` target.
     source_state: Literal["live", "retired"] | None = None
     # The document's title for a `document` target ('' when untitled, null when no row has
-    # the address); '' for a `source` or `repository` target.
+    # the address, `masked` for a titled one where a field class of the hold's namespace
+    # is hidden from the request); '' for a `source` or `repository` target.
     title: str | None = None
 
 
@@ -87,7 +91,7 @@ class TargetCoverage(BaseModel):
 class WaitingErasure(BaseModel):
     # The erasure, as `erasure.status` takes it.
     erasure_id: str
-    # The reference its requester gave, "" for none.
+    # The reference its waiting rows carry, "" for none.
     reference: str = ""
     # Its documents the hold keeps, not erased yet.
     documents: int
@@ -101,6 +105,9 @@ class HoldConflicts(BaseModel):
     # Documents the hold keeps whose deletion an exclusion rule still active asked for,
     # deferred until no hold covers them.
     rule_matched: int = 0
+    # Documents the hold keeps whose purge a revoked credential asked for, in the
+    # namespace or its mirror, deferred until no hold covers them.
+    revocation_purge: int = 0
 
 
 class Hold(BaseModel):
@@ -110,7 +117,7 @@ class Hold(BaseModel):
     namespace: str
     state: Literal["active", "released"]
     # The matter, shown to namespace admins only.
-    reason: str
+    reason: Annotated[str, CONTENT]
     targets: list[HoldTargetOut]
     placed_by: str
     placed_at: datetime | None
@@ -178,6 +185,8 @@ class WouldRun(BaseModel):
 
 class HeldDocument(BaseModel):
     source_uri: str
+    # '' when untitled; `masked` for a titled document where a field class of the hold's
+    # namespace is hidden from the request.
     title: str
     # When the document's source last changed; null when it records none.
     item_time: datetime | None = None
@@ -193,7 +202,7 @@ class HeldDocument(BaseModel):
     waiting_erasure: str | None = None
 
 
-class KnowledgeLegalHoldPlaceInput(BaseModel):
+class KnowledgeLegalHoldPlaceInput(PerItemInput, AudienceInput):
     """Preserve a namespace's documents for a legal matter: the documents of each source
     target (now and while it writes, a mirrored source's copies in the namespace's mirror
     included), each document target and each repository's document set stay undeletable
@@ -220,14 +229,17 @@ class KnowledgeLegalHoldPlaceInput(BaseModel):
         return _matter(value)
 
 
-class KnowledgeLegalHoldPlaceOutput(BaseModel):
+class KnowledgeLegalHoldPlaceOutput(AudienceEcho):
     # The hold placed, or on a dry run the hold it would be (hold_id "").
     hold: Hold
     # False on a dry run.
     placed: bool
+    # One sentence per rolling source the hold names: its copies stay past their window,
+    # and the purge a revoked credential asks for waits until the hold is released.
+    warnings: list[str] = Field(default_factory=list)
 
 
-class KnowledgeLegalHoldUpdateInput(BaseModel):
+class KnowledgeLegalHoldUpdateInput(PerItemInput, AudienceInput):
     """Add or remove a hold's targets, or change its matter. When a removal lets
     deletions or erasures run, preview with `dry_run`, then send `confirm` equal to the
     hold id and the dry run's `preview_sha256`."""
@@ -259,15 +271,17 @@ class KnowledgeLegalHoldUpdateInput(BaseModel):
         return None if value is None else _matter(value)
 
 
-class KnowledgeLegalHoldUpdateOutput(BaseModel):
+class KnowledgeLegalHoldUpdateOutput(AudienceEcho):
     hold: Hold
     # What removing the targets lets run; empty fields when nothing waits.
     would_run: WouldRun
     # False on a dry run and when nothing changed.
     changed: bool
+    # As on a place: one sentence per rolling source the hold names after the change.
+    warnings: list[str] = Field(default_factory=list)
 
 
-class KnowledgeLegalHoldReleaseInput(BaseModel):
+class KnowledgeLegalHoldReleaseInput(PerItemInput, AudienceInput):
     """Release a legal hold: its documents can be deleted and moved again. When anything
     would run, preview with `dry_run`, then send `confirm` equal to the hold id and the
     dry run's `preview_sha256`."""
@@ -285,14 +299,14 @@ class KnowledgeLegalHoldReleaseInput(BaseModel):
     preview_sha256: str = Field(default="", max_length=64)
 
 
-class KnowledgeLegalHoldReleaseOutput(BaseModel):
+class KnowledgeLegalHoldReleaseOutput(AudienceEcho):
     # False when the hold was already released, and on a dry run.
     released: bool
     would_run: WouldRun
     hold: Hold
 
 
-class KnowledgeLegalHoldListInput(BaseModel):
+class KnowledgeLegalHoldListInput(PerItemInput, AudienceInput):
     """A namespace's legal holds, newest first, with what each covers."""
 
     org: str
@@ -308,7 +322,7 @@ class KnowledgeLegalHoldListInput(BaseModel):
     cursor: str | None = None
 
 
-class KnowledgeLegalHoldListOutput(BaseModel):
+class KnowledgeLegalHoldListOutput(AudienceEcho):
     holds: list[Hold]
     # Pass as `cursor` for the next page; null on the last.
     next_cursor: str | None = None
@@ -320,7 +334,7 @@ class KnowledgeLegalHoldListOutput(BaseModel):
     placement: Placement
 
 
-class KnowledgeLegalHoldGetInput(BaseModel):
+class KnowledgeLegalHoldGetInput(PerItemInput, AudienceInput):
     """One legal hold, released ones too, and with `documents` a page of the documents it
     covers."""
 
@@ -343,7 +357,7 @@ class KnowledgeLegalHoldGetInput(BaseModel):
     cursor: str | None = None
 
 
-class KnowledgeLegalHoldGetOutput(BaseModel):
+class KnowledgeLegalHoldGetOutput(AudienceEcho):
     hold: Hold
     # With `documents`: a page of the documents it covers, by address.
     documents: list[HeldDocument] = Field(default_factory=list)

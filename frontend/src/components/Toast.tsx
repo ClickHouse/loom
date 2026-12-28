@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "./IconButton";
@@ -22,6 +22,13 @@ import { isPublicationPending, PUBLICATION_PENDING, writeWarning, errorRequestId
  * user has time to reach it (WCAG 2.2.1): it stays until the action runs, it is dismissed,
  * or four later toasts push it off the stack. A toast raised with `stays` has no clock
  * either: it says something to read after its surface closed, and leaves the same ways.
+ * `onLeave` runs once when a toast leaves by any way but its action: dismissed (its close
+ * button or `dismissToast`), pushed off the stack, or replaced under its key. A write held
+ * while its Undo is on screen is sent then. It runs once the card is off the page, so a focus
+ * the card held has dropped to the page's body and one elsewhere is where the person put it.
+ * An action raised with `focus` (the Retry of an Undo, whose own toast left as it ran) takes
+ * the focus as its toast shows, and the caller's `onLeave` gives it back when it dropped, so
+ * a dismissed toast does not leave it on the page's body.
  *
  * Announcement: the viewport is a persistent `aria-live="polite"` region,
  * so success and info toasts inserted into it are read; an error toast
@@ -58,11 +65,15 @@ export interface ToastItem {
   action?: ToastAction;
   /** No clock: the toast leaves when it is dismissed or pushed off the stack. */
   stays?: boolean;
+  /** Runs once when the toast leaves, unless its action ran. */
+  onLeave?: () => void;
 }
 
 export interface ToastAction {
   label: string;
   run: () => void;
+  /** The button takes the focus as the toast shows. */
+  focus?: boolean;
 }
 
 export interface ToastOpts {
@@ -71,13 +82,18 @@ export interface ToastOpts {
   durationMs?: number;
   action?: ToastAction;
   stays?: boolean;
+  onLeave?: () => void;
 }
+
+/** A failure toast's Retry, and what gives the focus back when the toast leaves otherwise. */
+export type Retry = Pick<ToastOpts, "action" | "onLeave">;
 
 let _toastSeq = 1;
 const _listeners = new Set<(t: ToastItem) => void>();
+const _dismissers = new Set<(id: number) => void>();
 
-/** Trigger a toast from anywhere. */
-export function toast(msg: string, kind: ToastKind = "ok", opts: ToastOpts = {}): void {
+/** Trigger a toast from anywhere; its id, for `dismissToast`. */
+export function toast(msg: string, kind: ToastKind = "ok", opts: ToastOpts = {}): number {
   const item: ToastItem = {
     id: _toastSeq++,
     msg,
@@ -87,15 +103,22 @@ export function toast(msg: string, kind: ToastKind = "ok", opts: ToastOpts = {})
     durationMs: opts.durationMs,
     action: opts.action,
     stays: opts.stays,
+    onLeave: opts.onLeave,
   };
   _listeners.forEach((l) => l(item));
+  return item.id;
+}
+
+/** Remove the toast `toast()` returned `id` for, if it still shows. */
+export function dismissToast(id: number): void {
+  _dismissers.forEach((d) => d(id));
 }
 
 /** An error toast for a thrown value: `context: <the server's words>` (the context is the
  *  lead-in, so humanizeError's own is left out) with the request id underneath when the
  *  failure carried one. It stays up long enough to read: 8 s plus 50 ms a character, at
- *  most 20 s, and hovering or focusing it holds it. */
-export function toastError(context: string, err: unknown, opts: { read?: boolean } = {}): void {
+ *  most 20 s, and hovering or focusing it holds it, or with an `action` (a retry) until it runs. */
+export function toastError(context: string, err: unknown, { read, ...opts }: { read?: boolean } & Retry = {}): void {
   // A write that committed while only lists and search lag: not a failure, so no
   // "<context>:" in front of it. Said before the wording loads, so a chunk that cannot load
   // never turns it into "failed".
@@ -106,20 +129,19 @@ export function toastError(context: string, err: unknown, opts: { read?: boolean
   // The wording is a lazy chunk (the boot chunk's budget), loaded by the viewport soon
   // after paint; this import then resolves at once.
   import("../lib/errorWords")
-    .then(({ humanizeError }) =>
-      toastErrorLine(`${context}: ${humanizeError(err, { bare: true, read: opts.read })}`, err),
-    )
+    .then(({ humanizeError }) => toastErrorLine(`${context}: ${humanizeError(err, { bare: true, read })}`, err, opts))
     // The wording could not load (a deploy replaced the chunk, the network dropped): the
     // context alone still says what failed.
     .catch(() => {
-      const warning = opts.read ? "" : writeWarning(err);
-      toastWithId(warning ? `${context}: ${warning}` : `${context}.`, "error", err);
+      const warning = read ? "" : writeWarning(err);
+      toastWithId(warning ? `${context}: ${warning}` : `${context}.`, "error", err, opts);
     });
 }
 
 /** An error toast whose caller built its own sentence (how much of a batch went through):
- *  the request id underneath and the reading time, as toastError gives every error toast. */
-export function toastErrorLine(msg: string, err: unknown, opts: { key?: string } = {}): void {
+ *  the request id underneath and the reading time, as toastError gives every error toast.
+ *  An `action` (a retry) stays until it runs, as every action toast does. */
+export function toastErrorLine(msg: string, err: unknown, opts: Pick<ToastOpts, "key"> & Retry = {}): void {
   toastWithId(msg, "error", err, opts);
 }
 
@@ -129,7 +151,7 @@ export function toastWithId(
   msg: string,
   kind: ToastKind,
   err: unknown,
-  opts: Pick<ToastOpts, "key" | "action"> = {},
+  opts: Pick<ToastOpts, "key" | "action" | "onLeave"> = {},
 ): void {
   const rid = errorRequestId(err);
   // An id the line already says (an internal error's) is not printed a second time.
@@ -151,21 +173,28 @@ const KIND_ICON: Record<ToastKind, { name: IconName; color: string }> = {
   info: { name: "info-in-circle", color: "var(--click-toast-color-icon-default)" },
 };
 
-/** A dialog's outside-press handler: true (and the press kept from dismissing it) when the
- *  press landed on the toasts, which sit over every dialog; a dialog closed by a press on a
- *  toast, or on the expired session's card, would lose what was typed into it. */
-export function keepOpenOnToasts(e: Event): boolean {
-  // Undo can detach the card from the viewport before the dialog handles the press.
-  if (!(e.target instanceof Element) || !e.target.closest("[data-toast-viewport], [data-toast-kind]")) return false;
-  e.preventDefault();
-  return true;
-}
-
 /** `pinned`: a card that stays above the toasts until its owner removes it (the expired
  *  session's), at their layer and inside their live region, so a modal neither covers nor
  *  silences it. */
 export function ToastViewport({ pinned = null }: { pinned?: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
+  // The toasts shown, read and changed outside the state updater, so each toast that left
+  // has its `onLeave` run once even where React runs an updater twice.
+  const shown = useRef<ToastItem[]>([]);
+  // The toasts that left whose `onLeave` waits for their cards to leave the page.
+  const left = useRef<ToastItem[]>([]);
+  const change = useCallback((next: (was: ToastItem[]) => ToastItem[], acted?: number) => {
+    const was = shown.current;
+    const now = next(was);
+    shown.current = now;
+    for (const t of was) if (t.id !== acted && !now.includes(t)) left.current.push(t);
+    setItems(now);
+  }, []);
+  // After the commit that removed their cards: a focus a card held is on the page's body now.
+  // `splice(0)` empties the list as it reads it, so each `onLeave` runs once.
+  useLayoutEffect(() => {
+    for (const t of left.current.splice(0)) t.onLeave?.();
+  }, [items]);
 
   // Load the error wording soon after the shell paints, so an error toast never fetches it:
   // in a tab opened before a redeploy that fetch would miss, and the toast would fall back
@@ -177,19 +206,21 @@ export function ToastViewport({ pinned = null }: { pinned?: ReactNode }) {
     return () => window.clearTimeout(t);
   }, []);
 
-  const dismiss = useCallback((id: number) => {
-    setItems((prev) => prev.filter((x) => x.id !== id));
-  }, []);
+  const dismiss = useCallback((id: number) => change((prev) => prev.filter((x) => x.id !== id)), [change]);
+  // The action ran: the toast leaves without its `onLeave`.
+  const acted = useCallback((id: number) => change((prev) => prev.filter((x) => x.id !== id), id), [change]);
 
   useEffect(() => {
     const onToast = (t: ToastItem) => {
-      setItems((prev) => [...prev.filter((x) => !t.key || x.key !== t.key), t].slice(-MAX_STACK));
+      change((prev) => [...prev.filter((x) => !t.key || x.key !== t.key), t].slice(-MAX_STACK));
     };
     _listeners.add(onToast);
+    _dismissers.add(dismiss);
     return () => {
       _listeners.delete(onToast);
+      _dismissers.delete(dismiss);
     };
-  }, []);
+  }, [change, dismiss]);
 
   return (
     <div
@@ -200,13 +231,21 @@ export function ToastViewport({ pinned = null }: { pinned?: ReactNode }) {
     >
       {pinned}
       {items.map((t) => (
-        <ToastCard key={t.id} item={t} onDismiss={dismiss} />
+        <ToastCard key={t.id} item={t} onDismiss={dismiss} onAction={acted} />
       ))}
     </div>
   );
 }
 
-function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: (id: number) => void }) {
+function ToastCard({
+  item,
+  onDismiss,
+  onAction,
+}: {
+  item: ToastItem;
+  onDismiss: (id: number) => void;
+  onAction: (id: number) => void;
+}) {
   const icon = KIND_ICON[item.kind];
   const action = item.action;
   const remaining = useRef(item.durationMs ?? DURATION_MS[item.kind]);
@@ -259,22 +298,25 @@ function ToastCard({ item, onDismiss }: { item: ToastItem; onDismiss: (id: numbe
       className="toast pointer-events-auto animate-fade-in flex items-start"
     >
       <Icon name={icon.name} size="sm" color={icon.color} aria-hidden="true" className="shrink-0 mt-0.5" />
-      <span className="flex flex-col flex-1 min-w-0">
+      <div className="flex flex-col flex-1 min-w-0">
         <span className="toast-title break-words">{item.msg}</span>
         {item.detail && <span className="toast-detail text-xs font-mono">{item.detail}</span>}
-      </span>
-      {action && (
-        <Button
-          type="secondary"
-          htmlType="button"
-          onClick={() => {
-            onDismiss(item.id);
-            action.run();
-          }}
-        >
-          {action.label}
-        </Button>
-      )}
+        {action && (
+          <div className="mt-2">
+            <Button
+              type="secondary"
+              htmlType="button"
+              autoFocus={action.focus}
+              onClick={() => {
+                onAction(item.id);
+                action.run();
+              }}
+            >
+              {action.label}
+            </Button>
+          </div>
+        )}
+      </div>
       <IconButton icon="cross" size="sm" label="Dismiss notification" onClick={() => onDismiss(item.id)} />
     </div>
   );

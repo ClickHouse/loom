@@ -1,0 +1,11 @@
+{
+  "op": "delegation.admin_consent.list",
+  "request": {
+    "org": "acme"
+  },
+  "refusal": {
+    "status": 403,
+    "code": "AUTH_INSUFFICIENT",
+    "why": "Group consents are listed to the org's admins, and every leg of the test reads with a namespace viewer's token."
+  }
+}

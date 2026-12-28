@@ -312,12 +312,22 @@ GROUP BY op, transport HAVING calls > 0 ORDER BY calls DESC
 
 The error codes are on `loom.request.errors`, by `loom.error_code`, `loom.transport` and
 `loom.status_class`, with no operation: read it with the same step query and
-`MetricName = 'loom.request.errors'`, grouped by `Attributes['loom.error_code']`. A
-code per operation is in `loom_telemetry.sli_minute` and `loom.agent_events`.
+`MetricName = 'loom.request.errors'`, grouped by `Attributes['loom.error_code']`. Read
+the code per operation from `loom.agent_events`. The minute rollup keeps status counts.
 
 Expect `grants.list` / `namespace.list_mine` / `cost.budget_status` to dominate —
 that is the dashboard polling, not user traffic. Filter them out when
 looking at real usage.
+
+### Namespace health
+
+[The operator dashboard](dashboards/namespace_health.json) reads the request ledger.
+Use a private dashboard with platform operator access. Bind the Unix seconds of
+`loom.sli.namespace_check_time` as `checked_at` to open the 15 minutes that ended at
+that check. Select a row of the affected table to bind both `org` and `namespace`.
+The operation table shows requests, server and client errors, latency percentiles
+for successes, token use and spend. A positive `unpriced` count means the cost is
+incomplete. The failure table gives a request id for the trace and log search.
 
 ### System state — the single-stat row
 
@@ -473,18 +483,19 @@ Outcome is an eleven-value enum set in `memory/app/set_commit.count_write`:
 | `merged`              | canonical-form match — caller restated something Loom already knew, **no row inserted**                                                                                |
 | `duplicate`           | very-high similarity but canonical mismatch; inserted with `status='duplicate'`                                                                                        |
 | `conflicted`          | close-but-different peers; inserted and both sides flagged                                                                                                             |
-| `rejected`            | a pinned peer blocked the write (409 PINNED_CONFLICT)                                                                                                                  |
+| `rejected`            | a pinned peer blocked the write (409 PINNED_CONFLICT), or the body was refused (422 VALIDATION_FAILED, SCOPE_UNKNOWN)                                                  |
 | `blacklisted`         | value matched a blacklist pattern (422 BLACKLISTED)                                                                                                                    |
 | `too_large`           | value exceeded `char_limit` (422 CHAR_LIMIT_EXCEEDED)                                                                                                                  |
 | `precondition_failed` | `if_match_sha256` did not match the live row (409)                                                                                                                     |
-| `error`               | any other `HTTPException` — a CH outage or a namespace-config bug, deliberately NOT labelled `rejected` so an infrastructure failure is not read as a policy refusal   |
+| `error`               | any other failure — a CH outage or a namespace-config bug, deliberately NOT labelled `rejected` so an infrastructure failure is not read as a policy refusal           |
 | `unchanged`           | bulk/extract path only: a byte-identical restatement skipped by the re-ingest gate. Distinct from `merged`, which is a canonical-form conflict merge on the point path |
 
 The four refusal outcomes are mapped once at the handler boundary from the
 `code` in the raised `HTTPException` (`_WRITE_OUTCOME_BY_ERROR_CODE`), not
 counted at each raise site, so a namespace whose writes are all being
 blacklisted or all failing `if_match_sha256` still emits, and does not look
-identical to one receiving no traffic.
+identical to one receiving no traffic. A body refused with a `ValidationError`
+counts `rejected` at the same boundary.
 
 `created` vs `updated` cannot be read off the response: `memory_id` is reused
 when a row already exists for that key, so both shapes return an identical
@@ -790,7 +801,7 @@ What the tiles answer, in the order they sit on the board:
 | Answered share of eligible calls per week, by client     | Of the calls the index could answer, how many did it answer in full?                          | `loom.code_hook_events`: `answered` over `answered` plus `no_full_answer`, by `client`                                                                                       |
 | Direct code calls with a session, by client              | Do the agents' own code calls name their session, so the adoption report can count them?      | `loom.code_search_trace` calls not from a hook or a worker: the share with a `session_id`, by `client`, benches filtered out by `consumer`                                   |
 | Feedback loop: outcomes per traced answer                | Is anyone closing the loop?                                                                   | `code_search_trace ⋈ code_search_outcome` on `trace_run_id`, by consumer                                                                                                     |
-| Code-plane LLM spend by stage                            | What do describe, summary, answer, expand and rerank cost?                                    | `gen_ai.usage.cost` on `llm.code_*` generation spans                                                                                                                         |
+| Code-plane LLM spend by stage                            | What do describe, summary, answer, expand and rerank cost?                                    | `gen_ai.usage.cost` on `chat` generation spans by `loom.llm.stage` (`code_*`, `inline_rerank`)                                                                               |
 
 Joining a Langfuse trace to its loom row: `code_search_trace.otel_trace_id`
 is the 32-hex OTel trace id, which Langfuse shows as the trace id, and

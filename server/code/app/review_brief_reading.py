@@ -16,7 +16,7 @@ from collections import Counter
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth.context import org_quota_key
-from server.code.api.models_common import CodeDecisionRef
+from server.code.api.models_common import DECISION_LINE_CHARS, CodeDecisionRef
 from server.code.api.models_conventions import CONVENTIONS_FILES_MAX
 from server.code.app.index import pr_overlay as po
 from server.code.app.index import review_brief as rb
@@ -26,7 +26,7 @@ from server.code.domain.reading_order import Node, reading_order
 from server.core.background import detached_task, register_deferred_task
 from server.core.ch import set_query_tag, set_quota_key
 from server.core.ttl_cache import TtlCache
-from server.observability import degradations
+from server.observability import degradations, roots
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -171,7 +171,7 @@ async def _conventions(
     org: str, ns: str, payload: dict[str, Any], *, pr_number: int, is_open: bool
 ) -> tuple[dict[str, list[dict[str, Any]]], list[str]]:
     """(the PR's convention breaks by path, causes) from one `code.conventions` call, waited
-    on for at most `_CONVENTIONS_WAIT_S`: of a merged PR by number, of a posted post-image
+    on for at most `_CONVENTIONS_WAIT_S`: of a merged PR by number, of a sent post-image
     by its files and diff, else of the open PR's head, over the rules that can show a break
     (`BREAK_RULES`). A rule that answers `unknown` shows no row, so such rules are counted
     in a cause: without the PR's files or diff (no ledger row, no mirror) every rule
@@ -179,10 +179,10 @@ async def _conventions(
     from server.code.domain.index.conventions_rules import BREAK_RULES
 
     body: dict[str, Any] = {"org": org, "namespace": ns, "rules": list(BREAK_RULES)}
-    img = po.posted(pr_number) if is_open else None
+    img = po.sent_image(org, ns, pr_number) if is_open else None
     if img is not None:
         body |= {"files": img.changed_paths()[:CONVENTIONS_FILES_MAX], "diff": img.diff}
-        source = f"posted:{img.digest()}"
+        source = f"posted:{img.digest}"
     elif is_open:
         body["head_sha"] = str(payload.get("head_sha") or "")
         source = f"head:{body['head_sha']}"
@@ -241,7 +241,8 @@ async def _read_conventions(
 
     set_query_tag("code.review_brief.conventions")
     set_quota_key(org_quota_key(key[0]))
-    with degradations.scoped() as noted:
+    # A read every caller shares: a trace root of its own.
+    with roots.background("review_brief_conventions"), degradations.scoped() as noted:
         out = await call_code_op("code.conventions", body)
         kept = degradations.keepable()
     rules: list[dict[str, Any]] = out.get("rules") or []
@@ -414,7 +415,7 @@ def _decisions_by_path(read: RationaleRead, paths: set[str]) -> dict[str, list[d
             memory_key=str(d["memory_key"]),
             namespace=read.trunk,
             kind=rb.row_kind(d),
-            line=str(d.get("line") or "")[:300],
+            line=str(d.get("line") or "")[:DECISION_LINE_CHARS],
         ).model_dump()
         for path in on:
             out.setdefault(path, []).append(ref)

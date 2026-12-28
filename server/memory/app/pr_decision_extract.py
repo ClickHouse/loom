@@ -22,6 +22,7 @@ from typing import Final
 from server.auth.context import current_auth
 from server.code.domain.index.repos import derived_once
 from server.core.background import TaskSet
+from server.memory.app import decision_gates
 from server.memory.app import decisions as svc
 from server.memory.app.decision_extract import (
     ExtractReport,
@@ -105,7 +106,7 @@ async def extract_pr(
         run_statements=await _run_decisions(org, trunk, pr),
         max_candidates=dx.PR_MAX_CANDIDATES,
         # Unlocated: the stripped body is no stored text a quote's range could count in.
-        located=Located("", None, "document", merged),
+        located=Located("", None, "document", merged, await decision_gates.versions_ready()),
     )
     # The rows go to the trunk, which is the repository's own namespace: no row tag.
     t = Target(trunk, trunk, trunk, f"repo:{pr.repo_id}")
@@ -137,7 +138,7 @@ async def _run_decisions(org: str, trunk: str, pr: PrText) -> tuple[str, ...]:
         return ()
     found = await records.decision_keys_for_runs(org, trunk, run_ids, per_run=RUN_DECISIONS_MAX)
     keys = list(dict.fromkeys(k for _run, k in found))
-    history = await records.decision_record_history(org, trunk, keys) if keys else {}
+    history = await records.held_decision_record_history(org, trunk, keys) if keys else {}
     team = [
         h
         for k in keys

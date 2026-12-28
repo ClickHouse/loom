@@ -6,6 +6,11 @@ A capability word is proven only by a qualification report run against the sourc
 current spec digest, or for a native kind by its release (`native_proof`). No report, an
 unreadable one or one for another digest proves nothing, so no word a reader merely
 declares lifts its mode.
+
+A spec may declare a link pattern: a link template with exactly one `{id}` that maps an
+upstream link to the id of the document it names (`check_link_pattern`, `link_id`). The
+worker holds the same rules, and both copies are held to
+`source_worker/tests/fixtures/link_pattern_cases.json`.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Literal, get_args
+from typing import Final, Literal, get_args
 
 Word = Literal[
     "listing",
@@ -32,20 +37,37 @@ Word = Literal[
     "live_ops",
     "relations",
     "facets",
+    "person_listing",
 ]
 WORDS: tuple[Word, ...] = get_args(Word)
 # The words a worker's capability read answers, in the order of `WorkerCapabilitiesOutput`'s
 # fields: reordering `Word` changes it, and a unit test pins it.
 WORKER_WORDS: tuple[Word, ...] = WORDS[:8]
+# The word proven per person against a stated ground truth; its proof says whether
+# enumeration is complete.
+PERSON_LISTING: Final[Word] = "person_listing"
+# A source's `access` whose copies every reader of the namespace reads, so a copy rung
+# needs no word saying who may read each one (`sources.NAMESPACE_ACCESS`).
+NAMESPACE_COPIES: Final = "namespace"
+# The word that proves who may read a copy, by each other `access`: an item's own access
+# list for a mirrored source, each person's own listing for an observed one. A copy rung
+# over an `access` named in neither is never provable.
+ACCESS_WORDS: Final[Mapping[str, Word]] = MappingProxyType(
+    {"mirrored": "document_permissions", "observed": PERSON_LISTING}
+)
+# The probes of a `person_listing` verdict, in the order they run; a failed one is stored
+# as the reason `failed:<probe>:<rule>`.
+PERSON_LISTING_PROBES: Final = ("soundness", "revocation", "content_invariance")
 CredentialMode = Literal["service", "connected", "obo", "none"]
 Stage = Literal["offline", "live", "release"]  # release: a native kind proven in CI
 Outcome = Literal["proven", "failed", "not_claimed"]
 _STAGES: tuple[Stage, ...] = get_args(Stage)
 _OUTCOMES: tuple[Outcome, ...] = get_args(Outcome)
-REPORT_RESULTS_MAX = 64  # not a setting: thirteen words, a few fixtures each
+REPORT_RESULTS_MAX = 64  # not a setting: fourteen words, a few fixtures each
 REPORT_TEXT_MAX = 200  # not a setting: a reason, fixture or API version in a stored report
 REASON_MAX = 80  # not a setting: a word's reason in its state, a failed rule's name included
-_DIGEST = re.compile(r"[0-9a-f]{64}")
+# A spec digest: the SHA-256 of a spec, as 64 lowercase hex characters.
+DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +80,10 @@ class WordState:
     # no_release_proof (a native kind's release does not prove it); partial when proven
     # with a limit
     reason: str = ""
+    # A proven `person_listing` alone: whether every person's listing enumerates all that
+    # person may open, which decides how an item's absence from a listing is read.
+    # Unflagged reads as incomplete, the reading under which absence removes nobody.
+    enumeration_complete: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +92,7 @@ class WordResult:
     outcome: Outcome
     reason: str  # the failed rule for `failed`
     fixture: str
+    enumeration_complete: bool | None = None  # as the stored result flags it; None for none
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,16 +127,20 @@ def _result(raw: object) -> WordResult | None:
     word = _choice(raw.get("word"), WORDS)
     outcome = _choice(raw.get("outcome"), _OUTCOMES)
     reason, fixture = _text(raw.get("reason")), _text(raw.get("fixture"))
+    flag = raw.get("enumeration_complete")
     if word is None or outcome is None or reason is None or fixture is None:
         return None
-    return WordResult(word, outcome, reason, fixture)
+    if flag is not None and type(flag) is not bool:
+        return None
+    return WordResult(word, outcome, reason, fixture, flag)
 
 
 def parse_report(raw: object) -> QualificationReport | None:
     """The stored report, or None for anything else: a missing or mistyped field, an
     unknown word, stage or outcome, more than REPORT_RESULTS_MAX results, a text longer
-    than REPORT_TEXT_MAX, a naive or unparseable `ran_at`, or a digest that is not 64
-    lowercase hex characters. A key it does not know is ignored."""
+    than REPORT_TEXT_MAX, a result's `enumeration_complete` that is neither absent nor a
+    bool, a naive or unparseable `ran_at`, or a digest that is not 64 lowercase hex
+    characters. A key it does not know is ignored."""
     if not isinstance(raw, Mapping):
         return None
     digest, results = raw.get("spec_digest"), raw.get("results")
@@ -117,7 +148,7 @@ def parse_report(raw: object) -> QualificationReport | None:
     api_version, ran_at = _text(raw.get("api_version")), _aware(raw.get("ran_at"))
     if (
         type(digest) is not str
-        or not _DIGEST.fullmatch(digest)
+        or not DIGEST_RE.fullmatch(digest)
         or stage is None
         or api_version is None
         or ran_at is None
@@ -148,7 +179,8 @@ def _unproven(reason: str) -> WordState:
 
 def _word_state(word: Word, report: QualificationReport, partial: frozenset[Word]) -> WordState:
     """A declared word's state under a report for the current digest: any failed result
-    fails it, and it is proven only when it has results and every one is `proven`."""
+    fails it, and it is proven only when it has results and every one is `proven`. A
+    proven `person_listing` is enumeration complete only when every result says so."""
     results = [r for r in report.results if r.word == word]
     failed = next((r for r in results if r.outcome == "failed"), None)
     if failed is not None:
@@ -156,7 +188,16 @@ def _word_state(word: Word, report: QualificationReport, partial: frozenset[Word
     if not results or any(r.outcome != "proven" for r in results):
         return _unproven("not_claimed")
     reason = "partial" if word in partial else ""
-    return WordState(declared=True, proven=True, proven_at=report.ran_at, reason=reason)
+    complete = (
+        all(r.enumeration_complete is True for r in results) if word == PERSON_LISTING else None
+    )
+    return WordState(
+        declared=True,
+        proven=True,
+        proven_at=report.ran_at,
+        reason=reason,
+        enumeration_complete=complete,
+    )
 
 
 def capabilities_from(
@@ -186,6 +227,43 @@ def capabilities_from(
     return Capabilities(MappingProxyType(states), spec_digest)
 
 
+@dataclass(frozen=True, slots=True)
+class PersonListingProof:
+    """Whether a source or a native kind proved `person_listing`, which observed access
+    relies on. A refusal names `probe` when one failed, else `reason`."""
+
+    proven: bool
+    probe: str  # the probe a `failed:<probe>:<rule>` reason names; '' otherwise
+    # '' when proven; else the word's reason (`no_report`, `other_digest`, `failed:...`,
+    # `no_release_proof` and the rest) or `not_declared`
+    reason: str
+    # Set only when proven, and never None then: a missing flag reads as incomplete, the
+    # reading under which an item's absence from a listing removes nobody.
+    enumeration_complete: bool | None
+
+
+def person_listing_from(
+    proven: bool, reason: str, enumeration_complete: bool | None
+) -> PersonListingProof:
+    """The proof of a `person_listing` proven or not with `reason`: when proven, its flag;
+    else the reason, and the probe it names when it reads `failed:<probe>:<rule>`. Any
+    other failure (`failed:transient_open`, `failed:no_person_fixtures`) names none."""
+    if proven:
+        return PersonListingProof(True, "", "", enumeration_complete is True)
+    head, _, rest = reason.partition(":")
+    probe, _, rule = rest.partition(":")
+    named = head == "failed" and bool(rule) and probe in PERSON_LISTING_PROBES
+    return PersonListingProof(False, probe if named else "", reason, None)
+
+
+def person_listing_of(caps: Capabilities) -> PersonListingProof:
+    """The proof of `person_listing` among `caps`; an undeclared word reads `not_declared`."""
+    state = caps.words.get(PERSON_LISTING)
+    if state is None or not state.declared:
+        return person_listing_from(False, "not_declared", None)
+    return person_listing_from(state.proven, state.reason, state.enumeration_complete)
+
+
 Storage = Literal["allowed", "bounded", "forbidden"]
 _STRICTNESS: Mapping[Storage, int] = MappingProxyType({"allowed": 0, "bounded": 1, "forbidden": 2})
 
@@ -200,16 +278,19 @@ class Terms:
     note: str = ""
 
 
+def looser_terms(spec: Terms, terms: Terms) -> bool:
+    """Whether `terms` let Loom keep more than `spec`: a storage that keeps more, or both
+    bounded and more days. The note is not judged."""
+    spec_rank, rank = _STRICTNESS[spec.storage], _STRICTNESS[terms.storage]
+    if rank != spec_rank:
+        return rank < spec_rank
+    return terms.storage == "bounded" and terms.bounded_days > spec.bounded_days
+
+
 def tighter_terms(spec: Terms, admin: Terms | None) -> Terms:
-    """The stricter of the two: an admin may only tighten. Both bounded: the fewer days."""
-    if admin is None:
-        return spec
-    spec_rank, admin_rank = _STRICTNESS[spec.storage], _STRICTNESS[admin.storage]
-    if admin_rank > spec_rank:
-        return admin
-    if admin_rank == spec_rank and admin.storage == "bounded":
-        return admin if admin.bounded_days < spec.bounded_days else spec
-    return spec
+    """The stricter of the two: an admin may only tighten. Both bounded: the fewer days.
+    An admin's terms as strict as the spec's are kept, with the admin's note."""
+    return spec if admin is None or looser_terms(spec, admin) else admin
 
 
 ClockName = Literal["content", "permissions", "discoverability", "deletion"]
@@ -298,7 +379,9 @@ class Contract:
 
 # The words each native kind declares, a partially held word among them (PARTIAL_WORDS).
 # `slack` declares what its private channels need; a public channel's items are
-# namespace-wide and need no `document_permissions`. `recording` declares none.
+# namespace-wide and need no `document_permissions`. `recording` declares none. A kind
+# declares `person_listing` exactly when its committed live verdict proves it
+# (`native_proof.NATIVE_PERSON_LISTING`).
 NATIVE_WORDS: Mapping[str, frozenset[Word]] = MappingProxyType(
     {
         "slack": frozenset(
@@ -353,6 +436,18 @@ NATIVE_WORDS: Mapping[str, frozenset[Word]] = MappingProxyType(
                 "subscriptions",
             }
         ),
+        "github": frozenset(
+            {
+                "listing",
+                "list_changes",
+                "removal_evidence",
+                "complete_enumeration",
+                "service_auth",
+                "live_ops",
+                "revisions",
+                "subscriptions",
+            }
+        ),
         "recording": frozenset(),
         "repository": frozenset(
             {
@@ -371,10 +466,102 @@ PARTIAL_WORDS: Mapping[str, frozenset[Word]] = MappingProxyType(
     {
         "notion": frozenset({"listing"}),
         "linear": frozenset({"identities"}),
+        "github": frozenset({"subscriptions"}),
     }
 )
 # The p95 time from an upstream change to a searchable copy each kind aims for: a
 # reporting target, not the content clock's bound, which `default_bounds` sets.
 FRESHNESS_TARGET_S: Mapping[str, int] = MappingProxyType(
-    {"slack": 1800, "linear": 1800, "gdrive": 1800, "notion": 3600, "repository": 86400}
+    {
+        "slack": 1800,
+        "linear": 1800,
+        "gdrive": 1800,
+        "github": 1800,
+        "notion": 3600,
+        "repository": 86400,
+    }
 )
+
+
+LINK_PATTERN_MAX: Final = 512  # not a setting: the spec's bound on a link pattern
+_LINK_ID: Final = "{id}"
+_LINK_SCHEMES: Final = ("http", "https")
+LinkPatternRule = Literal["size", "scheme", "id", "host", "brace", "fragment"]
+
+
+def _authority_end(rest: str) -> int:
+    """Where the authority of `rest`, a link after its `://`, ends: at its first '/',
+    '?', '#' or '{', else at its end."""
+    ends = [at for at in map(rest.find, "/?#{") if at >= 0]
+    return min(ends, default=len(rest))
+
+
+def _id_in_authority(rest: str) -> bool:
+    """Whether the one `{id}` of `rest`, a pattern after its `://`, falls inside the
+    authority. It may follow a whole host, with its port, when a path, a query, a
+    fragment or nothing comes after it; anywhere else in the authority it is part of a
+    name, as in `https://docs.{id}.example/` and `https://docs.example:{id}/`."""
+    end = _authority_end(rest)
+    if rest.find(_LINK_ID) != end:
+        return False
+    host, after = rest[:end], rest[end + len(_LINK_ID) :]
+    return not host or host.endswith((".", "-", ":")) or after[:1] not in ("", "/", "?", "#")
+
+
+def check_link_pattern(pattern: str) -> LinkPatternRule | None:
+    """The first rule `pattern` breaks, checked in this order, or None: `size` (over
+    LINK_PATTERN_MAX characters), `scheme` (no `http://` or `https://`), `id` (not
+    exactly one `{id}`, or `{id}` inside the authority), `host` (no host, or a user
+    name), `brace` (another `{` or `}`), `fragment` (a `#`). `{id}` may follow the host
+    directly (`https://site.example{id}`): the id is then the link's path and query."""
+    if len(pattern) > LINK_PATTERN_MAX:
+        return "size"
+    scheme, separator, rest = pattern.partition("://")
+    if not separator or scheme.lower() not in _LINK_SCHEMES:
+        return "scheme"
+    if pattern.count(_LINK_ID) != 1 or _id_in_authority(rest):
+        return "id"
+    authority = rest[: _authority_end(rest)]
+    if not authority or "@" in authority:
+        return "host"
+    others = pattern.replace(_LINK_ID, "")
+    if "{" in others or "}" in others:
+        return "brace"
+    if "#" in pattern:
+        return "fragment"
+    return None
+
+
+def _origin_and_rest(link: str) -> tuple[str, str] | None:
+    """`link` as its origin, `scheme://authority` in lower case, and the rest."""
+    scheme, separator, rest = link.partition("://")
+    if not separator:
+        return None
+    end = _authority_end(rest)
+    return f"{scheme}://{rest[:end]}".lower(), rest[end:]
+
+
+def link_id(pattern: str, link: str) -> str | None:
+    """The upstream id `link` names under `pattern`, a pattern `check_link_pattern`
+    admits, or None: one prefix test and one suffix test, so no link costs any
+    backtracking. The link's fragment is dropped. Scheme and host compare in any case,
+    the rest exactly, and percent escapes stay as written. The id is the non-empty text
+    between what the pattern holds before `{id}` and what it holds after, and may hold
+    any character but '#'. In the host form the id is the link's path and query and
+    starts with '/', so a longer host never matches; otherwise a pattern without '?'
+    drops the link's query, so a link pasted with a tracking query names the stored id."""
+    before, _, after = pattern.partition(_LINK_ID)
+    want, split = _origin_and_rest(before), _origin_and_rest(link.partition("#")[0])
+    if want is None or split is None or want[0] != split[0]:
+        return None
+    prefix, rest = want[1], split[1]
+    if not prefix:
+        if not rest.startswith("/"):
+            return None
+    elif "?" not in pattern:
+        rest = rest.partition("?")[0]
+    if len(rest) <= len(prefix) + len(after):
+        return None
+    if not rest.startswith(prefix) or not rest.endswith(after):
+        return None
+    return rest[len(prefix) : len(rest) - len(after)]

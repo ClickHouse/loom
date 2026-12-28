@@ -1,10 +1,8 @@
 """CodeUnit assembly and token budgeting for code.* responses.
 
-The quality contract: a result is always a syntactically
-complete unit with a file:line pointer — and the response fits the caller's
-token budget by ELIDING whole units (signature + pointer survive, body
-drops), never by cutting a unit in half. Precision retrieval is itself a
-quality feature: a tight, relevant context beats a 30K-token dump.
+Ordinary budgets elide whole bodies, keeping the signature and source pointer.
+A single budgeted edit can return a verified window of whole lines. The answer
+identifies its revision and the ranges the caller can read to complete it.
 """
 
 from __future__ import annotations
@@ -18,14 +16,17 @@ import tokenize
 from collections.abc import Callable, Sequence
 from itertools import islice
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Annotated, Any, Final
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.code.domain.lesson import CodeLesson
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.symbol_documentation import symbol_description_preview
-from server.core.read_envelope import current_budget
+from server.core.content_tag import CONTENT
+from server.core.invisible_chars import json_literal
+from server.core.read_envelope import Coverage, ReplyBudget, current_budget
+from server.memory.domain import prompt_fence
 from server.settings import settings
 
 # Characters per token by content kind, measured with o200k_base over 300 randomly
@@ -41,6 +42,8 @@ CHARS_PER_TOKEN: dict[str, float] = {
     "yaml": 2.8,
     "default": 4.0,
 }
+# Keep the size bound in integer arithmetic even for very large budgets.
+_MAX_CHARS_PER_TOKEN = math.ceil(max(CHARS_PER_TOKEN.values()))
 _KIND_BY_EXT: dict[str, str] = {
     "sql": "sql",
     "sh": "sh",
@@ -132,10 +135,51 @@ def result_size_hint_chars() -> int:
 def reply_chars(payload: Any) -> int:
     """An upper bound on the MCP text block the transport writes for `payload`, in
     characters and in UTF-8 bytes: its JSON ASCII-escaped (`json.dumps(..., default=str)`),
-    where the block writes a visible non-ASCII character as itself (`tool_text`). Measured
-    on the full payload, before the transport leans it, so it bounds the leaned text and
-    the structured content."""
+    where the block writes a visible non-ASCII character as itself (`tool_text`).
+    `payload` is measured as given. Its full dump does not bound what MCP sends of it: MCP
+    adds notes beside it and names a tool in each continuation, which can make one longer
+    than its dump. A handler that fits its own answer passes `ReplyBudget.as_sent(...)` of
+    it, or `ReplyBudget.part_as_sent(...)` of a part it measures apart."""
     return len(json.dumps(payload, default=str))
+
+
+# The line `lean_results.tool_text` writes before the JSON to say what the markers mean,
+# with its line break.
+NOTE_LINE_CHARS: Final = len(prompt_fence.UNTRUSTED_NOTE) + 1
+
+
+def note_chars(fenced: Any, count: int) -> int:
+    """The line on the markers (`NOTE_LINE_CHARS`) for `fenced`, a value as the transport
+    fences it, in which the fence fenced `count` strings: when it fenced any, or when the
+    value holds a marker (`prompt_fence.has_fence`), one an op wrote on a line or one its
+    text holds as read, such as a csv cell or a Loom-written document; else 0. A transport
+    that fences copied text (`ReplyBudget.fences_copied_text`, MCP) alone writes the line."""
+    if count or prompt_fence.has_fence(json_literal(fenced, default=str)):
+        return NOTE_LINE_CHARS
+    return 0
+
+
+def text_block_chars(
+    sent: Any, budget: ReplyBudget, coverage: Coverage | None = None, *, noted: bool = False
+) -> int:
+    """An upper bound on the text block `lean_results.tool_text` writes for `sent`, an answer
+    as the transport writes it (`ReplyBudget.as_sent`), whose coverage block is `coverage`:
+    its JSON by `reply_chars`, and the lines before it that say what the markers mean and
+    the coverage sentence. Not the line on where a read that found nothing looked
+    (`searched`), which no answer a handler fits to its budget carries. When the transport
+    fences copied text (`ReplyBudget.fences_copied_text`, MCP), the JSON is measured fenced
+    (`prompt_fence.fence_untrusted`) with the line on the markers as `note_chars` counts
+    it; `noted` counts that line whatever `sent` holds, as for the skeleton of an answer
+    whose items or text hold a marker and are measured apart. When the transport writes
+    the coverage sentence on a line of its own (`ReplyBudget.writes_coverage_line`), that
+    line too."""
+    lead = 0
+    if budget.fences_copied_text:
+        sent, count = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
+        lead += NOTE_LINE_CHARS if noted else note_chars(sent, count)
+    if budget.writes_coverage_line and coverage is not None and coverage.summary:
+        lead += len(coverage.summary) + 1
+    return reply_chars(sent) + lead
 
 
 def fill_budget[T](
@@ -206,7 +250,7 @@ _DEFAULT_GRANULARITY = "unit"
 
 
 class CodeUnit(BaseModel):
-    """One whole semantic unit of code, as returned by every code.* op."""
+    """An indexed unit or an explicitly marked source window."""
 
     @model_serializer(mode="wrap")
     def _compact(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -222,29 +266,30 @@ class CodeUnit(BaseModel):
         return data
 
     unit_id: str = ""  # chunk_id or symbol_id
-    path: str
+    path: Annotated[str, CONTENT]
     start_line: int = 0
     end_line: int = 0
-    symbol: str = ""  # qualified name of the unit's scope ('' for file-level)
+    symbol: Annotated[str, CONTENT] = ""  # qualified name of the unit's scope ('' for file-level)
     kind: str = ""  # function | class_skeleton | file_header | other | symbol
-    signature: str = ""
+    signature: Annotated[str, CONTENT] = ""
     body: str = ""  # whole unit, or "" when elided
     elided: bool = False
     # sha256 of the unit's defining retrieval chunk ("" when unknown), even when
     # the body is elided. Large declarations can span several retrieval chunks.
     # Memory-link freshness uses complete normalized declaration fingerprints.
     body_hash: str = ""
-    description: str = ""
-    tier: str = ""  # scip | treesitter | '' (chunks carry no tier)
+    description: Annotated[str, CONTENT] = ""
+    # scip | treesitter | overlay (read from the text the request sent) | '' (a chunk)
+    tier: str = ""
     score: float = 0.0
     # enrichment blocks (code.symbol fills these; empty lists otherwise)
-    recent_prs: list[dict[str, Any]] = Field(default_factory=list)
-    examples: list[dict[str, Any]] = Field(default_factory=list)
+    recent_prs: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
+    examples: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # code.edit_context, for a definition with no test call site to show in `examples`:
     # the first test files `code.test_gate` lists for an edit of it, as {test_path, why,
     # evidence, hop, run} (`why` as in code.test_gate; `hop` and `run` when known). Only
     # a `coverage` or `static_call` row is about the definition itself.
-    tests: list[dict[str, Any]] = Field(default_factory=list)
+    tests: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # Beside `tests`: what the index knows of the definition's tests. `executed` or
     # `unexecuted` when a verified coverage run measured it; else `linked` when a call
     # chain links a test to it and `unlinked` when none does, which is not proof that no
@@ -264,7 +309,7 @@ class CodeUnit(BaseModel):
     # code.search: {name, path, line} per callee the repository defines, `path` and
     # `line` the call site. code.edit_context, for a name that resolved to one
     # declaration: at most eight, in call order, each with the callee's `signature` too.
-    callees: list[dict[str, Any]] = Field(default_factory=list)
+    callees: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # code.edit_context: True when the callee read stopped among the definition's own
     # callees, so it may call more of the repository's functions than `callees` lists.
     callees_truncated: bool = False
@@ -272,18 +317,20 @@ class CodeUnit(BaseModel):
     # sites into it, test paths left out, as code.symbol's `uses_brief` block {count,
     # files, top, truncated, epistemic}, or {count_floor, skipped: "hub", epistemic}
     # for a hub, whose callers code.callers lists.
-    callers: dict[str, Any] = Field(default_factory=dict)
+    callers: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # how the body was served: "unit" (whole semantic unit), "card"
     # (signature+doc+pointer, body elided), "file" (expanded to the whole
     # indexed file under a generous budget), "skeleton" (a large class or
-    # struct: the class text with method bodies elided, plus `outline`)
+    # struct: the class text with method bodies elided, plus `outline`),
+    # "window" (verified lines in a budgeted single edit) or "preview"
+    # (numbered lines from the start of a search hit, keeping its full span).
     granularity: str = "unit"
     # the one pasteable escalation when the body was withheld
     next: str = ""
     # granularity="skeleton" only: the container's member declarations in
     # source order — {kind, qualified_name, signature, start_line, end_line,
     # tier} — each one code.symbol call away. Empty otherwise (omitted).
-    outline: list[dict[str, Any]] = Field(default_factory=list)
+    outline: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # How much of the repo depends on this unit: live call sites reaching its symbol
     # with test/example/fuzzer/vendor call sites and symbols outside the repo excluded
     # (loom.code_symbol_stats, recomputed weekly). 0 = none, or the stats are not
@@ -474,31 +521,35 @@ def budget_units(
     default for survey-shaped queries where the agent will only ever open one of the k
     results.
     """
-    # A head is the unit as its elided card would serve — pointer, next
-    # hint, JSON envelope included — so the reservation is the wire cost.
-    # Bodyless cards already carry the pointer the caller will receive.
-    if bodies != "none":
-        units = [_without_repeated_context(u) for u in units]
-    heads = [estimate_unit_tokens(_card_of(u) if u.body else u) for u in units]
-    kept = 0
-    reserved = 0
-    for h in heads:
-        if token_budget and reserved + h > token_budget:
-            break
-        reserved += h
-        kept += 1
+    if not token_budget and bodies != "none":
+        served = [_without_repeated_context(u) for u in units]
+        return served, sum(estimate_unit_tokens(u) for u in served)
 
-    used = reserved
+    # Reserve the exact cards we would send. Unserved bodies need no processing.
     out: list[CodeUnit] = []
-    for u, _h in zip(units[:kept], heads[:kept], strict=True):
-        body_cost = estimate_unit_tokens(u) - _h if u.body else 0
-        if not u.body:
-            out.append(u)  # bodyless (symbol units): whole, not "elided"
-        elif bodies != "none" and (not token_budget or used + body_cost <= token_budget):
-            out.append(u)
-            used += body_cost
-        else:
-            out.append(_card_of(u))
+    candidates: list[tuple[int, CodeUnit, int]] = []
+    used = 0
+    for unit in units:
+        card = _card_of(unit) if unit.body else unit
+        cost = estimate_unit_tokens(card)
+        if token_budget and used + cost > token_budget:
+            break
+        if unit.body and bodies != "none":
+            candidates.append((len(out), unit, cost))
+        out.append(card)
+        used += cost
+
+    for index, unit, reserved in candidates:
+        whole = _without_repeated_context(unit)
+        # Even before JSON escaping and metadata, this body cannot fit at any rate.
+        room = token_budget - used + reserved
+        if len(whole.body) >= (room + 1) * _MAX_CHARS_PER_TOKEN:
+            continue
+        # A short body can cost less than its pointer and free room for a later body.
+        total = used - reserved + estimate_unit_tokens(whole)
+        if total <= token_budget:
+            out[index] = whole
+            used = total
     return out, used
 
 

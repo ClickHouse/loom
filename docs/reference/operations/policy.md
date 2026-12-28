@@ -17,6 +17,9 @@ A hypothetical call: what would the rules decide right now?
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `operation` | `str` | required | the operation the call would invoke |
@@ -48,6 +51,9 @@ List the recorded history-policy decisions for a namespace, optionally one verdi
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `decision` | `Literal['allow', 'deny'] \| None` | `None` | Only decisions with this verdict; None returns both. |
@@ -83,13 +89,19 @@ The namespace's policy rules and the enforcement mode.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `include_disabled` | `bool` | `True` | False leaves out rules with `enabled` false; deleted rules never appear. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rules` | `list[PolicyRuleOut]` | The namespace's live rules, ordered by `policy_id`. |
 | `mode` | `str` | The deployment's `LOOM_POLICY_MODE`: `off`, `shadow` or `enforce`. |
 
@@ -101,6 +113,7 @@ Create or replace a namespace history-policy rule (effect, actions, condition).
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `policy_id` | `str` | required | The rule's id in the namespace (letters, digits, `_.:-`); an existing id is replaced. |
@@ -111,9 +124,11 @@ Create or replace a namespace history-policy rule (effect, actions, condition).
 | `enabled` | `bool` | `True` | False keeps the rule stored but skips it at evaluation. |
 | `mode` | `Literal['inherit', 'shadow', 'enforce']` | `'inherit'` | Per-rule enforcement: inherit the deployment's LOOM_POLICY_MODE, or override — shadow (record only, even when the deployment enforces) / enforce (block, even when it only shadows). |
 | `created_by` | `str` | `''` | Author recorded only when the call has no authenticated principal to stamp. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rule` | `PolicyRuleOut` | The rule as stored, with the entries of its `actions` that judge no call noted in `unjudged_actions`. |
 | `leaf_count` | `int` | How many history leaves the condition has; each is one query per evaluation, and a breadth fraction also reads the namespace's cached row count. |
 | `widening` | `bool` | Did this change WIDEN what agents may do (raise a cap, drop a correlation, disable, downgrade mode)? |

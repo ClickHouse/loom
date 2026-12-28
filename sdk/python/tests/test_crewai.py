@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import importlib
 import json
 import os
@@ -17,13 +18,14 @@ from typing import Any
 
 import httpx
 import pytest
+from _automatic_fake import RECALL_PINS, automatic_read_sync
 from crewai import Agent as CrewAgent
 from crewai import Crew, Task
 from crewai.llms.base_llm import BaseLLM
 from crewai.memory.unified_memory import Memory
 from crewai.tools.memory_tools import RecallMemoryTool, RememberTool
 from loom import Agent, SyncAgent
-from loom.errors import BackendUnavailable
+from loom.errors import BackendUnavailable, from_response
 from loom.integrations.crewai import LoomCrewMemory
 from loom.memory import MemorySearchHit, MemorySearchResult
 from loom.session_protection import (
@@ -77,6 +79,7 @@ class _AgentState:
 def _sync_agent(fake: _FakeMemory) -> SyncAgent:
     sync = object.__new__(SyncAgent)
     sync.memory = fake  # type: ignore[assignment]
+    sync.automatic_read = functools.partial(automatic_read_sync, sync)  # type: ignore[method-assign]
     sync._agent = _AgentState()  # type: ignore[assignment]
     return sync
 
@@ -88,7 +91,12 @@ def _memory(fake: _FakeMemory, **kw: Any) -> LoomCrewMemory:
 def test_it_is_a_crewai_memory_with_no_local_store() -> None:
     memory = _memory(_FakeMemory())
     assert isinstance(memory, Memory)
-    assert getattr(memory, "_storage", None) is None  # no local store, embedder or LLM
+    # Reading the storage property can create the backend. Check the private fields directly.
+    storage = {name for name in Memory.__private_attributes__ if "storage" in name}
+    assert storage
+    assert memory.__pydantic_private__ is not None
+    for name in storage:
+        assert memory.__pydantic_private__.get(name) is None, name
 
 
 def test_recall_searches_loom_and_returns_matches() -> None:
@@ -99,14 +107,11 @@ def test_recall_searches_loom_and_returns_matches() -> None:
             "search",
             ("seat",),
             {
+                **RECALL_PINS,
                 "top_k": 3,
-                "tags": ["travel"],
-                "include_tags": False,
-                "bodies": "full",
-                "explain": False,
-                "auto_touch": True,
-                "user_id": "alice",
                 "namespace_scope": "this",
+                "tags": ["travel"],
+                "user_id": "alice",
             },
         )
     ]
@@ -133,8 +138,33 @@ def test_remember_writes_one_content_keyed_memory() -> None:
     assert fake.calls[0] == (
         "set",
         (first.id, "Alice prefers aisle seats"),
-        {"tags": ["crew", "travel"], "user_id": "alice"},
+        {"tags": ["crew", "travel"], "user_id": "alice", "wait_for_verdict": True},
     )
+
+
+# A bot's write refused for declaring nothing when its run read nothing.
+UNDECLARED = {"code": "VALIDATION_FAILED", "reason": "derivation_required", "namespaces": []}
+
+
+class _RefusingMemory(_FakeMemory):
+    """Refuses each set that declares no `labels` with `UNDECLARED`."""
+
+    def set(self, key: str, value: str, **kw: Any) -> dict[str, Any]:
+        if "labels" not in kw:
+            self.calls.append(("refused", (key, value), kw))
+            raise from_response({"detail": UNDECLARED}, 422)
+        return super().set(key, value, **kw)
+
+
+def test_remember_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> None:
+    fake = _RefusingMemory()
+    record = _memory(fake, user_id="alice").remember("Alice prefers aisle seats")
+    assert record is not None
+    kw = {"tags": None, "user_id": "alice", "wait_for_verdict": True}
+    assert fake.calls == [
+        ("refused", (record.id, "Alice prefers aisle seats"), kw),
+        ("set", (record.id, "Alice prefers aisle seats"), {**kw, "labels": []}),
+    ]
 
 
 def test_remember_many_sends_the_texts_for_extraction() -> None:
@@ -195,22 +225,29 @@ def test_a_crew_run_recalls_into_the_prompt_and_saves_its_output() -> None:
     assert "Alice wants an aisle seat." in messages[0]["content"]
 
 
-def test_a_real_sync_agent_posts_memory_search() -> None:
-    posts: list[tuple[str, dict[str, Any]]] = []
+def test_a_real_sync_agent_posts_memory_search_as_an_automatic_read() -> None:
+    posts: list[httpx.Request] = []
 
-    async def post(path: str, payload: dict[str, Any], *a: Any, **kw: Any) -> dict[str, Any]:
-        posts.append((path, dict(payload)))
-        return {"results": []}
+    def respond(request: httpx.Request) -> httpx.Response:
+        posts.append(request)
+        return httpx.Response(200, json={"results": []})
 
     with SyncAgent(
         org="acme", namespace="research", agent="bot", base_url="http://x", api_key="k"
     ) as sa:
-        sa._agent.transport.post = post  # type: ignore[method-assign]
+        sa.transport._client = httpx.AsyncClient(
+            base_url="http://x", transport=httpx.MockTransport(respond)
+        )
         assert LoomCrewMemory(agent=sa, user_id="alice").recall("seat", limit=2) == []
-    ((path, body),) = posts
-    assert path == "/v1/memory.search"
+    (request,) = posts
+    body = json.loads(request.content)
+    assert request.url.path == "/v1/memory.search"
     assert (body["query"], body["top_k"], body["user_id"]) == ("seat", 2, "alice")
     assert body["namespace_scope"] == "this"
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    assert {k: body[k] for k in RECALL_PINS} == RECALL_PINS
+    # The client's own read: its per-item setting and the mark.
+    assert (body["include_per_item"], request.headers["X-Loom-Read"]) == ("own", "automatic")
 
 
 def test_without_crewai_the_import_names_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -289,7 +326,7 @@ def test_recall_keeps_the_memory_s_tags_and_narrows_by_category() -> None:
     fake.calls.clear()
     _memory(fake).recall("Alice", categories=["travel"])
     ((_, _, kw),) = fake.calls
-    assert (kw["tags"], kw["include_tags"]) == (["travel"], False)
+    assert (kw["tags"], "include_tags" in kw) == (["travel"], False)
 
 
 def test_a_narrowed_recall_finds_a_category_past_the_first_limit_hits() -> None:

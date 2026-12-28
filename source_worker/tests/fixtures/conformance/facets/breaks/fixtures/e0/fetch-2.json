@@ -1,0 +1,22 @@
+{
+  "name": "fetch",
+  "arguments": {
+    "id": "doc-0002"
+  },
+  "result": {
+    "content": [],
+    "isError": false,
+    "structuredContent": {
+      "id": "doc-0002",
+      "text": "Text of doc-0002",
+      "revision": "r1",
+      "links": [],
+      "facets": [
+        {
+          "field": "status",
+          "value": "draft"
+        }
+      ]
+    }
+  }
+}

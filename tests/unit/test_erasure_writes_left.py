@@ -26,6 +26,7 @@ from server.erasure.api.erasure import (
 from server.erasure.app import handlers
 from server.erasure.store import writes_left
 from server.erasure.store.exports import Shown
+from server.memory.domain.trust import PRINCIPAL_KINDS, principal_subject
 from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -129,13 +130,17 @@ def test_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> No
 def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> None:
     """Under the Postgres authority the person's tokens are read first, each creator on the
     column the server lowers and each lineage lowered in Python, as lowerUTF8 lowers them,
-    then the heads are counted by the writer in their stored row, with the same visibility;
-    a user id Postgres cannot store sends nothing."""
+    then the heads are counted by the writer in their stored row, with the same visibility:
+    a writer folded under "C", and one longer in bytes than in characters, which that fold
+    may leave a capital in, read once if its fold matches a pattern of a spelling or a token
+    and lowered in Python, so a writer is matched as lowerUTF8 matches it whatever the
+    database's locale. The count binds the writers Python matched and reads at most one
+    namespace past the list's bound; a user id Postgres cannot store sends nothing."""
     seen: list[tuple[str, tuple[object, ...]]] = []
     tokens = [
         {"sa_subject": "sa:mine", "created_by_folded": "bén@adm.test", "lineage": ["BÉN@adm.test"]},
         {
-            "sa_subject": "sa:below",
+            "sa_subject": "sa:Bén-Bot",
             "created_by_folded": "sa:mine",
             "lineage": ["BÉN@adm.test", "sa:mine"],
         },
@@ -151,41 +156,118 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
         seen.append((sql, args))
         if "FROM loom.service_accounts" in sql:
             return tokens
-        return [{"namespace": "team-x", "n": 2}]
+        if "SELECT DISTINCT" in sql:
+            # The person under a capital beyond ASCII, a token of theirs, and another
+            # person whose fold matches the same pattern.
+            return [
+                {"writer": "human:BÉN@adm.test"},
+                {"writer": "process:SA:BÉN-BOT"},
+                {"writer": "human:BÈN@adm.test"},
+            ]
+        return [{"namespace": "team-w", "n": 4}, {"namespace": "team-x", "n": 3}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", _fetch)
     spellings = [USER, "bén@adm.test"]
-    counts, _ = asyncio.run(
+    counts, truncated = asyncio.run(
         writes_left.memories_written_left(
             ORG, USER, [*spellings, "bad\x00"], shown=Shown(hidden=("vault",))
         )
     )
-    assert counts == [("team-x", 2)]
-    [(made, made_args), (sql, args)] = seen
+    assert counts == [("team-w", 4), ("team-x", 3)] and not truncated
+    [(made, made_args), (wide_sql, wide_args), (sql, args)] = seen
     # Every token made by a spelling or below one, revoked or expired too.
     assert made == writes_left._PG_TOKENS_MADE and made_args == (ORG, spellings)
     assert "revoked_at" not in made and "expires_at" not in made
+    actor = "row->>'actor'"
+    wide = f"octet_length({actor}) > length({actor})"
+    assert f"SELECT DISTINCT {actor} AS writer FROM loom.memory_current" in wide_sql
+    assert f"user_id <> $2 AND {wide} AND " in wide_sql
+    assert wide_sql.endswith(f'lower({actor} COLLATE "C") LIKE ANY($3::text[])')
+    kinds = ("", "human:", "human:user:", "process:")
+    assert wide_args == (
+        ORG,
+        USER,
+        # The names that have a pattern: an ASCII name without `k` has none.
+        [*(f"{kind}b_n@adm.test" for kind in kinds), "process:sa:b_n-bot"],
+    )
     assert "FROM loom.memory_current" in sql and "user_id <> $2" in sql
     assert "tombstoned_at" not in sql  # a deleted head keeps its text: it counts
-    assert "regexp_replace(row->>'actor', '^(human:(user:)?|process:)', '')) = ANY($3)" in sql
-    assert (
-        "lower(row->>'actor') IN (SELECT lower('process:' || s) FROM unnest($5::text[]) AS s)"
-        in sql
-    )
-    assert args[:6] == (
+    subject = f"regexp_replace({actor}, '^(human:(user:)?|process:)', '')"
+    assert f'lower({subject} COLLATE "C") = ANY($3::text[])' in sql
+    assert f'lower({actor} COLLATE "C") = ANY($4::text[])' in sql
+    assert f" OR {actor} = ANY($5::text[]))" in sql
+    assert sql.endswith(" GROUP BY namespace ORDER BY namespace LIMIT $6")
+    for statement in (wide_sql, sql):  # no fold under the locale
+        assert statement.count("lower(") == statement.count('COLLATE "C")')
+    assert args == (
         ORG,
         USER,
         spellings,
+        ["process:sa:mine", "process:sa:bén-bot"],
+        ["human:BÉN@adm.test", "process:SA:BÉN-BOT"],
         writes_left.NAMESPACES_MAX + 1,
-        ["sa:mine", "sa:below"],
         ["vault"],
     )
     assert asyncio.run(writes_left.memories_written_left(ORG, "u\x00", ["u"], shown=Shown())) == (
         [],
         False,
     )
-    assert len(seen) == 2
+    assert len(seen) == 3
+
+
+def test_under_postgres_names_without_a_pattern_skip_the_wide_read(monkeypatch) -> None:
+    """When no spelling or token has a LIKE pattern (ASCII without `k`), each writer that
+    lowers to one folds to it under "C", so only the tokens and the count are read."""
+    seen: list[tuple[str, tuple[object, ...]]] = []
+
+    async def _fetch(sql, *args):
+        seen.append((sql, args))
+        if "FROM loom.service_accounts" in sql:
+            return [{"sa_subject": "sa:mine", "created_by_folded": USER, "lineage": [USER]}]
+        return [{"namespace": "team-x", "n": 2}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    left = asyncio.run(writes_left.memories_written_left(ORG, USER, [USER], shown=Shown()))
+    assert left == ([("team-x", 2)], False)
+    [(made, made_args), (sql, args)] = seen
+    assert made == writes_left._PG_TOKENS_MADE and made_args == (ORG, [USER])
+    assert "SELECT DISTINCT" not in sql
+    assert args[2:6] == ([USER], ["process:sa:mine"], [], writes_left.NAMESPACES_MAX + 1)
+
+
+def test_the_patterns_carry_every_kind_the_count_strips() -> None:
+    """The kinds a spelling's patterns begin with are the three `PRINCIPAL_KINDS` strips: a
+    kind added to the expression fails here until the patterns carry it too."""
+    assert PRINCIPAL_KINDS == "^(human:(user:)?|process:)"
+    kinds = writes_left._KIND_PREFIXES
+    assert kinds[0] == "" and [principal_subject(f"{k}x") for k in kinds[1:]] == ["x"] * 3
+
+
+def test_under_postgres_a_wide_writer_counts_before_the_namespaces_are_cut(monkeypatch) -> None:
+    """The count binds the wide writers Python matched and lists at most its bound: a
+    namespace that holds only such a writer's memory is listed in its place, and the answer
+    says more namespaces hold one."""
+    wide = "human:BÉN@adm.test"
+
+    async def _fetch(sql, *args):
+        if "FROM loom.service_accounts" in sql:
+            return []
+        if "SELECT DISTINCT" in sql:
+            return [{"writer": wide}]
+        # The heads `a-first` holds count only when the writer is bound.
+        first = [{"namespace": "a-first", "n": 1}] if wide in args[4] else []
+        rest = [{"namespace": f"n{i:03d}", "n": 1} for i in range(writes_left.NAMESPACES_MAX)]
+        return [*first, *rest][: args[5]]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    counts, truncated = asyncio.run(
+        writes_left.memories_written_left(ORG, USER, ["bén@adm.test"], shown=Shown())
+    )
+    assert counts[0] == ("a-first", 1) and len(counts) == writes_left.NAMESPACES_MAX
+    assert truncated
 
 
 # ============================================================
@@ -272,9 +354,13 @@ async def _status(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> Erasu
     async def no_holds(*_: Any, **__: Any) -> dict:
         return {}
 
+    async def no_ledger_row(*_: Any) -> None:
+        return None
+
     monkeypatch.setattr(handlers.erasure_ledger, "fetch_request_status", fetch)
     monkeypatch.setattr(handlers, "_authorize_status_read", authorize)
     monkeypatch.setattr(handlers, "_hold_fields", no_holds)
+    monkeypatch.setattr(handlers.erasure_pg_ledger, "keys_retired", no_ledger_row)
     return await handlers.handle_erasure_status(ErasureStatusInput(erasure_id=_ID))
 
 
@@ -326,7 +412,7 @@ async def test_a_user_erasures_answer_names_the_memories_the_person_wrote(
     """`erasure.request` of a user answers the counts beside the saga's outcome; another
     scope's answer holds none."""
 
-    async def begin(input: ErasureRequestInput):
+    async def begin(input: ErasureRequestInput, **_: Any):
         return input, {}, _ID, _AT
 
     async def saga(**_: Any) -> ErasureRequestOutput:
@@ -345,6 +431,12 @@ async def test_a_user_erasures_answer_names_the_memories_the_person_wrote(
     monkeypatch.setattr(handlers.hold_waits, "require_holds_rollout", nothing)
     monkeypatch.setattr(handlers, "_admin_of_scope_namespace", nothing)
     monkeypatch.setattr(handlers.authz, "org_wide_admin", lambda *_a: True)
+
+    async def no_plan(org: str, names: Any) -> str:
+        return ""
+
+    # No label namespace's rows to reach: the request reads no label state.
+    monkeypatch.setattr(handlers.label_reach, "plan_detail", no_plan)
     out = await handlers.handle_erasure_request(
         ErasureRequestInput(org=ORG, scope_type="user_id", scope_value=USER, requester="a")
     )

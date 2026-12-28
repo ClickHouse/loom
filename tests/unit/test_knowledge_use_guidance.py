@@ -30,20 +30,20 @@ from server.memory.api.models_context import ContextPackInput
 from server.memory.app import context_pack, stack, stack_knowledge
 from server.memory.domain.use_guidance import UseGuidance, document_guidance
 from server.observability import degradations
-from tests.unit.test_knowledge_search_synced_from import (
+from tests.unit.synced_from_world import (
     MIRROR,
     ORG,
     SOURCE_ID,
-    _address,
-    _chunk,
-    _copy,
-    _copy_state,
-    _mirrored,
-    _row,
-    _search,
-    _state,
-    _Store,
-    _worker_copy,
+    Reads,
+    copy_address,
+    copy_state,
+    mirrored_chunk,
+    page_row,
+    ranked_chunk,
+    search_over,
+    sync_state,
+    upload_row,
+    worker_copy_row,
 )
 
 NOW = datetime(2031, 2, 3, 12, 0, 0, tzinfo=UTC)
@@ -56,7 +56,7 @@ def _ago(seconds: int) -> str:
 
 def _healthy(**detail: Any) -> dict[str, dict[str, dict[str, str]]]:
     """The sync state of the source `notes`: its last turn ended ok an hour ago."""
-    return {"team": {"notes": _state(**({"status": "ok", "verified_at": _ago(3600)} | detail))}}
+    return {"team": {"notes": sync_state(**({"status": "ok", "verified_at": _ago(3600)} | detail))}}
 
 
 @pytest.fixture(autouse=True)
@@ -70,8 +70,10 @@ async def _source(
     chunk: ChunkHit | None = None,
 ) -> str:
     """What the hit of the copy `page-1` reads as its source freshness under `states`."""
-    store = _Store([_copy("team", "page-1")], states)
-    out = await _search(monkeypatch, store, [chunk or _chunk("team", _address("page-1"))])
+    store = Reads([upload_row("team", "page-1")], states)
+    out = await search_over(
+        monkeypatch, store, [chunk or ranked_chunk("team", copy_address("page-1"))]
+    )
     (hit,) = out.results
     assert hit.use_guidance is not None
     return hit.use_guidance.freshness.source
@@ -82,8 +84,8 @@ async def test_a_healthy_source_verified_within_a_day_reads_unchanged(
 ) -> None:
     """Fails when a copy whose source ended a turn ok or importing within a day reads
     anything but `unchanged`, or when the value is served as a field of the hit."""
-    store = _Store([_copy("team", "page-1")], _healthy())
-    out = await _search(monkeypatch, store, [_chunk("team", _address("page-1"))])
+    store = Reads([upload_row("team", "page-1")], _healthy())
+    out = await search_over(monkeypatch, store, [ranked_chunk("team", copy_address("page-1"))])
     (hit,) = out.results
     assert hit.use_guidance is not None
     assert hit.use_guidance.freshness.source == "unchanged"
@@ -136,11 +138,11 @@ async def test_a_worker_source_copy_reads_its_own_copied_stamp(
     last check, not by each resource's own copied stamp: of two resources of one source,
     the one copied an hour ago reads `unchanged` and the one copied two days ago
     `not_syncing`; a resource with no stamp reads `unknown`."""
-    copies = [_worker_copy(r) for r in ("doc:one", "doc:two", "doc:three")]
-    state = _copy_state(**{"doc:one": _ago(3600), "doc:two": _ago(2 * DAY)})
-    store = _Store(copies, {MIRROR: {SOURCE_ID: state}})
-    out = await _search(
-        monkeypatch, store, [_mirrored(r) for r in ("doc:one", "doc:two", "doc:three")]
+    copies = [worker_copy_row(r) for r in ("doc:one", "doc:two", "doc:three")]
+    state = copy_state(**{"doc:one": _ago(3600), "doc:two": _ago(2 * DAY)})
+    store = Reads(copies, {MIRROR: {SOURCE_ID: state}})
+    out = await search_over(
+        monkeypatch, store, [mirrored_chunk(r) for r in ("doc:one", "doc:two", "doc:three")]
     )
     read = {
         h.synced_from.document_id: h.use_guidance.freshness.source
@@ -166,8 +168,8 @@ async def test_an_uploaded_document_reads_not_applicable(
     with no source state does, or costs a sync state read."""
     assert await _source(monkeypatch, _healthy()) == "unchanged"
     uri = "docs/handbook.md"
-    store = _Store([_row("team", uri, "Handbook", {})], _healthy())
-    out = await _search(monkeypatch, store, [_chunk("team", uri, "asserted")])
+    store = Reads([page_row("team", uri, "Handbook", {})], _healthy())
+    out = await search_over(monkeypatch, store, [ranked_chunk("team", uri, "asserted")])
     (hit,) = out.results
     assert hit.use_guidance is not None
     assert hit.use_guidance.freshness.source == "not_applicable"
@@ -185,15 +187,15 @@ async def test_an_imported_document_no_worker_keeps_reads_unknown(
     document names no host id does."""
     assert await _source(monkeypatch, _healthy()) == "unchanged"
     uri = "https://decks.example.com/d/deck-1"
-    store = _Store([_row("team", uri, "Deck", {"source_name": "notes"})], _healthy())
-    out = await _search(monkeypatch, store, [_chunk("team", uri, source_class)])
+    store = Reads([page_row("team", uri, "Deck", {"source_name": "notes"})], _healthy())
+    out = await search_over(monkeypatch, store, [ranked_chunk("team", uri, source_class)])
     (hit,) = out.results
     assert hit.use_guidance is not None
     assert hit.use_guidance.freshness.source == "unknown"
     assert store.state_reads == []
-    unnamed = _copy("team", "page-1", source_document_id="")
-    out = await _search(
-        monkeypatch, _Store([unnamed], _healthy()), [_chunk("team", _address("page-1"))]
+    unnamed = upload_row("team", "page-1", source_document_id="")
+    out = await search_over(
+        monkeypatch, Reads([unnamed], _healthy()), [ranked_chunk("team", copy_address("page-1"))]
     )
     assert out.results[0].use_guidance is not None
     assert out.results[0].use_guidance.freshness.source == "unknown"
@@ -202,8 +204,8 @@ async def test_an_imported_document_no_worker_keeps_reads_unknown(
 async def test_not_syncing_asks_to_recheck_the_source(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when `not_syncing` leaves the step the hit's other facts decide, or gets a
     reason of its own."""
-    store = _Store([_copy("team", "page-1")], _healthy(status="needs_reconnect"))
-    out = await _search(monkeypatch, store, [_chunk("team", _address("page-1"))])
+    store = Reads([upload_row("team", "page-1")], _healthy(status="needs_reconnect"))
+    out = await search_over(monkeypatch, store, [ranked_chunk("team", copy_address("page-1"))])
     guidance = out.results[0].use_guidance
     assert guidance is not None
     assert guidance.next_step == "recheck_source"
@@ -212,14 +214,14 @@ async def test_not_syncing_asks_to_recheck_the_source(monkeypatch: pytest.Monkey
     assert guidance.model_dump()["freshness"] == {"source": "not_syncing", "code": "not_applicable"}
 
 
-COPY = _address("page-1")
+COPY = copy_address("page-1")
 OWN = "docs/own.md"
 
 
 def _pair() -> tuple[list[ChunkHit], list[dict[str, str]]]:
     """A worker's copy and a writer's own document, as chunks and as stored rows."""
-    chunks = [_chunk("team", COPY), _chunk("team", OWN, "asserted")]
-    return chunks, [_copy("team", "page-1"), _row("team", OWN, "Own", {})]
+    chunks = [ranked_chunk("team", COPY), ranked_chunk("team", OWN, "asserted")]
+    return chunks, [upload_row("team", "page-1"), page_row("team", OWN, "Own", {})]
 
 
 def _request() -> app.SearchRequest:
@@ -231,12 +233,12 @@ def _request() -> app.SearchRequest:
 
 
 async def _searched(
-    monkeypatch: pytest.MonkeyPatch, store: _Store, chunks: list[ChunkHit]
+    monkeypatch: pytest.MonkeyPatch, store: Reads, chunks: list[ChunkHit]
 ) -> dict[str, UseGuidance | None]:
     """What `knowledge.search` serves as each hit's use guidance over `chunks` and
     `store`, by address. Its stubs stay for the read under test, which runs over the
     same chunks, and the reads it made are forgotten."""
-    out = await _search(monkeypatch, store, chunks)
+    out = await search_over(monkeypatch, store, chunks)
     store.document_reads.clear()
     store.state_reads.clear()
 
@@ -284,7 +286,7 @@ async def test_search_query_serves_the_object_knowledge_search_built(
     """Fails when `search.query`'s knowledge section serves another object than
     `knowledge.search` built."""
     chunks, rows = _pair()
-    served = await _searched(monkeypatch, _Store(rows, _healthy(status="blocked")), chunks)
+    served = await _searched(monkeypatch, Reads(rows, _healthy(status="blocked")), chunks)
     assert served[COPY] is not None and served[COPY].freshness.source == "not_syncing"
     assert served[OWN] is not None and served[OWN].freshness.source == "not_applicable"
     found = await repo_docs.run_repo_search(
@@ -302,7 +304,7 @@ async def test_a_pack_knowledge_item_reads_the_freshness_the_search_hit_reads(
     writer's own document differs, and when the pack reads its passages' documents or
     the state more than once: the documents are read once, for the marks and the state."""
     chunks, rows = _pair()
-    store = _Store(rows, _healthy(status="blocked"))
+    store = Reads(rows, _healthy(status="blocked"))
     served = await _searched(monkeypatch, store, chunks)
     packed = await _packed(await _pack_passages())
     assert packed == served
@@ -323,7 +325,7 @@ async def test_a_stack_knowledge_entry_reads_the_freshness_the_search_hit_reads(
     document differs, and when the stack reads a document that is no copy or reads more
     than once a call."""
     chunks, rows = _pair()
-    store = _Store(rows, _healthy(status="blocked"))
+    store = Reads(rows, _healthy(status="blocked"))
     served = await _searched(monkeypatch, store, chunks)
     stacked = await _stacked()
     assert stacked == served
@@ -332,7 +334,7 @@ async def test_a_stack_knowledge_entry_reads_the_freshness_the_search_hit_reads(
     assert store.document_reads == [(ORG, [("team", COPY)])]
     assert store.state_reads == [(ORG, "team", ["notes"])]
     # A healthy source: `unchanged`, as the search hit reads.
-    healthy = _Store(rows, _healthy())
+    healthy = Reads(rows, _healthy())
     served = await _searched(monkeypatch, healthy, chunks)
     assert await _stacked() == served
     assert served[COPY] is not None and served[COPY].freshness.source == "unchanged"
@@ -347,9 +349,9 @@ async def test_a_mirrored_worker_copy_reads_its_own_stamp_on_the_stack_and_in_th
     one copied an hour ago reads `unchanged`, the one copied two days ago `not_syncing`
     and the one with no stamp `unknown`."""
     resources = ("doc:one", "doc:two", "doc:three")
-    state = _copy_state(**{"doc:one": _ago(3600), "doc:two": _ago(2 * DAY)})
-    store = _Store([_worker_copy(r) for r in resources], {MIRROR: {SOURCE_ID: state}})
-    chunks = [_mirrored(r) for r in resources]
+    state = copy_state(**{"doc:one": _ago(3600), "doc:two": _ago(2 * DAY)})
+    store = Reads([worker_copy_row(r) for r in resources], {MIRROR: {SOURCE_ID: state}})
+    chunks = [mirrored_chunk(r) for r in resources]
     await _searched(monkeypatch, store, chunks)
     stacked = await _stacked()
     assert [g.freshness.source for g in stacked.values() if g is not None] == [
@@ -371,9 +373,12 @@ async def test_passages_with_no_copy_read_no_state(monkeypatch: pytest.MonkeyPat
     own document and of an imported one at an ordinary address read no state, and the
     stack reads no document; the pack reads their documents once, for their marks."""
     deck = "https://decks.example.com/d/deck-1"
-    chunks = [_chunk("team", OWN, "asserted"), _chunk("team", deck)]
-    rows = [_row("team", OWN, "Own", {}), _row("team", deck, "Deck", {"source_name": "notes"})]
-    store = _Store(rows, _healthy())
+    chunks = [ranked_chunk("team", OWN, "asserted"), ranked_chunk("team", deck)]
+    rows = [
+        page_row("team", OWN, "Own", {}),
+        page_row("team", deck, "Deck", {"source_name": "notes"}),
+    ]
+    store = Reads(rows, _healthy())
     served = await _searched(monkeypatch, store, chunks)
     assert await _stacked() == served
     assert store.document_reads == []
@@ -391,7 +396,7 @@ async def test_ask_passages_read_no_state(monkeypatch: pytest.MonkeyPatch) -> No
     serves no guidance for them, collects them with no document and no state read, and a
     copy reads `unknown` there."""
     chunks, rows = _pair()
-    store = _Store(rows, _healthy())
+    store = Reads(rows, _healthy())
     served = await _searched(monkeypatch, store, chunks)
     assert served[COPY] is not None and served[COPY].freshness.source == "unchanged"
     passages = await source_passages.collect(_request(), ReadPlan(ORG), "agent")
@@ -414,7 +419,7 @@ async def test_a_failed_source_state_read_leaves_unknown_and_serves_the_section(
     stack's knowledge entries, fails the read, keeps a value for the copy, or is served
     with no note (the pack's names its marks, read with the same documents)."""
     chunks, rows = _pair()
-    store = _Store(rows, _healthy())
+    store = Reads(rows, _healthy())
     served = await _searched(monkeypatch, store, chunks)
     assert served[COPY] is not None and served[COPY].freshness.source == "unchanged"
 
@@ -447,7 +452,7 @@ async def test_silent_has_one_constant(monkeypatch: pytest.MonkeyPatch) -> None:
     async def judged(ago: int, status: str = "ok") -> tuple[int, str]:
         detail = {"status": status, "verified_at": _ago(ago)}
         found = source_retirements.Expired()
-        await source_retirements._judge(row, _state(**detail), found)
+        await source_retirements._judge(row, sync_state(**detail), found)
         return found.silent_over_day, schedule.source_freshness(
             detail, worker_copy_digest=None, now=NOW
         )
@@ -469,9 +474,9 @@ async def test_a_failed_state_read_turns_unchanged_into_unknown_and_the_search_a
 ) -> None:
     """Fails when a sync state that cannot be read fails the search, keeps the value a
     read a moment before gave, or is served with no note."""
-    store = _Store([_copy("team", "page-1")], _healthy())
-    chunk = _chunk("team", _address("page-1"))
-    out = await _search(monkeypatch, store, [chunk])
+    store = Reads([upload_row("team", "page-1")], _healthy())
+    chunk = ranked_chunk("team", copy_address("page-1"))
+    out = await search_over(monkeypatch, store, [chunk])
     assert out.results[0].use_guidance is not None
     assert out.results[0].use_guidance.freshness.source == "unchanged"
 
@@ -479,7 +484,7 @@ async def test_a_failed_state_read_turns_unchanged_into_unknown_and_the_search_a
         raise RuntimeError("read failed")
 
     store.read_states = unreadable  # type: ignore[method-assign]
-    out = await _search(monkeypatch, store, [chunk])
+    out = await search_over(monkeypatch, store, [chunk])
     (hit,) = out.results
     assert hit.use_guidance is not None and hit.synced_from is not None
     assert hit.use_guidance.freshness.source == "unknown"
@@ -494,20 +499,20 @@ async def test_knowledge_search_makes_the_same_statements_as_before(
     """Fails when the freshness costs a read of its own: a page of copies of two
     namespaces and one ordinary document makes one document read and one state read per
     namespace, and a page with no copy reads no state."""
-    copies = [_copy("team", f"page-{n}") for n in range(6)]
-    copies += [_copy("lab", f"page-{n}", source_name="wiki") for n in range(6, 9)]
-    states = _healthy() | {"lab": {"wiki": _state(status="failed")}}
-    store = _Store(copies, states)
-    chunks = [_chunk(c["namespace"], c["source_uri"]) for c in copies]
-    chunks.append(_chunk("team", "docs/handbook.md", "asserted"))
-    out = await _search(monkeypatch, store, chunks)
+    copies = [upload_row("team", f"page-{n}") for n in range(6)]
+    copies += [upload_row("lab", f"page-{n}", source_name="wiki") for n in range(6, 9)]
+    states = _healthy() | {"lab": {"wiki": sync_state(status="failed")}}
+    store = Reads(copies, states)
+    chunks = [ranked_chunk(c["namespace"], c["source_uri"]) for c in copies]
+    chunks.append(ranked_chunk("team", "docs/handbook.md", "asserted"))
+    out = await search_over(monkeypatch, store, chunks)
     read = [h.use_guidance.freshness.source for h in out.results if h.use_guidance]
     assert sorted(read) == ["not_applicable"] + ["not_syncing"] * 3 + ["unchanged"] * 6
     assert len(store.document_reads) == 1
     assert sorted(store.state_reads) == [(ORG, "lab", ["wiki"]), (ORG, "team", ["notes"])]
 
-    plain = _Store([], states)
-    await _search(monkeypatch, plain, [_chunk("team", "docs/handbook.md", "asserted")])
+    plain = Reads([], states)
+    await search_over(monkeypatch, plain, [ranked_chunk("team", "docs/handbook.md", "asserted")])
     assert len(plain.document_reads) == 1 and plain.state_reads == []
 
 

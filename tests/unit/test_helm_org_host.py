@@ -8,10 +8,10 @@ import subprocess
 
 import pytest
 
-from scripts.gates.helm_metadata_egress import CHART, REQUIRED, render, sets
+from scripts.gates.helm_metadata_egress import CHART, render, required, sets
 
 pytestmark = pytest.mark.skipif(
-    not shutil.which("helm"), reason="needs helm (the CI helm job runs it)"
+    not shutil.which("helm"), reason="needs helm (CI's unit runners carry it)"
 )
 
 SUFFIX = ("orgHost.suffix=orgs.example.com", "ingress.enabled=true", "trustedProxies=10.0.0.0/8")
@@ -38,7 +38,7 @@ def test_the_suffix_sets_the_setting_and_the_wildcard_rule() -> None:
     ],
 )
 def test_the_setting_named_beside_the_suffix_fails_the_render(elsewhere: tuple[str, ...]) -> None:
-    cmd = ["helm", "template", "loom", str(CHART), *sets(*REQUIRED, *SUFFIX, *elsewhere)]
+    cmd = ["helm", "template", "loom", str(CHART), *required(), *sets(*SUFFIX, *elsewhere)]
     done = subprocess.run(cmd, capture_output=True, text=True)
     assert done.returncode != 0
     assert "set LOOM_ORG_HOST_SUFFIX through orgHost.suffix alone" in done.stderr

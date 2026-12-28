@@ -52,6 +52,11 @@ class Held[K: Hashable]:
                     self._until.clear()
             self._until[key] = max(until, self._until.get(key, 0.0))
 
+    def release(self, keys: Iterable[K]) -> None:
+        """End the hold of `keys` now."""
+        for key in keys:
+            self._until.pop(key, None)
+
     def current(self) -> frozenset[K]:
         """The keys still held."""
         self._prune()

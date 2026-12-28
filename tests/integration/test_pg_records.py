@@ -5,7 +5,8 @@ field rows under their keys' record locks and marks itself once; a user erasure 
 shared job takes the user's record and its half of a conflict; a redaction and the
 decision purge delete heads and scrub the jobs' copies under the record lock, waiting out
 a send in flight but not a job its writer ended; the record locks go in one order
-whatever the order given; and the residue census counts heads and field rows."""
+whatever the order given; the residue census counts heads and field rows; and a finding's
+record read judges each head by its writer's memory row at the key."""
 
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from server.core import ch, jobs, pg
+from server.core import ch, jobs, label_scope, pg
+from server.core.label_scope import LabelScope
 from server.erasure.store import steps_pg
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import pg_records
@@ -468,22 +470,43 @@ async def test_the_decision_purge_deletes_the_extractors_heads_and_their_pending
     )
     await jobs.enqueue(org, pg_records.KIND, pg_records.encode_payload([row]), namespace=NS)
     keys = ["decision:a", "decision:b", "decision:c", "decision:d"]
-    assert await pg_records.decision_record_ids(org, NS, keys) == {
+    mine = {"writer": (EXTRACTOR_AGENT, "-", "-"), "schemas": ["decision"]}
+    assert await pg_records.record_ids_of(org, NS, keys, **mine) == {
         "decision:a": {first},
         "decision:b": {second},
         "decision:d": {pending},
     }
-    assert await pg_records.decision_heads(org, NS, keys) == {"decision:a", "decision:b"}
+    assert await pg_records.writer_head_keys(org, NS, keys, **mine) == {"decision:a", "decision:b"}
 
-    gone = await pg_records.purge_decision_heads(org, NS, keys, [pending])
+    gone = await pg_records.purge_writer_heads(org, NS, keys, [pending], **mine)
     assert gone == {"decision:a": {first}, "decision:b": {second}}
-    assert await pg_records.decision_heads(org, NS, keys) == set()
+    assert await pg_records.writer_head_keys(org, NS, keys, **mine) == set()
     left = await pg.fetch("SELECT record_id::text AS rid FROM loom.records WHERE org = $1", org)
     assert [r["rid"] for r in left] == [theirs]
     assert await _count("loom.record_fields", org) == 2
-    assert await pg_records.decision_record_ids(org, NS, keys) == {}
+    assert await pg_records.record_ids_of(org, NS, keys, **mine) == {}
     # A ready job has no run to wait out.
     assert waited == [[]]
+
+
+async def test_a_derived_purge_deletes_the_writers_heads_of_every_schema(stores: str) -> None:
+    """With no schema named the purge takes each head the writer holds at the key, of any
+    schema, and leaves another writer's head at the same key."""
+    org = unique_org("records")
+    writer = {"agent": "agent-x", "user_id": "u1", "session_id": "s1"}
+    vendor = await _head(org, "note:a", schema_name="vendor", **writer)
+    requirement = await _head(org, "note:a", schema_name="requirement", **writer)
+    theirs = await _head(org, "note:a", schema_name="hypothesis", agent="agent-y")
+    keys = ["note:a"]
+    mine = {"writer": ("agent-x", "u1", "s1"), "schemas": None}
+    assert await pg_records.record_ids_of(org, NS, keys, **mine) == {
+        "note:a": {vendor, requirement}
+    }
+    gone = await pg_records.purge_writer_heads(org, NS, keys, [], **mine)
+    assert gone == {"note:a": {vendor, requirement}}
+    assert await pg_records.writer_head_keys(org, NS, keys, **mine) == set()
+    left = await pg.fetch("SELECT record_id::text AS rid FROM loom.records WHERE org = $1", org)
+    assert [r["rid"] for r in left] == [theirs]
 
 
 async def _granted_while_waiting(pid: int, taking: asyncio.Task[None]) -> int:
@@ -533,3 +556,37 @@ async def test_the_record_locks_go_in_lock_key_order_whatever_the_order_given(
             await holder.close()
             await taker.close()
         assert granted == 1, given
+
+
+async def test_a_finding_s_record_read_judges_each_head_by_its_writer_s_memory_row(
+    stores: str,
+) -> None:
+    """`scoped_heads` on Postgres: a head whose writer's `memory_current` row at the key
+    carries an entry the label scope leaves out is left out, and one whose writer holds no
+    row there is served with no removal entries. The plain filter a finding's record write
+    reads with serves both, each with its writer row's entries."""
+    org = unique_org("records")
+    lapsed = "ops#1:everyone"
+    hidden = await _head(org, "k-hidden")
+    plain = await _head(org, "k-plain")
+    await pg.execute(
+        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, version, seq, content_sha256, row) "
+        "VALUES ($1, $2, 'agent-1', 'u1', '-', 'k-hidden', $3, 1, 1, '', $4)",
+        org,
+        NS,
+        uuid4(),
+        {"reach_removed": [lapsed]},
+    )
+    keys = [(NS, "vendor", "k-hidden"), (NS, "vendor", "k-plain")]
+
+    scoped = await pg_records.scoped_heads(
+        org, keys, LabelScope(targets=(NS,), unheld={NS: (lapsed,)})
+    )
+    every = await pg_records.scoped_heads(org, keys, label_scope.every_row(NS))
+
+    assert [(h["rid"], h["reach_removed"]) for h in scoped] == [(plain, ())]
+    assert sorted((h["memory_key"], h["rid"], h["reach_removed"]) for h in every) == [
+        ("k-hidden", hidden, (lapsed,)),
+        ("k-plain", plain, ()),
+    ]

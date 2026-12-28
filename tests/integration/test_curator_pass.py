@@ -411,7 +411,7 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
     """Fails when an opinion on a since-edited proposal is served, when a proposal a
     model may not be sent reaches a prompt, when the pass row holds a value, or when
     `advice` changes with an opinion."""
-    model = _Model('{"verdict": "does_not_fit", "reason": "not_durable"}')
+    model = _Model('{"reason": "not_durable"}')
     _asks(monkeypatch, model)
     team = await org.namespace("assist")
     await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
@@ -432,7 +432,7 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
     meta = row["metadata"]
     assert (row["status"], meta["mode"], meta["outcome"]) == ("completed", "assist", "ok")
     assert (meta["model"], meta["llm_calls"], meta["spend_usd"]) == ("ok", 3, 0.0)
-    assert meta["prompt_version"] == 1
+    assert meta["prompt_version"] == 3
     sent = "\n".join(model.prompts)
     assert all(mark in sent for mark in ("GUIDE-MARK", "KEPT-MARK", "EDITED-MARK", "OBJECT-MARK"))
     assert "SECRET-MARK" not in sent and "PRIVATE-MARK" not in sent
@@ -465,7 +465,7 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
             "title": "True for a moment, a task or one person only",
         },
         "guide_revision": 1,
-        "prompt_version": 1,
+        "prompt_version": 3,
     }
     assert served["opinions"]["withheld"] == []
     assert _opinion_counts(served) == (3, 0)
@@ -531,7 +531,7 @@ async def test_a_person_who_accepts_a_does_not_fit_proposal_is_counted_once(
     """Fails when a person's acceptance of a proposal the model said does not fit is
     not counted as one decision against its opinion, on every read, or when the review
     policy's rejection of a proposal the model said fits is counted as one."""
-    model = _ByMark('{"verdict": "does_not_fit", "reason": "not_durable"}')
+    model = _ByMark('{"reason": "not_durable"}')
     _asks(monkeypatch, model)
     team = await org.namespace("assist")
     await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
@@ -608,7 +608,7 @@ async def test_editing_a_proposal_withholds_its_opinion_with_the_reason(
     """Fails when a proposal whose opinion stopped applying reads as one no model was
     asked about, when a verdict given under an earlier revision of the guide is served,
     or when an entry outlives the pass that asked again."""
-    _asks(monkeypatch, _Model('{"verdict": "fits", "reason": "in_scope"}'))
+    _asks(monkeypatch, _Model('{"reason": "in_scope"}'))
     team = await org.namespace("assist")
     await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
     await _propose(org, team, "deploy-window", "Deploys wait for a second review.")
@@ -693,7 +693,7 @@ async def test_a_deleted_or_erased_proposal_serves_no_withheld_entry(
 ) -> None:
     """Fails when an entry names a proposal that is no longer pending: a rejected, a
     deleted or an erased one would be listed, and counted, as waiting for an opinion."""
-    _asks(monkeypatch, _Model('{"verdict": "fits", "reason": "in_scope"}'))
+    _asks(monkeypatch, _Model('{"reason": "in_scope"}'))
     team, erased = await org.namespace("assist"), await org.namespace("assist")
     for namespace in (team, erased):
         await org.call(
@@ -751,7 +751,7 @@ async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
     share of the namespace's daily cost cap."""
     cap, per_call, filed = 0.40, 0.04, 6
     share = float(settings.curator_cap_share)
-    model = _Model('{"verdict": "fits", "reason": "in_scope"}', cost_usd=per_call)
+    model = _Model('{"reason": "in_scope"}', cost_usd=per_call)
     _asks(monkeypatch, model)
     team = f"team-{uuid.uuid4().hex[:8]}"
     await org.call(
@@ -809,7 +809,7 @@ async def test_setup_says_why_no_opinion_was_given(
 ) -> None:
     """Fails when `guide` reads met for a namespace without one, or when the pass of
     such a namespace says anything but that no model was called."""
-    model = _Model('{"verdict": "fits", "reason": "in_scope"}')
+    model = _Model('{"reason": "in_scope"}')
     _asks(monkeypatch, model)
     team = await org.namespace("assist")
     await _proposed(org, team, "deploy-window", 1)
@@ -860,7 +860,7 @@ async def test_setup_says_why_no_opinion_was_given(
 
 # ---- a stored request for opinions on chosen proposals ----
 
-FITS = '{"verdict": "fits", "reason": "in_scope"}'
+FITS = '{"reason": "in_scope"}'
 # A model the price table lists: a call charged under it has a known cost.
 PRICED = next(iter(cost_accumulator.PRICE_PER_1K_TOKENS))
 RAN = '{"mode":"assist","outcome":"ok"}'

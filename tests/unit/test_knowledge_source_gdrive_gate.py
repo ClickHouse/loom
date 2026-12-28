@@ -22,9 +22,11 @@ from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import KnowledgeSourceAddInput, KnowledgeSourceUpdateInput
 from server.knowledge.app import crawl_sources, source_gates
 from server.knowledge.app import sources as app
+from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.sources import (
     GDRIVE_FORMATS,
     GDRIVE_FORMATS_MIGRATION,
+    GDRIVE_MEDIA_KINDS,
     KIND_OPTIONS_MIGRATION,
     KnowledgeSource,
 )
@@ -78,6 +80,33 @@ def test_the_gate_reads_include_and_a_filter_s_kinds() -> None:
     assert source_gates.gate_of("gdrive", plain, {}, {}) < GDRIVE_FORMATS_MIGRATION
     sent = {"include_comments": True}
     assert source_gates.gate_of("gdrive", folder, sent, {}) == GDRIVE_FORMATS_MIGRATION
+
+
+def test_audio_or_video_waits_for_every_process_to_transcribe_a_sources_media() -> None:
+    """An older build's listing fails on a media kind and transcribes nothing of a
+    source's, so `audio` or `video` in `include` or in a filter's `kinds` opens the
+    source media gate; any other kind does not."""
+    folder: list[dict[str, Any]] = [{"type": "folder", "id": FOLDER, "recursive": False}]
+    for kind in sorted(GDRIVE_MEDIA_KINDS):
+        assert source_gates.gate_of("gdrive", folder, {}, {"include": ["docs", kind]}) == (
+            SOURCE_MEDIA_MIGRATION
+        )
+        kinds = [*folder, {"type": "filter", "kinds": [kind]}]
+        assert source_gates.gate_of("gdrive", kinds, {}, {}) == SOURCE_MEDIA_MIGRATION
+    plain = [*folder, {"type": "filter", "kinds": ["pdf"]}]
+    assert source_gates.gate_of("gdrive", folder, {}, {"include": ["docs", "docx"]}) == 0
+    assert source_gates.gate_of("gdrive", plain, {}, {}) < SOURCE_MEDIA_MIGRATION
+
+
+def test_an_add_naming_audio_waits_for_the_fleet(fake: _Store, fleet: dict[str, Any]) -> None:
+    fleet["at"] = SOURCE_MEDIA_MIGRATION - 1
+    body = {"config": {"folder_ids": [FOLDER], "include": ["docs", "audio"]}}
+    assert _refused(app.handle_knowledge_source_add(_add(**body))) == ROLLOUT
+    assert fake.rows == {} and fake.probes == []
+    assert fleet["asked"] == [SOURCE_MEDIA_MIGRATION]
+    fleet["at"] = SOURCE_MEDIA_MIGRATION
+    asyncio.run(app.handle_knowledge_source_add(_add(**body)))
+    assert fake.rows[(ORG, NS, "design-decks")].config["include"] == ["docs", "audio"]
 
 
 def test_the_gate_migration_is_a_comment_only_file() -> None:
@@ -220,7 +249,13 @@ def test_a_crawl_add_naming_a_new_kind_waits_for_the_fleet(
             "subjects": [{"type": "group", "email": "team@example.com"}],
         },
     )
-    named = {"name": "workspace", "kind": "gdrive", "config": {"include": ["md"]}}
+    named = {
+        "name": "workspace",
+        "kind": "gdrive",
+        "config": {"include": ["md"]},
+        "tier": "",
+        "tier_override": "",
+    }
     call = crawl_sources.add(body, items=list(_CRAWLED.items), **named)
     assert _refused(call) == ROLLOUT and crawl == []
     # A dry run stores nothing, so it waits for no gate.
@@ -230,3 +265,24 @@ def test_a_crawl_add_naming_a_new_kind_waits_for_the_fleet(
     fleet["at"] = GDRIVE_FORMATS_MIGRATION
     with pytest.raises(_Approved):
         asyncio.run(crawl_sources.add(body, items=list(_CRAWLED.items), **named))
+
+
+@pytest.mark.parametrize(
+    "options", [{"rolling_days": 14}, {"rolling_rederive": False}], ids=["days", "rederive"]
+)
+def test_a_rolling_option_waits_until_every_process_keeps_the_window(
+    fake: _Store, fleet: dict[str, Any], options: dict[str, Any]
+) -> None:
+    """Fails when a rolling window's option is stored while an older process, which
+    keeps copies past it and drops the option when it rewrites the row, still runs."""
+    from server.knowledge.domain.sources import GDRIVE_ROLLING_MIGRATION
+
+    fleet["at"] = GDRIVE_ROLLING_MIGRATION - 1
+    assert _refused(app.handle_knowledge_source_add(_add(kind_options=options))) == ROLLOUT
+    assert fake.rows == {} and GDRIVE_ROLLING_MIGRATION in fleet["asked"]
+    src = _added(fake)
+    assert _refused(app.handle_knowledge_source_update(_update(kind_options=options))) == ROLLOUT
+    assert fake.rows[(ORG, NS, "design-decks")] == src
+    fleet["at"] = GDRIVE_ROLLING_MIGRATION
+    asyncio.run(app.handle_knowledge_source_update(_update(kind_options=options)))
+    assert fake.rows[(ORG, NS, "design-decks")].kind_options == options

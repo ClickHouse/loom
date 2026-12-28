@@ -13,7 +13,7 @@ import pytest
 
 from server.llm import customer
 from server.settings import settings
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import free_leases, repo_config
 from tests.unit.switch_state import switch_off, switch_stale
 
 
@@ -260,8 +260,8 @@ def test_tracker_embedding_leaves_a_switched_off_orgs_cursor_where_it_is(monkeyp
         raise RuntimeError("stop here: the source is all this test needs")
 
     namespaces = [
-        SimpleNamespace(org="acme", namespace="t-a"),
-        SimpleNamespace(org="beta", namespace="t-b"),
+        SimpleNamespace(org="acme", namespace="t-a", store="external"),
+        SimpleNamespace(org="beta", namespace="t-b", store="external"),
     ]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
@@ -383,7 +383,7 @@ def test_an_org_switched_off_mid_observe_extract_leaves_its_observations_to_dist
     monkeypatch.setattr(memory_repo, "build_memory_version_row", lambda o, **_k: o)
     monkeypatch.setattr(memory_repo, "insert_memory_versions", insert)
     session = {"org": "acme", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "s"}
-    obs = SimpleNamespace(
+    obs = memory_repo.MemoryRow.model_construct(
         value={"narrative": "ran the tests"}, sensitivity="", tags=[], valid_at=None
     )
     switch_off()
@@ -669,6 +669,7 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
     monkeypatch.setattr(settings, "code_ingest_round_files", 0)
     monkeypatch.setattr(code_backfill, "_record_manual_pass", record)
     monkeypatch.setattr(code_backfill, "_compact_after_bulk", compact)
+    free_leases(monkeypatch)
     assert settings.inference_customer_header == ""
     switch_off("acme")
     args = argparse.Namespace(
@@ -787,8 +788,8 @@ def test_tracker_links_scores_no_namespace_of_a_switched_off_org(monkeypatch) ->
         return None
 
     namespaces = [
-        SimpleNamespace(org="acme", namespace="t-a", restricted=False),
-        SimpleNamespace(org="beta", namespace="t-b", restricted=False),
+        SimpleNamespace(org="acme", namespace="t-a", restricted=False, store="external"),
+        SimpleNamespace(org="beta", namespace="t-b", restricted=False, store="external"),
     ]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces

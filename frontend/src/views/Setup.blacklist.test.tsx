@@ -11,7 +11,7 @@ import { Setup } from "./Setup";
 // Setup's "Never save" panel must not list the blacklist for every visitor: a
 // viewer token that reads only code-clickhouse + tracker-clickhouse (no memory namespace)
 // would draw a `blacklist.list` AUTH_INSUFFICIENT on every dashboard load. The panel asks
-// `canCall` first: an unknown role sends nothing and reads one sentence; a granted viewer
+// `canCallPage` first: an unknown role sends nothing and reads one sentence; a granted viewer
 // lists read-only; an admin lists and gets the add form and the remove buttons.
 
 vi.mock("../api", async (importOriginal) => {
@@ -20,9 +20,10 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listTokens: vi.fn(async (): Promise<TokenEntry[]> => []),
     listMine: vi.fn(async (): Promise<MyNamespaceEntry[]> => []),
-    countMemories: vi.fn(async () => 12),
     listCodeRepos: vi.fn(async () => []),
-    registerNamespace: vi.fn(async () => undefined),
+    // The create step reads the name first: no namespace is stored under it.
+    getNamespace: vi.fn(async () => null),
+    registerNamespace: vi.fn(async () => ({ registered: true })),
     createToken: vi.fn(async () => ({
       token: "tok",
       name: "token-2026-01-01-abcdef",
@@ -59,7 +60,7 @@ vi.mock("../api/webhooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/webhooks")>()),
   listWebhooks: vi.fn(async () => ({ webhooks: [] })),
 }));
-import { addBlacklist, countMemories, listBlacklist, listMine, registerNamespace } from "../api";
+import { addBlacklist, listBlacklist, listMine, registerNamespace } from "../api";
 import { listWebhooks } from "../api/webhooks";
 import { sharedMine } from "../lib/sharedReads";
 
@@ -83,6 +84,15 @@ const viewerNoMemory: WhoAmI = {
   org: ORG,
   roles: ["VIEWER"],
   namespaces: ["code-clickhouse", "tracker-clickhouse"],
+};
+// A flat `*` admin claim, which the server admits past what the token names (`reads_org`).
+const starAdmin: WhoAmI = {
+  authenticated: true,
+  subject: "a@x",
+  org: ORG,
+  roles: ["ADMIN"],
+  namespaces: ["*"],
+  reads_org: true,
 };
 
 function seed(whoami: WhoAmI, mine: MyNamespaceEntry[] | null, namespace: string) {
@@ -134,8 +144,6 @@ describe("Setup's 'Never save' panel", () => {
       await screen.findByText("Needs viewer on reporter-public. An admin of it can grant that.", undefined, WAIT),
     ).toBeInTheDocument();
     expect(listBlacklist).not.toHaveBeenCalled();
-    // The same rule covers the checklist's memory.list total.
-    expect(countMemories).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("Text to block")).not.toBeInTheDocument();
     expect(screen.queryByText(/Failed|Couldn't/)).not.toBeInTheDocument();
     expect(console.error).not.toHaveBeenCalled();
@@ -147,7 +155,6 @@ describe("Setup's 'Never save' panel", () => {
     await screen.findByRole("tab", { name: "Tokens" }, WAIT);
     expect(screen.queryByRole("tab", { name: "Memory" })).toBeNull();
     expect(listBlacklist).not.toHaveBeenCalled();
-    expect(countMemories).not.toHaveBeenCalled();
   });
 
   it("list_mine failed (unknown role): no request", async () => {
@@ -183,8 +190,6 @@ describe("Setup's 'Never save' panel", () => {
     expect(addPattern).toHaveAccessibleDescription(/^Needs writer on .+\. An admin of it can grant that\.$/);
     fireEvent.click(addPattern);
     expect(addBlacklist).not.toHaveBeenCalled();
-    // Settings reads no memory count.
-    expect(countMemories).not.toHaveBeenCalled();
     // Webhooks are ADMIN: a viewer sees the section, what it needs, and nothing is read.
     expect(screen.getByRole("heading", { name: "Webhooks" })).toBeInTheDocument();
     const addHook = screen.getByRole("button", { name: "Add webhook" });
@@ -200,18 +205,23 @@ describe("Setup's 'Never save' panel", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("a `*` writer claim over a viewer grant gets Add's server-decides line, not the read-only note", async () => {
+  // The gate admits a `*` claim on a namespace the token does not name, whatever the grant.
+  it("a `*` writer claim over a viewer grant gets the add form, and Remove says it needs admin", async () => {
     const star: WhoAmI = { authenticated: true, subject: "w@x", org: ORG, roles: ["WRITER"], namespaces: ["*"] };
     seed(star, [{ ...codeRow(MEMORY_NS, "code"), kind: "memory", role: "viewer" }], MEMORY_NS);
     render(<Setup />);
     await openMemoryTab();
     const add = await screen.findByRole("button", { name: "Add" }, WAIT);
-    expect(add).toHaveAccessibleDescription(/^The server decides this token's access to /);
+    expect(add).not.toHaveAttribute("aria-disabled");
+    expect(add).toHaveAccessibleDescription("");
+    expect(screen.getByLabelText("Text to block")).toBeEnabled();
     expect(screen.queryByText(PRIVACY_FILTERS_READ_ONLY)).not.toBeInTheDocument();
+    const remove = await screen.findByRole("button", { name: /Remove pattern/ }, WAIT);
+    expect(remove).toHaveAccessibleDescription(/^Needs admin on .+\. An admin of it can grant that\.$/);
   });
 
   it("an admin claim lists once and gets the add form and the remove button", async () => {
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await openMemoryTab();
@@ -228,7 +238,7 @@ describe("Setup's 'Never save' panel", () => {
 
   // A suggested pattern is a regular expression: added as text, no value contains it.
   it("a starter sets the regular expression type and adds as one", async () => {
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await openMemoryTab();
@@ -252,7 +262,7 @@ describe("Setup's 'Never save' panel", () => {
   }, 15_000);
 
   it("drops the previous namespace's patterns on a switch: the list is keyed by its namespace", async () => {
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await openMemoryTab();
@@ -268,7 +278,7 @@ describe("Setup's 'Never save' panel", () => {
   });
 
   it("drops the previous namespace's webhooks on a switch: the section is keyed by its namespace", async () => {
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     const hook = {
       webhook_id: "w1",
       url: "https://hooks.example.com/loom",
@@ -315,7 +325,7 @@ describe("Setup's remembered connect choice", () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new DOMException("blocked", "SecurityError");
     });
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
@@ -326,7 +336,7 @@ describe("Setup's remembered connect choice", () => {
 
   it("a stored id that names no client falls back to the default", async () => {
     localStorage.setItem("loom_last_mcp_client_v1", "not-a-client");
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
@@ -351,7 +361,7 @@ describe("Setup's new-namespace button", () => {
     const created: MyNamespaceEntry = { ...codeRow("robot-ns", "code"), kind: "memory", role: "admin" };
     const home: MyNamespaceEntry = { ...codeRow(MEMORY_NS, "code"), kind: "memory", role: "writer" };
     vi.mocked(listMine).mockResolvedValueOnce([home]).mockResolvedValue([home, created]);
-    const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
+    const admin = starAdmin;
     seed(admin, [], MEMORY_NS);
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));

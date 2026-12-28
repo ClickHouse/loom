@@ -16,15 +16,21 @@ List learnings candidates by status (pending by default, promoted, rejected).
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `status` | `Literal['pending', 'promoted', 'rejected'] \| None` | `None` | None = pending |
 | `limit` | `int` | `50` | At most this many candidates, 1-500, newest proposal first. |
 | `source_kind` | `str \| None` | `None` | None = all seeders |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[_LearningEntry]` | Candidates with the requested status in `namespace`, newest proposal first. |
 
 ## `learnings.quality`
@@ -36,6 +42,9 @@ Per-namespace approve-ratio rollup of the learnings queue.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | None = org-wide rollup |
 | `source_kind` | `str \| None` | `'conversation_seeder'` | Only candidates from this producer; None counts every producer. |
@@ -58,9 +67,9 @@ Approve or reject a pending learning.
 | `decision` | `Literal['promote', 'reject', 'rewrite']` | required | `promote` writes it to `destination` and marks it promoted, `reject` only marks it rejected, and `rewrite` stores `value` as the reviewer's own fact and closes the draft. |
 | `reason` | `str` | `''` | Why; stored as `decision_reason` and carried into the promoted row's provenance. |
 | `value` | `str` | `''` | On `rewrite`: the reviewer's text of the fact, at most 2,000 characters, not blank and not the draft's own text (422). |
-| `destination` | `Literal['memory', 'knowledge', 'both'] \| None` | `None` | Where a promotion lands: 'memory', 'knowledge' or 'both', but query_history, knowledge_gap and curator_draft candidates allow only 'memory'; unset is 'knowledge' for an assistant_turn rule and 'memory' otherwise. |
-| `approver` | `str` | `'learnings-reviewer'` | Promotion label for other candidates (default 'learnings-reviewer'); query_history, knowledge_gap and curator_draft use the authenticated actor instead, and the audit subject always records the authenticated actor. |
-| `approved_sha256` | `str` | `''` | To promote or rewrite a `curator_draft`: the `content_sha256` `learnings.list` served for it, so the text decided on is the text read. |
+| `destination` | `Literal['memory', 'knowledge', 'both'] \| None` | `None` | Where a promotion lands: 'memory', 'knowledge' or 'both', but query_history, knowledge_gap and curator_draft candidates allow only 'memory', and a live_operation, approved into its live source's spec, takes none (422); unset is 'knowledge'… |
+| `approver` | `str` | `'learnings-reviewer'` | Promotion label for other candidates (default 'learnings-reviewer'); query_history, knowledge_gap, curator_draft and live_operation use the authenticated actor instead, and the audit subject always records the authenticated actor. |
+| `approved_sha256` | `str` | `''` | To promote or rewrite a `curator_draft`, or to promote a `live_operation`: the `content_sha256` `learnings.list` served for it, so the text or the golden parameters decided on are the ones read. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

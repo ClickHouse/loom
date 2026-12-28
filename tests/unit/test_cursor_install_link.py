@@ -20,10 +20,11 @@ def _link(text: str) -> str:
     return urls[0]
 
 
-def test_readme_and_cursor_page_carry_the_same_link() -> None:
+def test_readme_cursor_page_and_guide_carry_the_same_link() -> None:
     readme = (ROOT / "README.md").read_text()
     page = (ROOT / "docs/features/integrations/cursor.md").read_text()
-    assert _link(readme) == _link(page)
+    guide = (ROOT / "docs/guides/best-memory-for-cursor.md").read_text()
+    assert _link(readme) == _link(page) == _link(guide)
 
 
 def test_the_link_decodes_to_the_documented_local_entry() -> None:

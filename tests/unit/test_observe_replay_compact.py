@@ -10,6 +10,7 @@ import pytest
 
 from server.memory.app import chunk_projection as chunk_projection
 from server.memory.app import observe_replay as replay
+from server.memory.app.private_echo import PrivateNotesUnread
 from server.memory.store.rows import identity_key
 from server.memory.workers import observe_extract as ox
 
@@ -97,8 +98,9 @@ def test_the_worker_replays_under_suppression() -> None:
     # The replay runs in `_extract_replay`, which `_distill_session` calls.
     assert "_extract_replay(" in inspect.getsource(ox._distill_session)
     src = inspect.getsource(replay._extract_replay)
-    assert "with suppress_chunk_layer():" in src
-    assert src.index("with suppress_chunk_layer():") < src.index(
+    # The `with` may enter another context beside it (the replay's own notes).
+    assert "with suppress_chunk_layer()" in src
+    assert src.index("with suppress_chunk_layer()") < src.index(
         "handle_memory_set_from_messages(extract_in)"
     )
 
@@ -248,6 +250,28 @@ async def test_a_head_moved_before_the_done_mark_marks_again_without_a_replay(
     assert replays == [1] and order == ["re-read", "re-read"]
     assert len(commits) == 2 and all(row == head for row, head in commits[-1])
     assert distilled.observations == 2
+
+
+async def test_no_replay_starts_while_the_private_notes_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The context's texts are cut of them too: a pass that found that out after a replay
+    would extract, and store, its facts again."""
+    replays: list[int] = []
+
+    async def _replay(*_a: Any, **_k: Any) -> int:
+        replays.append(1)
+        return 1
+
+    async def _unread(*_a: Any, **_k: Any) -> list[Any]:
+        raise PrivateNotesUnread
+
+    monkeypatch.setattr(ox, "_extract_replay", _replay)
+    monkeypatch.setattr(ox, "_load_session_context", _unread)
+    monkeypatch.setattr(ox, "get_client_for_context", lambda: None)
+    with pytest.raises(PrivateNotesUnread):
+        await ox._distill_session(_SESSION, [_obs("first", {"narrative": "ran the tests"})])
+    assert replays == []
 
 
 async def test_a_high_observation_is_never_sent_to_the_model(

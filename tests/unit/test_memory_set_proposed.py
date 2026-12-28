@@ -128,8 +128,8 @@ async def test_a_write_the_review_rule_holds_says_who_accepts_it(
     from server.memory.domain import review_policy
     from server.memory.store import review_gate
 
-    async def _rule(_ch: Any, org: str, namespaces: Any) -> dict[str, str]:
-        return dict.fromkeys(namespaces, review_policy.INDEPENDENT)
+    async def _rule(_ch: Any, org: str, namespaces: Any) -> dict[str, review_policy.NamespaceRules]:
+        return dict.fromkeys(namespaces, review_policy.NamespaceRules(review_policy.INDEPENDENT))
 
     monkeypatch.setattr(review_gate, "_writer", lambda: "process:bot")
     monkeypatch.setattr(review_gate, "read", _rule)

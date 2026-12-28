@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from loom_source_worker.loom_client import LoomOps
 from loom_source_worker.mapping import Mapping, digest, load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync import SyncLimits, run_turn
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import SourceReader
@@ -51,13 +51,19 @@ class _Recorded:
         self._mapping, self._directory = mapping, directory
 
     async def bind(self, binding: SyncBinding) -> SourceReader:
-        return MappedReader(self._mapping, Replay(self._directory), items=[], scope=_SCOPE)
+        return mcp_reader(self._mapping, Replay(self._directory), items=[], scope=_SCOPE)
 
     async def still_bound(self, binding: SyncBinding) -> bool:
         return True
 
     def qualification_plan(self, binding: SyncBinding) -> None:
         return None
+
+    def declared_contract(self, binding: SyncBinding) -> None:
+        return None
+
+    def link_pattern(self, binding: SyncBinding) -> str:
+        return ""
 
 
 class _Held(Loom):

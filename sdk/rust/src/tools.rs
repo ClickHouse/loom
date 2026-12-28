@@ -166,7 +166,11 @@ impl AgentTools {
             }
         }
         let op = match name {
-            "loom_remember" => "memory.set",
+            "loom_remember" => {
+                // A model acts on the receipt and reads no row again.
+                body.insert("wait_for_verdict".into(), json!(true));
+                "memory.set"
+            }
             "loom_recall" => {
                 body.insert("bodies".into(), json!("full"));
                 body.insert("explain".into(), json!(false));
@@ -356,11 +360,57 @@ const HIT_FIELDS: &[&str] = &[
     "event",
 ];
 
+/// How far a memory holds. Kept only when set, as most memories have none of them.
+const MARK_FIELDS: &[&str] = &[
+    "code_changed_since",
+    "upstream_changed",
+    "names_replaced",
+    "contradicted_by_user",
+    "protected",
+    "fact_scope_label",
+    "fact_branch",
+    "fact_scope_ended",
+    "private",
+];
+
 fn select(value: &Value, fields: &[&str]) -> Map<String, Value> {
     fields
         .iter()
         .filter_map(|k| value.get(k).map(|v| ((*k).into(), v.clone())))
         .collect()
+}
+
+/// The `fields` of `value` that hold something: not null, false or empty.
+fn select_filled(value: &Value, fields: &[&str]) -> Map<String, Value> {
+    let mut set = select(value, fields);
+    set.retain(|_, v| match v {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        _ => true,
+    });
+    set
+}
+
+/// The hits of a search in the server's order, with the caller's own private notes among
+/// them by similarity: each before the first hit less similar than it. A governed
+/// definition keeps its place: the query names its term, whatever its similarity.
+fn with_private_notes(result: &Value) -> Vec<Value> {
+    let rows = |field: &str| result[field].as_array().cloned().unwrap_or_default();
+    let row = |hit: &Value| (hit["namespace"].clone(), hit["memory_key"].clone());
+    let rank = |hit: &Value| hit["similarity"].as_f64().unwrap_or(f64::NEG_INFINITY);
+    let mut hits = rows("results");
+    for mut note in rows("private_results") {
+        if hits.iter().any(|hit| row(hit) == row(&note)) {
+            continue;
+        }
+        note["private"] = json!(true);
+        let at = hits
+            .iter()
+            .position(|hit| hit["governed"] != true && rank(hit) < rank(&note));
+        hits.insert(at.unwrap_or(hits.len()), note);
+    }
+    hits
 }
 
 fn model_result(name: &str, body: &Map<String, Value>, mut result: Value) -> Value {
@@ -380,12 +430,12 @@ fn model_result(name: &str, body: &Map<String, Value>, mut result: Value) -> Val
         }
         "loom_recall" => {
             let mut out = select(&result, RECALL_FIELDS);
-            let memories: Vec<_> = result["results"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            out.extend(select_filled(&result, &["searched"]));
+            let memories: Vec<_> = with_private_notes(&result)
+                .iter()
                 .map(|hit| {
                     let mut memory = select(hit, HIT_FIELDS);
+                    memory.extend(select_filled(hit, MARK_FIELDS));
                     if hit["stage"] == "undecided" {
                         memory.extend(select(hit, &["said_by", "stage"]));
                     }
@@ -447,5 +497,33 @@ fn fit_result(mut out: Value, limit: usize) -> String {
         text
     } else {
         INSUFFICIENT.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `loom_recall` answers as every Loom SDK with the tool does. The file is read at run
+    /// time from the repository, and a missing or empty file fails.
+    #[test]
+    fn recall_answers_as_the_shared_vectors_say() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../testdata/recall_vectors.json"
+        );
+        let raw = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let file: Value = serde_json::from_str(&raw).expect("the vector file");
+        let vectors = file["vectors"].as_array().expect("vectors");
+        assert!(!vectors.is_empty(), "the vector file holds no vector");
+        for vector in vectors {
+            let name = &vector["name"];
+            let limit = vector["max_result_chars"].as_u64().expect("limit") as usize;
+            let out = model_result("loom_recall", &Map::new(), vector["answer"].clone());
+            let text = fit_result(out, limit);
+            assert!(text.chars().count() <= limit, "{name}");
+            let result: Value = serde_json::from_str(&text).expect("a JSON result");
+            assert_eq!(result, vector["result"], "{name}");
+        }
     }
 }

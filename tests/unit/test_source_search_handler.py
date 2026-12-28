@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import dataclasses
+from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth.fanout import AudienceCut
+from server.core.diagnostics import codes_only
+from server.core.read_envelope import rerank_leg
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search as app
 from server.knowledge.app import source_access, source_search_passes
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.app.source_ranking import RankedHit
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 
 def hit(namespace, *, mirrored=False):
@@ -35,7 +40,14 @@ def world(monkeypatch):
     phases, collected, counts = [], [], []
     pending = {"strong": False}
     final = [[hit("private")], [hit("public")]]
-    plan = SimpleNamespace(org="acme", marked=True, discovery_sources={}, searched_sources={})
+    plan = SimpleNamespace(
+        org="acme",
+        marked=True,
+        discovery_sources={},
+        searched_sources={},
+        left_out_sources={},
+        counting=nullcontext,
+    )
 
     class Embedder:
         model_name = "fake"
@@ -48,8 +60,8 @@ def world(monkeypatch):
         phases.append("namespaces")
         return ["private", "public"]
 
-    async def prepare(_org, selected, *, keeps_stale=False):
-        assert selected == ["private", "public"] and keeps_stale
+    async def prepare(_org, selected, *, keeps_stale=False, counts_left_out=False):
+        assert selected == ["private", "public"] and keeps_stale and counts_left_out
         phases.append("prepare")
         return plan
 
@@ -78,9 +90,14 @@ def world(monkeypatch):
 
         return search
 
-    async def rerank(_endpoint, _query, hits, _pool):
+    async def rerank(endpoint, _query, hits, _pool, *, org, reserve_s):
+        if len(hits) < 2:
+            # a head of one hit is sent to no reranker
+            return app.RerankStep(hits, [], rerank_leg(endpoint, "skipped", "too_few"), False)
+        # a marked search reranks as private work, under the org it addresses
+        assert (org, codes_only()) == ("acme", True)
         phases.append("rerank")
-        return hits, False
+        return app.RerankStep(hits, [], rerank_leg(endpoint, "skipped", "error"), True)
 
     monkeypatch.setattr(app, "get_embedder", Embedder)
     monkeypatch.setattr(app, "readable_namespaces", namespaces)
@@ -151,7 +168,7 @@ async def test_ordinary_stale_copy_is_removed_before_it_can_shadow_a_mirror(monk
 
     stale, live = hit("docs").chunk, hit("other").chunk
     query = HybridSearchQuery("acme", ("docs", "other"), "fake", [1.0], 2)
-    pools = search_legs.LegPools(query, {"semantic": [stale, live]}, 2, 1.0)
+    pools = search_legs.LegPools(query, {"semantic": [stale, live]}, 2, DEFAULT_FUSION)
     monkeypatch.setattr(search_legs, "collect", AsyncMock(return_value=pools))
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
@@ -171,6 +188,9 @@ async def test_ordinary_stale_copy_is_removed_before_it_can_shadow_a_mirror(monk
         0,
         app._Dropped(),
         checked=checked,
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
     await search(["docs", "other"])
     ordinary = checked.collect.await_args.args[1]
@@ -178,6 +198,46 @@ async def test_ordinary_stale_copy_is_removed_before_it_can_shadow_a_mirror(monk
     # The page the one leg served, its hits marked with what that leg matched.
     served = dataclasses.replace(live, matched=("meaning",))
     assert checked.collect.await_args.kwargs["fallback"] == [served]
+
+
+async def test_a_stale_ordinary_copy_shadows_no_copy_the_scope_leaves_out(monkeypatch):
+    """The count of the copies a per-item scope leaves out takes the documents of the
+    ordinary heads a pass that served them reads beside them (`LegPools.serving`)."""
+    from server.core import pg
+    from server.knowledge.app import pg_serving, search_legs, source_search
+    from server.knowledge.app.search import HybridSearchQuery
+
+    stale, live = hit("docs").chunk, hit("other").chunk
+    query = HybridSearchQuery("acme", ("docs", "other"), "fake", [1.0], 2)
+    pools = search_legs.LegPools(query, {"semantic": [stale, live]}, 2, DEFAULT_FUSION)
+    monkeypatch.setattr(search_legs, "collect", AsyncMock(return_value=pools))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    async def keep(_org, hits):
+        kept = [item for item in hits if item.source_uri != stale.source_uri]
+        return kept, len(hits) - len(kept)
+
+    monkeypatch.setattr(pg_serving, "keep_served", keep)
+    count = AsyncMock()
+    monkeypatch.setattr(source_search, "count_left_out", count)
+    plan = SimpleNamespace()
+    search = app._namespaces_search(
+        KnowledgeSearchInput(
+            org="acme", namespace="docs", query="document", search_mode="semantic"
+        ),
+        SimpleNamespace(model_name="fake"),
+        [1.0],
+        0,
+        app._Dropped(),
+        left_out=plan,
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
+    )
+    await search(["docs", "other"])
+    count.assert_awaited_once_with(
+        plan, query, legs=("semantic",), ordinary={(live.namespace, live.source_uri)}
+    )
 
 
 async def test_ordinary_head_retired_after_legacy_search_is_removed_from_fallback(monkeypatch):
@@ -190,7 +250,7 @@ async def test_ordinary_head_retired_after_legacy_search_is_removed_from_fallbac
         HybridSearchQuery("acme", ("docs",), "fake", [1.0], 2),
         {"semantic": [retired]},
         2,
-        1.0,
+        DEFAULT_FUSION,
     )
     monkeypatch.setattr(search_legs, "collect", AsyncMock(return_value=pools))
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -213,6 +273,9 @@ async def test_ordinary_head_retired_after_legacy_search_is_removed_from_fallbac
         0,
         dropped,
         checked=checked,
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
     await search(["docs"])
     assert calls == 2
@@ -232,7 +295,7 @@ async def test_new_serving_version_cannot_keep_the_retired_fallback_version(monk
         HybridSearchQuery("acme", ("docs",), "fake", [1.0], 2),
         {"semantic": [old, new]},
         2,
-        1.0,
+        DEFAULT_FUSION,
     )
     monkeypatch.setattr(search_legs, "collect", AsyncMock(return_value=pools))
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -254,6 +317,9 @@ async def test_new_serving_version_cannot_keep_the_retired_fallback_version(monk
         0,
         app._Dropped(),
         checked=checked,
+        rewrite_vec=[],
+        fusion=DEFAULT_FUSION,
+        audience_cut=AudienceCut(),
     )
     await search(["docs"])
     assert calls == 2

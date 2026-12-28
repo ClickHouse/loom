@@ -51,7 +51,7 @@ def world(monkeypatch):
 
 def cache_state():
     """How many profiles are cached, and the reader's profile and shown codes."""
-    key = ("org-a", "team-a", "reader", mentor.WINDOW_SECONDS_DEFAULT, None, "")
+    key = mentor._profile_key(("org-a", "team-a", "reader"), mentor.WINDOW_SECONDS_DEFAULT, None)
     kept = mentor._cache.get(key)
     return len(mentor._cache), kept and (kept.profile, set(kept.shown))
 
@@ -79,6 +79,8 @@ def test_mentor_never_inspects_or_warms_private_request_advice(world, kind, cach
         profile = SimpleNamespace(facts={}, hints=(), hint=lambda code: None)
         seed_profile(("org-a", "team-a", "reader"), 1000.0, profile)
     original_cache = cache_state()
+    # The reader's own entry is read, so "unchanged" compares it.
+    assert bool(original_cache[1]) is cached
 
     def exercise():
         with privacy(kind):

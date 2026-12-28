@@ -32,6 +32,7 @@ import time
 from typing import Any, Literal
 
 from server.code.api.models_verify import CodePathGuardsInput, CodePathGuardsOutput
+from server.code.app import shipments
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -40,11 +41,13 @@ from server.code.app.common import (
 )
 from server.code.app.index.symbol_forms import natural_name
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
-from server.code.app.symbol import (
-    _FILE_LINE,
-    _normalize_claim_name,
+from server.code.app.symbol.verify import (
     _resolve_claim_symbol,
     bfs_callees,
+    call_definition_ids,
+    call_target,
+    is_call_path_prefix,
+    reach_seeds,
 )
 from server.code.domain.extract.call_guards import callee_tag, guard_names, site_guards_of
 from server.code.store.index import CodeRepo
@@ -60,7 +63,7 @@ CAUSE_NOT_INDEXED = "guards_not_indexed"
 # others not yet, so an absent row is "not walked", not "unconditional".
 CAUSE_INDEXING = "guards_indexing"
 CAUSE_NO_SITE = "hop_without_site"
-# (org, ns) -> (converged, failed read's text or "")
+# (org, ns) -> (converged, failed read's text or ""), for entries this deployment indexes
 _GUARD_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(
     300.0, name="code.guard_stage"
 )
@@ -71,7 +74,10 @@ async def _guard_stage_converged(repo: Any, org: str, ns: str) -> bool:
     the key when its walk completes (or the backfill when it indexed with this extractor);
     while the walk is in flight the key is missing or older. One keyed state read per
     namespace per five minutes; an unreadable state falls back to the row probe alone rather
-    than turning a measured verdict into `unknown`."""
+    than turning a measured verdict into `unknown`. An entry another Loom instance indexes
+    is judged by `_shipped_guard_converged`, and kept for no other call."""
+    if shipments.external(org, ns):
+        return await _shipped_guard_converged(repo, org, ns)
     hit = _GUARD_STAGE_CACHE.get((org, ns))
     if hit is None:
         try:
@@ -86,6 +92,28 @@ async def _guard_stage_converged(repo: Any, org: str, ns: str) -> bool:
     if hit[1]:  # judged converged without the state read
         degradations.partial("code_index", "guard_stage_unread", hit[1])
     return hit[0]
+
+
+async def _shipped_guard_converged(repo: Any, org: str, ns: str) -> bool:
+    """`_guard_stage_converged` for an entry another Loom instance indexes, from the call's
+    read after its last index read (`shipments.Round.settle`): its rows are never of two
+    extractors, so its walk has converged when its recorded `guard` stamp is set and no
+    heal is recorded, whatever the running stamps are (`shipped_stage_converged`). Not
+    while a shipment was being applied at either of the call's reads or was applied
+    between them: the guard rows read may be of two commits. An unreadable state is judged
+    converged, as for any other entry."""
+    from server.code.domain.index.state import shipped_stage_converged
+
+    rnd = await shipments.begin(repo, org, [ns])
+    if rnd is not None:
+        await rnd.settle([ns])
+    state = rnd.after.get(ns) if rnd is not None else None
+    if rnd is None or state is None or rnd.watch(ns).unread:
+        degradations.partial("code_index", "guard_stage_unread", "index state unread")
+        return True
+    if rnd.watch(ns).moved(shipments.watch_of(state)):
+        return False
+    return shipped_stage_converged(state, "guard")
 
 
 async def _unindexed_verdict(
@@ -143,6 +171,8 @@ async def handle_code_path_guards(input: CodePathGuardsInput) -> CodePathGuardsO
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
+    # the state read before the first index read (`_shipped_guard_converged`)
+    await shipments.begin(repo, org, [ns])
 
     out = await _path_guards(input, repo, org, ns)
 
@@ -201,18 +231,9 @@ def _judge_hops(
     for h in chain:
         # the hop is the (caller, callee) PAIR: every call site of it stands
         # on the path, so each is judged and listed (the BFS batch held them)
-        own = {
-            "path": h["path"],
-            "line": int(h["line"]),
-            "tier": h["tier"],
-            "confidence": h["confidence"],
-        }
-        pair_sites = list(h.get("sites") or [])
-        if not any(x["path"] == own["path"] and x["line"] == own["line"] for x in pair_sites):
-            pair_sites.append(own)
         judged: list[dict[str, Any]] = []
-        for x in pair_sites:
-            key = (h["from_symbol_id"], callee_tag(h["to_symbol_id"]), x["path"], int(x["line"]))
+        for x in h["sites"]:
+            key = (x["from_symbol_id"], callee_tag(x["to_symbol_id"]), x["path"], int(x["line"]))
             found = by_site.get(key)
             if int(x["line"]) == 0 and CAUSE_NO_SITE not in causes:
                 causes.append(CAUSE_NO_SITE)
@@ -235,7 +256,7 @@ def _judge_hops(
                 "line": int(h["line"]),
                 "tier": h["tier"],
                 "confidence": h["confidence"],
-                "guards": judged[0]["guards"] if len(judged) == 1 else _own_guards(judged, own),
+                "guards": judged[0]["guards"] if len(judged) == 1 else _own_guards(judged, h),
                 "mentions_hit": hop_hit,
                 "sites": judged,
                 "sites_named": sum(1 for x in judged if x["mentions_hit"]),
@@ -269,12 +290,16 @@ async def _path_guards(
 ) -> CodePathGuardsOutput:
     with code_span("path_guards.resolve") as sp:
         seeds = await _resolve(repo, org, ns, input.from_symbol, "from")
-        want_is_path = "/" in input.to_symbol
-        want = input.to_symbol if want_is_path else _normalize_claim_name(input.to_symbol)
-        if not want_is_path:
-            objects = await _resolve(repo, org, ns, input.to_symbol, "to")
-            if _FILE_LINE.match(input.to_symbol.strip()):
-                want = str(objects[0]["qualified_name"])
+        seed_ids, seed_path = reach_seeds(input.from_symbol, seeds)
+        want_is_path = is_call_path_prefix(input.to_symbol)
+        objects = [] if want_is_path else await _resolve(repo, org, ns, input.to_symbol, "to")
+        want, want_ids = call_target(input.to_symbol, objects)
+        site_groups = {
+            key: i
+            for i, row in enumerate((*seeds, *objects))
+            if row.get("tier_ids")
+            for key in call_definition_ids(row)
+        }
         span_attrs(sp, results=len(seeds))
 
     with code_span("path_guards.walk", depth=input.depth) as sp:
@@ -282,9 +307,12 @@ async def _path_guards(
             repo,
             org,
             ns,
-            [str(r["symbol_id"]) for r in seeds],
+            seed_ids,
+            seed_path=seed_path,
+            site_groups=site_groups,
             want=want,
             want_is_path=want_is_path,
+            want_ids=want_ids,
             depth=input.depth,
         )
         span_attrs(sp, results=visited, edges=len(chain or []))
@@ -309,7 +337,8 @@ async def _path_guards(
         )
 
     with code_span("path_guards.guards", hops=len(chain)) as sp:
-        rows = await repo.call_guards_for_callers(org, ns, [h["from_symbol_id"] for h in chain])
+        callers = list(dict.fromkeys(s["from_symbol_id"] for h in chain for s in h["sites"]))
+        rows = await repo.call_guards_for_callers(org, ns, callers)
         by_site = site_guards_of(rows)
         span_attrs(sp, results=len(rows))
 

@@ -264,16 +264,25 @@ async def _registered(db: TrackerContractDb) -> str:
             password=db.password,
             namespaces={ns: spec},
             created_by="alice",
-        )
+        ),
+        password=db.password,
     )
     assert not await _register_tracker_namespaces_once(get_client())
     return name
 
 
+async def _retire(org: str, name: str) -> None:
+    """Retire the source `_registered` wrote, as this process last read it."""
+    from server.tracker.app import registry_sources
+
+    source = registry_sources.find(org, name)
+    if source is not None:
+        await registry_sources.deactivate_source(source)
+
+
 async def test_a_declared_audience_applies_on_the_next_read(tracker_contract_db) -> None:
     from server.auth.context import set_current_auth
     from server.tracker.api.models import TrackerSourceSetAudienceInput
-    from server.tracker.app import registry_sources
     from server.tracker.app.sources import handle_tracker_source_set_audience
 
     db = tracker_contract_db
@@ -295,7 +304,7 @@ async def test_a_declared_audience_applies_on_the_next_read(tracker_contract_db)
         after = await _source(db, ns).escalations_in_area(db.org, ns, term="outage", days=30)
         assert [r["source_id"] for r in after] == [f"{CASES}#5"]
     finally:
-        await registry_sources.deactivate_source(db.org, name)
+        await _retire(db.org, name)
 
 
 async def test_tracker_source_set_audience_out_of_reach_answers_as_missing(
@@ -357,4 +366,4 @@ async def test_tracker_source_set_audience_out_of_reach_answers_as_missing(
         assert stored() == before
     finally:
         set_current_auth(None)
-        await registry_sources.deactivate_source(db.org, name)
+        await _retire(db.org, name)

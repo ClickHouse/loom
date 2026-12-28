@@ -1,8 +1,9 @@
 """A repository or tracker source that takes a name back from a soft-deleted directory
 row writes it again before its entry or source: live, built as a first row from this add,
-never behind the soft-deleted one, with the retention, review rule, cost caps and capture
-choice the name had, and a restriction the name held stays. Every other caller of the
-directory writers leaves a soft-deleted row as it is."""
+never behind the soft-deleted one, with the retention, review rule, memory protection,
+clean-up, cost caps, capture choice and person grouping the name had, and a restriction
+the name held stays. Every other caller of the directory writers leaves a soft-deleted
+row as it is."""
 
 from __future__ import annotations
 
@@ -29,9 +30,13 @@ KEPT = {
     "retention_lowered_at": LATER - timedelta(days=2),
     "retention_lengthened_at": LATER - timedelta(days=9),
     "review_policy": "on",
+    "memory_protection": "people",
+    "writer_proposals": "required",
+    "clean_up_auto": "misleading",
     "daily_cost_cap_usd": 5.0,
     "daily_user_cost_cap_usd": 1.0,
     "capture_generation_io": False,
+    "facet_person_grouping": "deny",
 }
 
 
@@ -116,6 +121,13 @@ def test_a_live_restricted_row_keeps_no_join_rule() -> None:
     assert kept_join_rule(_deleted(classification="restricted", active=True)) == ""
 
 
+def test_a_soft_deleted_standard_row_keeps_no_join_rule() -> None:
+    """Only a restriction keeps a rule: a standard row that was closed keeps none."""
+    from server.identity.domain.take_back import kept_join_rule
+
+    assert kept_join_rule(_deleted(join_policy="closed")) == ""
+
+
 def _stub_rows(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> _Client:
     """The directory answers `row`; returns the client every write goes to."""
     from contextlib import asynccontextmanager
@@ -154,7 +166,8 @@ async def test_an_ingest_pass_leaves_a_soft_deleted_code_row_deleted() -> None:
 
 
 def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
-    """Stubs `repo_admin._register`'s other writes for acme/p; returns them by name."""
+    """Stubs what `repo_admin._register` reads and writes for acme/p beside the take-back;
+    returns the write stubs by name."""
     from server.code.app import repo_admin
     from server.code.app.index import bootstrap
 
@@ -168,6 +181,8 @@ def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", AsyncMock())
+    # The registry reads, and lists no index of acme/p @ master.
+    monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setattr(repo_admin.reg, "insert_entry", stubs["entry"])
     monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", AsyncMock())
     monkeypatch.setattr(repo_admin, "registry_repos", lambda: [cfg])
@@ -187,12 +202,14 @@ async def _code_add(join_policy: str = "open") -> Any:
         git_remote="https://github.com/acme/p",
         provider="github",
         branch="master",
-        classification="standard",
-        join_policy=join_policy,
-        github_token="",
-        path_prefixes=[],
-        exclude=[],
         remote_head="abc",
+        entry=repo_admin.EntryKeywords(
+            classification="standard",
+            join_policy=join_policy,
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+        ),
     )
 
 

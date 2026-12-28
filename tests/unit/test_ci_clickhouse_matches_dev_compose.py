@@ -7,7 +7,8 @@ dev/clickhouse-ci/: two that run its ClickHouse as ClickHouse Cloud runs,
 log_queries_readonly.xml, which pins query logging for every user on the
 default profile, and custom_settings_prefixes.xml, which takes custom
 settings under `custom_`; and backups.xml, the local disk
-tests/integration/test_backup_patch_parts.py backs up to and restores from."""
+tests/integration/test_backup_patch_parts.py backs up to and restores from, which a host
+directory holds when LOOM_CH_BACKUPS_DIR names one (tests/integration/test_restore_drill.py)."""
 
 from __future__ import annotations
 
@@ -65,6 +66,7 @@ def test_same_config_mounts_except_the_intended_differences() -> None:
             "dev/clickhouse-ci/custom_settings_prefixes.xml"
         ),
         "/etc/clickhouse-server/config.d/backups.xml": "dev/clickhouse-ci/backups.xml",
+        "/var/lib/clickhouse/backups": "$LOOM_CH_BACKUPS_DIR",
     }
     for target, source in ci_only.items():
         assert ci.pop(target) == source

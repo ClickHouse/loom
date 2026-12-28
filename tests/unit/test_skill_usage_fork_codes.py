@@ -38,8 +38,8 @@ ADMIN_HERE = principal("admin", subject="bob@example.com", service_account=False
 NAME = "deploy-notes"
 NOW = datetime(2030, 1, 2)
 CHANGED, GONE = usage.FORK_ORIGINAL_CHANGED, usage.FORK_ORIGINAL_GONE
-CHANGED_SENTENCE = "The skill this one was forked from now serves another revision."
-GONE_SENTENCE = "The skill this one was forked from is no longer published."
+CHANGED_SENTENCE = "The original skill now serves another revision."
+GONE_SENTENCE = "The original skill is no longer published."
 UNREADABLE_SENTENCE = (
     "Forks whose original is in a namespace this token cannot read are not compared with it: "
 )

@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_validator
 
+from server.knowledge.domain.slack import FOLLOW_STATES
 from server.knowledge.domain.slack_archive import BY_CHANNEL_MAX, MAX_ARCHIVE_PARTS
 
 CHANNELS_MAX = 1000  # not a setting: the wire bound on the channels one import names
@@ -16,9 +17,15 @@ _ChannelId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9]{1,32}$")]
 
 
 class KnowledgeSourceImportArchiveInput(BaseModel):
-    """Preview or cancel a chat source's import of its platform's workspace export: one
-    mode per request, `dry_run` with `upload_ids` or `cancel_job`. A dry run with no
-    `upload_ids` answers the server's limits and writes nothing. Namespace admin; not
+    """Preview, confirm, cancel or undo a chat source's import of its platform's workspace export.
+
+    One mode per request: `dry_run` with `upload_ids`, `confirm` (the source's name) with
+    `preview_sha256`, `cancel_job`, or `undo_job` with `dry_run`, then with `confirm` and the
+    `preview_sha256` that dry run answered. A dry run with no `upload_ids` answers the
+    server's limits and writes nothing. A confirm whose `preview_sha256` is not the source's
+    unexpired preview answers 409 with `reason: "preview_stale"` and the job as it reads
+    now: show its counts and confirm its hash. An undo's stale confirm carries the job's new
+    count in `undo` only when it counted; run the undo dry run again. Namespace admin; not
     served on MCP."""
 
     org: str = Field(..., description="The org.")
@@ -47,8 +54,24 @@ class KnowledgeSourceImportArchiveInput(BaseModel):
     )
     dry_run: bool = Field(
         False,
-        description="Record a previewing job for the export; its counts, preview_sha256 and "
-        "expiry appear once a sync turn has read the export. Writes no document.",
+        description="With upload_ids, record a previewing job for the export, whose counts, "
+        "preview_sha256 and expiry appear once a sync turn has read it; with undo_job, count "
+        "the documents an undo of that job would remove and answer their preview_sha256. "
+        "Writes no document.",
+    )
+    confirm: str = Field(
+        "",
+        max_length=64,
+        description="The source's name: with preview_sha256 alone, starts the import of its "
+        "previewed job; with undo_job and preview_sha256, starts that job's undo.",
+    )
+    preview_sha256: str = Field(
+        "",
+        max_length=64,
+        pattern=r"^([0-9a-f]{64})?$",
+        description="Sent with confirm: the preview_sha256 of the source's unexpired "
+        "previewed job, which the confirm starts, or with undo_job the one the undo's dry "
+        "run answered.",
     )
     cancel_job: str = Field(
         "",
@@ -56,6 +79,14 @@ class KnowledgeSourceImportArchiveInput(BaseModel):
         pattern=r"^(ai_[0-9a-f]{24})?$",
         description="The id of the source's job to stop; what it wrote stays. Nothing else "
         "may be sent with it.",
+    )
+    undo_job: str = Field(
+        "",
+        max_length=32,
+        pattern=r"^(ai_[0-9a-f]{24})?$",
+        description="The id of the source's ended job whose documents to remove: with "
+        "dry_run for their count and its preview_sha256, or with confirm and that "
+        "preview_sha256 to start the undo. Importing the archive again writes them back.",
     )
 
     @model_validator(mode="after")
@@ -78,8 +109,7 @@ class ArchiveChannelCountOut(BaseModel):
     live_status: str = Field(
         "",
         description="For not_read_live: not_held when the source does not hold the channel, "
-        "else the source's follow status of it (pending_notice, stopped, capped, overlap); "
-        "'' otherwise.",
+        f"else the source's follow status of it ({', '.join(FOLLOW_STATES)}); '' otherwise.",
     )
     messages: int = Field(0, description="Messages read in the channel's day files.")
     documents: int = Field(0, description="Documents to write (preview) or written (run).")
@@ -135,6 +165,50 @@ class ArchiveCountsOut(BaseModel):
     )
 
 
+class ArchiveUndoOut(BaseModel):
+    documents: int = Field(
+        default=0,
+        description="Documents the newest undo dry run counted: those the job wrote whose "
+        "live version still carries the job. A dry run after an undo counts again, so this "
+        "can differ from confirmed.",
+    )
+    confirmed: int = Field(
+        default=0,
+        description="Documents the last undo was confirmed with, which its removed, held and "
+        "rewritten split once it ends; 0 before any undo.",
+    )
+    removed: int = Field(
+        default=0,
+        description="Documents of the job removed while the last undo ran, by the undo or by "
+        "any other removal; importing the archive again writes them back.",
+    )
+    held: int = Field(
+        default=0,
+        description="Documents a legal hold kept from the last undo, still live and still "
+        "carrying the job.",
+    )
+    rewritten: int = Field(
+        default=0,
+        description="Confirmed documents that live sync or another path rewrote since the "
+        "count, or that were removed before the last undo started.",
+    )
+    outcome: str = Field(
+        default="",
+        description="How the last undo ended: undone; failed after five failing turns in a "
+        "row, or stalled after seven days without progress, both giving the job back the "
+        "state it ended in before; '' while it runs or before any undo.",
+    )
+    preview_sha256: str = Field(
+        default="",
+        description="The hash an undo confirm sends; '' when the dry run counted nothing, "
+        "once a confirm used it, or once it expired.",
+    )
+    expires_at: str = Field(
+        default="",
+        description="When preview_sha256 stops being accepted, ISO UTC; '' when there is none.",
+    )
+
+
 class KnowledgeSourceArchiveImport(BaseModel):
     """One archive import job of a source."""
 
@@ -142,7 +216,8 @@ class KnowledgeSourceArchiveImport(BaseModel):
     state: str = Field(
         ...,
         description="previewing, previewed, expired, superseded, refused, queued, running, "
-        "cancelling, cancelled, done, failed or stalled; a later server may add states.",
+        "cancelling, cancelled, done, failed, stalled, undo_queued, undoing or undone; a "
+        "later server may add states.",
     )
     error: str = Field(
         "",
@@ -156,12 +231,21 @@ class KnowledgeSourceArchiveImport(BaseModel):
     )
     paused_reason: str = Field(
         "",
-        description="Why the job waits: screen_unavailable, participants_unreadable or "
-        "publication_pending; '' when it does not.",
+        description="Why the job waits: screen_unavailable, participants_unreadable, "
+        "state_unreadable or publication_pending; '' when it does not.",
     )
     requested_by: str = Field("", description="Who started the job with a dry run.")
+    confirmed_by: str = Field("", description="Who confirmed the preview; '' before a confirm.")
     cancelled_by: str = Field("", description="Who cancelled the job; '' when nobody did.")
+    undone_by: str = Field(
+        "",
+        description="Who confirmed the job's newest undo; '' before any undo, or once a "
+        "user erasure blanked it.",
+    )
     created_at: str = Field("", description="When the dry run recorded the job, ISO UTC.")
+    confirmed_at: str = Field(
+        "", description="When the preview was confirmed, ISO UTC; '' before a confirm."
+    )
     started_at: str = Field("", description="When the job's work started, ISO UTC; '' before.")
     ended_at: str = Field("", description="When the job ended, ISO UTC; '' while it is open.")
     preview: ArchiveCountsOut | None = Field(
@@ -179,12 +263,24 @@ class KnowledgeSourceArchiveImport(BaseModel):
     counts: ArchiveCountsOut = Field(
         default_factory=ArchiveCountsOut, description="The job's counts so far."
     )
+    changed_channels: list[str] = Field(
+        default_factory=list,
+        description="Channels whose skip reason at the import's end differs from the "
+        "preview's, sorted; set once the import is done.",
+    )
+    undo: ArchiveUndoOut | None = Field(
+        None,
+        description="The newest undo dry run's count and hash, and the last undo's count, "
+        "figures and outcome; null before the job's first undo dry run.",
+    )
 
 
 class KnowledgeSourceImportArchiveOutput(BaseModel):
     name: str = Field(..., description="The source name.")
     job: KnowledgeSourceArchiveImport = Field(
-        ..., description="The job the call recorded or stopped."
+        ...,
+        description="The job the call recorded, confirmed or stopped, or whose undo it "
+        "counted or queued.",
     )
     starts_after: str = Field(
         "",

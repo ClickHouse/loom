@@ -15,34 +15,42 @@ handlers' ``_in_scope`` rule): the owner side (``inbox=``) needs writer on
 the inbox's owner namespace; the poster side (``posted_by_me=1``) streams
 the events of tasks the caller's subject posted. The stream is bounded
 (``max_seconds``, ≤ 600) so the proxy's read timeout never cuts it mid
-frame, and it writes no ledger row (it is not a registered operation; the
-pulls it wakes are). A watch draws the ``task.updates`` rate buckets once
-per stream and holds one of its org's held slots until its last frame. An
-admitted watch of an inbox in a restricted namespace leaves a
-``namespace.restricted_access`` audit row for the inbox's owner namespace,
-as the op gate does for the namespace a request names.
+frame, and it writes no ledger row and records no read (it is not a registered
+operation; the pulls it wakes are), so an event whose line carries items is
+framed without the line's texts (`per_item.events_streamed`). A watch draws
+the ``task.updates`` rate buckets once per stream and holds one of its org's
+held slots until its last frame. An admitted watch of an inbox in a
+restricted namespace leaves a ``namespace.restricted_access`` audit row for
+the inbox's owner namespace, as the op gate does for the namespace a request
+names.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Request
 from starlette.responses import StreamingResponse
 
+from server.auth import agents, namespace_labels
 from server.core import ratelimit, tenant_slots
 from server.core.listed_names import quoted_name
 from server.core.naming import sent_name_refusal
+from server.observability import budget
 from server.operations.base import Role
 from server.settings import settings
+from server.tasks.api.models_task import SEQ_MAX
+from server.tasks.app import per_item
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import _err, _role_refused, _warning_read_filters
 from server.tasks.domain import cursors as task_cursors
-from server.tasks.store.rows import TaskEventRow
+from server.tasks.store.rows import EventPage, TaskEventRow
 
 log = logging.getLogger(__name__)
 
@@ -64,7 +72,7 @@ SSE_HEADERS = {
     "Content-Encoding": "identity",
 }
 
-Reader = Callable[[int], Awaitable[list[TaskEventRow]]]
+Reader = Callable[[int], Awaitable[EventPage]]
 Waiter = Callable[[str, float], Awaitable[float]]
 
 
@@ -87,7 +95,8 @@ async def event_stream(
     wait: Waiter = task_wakeups.wait,
     clock: Callable[[], float] = time.monotonic,
 ) -> AsyncIterator[str]:
-    """The frames: ``retry`` once, then every event after the cursor, a
+    """The frames: ``retry`` once, then every event after the cursor, an ``id``
+    frame with no data past the events the reader is not served, a
     ``: keepalive`` comment when nothing happened for ``heartbeat_seconds``,
     and an end after ``max_seconds`` so the client reconnects with the last
     id. ``read(since_seq)`` is the cursor read; ``wait(key, s)`` blocks until a
@@ -99,14 +108,22 @@ async def event_stream(
     last_frame = started
     cursor = int(since_seq)
     while True:
-        rows = await read(cursor)
+        rows, read_to = await read(cursor)
         for row in rows:
             cursor = max(cursor, int(row["seq"]))
             yield frame_event(row)
+        # Past the events the reader is not served too, so neither a wake nor a reconnect
+        # reads them again: an `id` alone sets the client's Last-Event-ID and dispatches
+        # no event. A read that moved past only such events reads on at once, since it
+        # may have stopped at its pages with served events still ahead.
+        passed = read_to > cursor
+        if passed:
+            cursor = read_to
+            yield f"id: {cursor}\n\n"
         now = clock()
         if now >= deadline:
             return  # a busy inbox ends at max_seconds too; the client resumes from its cursor
-        if rows:
+        if rows or passed:
             last_frame = now
             continue
         beat_in = heartbeat_seconds - (now - last_frame)
@@ -122,22 +139,32 @@ async def _bearer_auth(request: Request) -> Any:
     present is verified whether or not the deployment requires one (a CI
     server runs with LOOM_AUTH_REQUIRED=false and its tests still mint
     tokens for strangers); a missing bearer is a 401 only when auth is on,
-    and None (no principal, every scope check answers yes) otherwise."""
-    from server.auth.bearer import missing_bearer, verify_bearer_header
+    and None (no principal, every scope check answers yes) otherwise. The stream
+    serves task content and takes no audience, so a bot that requires one is
+    refused 403 `audience_unsupported`."""
+    from server.auth.bearer import missing_bearer, verify_request_bearer
 
-    auth = await verify_bearer_header(request.headers.get("Authorization"))
+    auth = await verify_request_bearer(request, serves_delegation=True, serves_content=True)
     if auth is None and settings.auth_actually_required():
         raise missing_bearer()
     return auth
 
 
+# The digits of `SEQ_MAX`, the largest seq a store holds.
+_SEQ_DIGITS = len(str(SEQ_MAX))
+
+
 def _cursor_from(request: Request, since_seq: int) -> int:
     """``Last-Event-ID`` (what the browser or a reconnecting client sends)
-    wins over the query parameter; a non-numeric header is ignored."""
+    wins over the query parameter; a header that is not ASCII digits is ignored.
+    A cursor past `SEQ_MAX` reads as it, from either source: no store holds a
+    seq past it, so no event is after either."""
     header = request.headers.get("Last-Event-ID", "").strip()
-    if header.isdigit():
-        return int(header)
-    return max(0, int(since_seq))
+    if header.isascii() and header.isdigit():
+        # Longer than `SEQ_MAX` is past it, and is not converted: `int` refuses a long run.
+        digits = header.lstrip("0")
+        since_seq = SEQ_MAX if len(digits) > _SEQ_DIGITS else int(digits or "0")
+    return _clamp(since_seq, low=0, high=SEQ_MAX)
 
 
 def _clamp(value: int, *, low: int, high: int) -> int:
@@ -170,6 +197,7 @@ async def _resolve_key(
     if not token_org:
         tenant_slots.hold_until_answered(org)  # a wildcard-org token's, once authorized
     traffic_class = str(getattr(auth, "traffic_class", "") or "")
+    person_read = partial(agents.person_read, "task.updates", auth, traffic_class)
     if inbox:
         row = await repo.fetch_inbox_row(org, inbox)
         # Someone who cannot even read the owner namespace gets the unknown-
@@ -188,7 +216,9 @@ async def _resolve_key(
             label="task.watch",
             traffic_class=traffic_class,
             org_tier=not ratelimit.org_charged(),
+            person_read=person_read,
         )
+        await budget.admit_bot_of(auth, token_org or org)  # its daily cost, as an op's
         await note_restricted_access(
             auth, op="task.watch", org=org, namespace=row["owner_namespace"], transport="http"
         )
@@ -196,8 +226,14 @@ async def _resolve_key(
     if not posted_by_me:
         raise _err(422, "VALIDATION_FAILED", "name inbox= or posted_by_me=1")
     ratelimit.admit_route_org(
-        "task.updates", auth, org, label="task.watch", traffic_class=traffic_class
+        "task.updates",
+        auth,
+        org,
+        label="task.watch",
+        traffic_class=traffic_class,
+        person_read=person_read,
     )
+    await budget.admit_bot_of(auth, token_org or org)
     subject = _poster_cursor_subject(from_subject)
     return task_wakeups.poster_key(org, subject), None, subject
 
@@ -231,7 +267,14 @@ async def task_watch(
     # task.updates' org and credential buckets, once per stream, before anything is read;
     # the org's held slot until the stream ends.
     cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
-    with ratelimit.charged(ratelimit.charge_route("task.updates", auth, traffic_class=cls)):
+    charge = ratelimit.charge_route(
+        "task.updates",
+        auth,
+        traffic_class=cls,
+        bot=agents.bot_of(auth),
+        person_read=partial(agents.person_read, "task.updates", auth, cls),
+    )
+    with ratelimit.charged(charge):
         tenant_slots.hold_until_answered(ratelimit.caller_org(auth))
         key, inbox_filter, subject = await _resolve_key(
             org, inbox, bool(posted_by_me), from_subject, auth
@@ -239,7 +282,9 @@ async def task_watch(
         ratelimit.keep_charge()
     warning_scope = _warning_read_filters()
 
-    async def read(cursor: int) -> list[TaskEventRow]:
+    async def read(cursor: int) -> EventPage:
+        # The stream lasts up to `MAX_MAX_SECONDS`: each read checks the items' lists anew.
+        namespace_labels.renew_items_memo()
         return await repo.events_since(
             org,
             since_seq=cursor,
@@ -248,6 +293,7 @@ async def task_watch(
             from_subject=subject,
             warning_scope=warning_scope,
             limit=READ_LIMIT,
+            keep=functools.partial(per_item.events_streamed, org),
         )
 
     frames = event_stream(

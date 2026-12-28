@@ -1,6 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClickHouseFloor, SettingChange, SettingRow, SettingsList, SettingWarning } from "../../api";
+import type {
+  ClickHouseFloor,
+  MirrorReadiness,
+  SettingChange,
+  SettingRow,
+  SettingsList,
+  SettingWarning,
+} from "../../api";
 import { useStore } from "../../lib/state";
 
 const api = vi.hoisted(() => ({
@@ -13,7 +20,16 @@ vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api"
 // The confirm dialog renders in the app shell, not here: every confirmation says yes.
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn().mockResolvedValue(true) }));
 
-import { DeploymentSettings, gapWords, matching, parsed, undoIsReset, warningSentence } from "./DeploymentSettings";
+import {
+  DeploymentSettings,
+  gapWords,
+  matching,
+  parsed,
+  readinessTone,
+  standing,
+  undoIsReset,
+  warningSentence,
+} from "./DeploymentSettings";
 
 const row = (over: Partial<SettingRow>): SettingRow => ({
   name: "memory_ask_recency_weight",
@@ -119,6 +135,47 @@ describe("DeploymentSettings", () => {
     expect(screen.queryByText("Admitted")).toBeNull();
   });
 
+  it("shows mirror readiness with each prerequisite and the line doctor prints", async () => {
+    const readiness: MirrorReadiness = {
+      state: "red",
+      switch: false,
+      prerequisites: [
+        { name: "census_complete", state: "green", means: "every reader is counted" },
+        { name: "fleet_mark", state: "red", means: "every replica runs this release" },
+      ],
+      summary: "red: fleet_mark not green; per-item paths stay off",
+    };
+    api.adminSettingsList.mockResolvedValue({ ...listAnswer(ROWS), mirror_readiness: readiness });
+    render(<DeploymentSettings />);
+    const line = await screen.findByRole("region", { name: "Mirror readiness" });
+    expect(line).toHaveTextContent("knowledge_mirrored_sources_enabled");
+    expect(line).toHaveTextContent("census_complete");
+    expect(line).toHaveTextContent("fleet_mark");
+    expect(line).toHaveTextContent("every replica runs this release");
+    expect(line).toHaveTextContent("red: fleet_mark not green; per-item paths stay off");
+  });
+
+  it("tones readiness by what waits on it: nothing while the switch is off", () => {
+    const at = (state: MirrorReadiness["state"], on: boolean): MirrorReadiness => ({
+      state,
+      switch: on,
+      prerequisites: [],
+      summary: "",
+    });
+    expect(readinessTone(at("red", true))).toBe("danger");
+    expect(readinessTone(at("unknown", true))).toBe("warning");
+    expect(readinessTone(at("green", true))).toBe("success");
+    expect(readinessTone(at("red", false))).toBe("neutral");
+    expect(readinessTone(at("unknown", false))).toBe("neutral");
+    expect(readinessTone(at("green", false))).toBe("success");
+  });
+
+  it("shows no mirror readiness line for a server that does not report it", async () => {
+    render(<DeploymentSettings />);
+    expect(await screen.findByText("26.9.1.1 · floor 26.8.66.20")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Mirror readiness" })).toBeNull();
+  });
+
   it("shows no ClickHouse line for a server that does not report it", async () => {
     api.adminSettingsList.mockResolvedValue({ settings: ROWS });
     render(<DeploymentSettings />);
@@ -134,6 +191,43 @@ describe("DeploymentSettings", () => {
     expect(screen.getByText("0.2 (undo: reset) → 0.35")).toBeTruthy();
     // A setting read at startup offers no change.
     expect(screen.queryByRole("button", { name: "Change ch_host" })).toBeNull();
+  });
+
+  // Fails when a link to one setting opens on the changed settings alone, so a setting at
+  // its default is not on the page, or the search or Changed only is lost on reload.
+  it("opens on the setting a link names, changed or not, and keeps the search and Changed only in the address", async () => {
+    const address = () => new URLSearchParams(window.location.search);
+    window.history.replaceState(null, "", "/admin/settings?q=memory_search_default_mode&all=1");
+    try {
+      render(<DeploymentSettings />);
+      expect(await screen.findByText("memory_search_default_mode")).toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: "Filter settings" })).toHaveValue("memory_search_default_mode");
+      expect(screen.getByRole("checkbox", { name: "Changed only" })).not.toBeChecked();
+      expect(screen.queryByText("ch_host")).toBeNull();
+      fireEvent.change(screen.getByRole("textbox", { name: "Filter settings" }), { target: { value: "ch_" } });
+      expect(address().get("q")).toBe("ch_");
+      fireEvent.click(screen.getByRole("checkbox", { name: "Changed only" }));
+      expect(address().get("all")).toBeNull();
+
+      // A search of one's own keeps Changed only as it was set.
+      cleanup();
+      window.history.replaceState(null, "", "/admin/settings?q=memory");
+      render(<DeploymentSettings />);
+      expect(await screen.findAllByText("memory_ask_recency_weight")).toHaveLength(2);
+      expect(screen.getByRole("checkbox", { name: "Changed only" })).toBeChecked();
+      expect(screen.queryByText("memory_search_default_mode")).toBeNull();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Changed only" }));
+      expect(address().get("all")).toBe("1");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("labels restart settings before a change and links to repository settings", async () => {
+    render(<DeploymentSettings />);
+    expect(await screen.findByText("Restart required")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Change ch_host" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Repositories" })).toHaveAttribute("href", "/repositories");
   });
 
   it("offers the MCP reply ceiling as a live setting, with what it bounds", async () => {
@@ -575,6 +669,40 @@ describe("DeploymentSettings", () => {
     });
     await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("table", { name: "Settings" })).toBeTruthy();
+  });
+
+  const REQUIRED = "audit_reads_required";
+  const NOTICE: SettingWarning = {
+    code: "receipts_refused_while_replica_down",
+    setting: REQUIRED,
+    text: "With two replicas, a read that must store its receipts is refused while either is down.",
+  };
+
+  // Fails when a notice the list answers for a value in force is not shown under its
+  // row, shows an Undo it has no value before for, or the server's sentence is replaced.
+  it("shows a standing notice under its row, without an Undo", async () => {
+    api.adminSettingsList.mockResolvedValue({
+      ...listAnswer([row({ name: REQUIRED, value: "bots", default: "off", source: "env", description: "required" })]),
+      notices: [NOTICE],
+    });
+    render(<DeploymentSettings />);
+    const notice = await screen.findByText(NOTICE.text!);
+    expect(notice.closest("[role=status]")).toBeTruthy();
+    expect(notice.closest("tr")).toHaveTextContent(REQUIRED);
+    expect(screen.queryByRole("button", { name: `Undo the change of ${REQUIRED}` })).toBeNull();
+  });
+
+  // Fails when a notice is shown under another setting's row, or a second time beside a
+  // change warning of the same code.
+  it("shows a notice once, and only under its own setting", () => {
+    const other: SettingWarning = { code: "fleet_not_ready", setting: BOUND, text: "later" };
+    expect(standing([NOTICE, other], REQUIRED, [])).toEqual([NOTICE]);
+    expect(standing([NOTICE, other], REQUIRED, [{ ...NOTICE, previous: "off", previous_source: "default" }])).toEqual(
+      [],
+    );
+    expect(warningSentence({ code: "later_code", setting: REQUIRED, text: "said by the server" })).toBe(
+      "said by the server",
+    );
   });
 
   it("tells a caller without a platform admin claim, and reads nothing", () => {

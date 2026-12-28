@@ -15,13 +15,13 @@ The storage layout is in [ClickHouse](clickhouse.md).
 
 ## Goals and non-goals
 
-| Goals                                                                                                                | Non-goals                                                                                         |
-| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| One engine for every kind of state (ClickHouse authority): vectors, full text, graph edges, time series and ledgers. | File formats in the server: `knowledge.add` takes `content: str`; parsing is the CLI's job.       |
-| One wire surface, declared once, served the same over HTTP and MCP.                                                  | Cross-table transactions. Derived rows catch up after the primary write.                          |
-| Server processes hold no durable state: add web capacity by running more of them.                                    | Bi-temporal history. Validity is valid-time only; transaction-time history is the version mirror. |
-| Every row attributable to a tenant (identity tuple), a writer (`actor`) and a request (`log_comment`).               | A GDPR-compliance guarantee. Erasure and audit hashing are engineering primitives.                |
-| A keyless install that boots and answers, with fake providers reported.                                              |                                                                                                   |
+| Goals                                                                                                                | Non-goals                                                                                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One engine for every kind of state (ClickHouse authority): vectors, full text, graph edges, time series and ledgers. | File formats in the server: `knowledge.add` takes `content: str`; parsing is the CLI's job.                                                                                                                                                                                         |
+| One wire surface, declared once, served the same over HTTP and MCP.                                                  | Cross-table transactions. Derived rows catch up after the primary write.                                                                                                                                                                                                            |
+| Server processes hold no durable state: add web capacity by running more of them.                                    | The entity graph, conversations, the code index or tracker observations as they were at a past time. Memory, shared copies, documents, skills, guides and what a run was served are readable as recorded at a past time ([past-time reads](../features/memory/past-time-reads.md)). |
+| Every row attributable to a tenant (identity tuple), a writer (`actor`) and a request (`log_comment`).               | A GDPR-compliance guarantee. Erasure and audit hashing are engineering primitives.                                                                                                                                                                                                  |
+| A keyless install that boots and answers, with fake providers reported.                                              |                                                                                                                                                                                                                                                                                     |
 
 ## Components
 
@@ -120,25 +120,30 @@ headers already established by admission. The error response also keeps its own
 headers, including retry and authentication challenges. Body framing and cookies
 from the injected success response do not transfer to an error response.
 
-| Phase                | Code                                                                            | Refusal                                                                                                                                                                                                                                                                                                                                               |
-| -------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Begin                | `_begin_request`                                                                | None. Sets `X-Request-Id` (the caller's when it is 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID), `X-Schema-Version` and the query tag `"<op> <request_id>"`.                                                                                                                                                                          |
-| Verify token         | `_extract_auth`                                                                 | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded.                                                                                                                                                                                                              |
-| Parse body           | `_parse_body`                                                                   | 400 `VALIDATION_FAILED` on invalid JSON; 429 `SERVER_BUSY` or 413 `PAYLOAD_TOO_LARGE` when the process cannot hold the parsed body.                                                                                                                                                                                                                   |
-| Early charge         | `_charge` → `gates.charge_call`                                                 | 429 `RATE_LIMITED` with `Retry-After` when the token's org bucket or its credential's is empty. Sets the `X-RateLimit-*` headers.                                                                                                                                                                                                                     |
-| Org slot             | `_hold_tenant_slot` → `gates.tenant_slot`                                       | 429 `RATE_LIMITED` with `Retry-After` when the org's in-flight share is all in use. A call whose token names no org takes its slot after Authorize.                                                                                                                                                                                                   |
-| Session protection   | `gates.session_content`                                                         | On an op that carries session content: 409 `SESSION_PROTECTION_REQUIRED` or 503 `BACKEND_UNAVAILABLE` ([the session rule](document-sources.md#the-session-rule)).                                                                                                                                                                                     |
-| Check body           | `_checked_body`                                                                 | 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate or a name past its bound, or when the unread argument names cannot all be listed; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                                                                    |
-| Fill identity        | `gates.with_single_user_identity`                                               | None. On a single-user server, for a call with no token: the install's org on every op but `code.*`, unless another key names an org, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only.                                                                          |
-| Resolve branch       | `_resolve_branch_name` → `gates.with_branch_name`                               | 404 `UNKNOWN_BRANCH` when a code op names `<repository>@<branch>` and the caller can read no such branch; 403 `AUTH_INSUFFICIENT` when that read check could not run.                                                                                                                                                                                 |
-| Validate             | `gates.with_resolved_org`, `_validate_payload`                                  | 422 `VALIDATION_FAILED` naming the fields of its first 20 errors. A blank or `"-"` org is the org the call acts in, and so is a required one the body leaves out unless another key names an org (`arg_check.names_an_org`). A blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.       |
-| Authorize            | `_authorize` → `gates.authorize`                                                | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                                                                                                             |
-| Rate limit           | `_rate_limit` → `gates.rate_limit`                                              | 429 `RATE_LIMITED` with `Retry-After` when the namespace's bucket or the actor's is empty. The `X-RateLimit-*` headers show whichever of this tier and the early charge has less room left.                                                                                                                                                           |
-| Admitted             | `gates.admitted`                                                                | None. Writes the `namespace.restricted_access` audit row of a restricted namespace and registers a namespace on its first write.                                                                                                                                                                                                                      |
-| Bind context, policy | `_bind_context_and_policy`                                                      | Sets the auth context and the ledger run (`X-Loom-Run-Id`); 403 `POLICY_FORBIDDEN` when a history policy denies in `enforce` mode.                                                                                                                                                                                                                    |
-| Idempotency          | `_idempotency_gate`                                                             | Replays a stored answer (`X-Idempotent-Replay: true`) once the caller holds each role it records, and for a call by a row's id the op's role on the namespace it records, or 409 `IDEMPOTENT_CONFLICT` when the key is reused with a different body.                                                                                                  |
-| Handler              | `_handled_within_budget` → `_run_handler` → `gates.handled`                     | The handler runs under the call's [reply budget](../reference/read-envelope.md#reply-budget). The handler's `HTTPException`, a `LoomServerError`'s code and status, or 500 `INTERNAL_ERROR`. Then the `namespace.restricted_access` audit row of a restricted namespace the handler's check named, where the gate wrote none (**After the handler**). |
-| After success        | `_handled_within_budget` → `_finish_success`, `post_handler_rows`, `fit_answer` | 422 `VALIDATION_FAILED` with reason `reply_budget_too_small` when the body does not fit the call's `reply_chars`. Before that, the body with `ignored_args` and the budget-violation, audit and idempotency rows; then the body fitted to the reply budget, the read receipts of what it carries, the ledger row and metrics.                         |
+| Phase                | Code                                                                            | Refusal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Begin                | `_begin_request`                                                                | None. Sets `X-Request-Id` (the caller's when it is 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID), `X-Schema-Version` and the query tag `"<op> <request_id>"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Verify token         | `_extract_auth`, `_bind_token_identity`                                         | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded; 403 `AUTH_INSUFFICIENT` for an `X-Loom-On-Behalf-Of` the bearer may not send; 422 `VALIDATION_FAILED` for a malformed [`X-Loom-Unmapped-Person`](read-receipts.md#an-unmapped-person) from a trusted caller acting as itself; 429 `SERVER_BUSY` when a pool's [tenant reserve](failure-and-recovery.md#tenant-reserve) refuses the token's org what the request holds (`admission.identify`).                                                                                                                                                                                                           |
+| Parse body           | `_parse_body`                                                                   | 400 `CLIENT_DISCONNECTED` when the client closes the connection before the body arrives; 400 `VALIDATION_FAILED` on invalid JSON; 429 `SERVER_BUSY` or 413 `PAYLOAD_TOO_LARGE` when the process cannot hold the parsed body.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Early charge         | `_charge` → `gates.charge_call`                                                 | 429 `RATE_LIMITED` with `Retry-After` when the token's org bucket or its credential's is empty, or, where the charge draws them, its trust domain's or its bot's own; 503 `BACKEND_UNAVAILABLE` when the limiter fails and `ratelimit_on_error` refuses ([rate limits](failure-and-recovery.md#rate-limits)). Sets the `X-RateLimit-*` headers.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Org slot             | `_token_org_admitted` → `_hold_tenant_slot` → `gates.tenant_slot`               | 429 `RATE_LIMITED` with `Retry-After` when the org's in-flight share is all in use. A call whose token names no org takes its slot after Authorize, where a pool's [tenant reserve](failure-and-recovery.md#tenant-reserve) can also refuse the slot's org what the request holds, with 429 `SERVER_BUSY`. The phase also notes a call sent with an idempotency key (`gates.key_sent`), which refuses nothing ([the request ledger of labelled rows](labels.md#the-request-ledger-of-labelled-rows)).                                                                                                                                                                                                                                            |
+| Session protection   | `gates.session_content`                                                         | On an op, or a call that fills a field, that carries session content: 409 `SESSION_PROTECTION_REQUIRED` or 503 `BACKEND_UNAVAILABLE` ([the session rule](document-sources.md#the-session-rule)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Check body           | `_checked_body`                                                                 | 422 `VALIDATION_FAILED` for a body that is no JSON object, naming an identity field that holds a lone surrogate or a name past its bound, for an argument nested more than 100 deep, or when the unread argument names cannot all be listed; 422 `PAST_TIME_UNSUPPORTED` for an `as_of`, `known_as_of` or `as_of_basis` the op has no field for; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields, or is `dry_run`, `preview_sha256` or a memory update's `pinned`.                                                                                                                                                                                                                                            |
+| Fill identity        | `gates.with_single_user_identity`                                               | None. On a single-user server, for a call with no token: the install's org on every op but `code.*`, unless another key names an org, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Resolve branch       | `_resolve_branch_name` → `gates.with_branch_name`                               | 404 `UNKNOWN_BRANCH` when a code op, `knowledge.vector_search_set` or `knowledge.vector_search_status` names `<repository>@<branch>` and the caller can read no such branch; 403 `AUTH_INSUFFICIENT` when that read check could not run, or the subject a trusted caller acts for is refused; a 503 when a read the check needs does not answer.                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Resolve org          | `gates.with_resolved_org`                                                       | None. A blank or `"-"` org is the org the call acts in, and so is a required one the body leaves out unless another key names an org (`arg_check.names_an_org`). A blank or `"-"` namespace is left out, so Validate refuses an op that requires one as missing on both transports.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Private note         | `_address_private`                                                              | On a `memory.set` or `memory.pin` with `private: true`, which it addresses to the person's own namespace ([private notes](security.md#private-notes)): 503 `OVERLOADED` until every live server keeps a note private (reason `rollout_incomplete`), or while that namespace is being created; 403 `PRIVATE_UNAVAILABLE` when the token is not a person's, does not reach that namespace, or the server has no sign-in.                                                                                                                                                                                                                                                                                                                           |
+| Validate             | `_validate_payload`                                                             | 422 `VALIDATION_FAILED` naming the fields of up to its first 20 errors.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Personal collection  | `_resolve_personal`                                                             | 400 `VALIDATION_FAILED` for `namespace: "@me"` from a caller that is not an end user. An end user's `@me` becomes their [personal collection](sharing.md#the-model).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Audience             | `_audience` → `gates.audience`                                                  | On an op that answers content ([reading for an audience](sharing.md#reading-for-an-audience)): 400 `VALIDATION_FAILED` (`audience_conflict`, or `audience_required` for a bot that must name an audience and names none), 403 `AUTH_INSUFFICIENT` (`audience_bound`, `audience_user_rows`), 422 `VALIDATION_FAILED` (`audience_unresolved`), or 503 `BACKEND_UNAVAILABLE` when the row of a bot that reads for a person with a token of its own cannot be read.                                                                                                                                                                                                                                                                                  |
+| Authorize            | `_authorize` → `gates.authorize`                                                | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`; then 422 `VALIDATION_FAILED` for a write whose namespace is `*`, unless the op admits it (`gates.wildcard_refusal`). Before the role check the org is judged ([the org registry](cells.md#the-org-registry)): 403 `ORG_SUSPENDED`, on a cell 404 `ORG_NOT_FOUND`, 409 `WRONG_CELL` or 422 `VALIDATION_FAILED` for a new org name past its limit. A 503 when a read the gate needs does not answer.                                                                                                                                                                                                                                                                     |
+| Rate limit           | `_rate_limit` → `gates.rate_limit`                                              | 429 `RATE_LIMITED` with `Retry-After` when the namespace's bucket or the actor's is empty, or the target org's where the early charge could not draw it; 503 `BACKEND_UNAVAILABLE` when the limiter fails and `ratelimit_on_error` refuses ([rate limits](failure-and-recovery.md#rate-limits)). The `X-RateLimit-*` headers show whichever of this tier and the early charge has less room left.                                                                                                                                                                                                                                                                                                                                                |
+| Bot cost             | `_bot_cost` → `gates.bot_cost`                                                  | For a call a bot is behind: 429 `RATE_LIMITED` with `Retry-After` at or past the bot's daily cost bound; 503 `BACKEND_UNAVAILABLE` when its spend cannot be read ([rate limits](failure-and-recovery.md#rate-limits)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Admitted             | `gates.admitted`                                                                | 422 `VALIDATION_FAILED` for a first write into a new name of another alphabet than the naming rule's ([what a new name may claim](security.md#what-a-new-name-may-claim)). Writes the `namespace.restricted_access` audit row of a restricted namespace and registers a namespace on its first write.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Bind context, policy | `_bind_context_and_policy`                                                      | Sets the auth context and the ledger run (`X-Loom-Run-Id`); 400 `IDENTITY_INCOMPLETE` when the [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace) of a read, or of an op that would write or count as user `-`, does not resolve; 403 `AUTH_INSUFFICIENT` when the call names rows outside the scope, or the op cannot keep its answer inside it or to the call's audience; 403 `POLICY_FORBIDDEN` when a history policy denies in `enforce` mode.                                                                                                                                                                                                                                                             |
+| Idempotency          | `_idempotency_gate`                                                             | Replays a stored answer (`X-Idempotent-Replay: true`) once the caller holds each role it records, and for a call by a row's id the op's role on the namespace it records, or 409 `IDEMPOTENT_CONFLICT` when the key is reused with a different body, 503 `IDEMPOTENT_IN_PROGRESS` with `Retry-After` while the key's first request still runs, 503 `BACKEND_UNAVAILABLE` when the idempotency store does not answer, under the Postgres authority 404 `RESOURCE_NOT_FOUND` for [an erased commit](storage-authority.md#idempotency), or, for a content op's stored answer, the Handler row's `run_label_unavailable` where its run reads cannot be recorded for the resend.                                                                      |
+| Handler              | `_handled_within_budget` → `_run_handler` → `gates.handled`                     | The handler runs under the call's [reply budget](../reference/read-envelope.md#reply-budget). The handler's `HTTPException`, a `LoomServerError`'s code and status, or 500 `INTERNAL_ERROR`. 503 `BACKEND_UNAVAILABLE` (reason `run_label_unavailable`) for a bot that can write where its content call's [run reads](../features/runs.md#run-reads-and-parent-runs) cannot be recorded, before the handler runs or, for a read, once it has answered, and for a person only where the run the request names cannot be read or, for a read, its run cannot be marked incomplete either. Then the `namespace.restricted_access` audit row of a restricted namespace the handler's check named, where the gate wrote none (**After the handler**). |
+| After success        | `_handled_within_budget` → `_finish_success`, `post_handler_rows`, `fit_answer` | 422 `VALIDATION_FAILED` with reason `reply_budget_too_small` when the body does not fit the call's `reply_chars`; 503 `BACKEND_UNAVAILABLE` when a read's [required receipts](read-receipts.md#required-receipts) cannot be committed. Before either, the body with `ignored_args` and the budget-violation, audit and idempotency rows; then the body fitted to the reply budget, the read receipts of what it carries, the ledger row and metrics.                                                                                                                                                                                                                                                                                             |
 
 Why this order:
 
@@ -157,19 +162,21 @@ Why this order:
   bucket, drawn here: for a token of every org, and for a call with no token that names a
   namespace ([rate limits](failure-and-recovery.md#rate-limits)).
 - **Idempotency after admission.** The replay key is scoped to the caller's org, its
-  subject, the end user its token is pinned to and the op (`server/core/idempotency.py`,
-  `scoped_key`; `gates.idempotency_check` is the one place the key is built). A replay
-  never reaches an anonymous caller, another tenant, another end user of the same subject
-  or another op. A stored answer records each namespace its handler was admitted on by
-  the gate's check, with the role, and is served while the caller holds each of them. The
-  stored answer of a call addressed by a row's id also records the namespace that held
-  the row and is served once the caller holds the op's role there. Otherwise the call
-  runs as one sent with no key.
+  subject, the end user its token is pinned to, each party the call runs through and the
+  op (`server/core/idempotency.py`, `scoped_key`; `gates.idempotency_check` is the one
+  place the key is built). A replay never reaches an anonymous caller, another tenant,
+  another end user of the same subject, a call through another party or another op. A
+  stored answer records each namespace its handler was admitted on by the gate's check,
+  with the role, and is served while the caller holds each of them. The stored answer of
+  a call addressed by a row's id also records the namespace that held the row and is
+  served once the caller holds the op's role there. Otherwise the call runs as one sent
+  with no key.
 
-**Fail-open gates.** Traffic classification and the rate limiter are availability
-controls. When either raises, the call is admitted and the failure is counted and logged
-at most once a minute (`fail_open.note` in `server/core/fail_open.py`). Authentication
-and authorization fail closed.
+**Fail-open gates.** Traffic classification is an availability control. When it raises,
+the call is admitted as `interactive` and the failure is counted and logged at most once a
+minute (`fail_open.note` in `server/core/fail_open.py`). A rate limiter that raises follows
+`ratelimit_on_error` (`server/core/limiter_errors.py`), which refuses the call with a 503
+by default. Authentication and authorization fail closed.
 
 **Unknown arguments.** Input models ignore unknown top-level keys, so `server/transport/arg_check.py`
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
@@ -195,7 +202,10 @@ row once the handler has admitted the caller on it: `memory.get_by_id`,
 `decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
 erasure of a namespace or of a session, sent with a token or, on a single-user server, with
 none. `memory.copy_to` and
-`memory.cross_promote` are filed in the namespace they write to. `memory.apply_everywhere`
+`memory.cross_promote` are filed in the namespace they write to. A `memory.set` or
+`memory.pin` with `private: true` and a `memory.move_to_team` are filed in the person's own
+namespace, or under `-` while it is not known, and never in the team's
+([private notes](security.md#private-notes)). `memory.apply_everywhere`
 by key is filed in the namespace it names, which the gate checks, and keeps its key once
 its handler's check has admitted the caller on that namespace. An op that names a
 namespace the gate does not check is admitted under `-`, and its row is filed in that
@@ -228,7 +238,8 @@ text-class argument (the `value` of `memory.update_by_id`, the `reason` of `memo
 `description` of `code.repo_group.set` and the `query` of `code.repo.remote_branches`), no
 key, id, path, source namespace or other name, and an empty `memory_key` column; the digest
 of its arguments covers what it keeps. Of its answer's identifier entries it keeps the same
-keys, so no id, key, path, hash or version the answer states; the counts, flags and
+keys and no list under one, so no id, key, path, hash or version the answer states and none
+of the members a `code.repo_group.set` answer lists in `removed`; the counts, flags and
 measurements derived from the answer stay. When the gate admitted the call and it then failed,
 the row keeps the error's code and class and not its message, which can name a namespace, a
 rule or a value the call sent. Which namespace the call acts in, and whether a reader of
@@ -282,30 +293,35 @@ Every ClickHouse statement of the request carries `log_comment = "<op> <request_
 ### MCP
 
 `POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_dispatch_request`). It serves the
-protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `initialize`
-echoes the client's version when supported and the latest otherwise. There are no
-server-initiated events. A message with no `id` member is a notification whatever its
-method: it runs nothing and gets no answer (`_gate_and_observe`), alone or as a batch
-entry.
+protocol revisions this build speaks (`server/core/mcp_revisions.py`), narrowed by the
+live setting `mcp_protocol_versions`. On a session-based revision, `initialize` echoes the
+client's version when served and the newest served one otherwise. A `2026-07-28` request
+is stateless (`server/transport/mcp_modern.py`): it names its revision and client in
+`params._meta`, repeats its method in standard headers, opens no session and is
+dispatched through the same chain as a session request. The one server-initiated event
+is a `2026-07-28` listen stream's list-changed notice (`mcp_listen.py`). A message with
+no `id` member is a notification whatever its method: it runs nothing and gets no answer
+(`_gate_and_observe`), alone or as a batch entry.
 
-| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections and, on the `core`, `atomic`, `readonly` and `all` toolsets, the default namespace's pinned and newest memories the token may read. The `loom://primer` resource, the `loom` prompt and the `loom_activate` tool return the full primer without those memories; on a toolset without `coding`, other than `assistant`, `initialize` carries a short form of its rules. |
-| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                                                                          |
-| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                       | Negotiates the version and returns `instructions` with the primer and profile. On `core`, `atomic`, `readonly` and `all`, it adds the default namespace’s pins and recent memories the caller may read. On `recall` the instructions cover case reads and omit the profile. Other toolsets without `coding` except `assistant` shorten the rules. The `loom` prompt and `loom://primer` give the full primer alone. `loom_activate` can add [guides and pins](../features/integrations/mcp-clients.md). |
+| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
 but the `notifications/…` ones, whether or not the message carries an `id`),
-`discovery_only` (only `tools/call`) or `open`. A refusal carries a `WWW-Authenticate`
+`discovery_only` (`tools/call` and `subscriptions/listen`) or `open`. A refusal carries a `WWW-Authenticate`
 challenge pointing at the protected-resource metadata, so a native connector can find the
 OAuth server (`mcp_auth.py`).
 
 `tools/list` shows the roster chosen by `LOOM_MCP_TOOLSET` (default `core`) or `?toolset=`
-(`server/operations/toolsets.py`). A roster is visibility only: every op stays callable by
-name, except the ops in `_MCP_HIDDEN_OPS`, which MCP neither lists nor calls (HTTP still
-serves them; `LOOM_MCP_CODE_UPLOAD_TOOLS` serves the two compiler-tier upload ops over MCP
-as well). The toolsets are in the [MCP reference](../reference/mcp.md). Three tools
+(`server/operations/toolsets.py`). The byte size of each listing is in the
+[tool-schema footprint](../reference/mcp.md#tool-schema-footprint). Most rosters leave
+unlisted operations callable by name. `assistant` and `recall` accept only their own
+reads. `context` alone accepts only reads. The [MCP reference](../reference/mcp.md)
+lists each roster and the operations hidden from MCP. Three tools
 have hand-written descriptors: `loom_search` (the `search.query` op, rendered as a text
 summary plus the lean sections), `loom_op` (calls any op by name through the same path;
 `op: "help"` lists them, `server/transport/mcp_op.py`) and `loom_activate` (the primer,
@@ -318,17 +334,19 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 
 - **Discover by task.** Curated rosters list common tools; `loom_op` help discovers
   other reachable operations without loading every schema. Instructions name tools
-  the connection can use. The assistant toolset has only its listed read tools.
+  the connection can use. The `assistant` and `recall` toolsets serve only their
+  listed reads.
   Coding instructions distinguish issue investigation, known-definition reads and
   literal searches. Code-linked project knowledge explains what retrieval adds to
   a source-file read; argument descriptions carry the inputs for each workflow.
 - **Offer an entrypoint.** The `coding` toolset requests upfront schema loading
   for the pre-edit read, literal search and, outside the compact profile, the
-  definition lookup. Every other toolset, a union such as `coding+tracker`
-  included, requests it for general and code search, the definition lookup,
-  literal search and operation discovery where listed. Other tools can be
-  discovered when needed. The loading
-  setting applies to registry operations and synthetic tools. Clearing it leaves
+  definition lookup. With automatic loading, `recall` asks the client to load
+  only `loom_memory_get` up front. Other toolsets, including a union such as
+  `coding+tracker`, request general and code search, the definition lookup,
+  literal search and operation discovery where listed. The client can discover
+  the rest when needed. The loading setting applies to registry operations and
+  synthetic tools. Clearing it leaves
   loading to the client. A loading hint never invokes a tool or widens its roster.
 - **Keep one contract.** The operation registry supplies schemas and handlers for
   every transport. Descriptions explain when to call, inputs, and useful results.
@@ -365,12 +383,39 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 `mcp_outcome.py`) runs these phases in order:
 
 1. **Resolve the tool** (`_resolve_tool`). An unknown or hidden tool is an `isError`
-   result saying what to use instead.
-2. **Bind the caller** (`_bind_caller_identity`). Mint the request id, set the query tag,
+   result; a hidden one says what to use instead. `loom_activate` is answered here with
+   the primer; a read its primer makes that fails is a JSON-RPC error.
+2. **Session protection** (`_session_content_refusal`). A call that carries session
+   content, by its op or by a field it fills, passes
+   [the session rule](document-sources.md#the-session-rule) before the caller is bound:
+   `SESSION_PROTECTION_REQUIRED` is an `isError` result, a protection state that cannot be
+   confirmed a JSON-RPC error.
+3. **Another cell's org** (`_another_cells_org`). On a cell, a token's call that acts in
+   its caller's own org has that org judged before the caller's defaults, which live in
+   it, are read ([the org registry](cells.md#the-org-registry)). `WRONG_CELL`,
+   `ORG_SUSPENDED`, `ORG_NOT_FOUND`, a new org name past its limit and the refusal of the
+   subject the token acts for are `isError` results; a check the cell cannot make is a
+   JSON-RPC error.
+4. **Bind the caller** (`_bind_caller_identity`). Mint the request id, set the query tag,
    and fill omitted namespace and agent from the token and the caller's saved default.
    Explicit arguments win. `code.*` ops default to the deployment's code namespace. The
-   reads in `_MCP_CROSS_AGENT_READS` default `agent` to `*`.
-3. **Session run.** One implicit run per (org, token subject, pinned end user,
+   reads in `_MCP_CROSS_AGENT_READS` default `agent` to `*`. `WRONG_CELL`, an org refusal,
+   a validation error or a refused subject met here is an `isError` result; a failed read
+   of the caller's defaults, or of the cell or namespaces of another org a `loom_search`
+   names, is a JSON-RPC error.
+5. **Private note** (`_address_private`). A `memory.set` or `memory.pin` with
+   `private: true` is addressed to the person's own namespace
+   ([private notes](security.md#private-notes)): `PRIVATE_UNAVAILABLE` is an `isError`
+   result, `OVERLOADED` a JSON-RPC error.
+6. **Bind the repository** (`_bind_code_source`). A code read that names no namespace is
+   bound to the repository it reads
+   ([the order](../reference/mcp.md#sessions-and-identity)). Where the connection's
+   checkout is no repository the caller may be told of and no other stands in, the call
+   ends here with an answer (`abstain_code` `repo_not_indexed`, `isError: false`;
+   [code reads that find nothing](../reference/mcp.md#code-reads-that-find-nothing)) and a
+   ledger row that is a refusal coded `UNKNOWN_NAMESPACE`. A call whose subject or org the
+   gate refuses goes on to that refusal.
+7. **Session run.** One implicit run per (org, token subject, pinned end user,
    `Mcp-Session-Id`), filed in the
    caller's default namespace: a write that names no run gets the session's `run_id`,
    except `run.*`, which names its own run, `code.*`, which acts as the deployment's
@@ -381,30 +426,59 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    `run.begin` records on the run it opens. The header names a session only when it is 1
    to 1,024 visible ASCII characters (`session_id_of` in `mcp_identity.py`); any other
    value is read as no header, so it opens no run.
-4. **Idempotency key.** A tool whose op is not read-only and not declared `replays=False`
+8. **Idempotency key.** A tool whose op is not read-only and not declared `replays=False`
    takes `_idempotency_key` (or `idempotency_key`) in its arguments, popped before
    validation; the replay gate ignores the key on any other op.
-5. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A
-   failure is an `isError` result with the field errors, the likely intended field for
-   each unknown key, the op's arguments and an example call (`arg_feedback.py`), in which
-   a credential argument's string, array or object reads `…`
+9. **Arguments** (`_named_input`, `_validated_input`). The `<repository>@<branch>`
+   namespace of a code op, of `knowledge.vector_search_set` or of
+   `knowledge.vector_search_status` is resolved first: `UNKNOWN_BRANCH`, and
+   `AUTH_INSUFFICIENT` when the read check could not run, are `isError` results; a read
+   the check needs that does not answer is a JSON-RPC error. A token's call is resolved
+   before these phases, by the screen (`_screen_tool_call`, `mcp_auth.py`), which answers
+   the same. Then the misspelled-argument refusal, then validation. A failure is an
+   `isError` result with the field errors, the likely intended field for each unknown key,
+   the op's arguments and an example call (`arg_feedback.py`), in which a credential
+   argument's string, array or object reads `…`
    ([wrong arguments](../reference/mcp.md#errors)).
-6. **Authorize** (`_authorize_call`), the shared gate.
-7. **Admission** (`_admission_refusal`): traffic class, the namespace rate tier, what an
-   admitted call leaves, read scope, history policy. On a 429 with a short hint the
-   transport waits once and re-checks (at most `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`).
-8. **Idempotency replay**, for an admitted caller only, who holds each role the stored
-   answer records; the stored answer of a call by a row's id, once the caller also holds
-   the op's role on the namespace it records.
-9. **Handler.**
-10. **Response.** `structuredContent` drops ranking and accounting detail
+10. **Audience** (`_call_reach`). The shared gate resolves the call's `audience` argument,
+    else the token's claim
+    ([reading for an audience](sharing.md#reading-for-an-audience)). A refusal is an
+    `isError` result, the 503 of a bot row that cannot be read a JSON-RPC error. Under an
+    audience that narrows the call, a `loom_search` that names no namespace is addressed
+    to one both the caller and the audience read (`_address_for_audience`), or refused
+    when there is none; a read that fails during this addressing is a JSON-RPC error.
+11. **Authorize** (`_authorize_call`), the shared gate. `namespace: "@me"` names nothing
+    over MCP, which serves no end user ([personal collection](sharing.md#the-model)): a
+    call that reaches the gate with it is refused `AUTH_INSUFFICIENT`, an `isError`
+    result. A token whose claims and grants do not reach the name is answered before
+    these phases, as for any namespace it cannot read
+    ([access](../reference/mcp.md#errors)). A grants or cell read that fails, at the gate
+    or at that earlier check (`mcp_auth._screen_tool_call`), is a JSON-RPC error.
+12. **Org slot** (`_hold_tenant_slot`). A call whose token names no org takes its org's
+    in-flight slot once authorized; the slot of a token's own org is held from the early
+    rate charge, before these phases (`mcp._charged_call`). `RATE_LIMITED` when the org's
+    share is all in use, and `SERVER_BUSY` when a pool's
+    [tenant reserve](failure-and-recovery.md#tenant-reserve) refuses the org what the call
+    holds, are `isError` results.
+13. **Admission** (`_admission_refusal`): traffic class, the namespace rate tier, the
+    bot's daily cost, what an admitted call leaves, read scope, history policy. On the
+    namespace tier's 429 with a short hint the transport waits once and re-checks (at most
+    `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`).
+14. **Idempotency replay**, for an admitted caller only, who holds each role the stored
+    answer records; the stored answer of a call by a row's id, once the caller also holds
+    the op's role on the namespace it records.
+15. **Handler.**
+16. **Response.** `structuredContent` drops ranking and accounting detail
     (`lean_results.py`; `explain=true` keeps it) and carries `ignored_args`.
 
 **Refusals are results, failures are errors.** A 4xx other than 401 (`LOCKED`,
 `PINNED_CONFLICT`, `BLACKLISTED`, `RESOURCE_NOT_FOUND`, a task-state code, `RATE_LIMITED`)
 comes back as `isError: true` with the structured body (`mcp_refusals.py`), so the client
 sees the guidance. A 401 and a 5xx (`OVERLOADED`, `BACKEND_TIMEOUT`, `SCHEMA_PENDING`) stay
-JSON-RPC errors with HTTP's body and retry hint.
+JSON-RPC errors with HTTP's body and retry hint. So does the 5xx of a check the phases
+above name, which runs before the handler (`gate_unavailable`): the error names the op
+that did not run, and the HTTP request still answers a JSON-RPC frame, so a batch keeps
+its other answers.
 
 The walkthroughs of one write (`memory.set`) and one read (`memory.search`) are in
 [memory architecture](memory-architecture.md).
@@ -483,7 +557,8 @@ The `lifespan` in `server/main.py` runs in every process, in this order (its ste
    configured tracker namespaces.
 8. **Token state and overrides.** Load the revoked-token snapshot
    (`server/auth/revocation.py`) and the signing keyring (`server/auth/keyring.py`); every
-   process refreshes both on its own timer. Start adopting the admin runtime overrides
+   process refreshes both on its own timer. The workers child process reads both at its
+   start and refreshes them on the same timers. Start adopting the admin runtime overrides
    (`loom.runtime_overrides`: rate limits, latency budgets and live settings) every
    `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`; the workers child process adopts them too. A
    live setting's override is laid over the process's own `settings`, so code reads it as
@@ -537,14 +612,15 @@ flowchart LR
     gw["loom-green"]
     gk["loom-green-workers"]
   end
-  shared[("loom-shared volume<br/>rate-limit buckets")]
+  shared[("loom-ratelimit tmpfs volume<br/>rate-limit buckets")]
   ch[("ClickHouse<br/>Cloud or OSS")]
   lb --> bw
   bw --> ch
   bk --> ch
   gw -.-> ch
-  bk --- shared
-  gk -.- shared
+  gk -.-> ch
+  bw --- shared
+  gw -.- shared
 ```
 
 - **Server processes hold no durable state.** Cross-replica state (revocations, signing
@@ -555,13 +631,14 @@ flowchart LR
   S3-compatible bucket instead. Under the Postgres authority, Postgres holds the tables
   [storage authority](storage-authority.md#the-tables) lists, among them the idempotency
   cache, its own erasure ledger and a copy of the recorded authority. A new Loom with
-  the same ClickHouse (and Postgres, under that authority), env config and
-  `LOOM_JWT_SECRET`, and that bucket while rows name objects in it, gets every feature
-  back.
+  the same ClickHouse (and Postgres, under that authority), env config,
+  `LOOM_JWT_SECRET` and sealing root (`LOOM_SEALING_SECRET`, or the key manager's
+  `LOOM_SEALING_KMS_KEY`, and `LOOM_SEALING_SECRET_PREVIOUS` while a reseal moves values
+  off it), and that bucket while rows name objects in it, gets every feature back.
 - **State outside ClickHouse and Postgres.** The code plane's git mirrors under
-  `var/code_repos` (a cache: a host without them re-clones) and the rate-limit buckets
-  on the `loom-shared` volume, neither the system of record; and, while any catalog row
-  names an object in it, `LOOM_DOCUMENT_S3_BUCKET`, holding the bytes of those
+  `var/code_repos` (a cache: a host without them re-clones) and the rate-limit table on
+  the `loom-ratelimit` tmpfs volume, neither the system of record; and, while any catalog
+  row names an object in it, `LOOM_DOCUMENT_S3_BUCKET`, holding the bytes of those
   originals.
 - **Two containers, one image.** `dev/docker-compose.cloud.yml` runs `loom-server`
   (`LOOM_BACKGROUND_WORKERS=off`) and `loom-workers` (`auto`: it runs the workers while it

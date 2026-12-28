@@ -9,16 +9,42 @@ stores when it applies the statement, as it renders the codec width
 new width (`redeclare_statements`). The migration file stays byte-identical:
 its checksum is recorded.
 
-The index tables (`INDEX_TABLES`) are the only tables a migration declares a vector
-index on; `tests/unit/test_schema_baseline.py` holds that.
+The quantization is the one the width takes unless the table's class names its own
+(`vector_hnsw_quantization_<class>`). The setting takes effect only where every index of
+the class is declared: at the migration that creates the class's first table, and at the
+embedding rebuild. A table created while the class has another takes the quantization
+that one declares, so a graph table and the staging table it fills from never differ.
+What the budget prices is what a table declares (`declared_quantization`).
+
+The index tables (`INDEX_TABLES`), each graph table and its staging table, are the only
+tables a migration declares a vector index on; `tests/unit/test_schema_baseline.py` holds
+that.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
-# Every table that holds a copy of a source table's vectors under the index.
-INDEX_TABLES: tuple[str, ...] = ("chunk_vectors", "memory_vectors")
+from server.core.vectors.index.classes import SHARED_GRAPH_CLASSES, VectorClass, graph_class
+from server.settings import settings
+
+# Every table that holds a copy of a source table's vectors under the index, in the order
+# the migrations create them: the graph tables a search reads (each of the four document
+# tables holds the graphs of the namespaces placed in it), and the staging table of each
+# index, where a build fills and materializes a namespace's graph.
+INDEX_TABLES: tuple[str, ...] = (
+    "chunk_vectors",
+    "memory_vectors",
+    "chunk_vectors_staging",
+    "memory_vectors_staging",
+    *(table for cls in SHARED_GRAPH_CLASSES for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")),
+    "memory_chunk_vectors",
+    "memory_chunk_vectors_staging",
+    "chunk_vectors_2",
+    "chunk_vectors_3",
+    "chunk_vectors_4",
+)
 INDEX_COLUMN = "embedding"
 INDEX_NAME = "embedding_hnsw"
 
@@ -38,22 +64,51 @@ CONSTRUCTION_CANDIDATES = 128
 GRANULARITY = 100_000_000
 
 
-def quantization(dim: int) -> str:
-    """The quantization the index takes for `dim`-wide vectors."""
+def width_quantization(dim: int) -> str:
+    """The quantization `dim`-wide vectors take by their width alone
+    (`QUANTIZATION_BY_WIDTH`)."""
     if type(dim) is not int or not 1 <= dim <= 65535:
         raise ValueError("Invalid vector index dimensions")
-    return next(
-        q
-        for width, q in QUANTIZATION_BY_WIDTH
-        if dim >= width and (q not in _WHOLE_BYTES or dim % 8 == 0)
-    )
+    return next(q for width, q in QUANTIZATION_BY_WIDTH if dim >= width and _takes(q, dim))
+
+
+def _takes(q: str, dim: int) -> bool:
+    """Whether quantization `q` takes `dim`-wide vectors."""
+    return q not in _WHOLE_BYTES or dim % 8 == 0
+
+
+def quantization(dim: int, cls: VectorClass) -> str:
+    """The quantization a new index of class `cls` is declared at for `dim`-wide vectors:
+    the class's `vector_hnsw_quantization_<class>`, or the width's (`width_quantization`)
+    when that is unset or does not take the width."""
+    chosen = _class_quantization(cls)
+    default = width_quantization(dim)
+    return chosen if chosen and _takes(chosen, dim) else default
+
+
+def _class_quantization(cls: VectorClass) -> str:
+    match cls:
+        case "documents":
+            return settings.vector_hnsw_quantization_documents
+        case "memory":
+            return settings.vector_hnsw_quantization_memory
+        case "code":
+            return settings.vector_hnsw_quantization_code
+        case "conversations":
+            return settings.vector_hnsw_quantization_conversations
+        case "entities":
+            return settings.vector_hnsw_quantization_entities
+        case "tracker":
+            return settings.vector_hnsw_quantization_tracker
+        case "other":
+            return settings.vector_hnsw_quantization_other
+    raise ValueError(f"unknown vector class {cls!r}")
 
 
 def index_type(dim: int, quantized: str = "") -> str:
-    """The index's `TYPE` expression for `dim`-wide vectors, at the quantization their
-    width takes, or at `quantized` where a caller measures another
-    (`bench/vector_loaded_bytes.py`)."""
-    q = quantized or quantization(dim)
+    """The index's `TYPE` expression for `dim`-wide vectors at the quantization
+    `quantized`, or, with none, the width's."""
+    q = quantized or width_quantization(dim)
     return (
         f"vector_similarity('hnsw', 'cosineDistance', {dim}, '{q}', "
         f"{MAX_CONNECTIONS}, {CONSTRUCTION_CANDIDATES})"
@@ -62,7 +117,7 @@ def index_type(dim: int, quantized: str = "") -> str:
 
 _CREATE_RE = re.compile(
     r"^\s*CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:`?loom`?\.)?`?"
-    rf"(?:{'|'.join(INDEX_TABLES)})`?\s*\(",
+    rf"({'|'.join(INDEX_TABLES)})`?\s*\(",
     re.IGNORECASE,
 )
 # The declared index, up to its dimension and quantization.
@@ -78,8 +133,20 @@ DECLARED = (
     "SELECT type_full FROM system.data_skipping_indices "
     "WHERE database = currentDatabase() AND table = {table:String} AND name = {name:String}"
 )
+# The same, of each index table that holds the index.
+DECLARED_TABLES = (
+    "SELECT table, type_full FROM system.data_skipping_indices "
+    "WHERE database = currentDatabase() AND table IN {tables:Array(String)} "
+    "AND name = {name:String}"
+)
 _WIDTH_RE = re.compile(
     r"^vector_similarity\(\s*'hnsw'\s*,\s*'cosineDistance'\s*,\s*(\d+)\s*,", re.IGNORECASE
+)
+
+
+_QUANTIZATION_RE = re.compile(
+    r"^vector_similarity\(\s*'hnsw'\s*,\s*'cosineDistance'\s*,\s*\d+\s*,\s*'(\w+)'",
+    re.IGNORECASE,
 )
 
 
@@ -90,17 +157,42 @@ def declared_width(type_full: str) -> int:
     return int(m.group(1)) if m else 0
 
 
+def declared_quantization(type_full: str) -> str:
+    """The quantization a declared index's `TYPE` expression names; '' when it names
+    none. Pure."""
+    m = _QUANTIZATION_RE.match(type_full.strip())
+    return m.group(1) if m else ""
+
+
+def table_class(table: str) -> VectorClass:
+    """The class of the index table `table`, without the database: its graph table's,
+    which a staging table fills (`classes.graph_class`)."""
+    return graph_class(f"loom.{table.removesuffix('_staging')}")
+
+
+def class_tables(cls: VectorClass) -> tuple[str, ...]:
+    """The index tables of class `cls`, without the database: its graph tables and
+    their staging tables."""
+    return tuple(t for t in INDEX_TABLES if table_class(t) == cls)
+
+
 def declares_index(stmt: str) -> bool:
     """Whether `stmt` creates an index table with its index."""
     return bool(_CREATE_RE.match(stmt) and _DECLARED_RE.search(stmt))
 
 
-def rewrite_statement(stmt: str, dim: int) -> str:
-    """`stmt` with the declared index at `dim` and that width's quantization;
-    any other statement unchanged. Pure."""
-    if not declares_index(stmt):
+def rewrite_statement(stmt: str, dim: int, declared: Mapping[str, str]) -> str:
+    """`stmt` with the declared index at `dim` and its class's quantization; any other
+    statement unchanged. `declared` is the `TYPE` expression of each index table that
+    holds the index, by table: a table of a class that already has one takes the
+    quantization that one declares, the class's first takes `quantization`."""
+    created = _CREATE_RE.match(stmt)
+    if not created or not _DECLARED_RE.search(stmt):
         return stmt
-    return _DECLARED_RE.sub(rf"\g<1>{dim}, '{quantization(dim)}'", stmt, count=1)
+    cls = table_class(created.group(1))
+    held = (declared_quantization(t) for name, t in declared.items() if table_class(name) == cls)
+    q = next((q for q in held if q and _takes(q, dim)), "") or quantization(dim, cls)
+    return _DECLARED_RE.sub(rf"\g<1>{dim}, '{q}'", stmt, count=1)
 
 
 def is_declared_index(table: str, line: str) -> bool:
@@ -116,5 +208,6 @@ def redeclare_statements(table: str, dim: int) -> tuple[str, str]:
     return (
         f"ALTER TABLE loom.{table} DROP INDEX IF EXISTS {INDEX_NAME}",
         f"ALTER TABLE loom.{table} ADD INDEX IF NOT EXISTS {INDEX_NAME} {INDEX_COLUMN} "
-        f"TYPE {index_type(dim)} GRANULARITY {GRANULARITY}",
+        f"TYPE {index_type(dim, quantization(dim, table_class(table)))} "
+        f"GRANULARITY {GRANULARITY}",
     )

@@ -308,6 +308,21 @@ def test_remove_of_a_worker_row_refuses_a_writer_who_is_not_its_owner(
     assert fake.rows == before
 
 
+@pytest.fixture(autouse=True)
+def _no_org_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No org has a removed or stale identity source: the pass's own cases below say what
+    it does with one."""
+
+    async def none(*_: Any, **__: Any) -> Any:
+        return cleanup.org_identity.Orphaned()
+
+    async def fresh() -> int:
+        return 0
+
+    monkeypatch.setattr(cleanup.org_identity, "retire_orphaned", none)
+    monkeypatch.setattr(cleanup.org_identity, "stale_sources", fresh)
+
+
 @pytest.fixture
 def work(monkeypatch: pytest.MonkeyPatch) -> Any:
     world = SimpleNamespace(
@@ -1683,6 +1698,95 @@ def test_the_pass_records_its_stale_sources_outside_private_work(
     assert added == [3]
 
 
+def test_the_pass_records_its_stale_org_identity_sources_outside_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pass does not add the designated sources it found stale to
+    `loom.knowledge.identity.org_stale`, or adds them inside its private scope."""
+    added: list[int] = []
+
+    async def scan(found: cleanup.Expired) -> None:
+        assert not diagnostics.public_diagnostics()
+        found.org_identity_stale = 2
+
+    monkeypatch.setattr(cleanup, "_run_once", scan)
+    monkeypatch.setattr(cleanup.metrics, "_org_identity_stale", SimpleNamespace(add=added.append))
+    asyncio.run(cleanup.run_once())
+    assert added == [2]
+
+
+@pytest.mark.parametrize(
+    ("done", "finished", "failures"),
+    [
+        (cleanup.org_identity.Orphaned(), True, 0),
+        (cleanup.org_identity.Orphaned(cut=True), False, 0),
+        (cleanup.org_identity.Orphaned(failed=2), True, 2),
+    ],
+)
+def test_a_pass_finishes_its_removed_org_identity_sources_before_it_idles(
+    monkeypatch: pytest.MonkeyPatch, done: Any, finished: bool, failures: int
+) -> None:
+    """Fails when a pass whose budget cut an org's retirement is idle, so the org waits a
+    whole idle period, when an org that failed is not noted, or when the stale count is
+    not read."""
+    noted: list[str] = []
+
+    async def retire(*_: Any, **__: Any) -> Any:
+        return done
+
+    async def stale() -> int:
+        return 4
+
+    monkeypatch.setattr(cleanup.org_identity, "retire_orphaned", retire)
+    monkeypatch.setattr(cleanup.org_identity, "stale_sources", stale)
+    monkeypatch.setattr(cleanup.pass_context, "note_failure", lambda e, what: noted.append(what))
+    found = cleanup.Expired()
+    assert asyncio.run(cleanup._retire_orphaned(time.monotonic(), found)) is finished
+    assert (len(noted), found.org_identity_stale) == (failures, 4)
+
+
+def test_a_failed_org_identity_read_is_noted_and_the_pass_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a retirement that cannot read its rows stops the pass, or skips the stale
+    count, so a failure that repeats every pass silences the stale alert."""
+    noted: list[str] = []
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise OSError("the registry did not answer")
+
+    async def stale() -> int:
+        return 3
+
+    monkeypatch.setattr(cleanup.org_identity, "retire_orphaned", unread)
+    monkeypatch.setattr(cleanup.org_identity, "stale_sources", stale)
+    monkeypatch.setattr(cleanup.pass_context, "note_failure", lambda e, what: noted.append(what))
+    found = cleanup.Expired()
+    assert asyncio.run(cleanup._retire_orphaned(time.monotonic(), found)) is True
+    assert noted == ["source retirement"] and found.org_identity_stale == 3
+
+
+def test_an_unread_stale_count_keeps_a_cut_retirement_from_idling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a stale count that cannot be read after a retirement its budget cut lets
+    the pass idle, or drops the failures of the orgs it retired."""
+    noted: list[str] = []
+
+    async def retire(*_: Any, **__: Any) -> Any:
+        return cleanup.org_identity.Orphaned(cut=True, failed=1)
+
+    async def unread() -> int:
+        raise OSError("the registry did not answer")
+
+    monkeypatch.setattr(cleanup.org_identity, "retire_orphaned", retire)
+    monkeypatch.setattr(cleanup.org_identity, "stale_sources", unread)
+    monkeypatch.setattr(cleanup.pass_context, "note_failure", lambda e, what: noted.append(what))
+    found = cleanup.Expired()
+    assert asyncio.run(cleanup._retire_orphaned(time.monotonic(), found)) is False
+    assert len(noted) == 2 and found.org_identity_stale == 0
+
+
 def _pass_in(ctx: Any) -> None:
     """One pass inside the pass context `ctx`, which `asyncio.run` copies into its task."""
     assert cleanup.pass_context.current() is ctx
@@ -1906,7 +2010,7 @@ def test_a_removal_for_good_pages_the_copies_and_leaves_the_held_ones_to_the_rel
     monkeypatch.setattr(cleanup.legal_holds, "held_set", held_set)
     monkeypatch.setattr(cleanup.document_removals, "removals_where", deferred)
     monkeypatch.setattr(cleanup.gov_store, "stored_addresses", addresses)
-    monkeypatch.setattr(cleanup.store, "deleted_copies", none_deleted)
+    monkeypatch.setattr(cleanup.store, "sync_copies", none_deleted)
     monkeypatch.setattr(cleanup.document_removals, "privacy_remove", privacy_remove)
     monkeypatch.setattr(
         cleanup.metrics, "record_governance_removals", lambda **kw: counted.append(kw)
@@ -1984,7 +2088,7 @@ def test_a_removal_for_good_records_the_copies_an_earlier_removal_left_restorabl
     monkeypatch.setattr(cleanup.legal_holds, "held_set", no_holds)
     monkeypatch.setattr(cleanup.document_removals, "removals_where", deferred)
     monkeypatch.setattr(cleanup.store, "assigned_copies", no_live)
-    monkeypatch.setattr(cleanup.store, "deleted_copies", deleted)
+    monkeypatch.setattr(cleanup.store, "sync_copies", deleted)
     monkeypatch.setattr(cleanup.document_removals, "removed_records_of", records)
     monkeypatch.setattr(cleanup.document_removals, "privacy_remove", privacy_remove)
     monkeypatch.setattr(cleanup.metrics, "record_governance_removals", lambda **kw: None)
@@ -2050,7 +2154,7 @@ def test_a_removal_for_good_of_an_assigned_source_purges_both_of_its_homes(
     monkeypatch.setattr(cleanup.mirrors, "live_mirror", live_mirror)
     monkeypatch.setattr(cleanup.store, "assigned_copies", assigned_copies)
     monkeypatch.setattr(cleanup.gov_store, "stored_addresses", tagged)
-    monkeypatch.setattr(cleanup.store, "deleted_copies", deleted)
+    monkeypatch.setattr(cleanup.store, "sync_copies", deleted)
     monkeypatch.setattr(cleanup.document_removals, "removed_records_of", no_records)
     monkeypatch.setattr(cleanup.document_removals, "privacy_remove", privacy_remove)
     monkeypatch.setattr(cleanup.metrics, "record_governance_removals", lambda **kw: None)
@@ -2101,7 +2205,7 @@ def test_a_removal_for_good_records_no_copy_an_earlier_source_of_its_name_delete
     monkeypatch.setattr(cleanup.legal_holds, "held_set", no_holds)
     monkeypatch.setattr(cleanup.document_removals, "removals_where", nothing)
     monkeypatch.setattr(cleanup.gov_store, "stored_addresses", nothing)
-    monkeypatch.setattr(cleanup.store, "deleted_copies", deleted)
+    monkeypatch.setattr(cleanup.store, "sync_copies", deleted)
     monkeypatch.setattr(cleanup.document_removals, "removed_records_of", no_records)
     decided = Decided("source_removed")
     assert asyncio.run(cleanup.remove_for_good(src, _removal_change(_item()), decided=decided)).done

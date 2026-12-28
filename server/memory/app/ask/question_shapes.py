@@ -120,10 +120,10 @@ def is_when_question(query: str) -> bool:
 
 
 # A chain question names its answer through another entity's
-# attribute — "the citizenship of the CEO of Twitter", "where the spouse of
-# Igor of Kiev died", "the capital of the country where X was born". One
+# attribute — "the citizenship of the CEO of Northwind", "where the spouse of
+# Ivo of Brennholt died", "the capital of the country where X was born". One
 # embedding of the whole sits between the hops: the first-hop memory ranks
-# (the CEO is Bernard Arnault) and the second-hop memory (Arnault's
+# (the CEO is Pell Okafor) and the second-hop memory (Okafor's
 # citizenship) never enters the pool because the question never says his
 # name. On multi-hop questions over updated facts the second-hop fact
 # was in the store for the answers that said "the memories do not state …".
@@ -144,8 +144,8 @@ def is_chain_question(query: str) -> bool:
     if len(q) < 20 or not head:
         return False
     # Two relational links after the wh-head: "the citizenship OF the CEO OF
-    # Twitter", "the partner OF Laura Bush associated WITH". One link ("the
-    # CEO of Twitter") is a single hop.
+    # Northwind", "the partner OF Dana Whitlock associated WITH". One link ("the
+    # CEO of Northwind") is a single hop.
     return len(_CHAIN_LINK_RE.findall(q[head.end() :])) >= 2
 
 

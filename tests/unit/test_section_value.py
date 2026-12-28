@@ -689,7 +689,7 @@ def test_the_repository_docs_merge_keeps_noise_after_the_close_hits() -> None:
 
     base = [_hit("kb://sync", 0.9, noise=True), _hit("kb://design", 0.5)]
     extra = [_hit("repo://adr", 0.7)]
-    assert [h.source_uri for h in merge_hits(base, extra, 3)] == [
+    assert [h.source_uri for h in merge_hits(base, extra)] == [
         "repo://adr",
         "kb://design",
         "kb://sync",
@@ -710,7 +710,7 @@ def test_a_reranked_page_keeps_noise_below_an_admitted_repository_hit(
         hits = [_hit("kb://sync", 0.95, noise=True), _hit("kb://design", 0.6)]
         return KnowledgeSearchOutput(results=hits, embedding_model="m", reranked_by="builtin:x")
 
-    async def resolve(inp):
+    async def resolve(inp, *, scope=None):
         return knowledge_search.SearchRequest(inp, (inp.namespace,), ())
 
     async def run(request, plan):
@@ -718,7 +718,7 @@ def test_a_reranked_page_keeps_noise_below_an_admitted_repository_hit(
             await _search(request.input), None, SimpleNamespace(marked=False), [], 0
         )
 
-    async def prepare(org, namespaces, *, keeps_stale=False):
+    async def prepare(org, namespaces, *, keeps_stale=False, counts_left_out=False):
         return source_access.ReadPlan(org, keeps_stale=keeps_stale)
 
     monkeypatch.setattr(knowledge_search, "resolve_search", resolve)

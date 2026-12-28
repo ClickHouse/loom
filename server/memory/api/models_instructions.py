@@ -25,6 +25,8 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from server.code.domain.index.remote import RepoReference
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 from server.memory.domain.instruction_lines import parse_marker
 from server.operations.reply_shape import ReplyChars
@@ -32,6 +34,8 @@ from server.operations.reply_shape import ReplyChars
 MARKER_PATTERN = r"^loom:[0-9a-f]{12}\.[0-9a-f]{8}$"
 # A file's text in the plan, in UTF-8 bytes.
 MAX_FILE_BYTES = 262_144  # not a setting: the generated wire schema holds it
+# The restricted rules a plan names.
+RESTRICTED_MAX = 20  # not a setting: the generated wire schema holds it
 
 
 class InstructionFile(BaseModel):
@@ -43,7 +47,7 @@ class InstructionFile(BaseModel):
     text: str = Field(max_length=MAX_FILE_BYTES)
 
 
-class InstructionsPlanInput(ReplyChars):
+class InstructionsPlanInput(ReplyChars, AudienceInput):
     """Plan the rules from Loom for one instruction file of a repository."""
 
     org: str
@@ -98,19 +102,19 @@ class InstructionLine(BaseModel):
     # already_stated).
     text: str = ""
     # The file that holds the line; "" for an added one.
-    path: str = ""
+    path: Annotated[str, CONTENT] = ""
     # The line's 1-based number in `path` before the edit; 0 for an added line, and for a
     # line Loom knows only from the default branch.
     line: int = 0
     # close: the file line the rule is close to; updated: the line it replaces.
-    line_text: str = ""
+    line_text: Annotated[str, CONTENT] = ""
     # removed and updated: why, in words ("deleted in Loom").
     reason: str = ""
     # False when the line is in a file other than the target, which the plan never edits.
     applied: bool = True
     # added: "path:line" of a line that states the rule in a file the client does not load
     # at session start.
-    also_in: str = ""
+    also_in: Annotated[str, CONTENT] = ""
 
 
 class InstructionEdit(BaseModel):
@@ -125,7 +129,7 @@ class InstructionEdit(BaseModel):
     op: Literal["insert", "replace", "remove", "mark"]
     # 1-based; for insert, one past the last line appends.
     line: int
-    lines: list[str] = Field(default_factory=list)
+    lines: Annotated[list[str], CONTENT] = Field(default_factory=list)
     marker: str = ""
 
 
@@ -162,6 +166,36 @@ class InstructionRefusal(BaseModel):
     detail: str = ""
 
 
+class InstructionCopied(BaseModel):
+    """A memory whose text was copied from outside Loom, which the plan writes into no
+    instruction file: agents read those files as trusted, so copied text becomes a rule
+    only once a person writes it as their own."""
+
+    # The memory's id.
+    memory_id: str
+    # The memory's key.
+    key: str
+    # The namespace the memory lives in.
+    namespace: str
+    # Its class: "imported" (an import, a migration, or a row stored with no class) or
+    # "external" (read back from an upstream).
+    source_class: str
+    # Why, in words: what the plan left out and how a person makes it a rule.
+    reason: str = ""
+
+
+class InstructionRestricted(BaseModel):
+    """A rule the plan left out because it drew on items only some readers may open.
+    Named only to a caller every item's list admits, with no item and no rule text."""
+
+    # The memory's id.
+    memory_id: str
+    # The memory's key.
+    key: str
+    # The namespace it belongs to.
+    namespace: str
+
+
 class InstructionsScanned(BaseModel):
     """What the plan looked at. Each memory counted in `repo_tagged` is counted once more,
     in `eligible` or in one refusal count, unless `truncated`."""
@@ -183,7 +217,8 @@ class InstructionsScanned(BaseModel):
     # Put forward, never decided.
     undecided: int = 0
     # Refused for any other reason: conflicted, expired, out of date (or its check could
-    # not be read), sensitive, another user's, a procedure, not one line of text.
+    # not be read), sensitive, another user's, a procedure, not one line of text, copied
+    # from outside Loom.
     other: int = 0
     # Waiting for review.
     waiting_review: int = 0
@@ -210,11 +245,11 @@ PlanReason = Literal[
 PlanNote = Literal["over_200_lines", "over_32_kib", "cut_at_32_kib", "out_of_date_unread"]
 
 
-class InstructionsPlanOutput(BaseModel):
+class InstructionsPlanOutput(AudienceEcho):
     # The repository as "repo:<10 hex>".
     repo: str
     # The file the edit is for.
-    target_path: str
+    target_path: Annotated[str, CONTENT]
     # sha256 of the target's text as received; "" for a file that does not exist yet. A
     # client applies `edits` only to a text that still has this hash.
     base_sha256: str
@@ -222,9 +257,9 @@ class InstructionsPlanOutput(BaseModel):
     edits: list[InstructionEdit] = Field(default_factory=list)
     # The received text with `edits` applied; null when nothing changes (never write it
     # then). A plugin's redacted text holds placeholders: apply `edits` to the real text.
-    new_text: str | None = None
+    new_text: Annotated[str | None, CONTENT] = None
     # The same edit as a unified diff `git apply` accepts; "" when nothing changes.
-    diff: str = ""
+    diff: Annotated[str, CONTENT] = ""
     added: list[InstructionLine] = Field(default_factory=list)
     updated: list[InstructionLine] = Field(default_factory=list)
     removed: list[InstructionLine] = Field(default_factory=list)
@@ -234,6 +269,12 @@ class InstructionsPlanOutput(BaseModel):
     close: list[InstructionLine] = Field(default_factory=list)
     # Named memories that cannot become rules.
     refused: list[InstructionRefusal] = Field(default_factory=list)
+    # Memories, named or found, left out because their text was copied from outside Loom,
+    # and those whose line keeps the file's text for that reason, each once.
+    copied: list[InstructionCopied] = Field(default_factory=list)
+    # The repository's rules left out because they drew on items only some readers may
+    # open, at most 20: named only to a caller every item's list admits, and in no count.
+    restricted: list[InstructionRestricted] = Field(default_factory=list, max_length=RESTRICTED_MAX)
     # Why nothing was added: no_namespace, not_readable, no_repo_tagged_memories,
     # none_eligible, no_room (the 32 KiB Codex reads), only_close, all_stated.
     reason: PlanReason = ""
@@ -350,7 +391,7 @@ class InstructionRef(BaseModel):
     # The repository's "owner/name"; '' when no sync named it.
     repo_name: str = ""
     # The file holding the memory's line; '' when unknown.
-    path: str = ""
+    path: Annotated[str, CONTENT] = ""
     # The default-branch commit the ref was recorded at; '' for a review's decline or keep.
     commit: str = ""
     # present: a loaded file carries the memory's marker; kept: present, and a reviewer kept

@@ -33,9 +33,11 @@ AccessCode = Literal[
     "identity_ambiguous",
     # The person has no verified email: email, domain and group entries cannot match.
     "no_verified_email",
-    # Reads leave the copy out: it is a copy of a source assigned to a worker whose
-    # connection nobody verified within the bound, or whose copies a switch to mirrored
-    # access left in the namespace. Nobody reads it, whatever its list says.
+    # Reads leave the item out: a copy of a source assigned to a worker whose connection
+    # nobody verified within the bound, or whose copies a switch to mirrored access left in
+    # the namespace, a document of a source set to withhold whose deletion clock is past
+    # its bound, any mirrored copy while sign-in is off, or a connected or crawl source's
+    # copy while mirrored sources are off. Nobody reads it, whatever its list says.
     "copy_withheld",
     # The copy has no current access list: nobody reads it.
     "list_unread",
@@ -53,6 +55,14 @@ AccessCode = Literal[
     "listed_group",
     # A listed group holds the person, but its membership was read past the bound.
     "membership_stale",
+    # A listed group holds the person, but they are in more of the source's groups than
+    # the deployment's per-reader bound, so only an entry that names them admits them.
+    "group_cap_exceeded",
+    # A listed group holds the person, but the source's count of the readers past that
+    # bound is not known for them (before its first count, after a count that failed, or
+    # with more readers past it than the count names), so only an entry that names them
+    # admits them.
+    "group_cap_unknown",
     # No entry of the list names the person, or the copy is a worker's for its owner alone.
     "not_listed",
     # The list admits the person, but search and listing leave the copy out for them: an
@@ -82,6 +92,8 @@ def list_reasons(
     domains: frozenset[str] = frozenset(),
     groups: frozenset[str] = frozenset(),
     stale_groups: frozenset[str] = frozenset(),
+    capped: bool = False,
+    uncounted: bool = False,
     opted_in: bool = False,
     classified: bool = False,
 ) -> tuple[bool, list[AccessCode]]:
@@ -89,21 +101,24 @@ def list_reasons(
     say why, in `ACCESS_CODES` order. `fresh`: the copy's evidence (its own list's read
     time, or its source's listing) is within its source's bound. `groups` are the listed
     groups whose membership, read within the bound, holds one of the person's verified
-    `emails`; `stale_groups` those read past it. An empty `subject` is no person, whom
-    only `anyone` admits. Admission is `allows` on the same inputs, as a read judges it.
-    `opted_in`: the copy's source sets `discover_org_wide`; `classified`: its writer
-    classes its lists. With them, an admitted copy that search and listing leave out
-    (`access_list.discoverable`) adds `not_discoverable`."""
+    `emails`; `stale_groups` those read past it. `capped`: the copy's source holds the
+    person past its per-reader group bound; `uncounted`: its count of the readers past
+    that bound is not known for the person. Either way no group admits them. An empty
+    `subject` is no person, whom only `anyone` admits. Admission is `allows` on the same
+    inputs, as a read judges it. `opted_in`: the copy's source sets `discover_org_wide`;
+    `classified`: its writer classes its lists. With them, an admitted copy that search
+    and listing leave out (`access_list.discoverable`) adds `not_discoverable`."""
     if access.unread:
         return False, ["list_unread"]
     if not fresh:
         return False, ["list_stale"]
+    held = capped or uncounted
     admits = partial(
         allows,
         subject=subject,
         emails=emails,
         domains=domains,
-        groups=groups,
+        groups=frozenset() if held else groups,
         canonical_owner=canonical_owner,
     )
     reads = admits(access)
@@ -111,6 +126,7 @@ def list_reasons(
         access, opted_in=opted_in, classified=classified, admits=admits
     )
     person = bool(subject)
+    in_listed = person and not (groups | stale_groups).isdisjoint(access.groups)
     hits: tuple[tuple[AccessCode, bool], ...] = (
         ("no_verified_email", person and not emails),
         ("anyone", access.anyone),
@@ -122,8 +138,10 @@ def list_reasons(
         ),
         ("listed_email", person and not emails.isdisjoint(access.emails)),
         ("listed_domain", person and not domains.isdisjoint(access.domains)),
-        ("listed_group", person and not groups.isdisjoint(access.groups)),
-        ("membership_stale", person and not stale_groups.isdisjoint(access.groups)),
+        ("listed_group", person and not held and not groups.isdisjoint(access.groups)),
+        ("membership_stale", person and not held and not stale_groups.isdisjoint(access.groups)),
+        ("group_cap_exceeded", in_listed and capped),
+        ("group_cap_unknown", in_listed and uncounted),
         ("not_listed", not reads),
         ("not_discoverable", hidden),
     )

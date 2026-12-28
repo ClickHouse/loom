@@ -12,14 +12,25 @@
 // memory.evidence or memory.digests. The section is opt-in on the server; this
 // is the client that opts in, at session start, where the agent orients.
 // LOOM_CONTEXT_RUNS=false leaves it out; LOOM_CONTEXT_RUNS_LIMIT bounds the rows.
+//
+// The pack also counts the person's rows kept in their own scope because they
+// drew on items only some readers may open (`kept_count`), which one line
+// says to the person (keptLine): in the notice, never in the primer.
 
 import { createHash } from "node:crypto";
 import { WEEK_MS, durableStateDir, markWeekly, noticeLineOf, tokensOf, weeklyShownAt } from "./attention.mjs";
 import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { hostText } from "./host-text.mjs";
-import { envNumber, envSwitch, planeEnabled, pluginDefaults, promptRecallMode } from "./loom-client.mjs";
-import { recalledDataBlock } from "./prompt-recall.mjs";
+import {
+  envNumber,
+  envSwitch,
+  planeEnabled,
+  pluginDefaults,
+  promptRecallMode,
+  vocabularyMode,
+} from "./loom-client.mjs";
+import { neutraliseTagName, recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { blockKeyFor, noteBranch } from "./working-memory.mjs";
@@ -92,7 +103,11 @@ export function scopedEndedAnswered(scopeKey, scopedEnded, { now = Date.now(), d
  *  `endedSince` (ms, 0 for none) asks for the count of `scopedEndedSince`.
  *  `attentionSlot` asks for the user's out-of-date memories, which this hook
  *  prints in slot 1 of the attention section, and lets the server take them
- *  out of the pack's sections; false where the section has no room for them. */
+ *  out of the pack's sections; false where the section has no room for them.
+ *  `keptCount` asks for the count of the person's kept rows (keptLine).
+ *  The pack also returns the team vocabulary's manifest, which the prompt and file
+ *  hooks match with (lib/vocabulary.mjs); with the vocabulary off it serves no
+ *  vocabulary at all, its startup index included. */
 export function startPackBody(
   scope,
   payload,
@@ -104,6 +119,7 @@ export function startPackBody(
     recallAhead = false,
     endedSince = 0,
     attentionSlot = true,
+    keptCount = true,
   } = {},
 ) {
   const sessionId = payload.session_id || "";
@@ -133,6 +149,8 @@ export function startPackBody(
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),
     ...(endedSince ? { scoped_ended_since: new Date(endedSince).toISOString() } : {}),
     attention_slot: attentionSlot,
+    ...(keptCount ? { kept_count: true } : {}),
+    ...(vocabularyMode(env) === "off" ? { include_vocabulary: false } : { vocabulary_manifest: true }),
   };
   if (wantsRuns(env)) {
     body.include_runs = true;
@@ -147,6 +165,10 @@ export function startPackBody(
 // How the pack renders its taken-up rows: a section inside its tags, after a blank line.
 const TAKEN_UP_OPEN = "\n<taken_up_memories>\n";
 const TAKEN_UP_CLOSE = "\n</taken_up_memories>";
+// The lines that open and close a section's text copied from outside Loom, which the
+// pack fences as data under a nonce (`context_layout.fence_section`).
+const FENCE_OPEN = /^<<data \S+ ([0-9a-f]{8})>>$/;
+const FENCE_CLOSE = /^<<\/data ([0-9a-f]{8})>>$/;
 
 /** The pack's text as the primer prints it: its `taken_up_memories` section without
  *  the rows its `other_namespaces` section printed. Both read the namespaces the user
@@ -156,9 +178,9 @@ const TAKEN_UP_CLOSE = "\n</taken_up_memories>";
  *  `#<resource>` for a row read from a source resource, which a pin does not. Any other
  *  line stays: an opening sentence explains labels for the sections after it too. A
  *  key can hold a `#`, so a hit at key `a#b` goes too when `a` is pinned: only the
- *  server knows its rows exactly. A section with no line left goes with its tags. The
- *  section is found from the end: every section after it escapes stored text, which
- *  cannot write its tag. */
+ *  server knows its rows exactly. A fence around the section's text with no line left
+ *  goes, and a section with no line left goes with its tags. The section is found from
+ *  the end: every section after it escapes stored text, which cannot write its tag. */
 export function primerPackText(result) {
   const rendered = typeof result?.rendered === "string" ? result.rendered : "";
   const pins = result?.section_meta?.other_namespaces?.citations || [];
@@ -179,9 +201,50 @@ export function primerPackText(result) {
     else if (!line.startsWith(" ")) dropped = false;
     return !dropped;
   });
+  const fence = kept.length === 2 && FENCE_OPEN.exec(kept[0]);
+  if (fence && kept[1] === `<</data ${fence[1]}>>`) kept.length = 0;
   if (kept.length) return `${rendered.slice(0, body)}${kept.join("\n")}${rendered.slice(end)}`;
   const after = close < 0 ? rendered.length : close + TAKEN_UP_CLOSE.length;
   return rendered.slice(0, rendered[start - 1] === "\n" ? start - 1 : start) + rendered.slice(after);
+}
+
+// The bytes of the quoted section names the own-sections line lists, joined: the plugin's
+// own bound, which keeps the line short. Past it the line names none.
+const OWN_SECTION_NAMES_MAX = 2048;
+
+/** The line naming the caller's own profile sections that carry per-item entries
+ *  and that the start pack served: `own_sections` of the `include_per_item` entry
+ *  in its `applied`. Loading such a section is a per-item read: the session's
+ *  writes carry its items, whether the server then keeps or labels them, so the
+ *  line names the ways to end that: the `automatic_per_item` setting (and the MCP
+ *  URL's `include_per_item`) at false, or deleting the sections, and a new
+ *  session. The server counts a per-item read toward the reader's later writes
+ *  for its per-item read window (`LOOM_LABELS_TOKEN_RUN_WINDOW_S`), so those
+ *  ways hold once that window has passed since the sections were last loaded.
+ *  The plugin's own entry (`ownEntry`) holds that URL in its `server_url`
+ *  option, and any other client in its MCP entry. It names no item; sections
+ *  whose names are too long to list are counted. "" when the pack served none. */
+export function ownSectionsLine(result, { ownEntry = false } = {}) {
+  const entry = (Array.isArray(result?.applied) ? result.applied : []).find((e) => e?.field === "include_per_item");
+  const own = entry?.served?.own_sections;
+  const labels = Array.isArray(own) ? own.filter((label) => typeof label === "string" && label) : [];
+  if (!labels.length) return "";
+  const names = labels.map((label) => JSON.stringify(label)).join(", ");
+  const one = labels.length === 1;
+  const verb = one ? "carries" : "carry";
+  const said =
+    Buffer.byteLength(names) <= OWN_SECTION_NAMES_MAX
+      ? `your profile section${one ? "" : "s"} ${names} ${verb}`
+      : `${labels.length} of your profile sections ${verb}`;
+  const [them, which, was] = one ? ["it", "section", "it was"] : ["them", "sections", "they were"];
+  const url = ownEntry ? "server_url" : "the MCP server's URL";
+  return (
+    `# Loom: ${said} restricted items: loading ${them} is a per-item read, so this session's writes carry ` +
+    "those items too, and readers the items' access lists leave out cannot read those writes. " +
+    `To end that, set automatic_per_item to false (and include_per_item=false in ${url}) ` +
+    `or delete the ${which}, and start a new session; the writes of a session that does not load ${them} ` +
+    `stop carrying those items once the server's per-item read window has passed since ${was} last loaded.`
+  );
 }
 
 /** The line that names the repository's memory tag, or "" without a repository:
@@ -242,6 +305,10 @@ export function renderPrimer(parts) {
   );
 }
 
+/** Whether `primer`, renderPrimer's text, holds `text` of the pack to its end: a cut drops
+ *  lines, and what is left is rewritten (recalledDataBlock, hostText). */
+export const primerHolds = (primer, text) => primer.includes(hostText(neutraliseTagName(text)));
+
 /** The primer as it is built, before its escapes. `textMax` counts it as printed. */
 function primerText({
   notices = [],
@@ -292,13 +359,24 @@ function primerText({
 }
 
 /** Remove the last line of `lines`, then any blank line or heading left at
- *  the end with nothing under it: a markdown heading, or a pack section's
- *  opening tag (`<procedures>`). Returns the lines removed, in their order. */
+ *  the end with nothing under it: a markdown heading, a pack section's opening
+ *  tag (`<procedures>`) or a fence's opening marker (`FENCE_OPEN`). A fence's
+ *  closing marker at the end stays while a line of its text does: the line
+ *  before it goes, so no cut leaves a fence open. Returns the lines removed, in
+ *  their order. */
 function dropLastLine(lines) {
-  const gone = [lines.pop()];
-  while (lines.length && (lines.at(-1).trim() === "" || /^(#{1,6}\s|<[a-z_]+>$)/.test(lines.at(-1)))) {
+  const closing = FENCE_CLOSE.exec(lines.at(-1) ?? "") ? lines.pop() : "";
+  const gone = lines.length ? [lines.pop()] : [];
+  while (
+    lines.length &&
+    (lines.at(-1).trim() === "" || /^(#{1,6}\s|<[a-z_]+>$)/.test(lines.at(-1)) || FENCE_OPEN.test(lines.at(-1)))
+  ) {
     gone.unshift(lines.pop());
   }
+  if (!closing) return gone;
+  const opening = FENCE_OPEN.exec(lines[lines.findLastIndex((line) => FENCE_OPEN.test(line))] ?? "");
+  if (opening && closing === `<</data ${opening[1]}>>`) lines.push(closing);
+  else gone.push(closing);
   return gone;
 }
 
@@ -313,6 +391,51 @@ export function sessionStartOutput(primer, notice = "") {
   const output = { systemMessage: hostText(notice) };
   if (context) output.hookSpecificOutput = { hookEventName: "SessionStart", additionalContext: context };
   return `${JSON.stringify(output)}\n`;
+}
+
+/** The line that counts the person's kept rows (`kept`, the pack's answer to
+ *  `kept_count`): rows kept in their own scope because they drew on items only
+ *  some readers may open, whoever wrote them, with the dashboard page that lists
+ *  them, a path on it joined to `serverUrl`; "10,000+" for a count that stopped
+ *  there (`capped`). For rows in several namespaces it says how many hold them
+ *  (`namespaces`, which a server a release behind does not send), and the page is
+ *  that of the one that holds the most. It names no item and no row. "" for a
+ *  count of 0 and for an answer with no count: a failed pack, a count that failed,
+ *  a server a release behind (which names `kept_count` in `ignored_args`). */
+export function keptLine(kept, { serverUrl = "" } = {}) {
+  const count = kept?.count;
+  if (!Number.isSafeInteger(count) || count <= 0) return "";
+  const capped = kept.capped === true;
+  const n = `${count.toLocaleString("en-US")}${capped ? "+" : ""}`;
+  const [noun, verb] = count === 1 && !capped ? ["memory is", "it drew"] : ["memories are", "they drew"];
+  const spread = Number.isSafeInteger(kept.namespaces) && kept.namespaces > 1 ? kept.namespaces : 0;
+  const link = keptLink(kept.link, serverUrl);
+  const where = spread ? `, in ${spread.toLocaleString("en-US")} namespaces` : "";
+  const to = link ? `${spread ? "; the one that holds the most" : ""}: ${link}` : "";
+  return `${n} ${noun} kept in your own scope because ${verb} on items only some readers may open${where}${to}`;
+}
+
+/** `link` as an http(s) URL, a path joined to `serverUrl`; "" for anything else. */
+function keptLink(link, serverUrl) {
+  if (typeof link !== "string" || !link) return "";
+  try {
+    const url = link.startsWith("/") ? new URL(link, serverUrl) : new URL(link);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+/** sessionStartOutput with the kept line (keptLine) added: after the other notices
+ *  where the host shows the person one (`systemMessage`), else as the last line,
+ *  after the primer, as a line the agent passes on (noticeLineOf). The primer's
+ *  text is the same with the line or without: the host sends it in one cached
+ *  block, which a count that changes would rewrite. */
+export function startOutputWithKept(primer, notice, kept, { systemMessage = false } = {}) {
+  if (!kept) return sessionStartOutput(primer, notice);
+  if (systemMessage) return sessionStartOutput(primer, [notice, kept].filter(Boolean).join("\n"));
+  const lead = primer && !primer.endsWith("\n") ? `${primer}\n` : primer;
+  return sessionStartOutput(`${lead}${noticeLineOf({ text: kept })}\n`, notice);
 }
 
 /** What the SessionStart hook prints for a session whose token no header

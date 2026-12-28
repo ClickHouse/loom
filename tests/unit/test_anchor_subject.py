@@ -52,7 +52,7 @@ class _Files:
     def __init__(self) -> None:
         self.definitions: dict[tuple[str, str, str], Definition] = {}
         self.descends: set[tuple[str, str]] = set()
-        self.commits: dict[str, CommitRef] = {}
+        self.commits: dict[str, list[CommitRef]] = {}  # by path, newest first
         self.ranges: dict[tuple[str, str], Range] = {}
         self.wide_ranges = 0
 
@@ -66,7 +66,9 @@ class _Files:
     async def range(self, base: str, head: str) -> Range | None:
         return self.ranges.get((base, head), Range(base, {}))
 
-    async def last_commits(self, base: str, head: str, paths: Sequence[str]) -> dict[str, Any]:
+    async def path_commits(
+        self, base: str, head: str, paths: Sequence[str]
+    ) -> dict[str, list[CommitRef]]:
         return {p: self.commits[p] for p in paths if p in self.commits}
 
 
@@ -179,9 +181,9 @@ def _subject(world: dict[str, Any]) -> DocumentAnchors:
     return world["subject"]  # type: ignore[no-any-return]
 
 
-async def _move(world: dict[str, Any], row: AnchorRow, link: Link) -> WavePlan:
+async def _move(world: dict[str, Any], row: AnchorRow, link: Link, *, latest: str = "") -> WavePlan:
     world["stored"][DOC] = [row]
-    await _subject(world).write_moves(ORG, CNS, [Move(row, link)], HEAD)
+    await _subject(world).write_moves(ORG, CNS, [Move(row, link, latest)], HEAD)
     (wave,) = world["waves"]
     return wave  # type: ignore[no-any-return]
 
@@ -259,11 +261,32 @@ async def test_change_kind_comes_from_the_signature_prints(world: dict[str, Any]
     assert row["change_kind"] == "signature" and row["mark_id"] == t.after.mark_id
 
 
-async def test_the_part_names_the_commit_and_author_that_changed_its_file(
+@pytest.mark.parametrize(
+    ("change", "row", "latest", "newest_first"),
+    [
+        # the follow named the commit that changed the code: a later one changed only
+        # other lines of its file
+        ({"changed_since": "c" * 40}, {}, "c" * 40, [("e" * 40, "bob"), ("c" * 40, "ada")]),
+        # changed again since it was marked: the newest one on its file
+        (
+            {"changed_since": BASE, "checked_hash": "body-2"},
+            {"state": "changed", "changed_since": BASE, "checked_hash": "body-1"},
+            "",
+            [("c" * 40, "ada"), ("e" * 40, "bob")],
+        ),
+    ],
+)
+async def test_the_part_names_the_commit_and_author_that_changed_its_code(
     world: dict[str, Any],
+    change: dict[str, Any],
+    row: dict[str, Any],
+    latest: str,
+    newest_first: list[tuple[str, str]],
 ) -> None:
-    world["files"].commits["src/billing.py"] = CommitRef(sha="c" * 40, author="ada", time=1)
-    wave = await _move(world, _row(), _changed())
+    world["files"].commits["src/billing.py"] = [
+        CommitRef(sha, author, time=1, rank=n) for n, (sha, author) in enumerate(newest_first)
+    ]
+    wave = await _move(world, _row(**row), _changed(**change), latest=latest)
     (t,) = wave.marks.transitions
     (part,) = t.after.parts
     assert (part["first_commit"], part["latest_author"]) == ("c" * 40, "ada")
@@ -330,6 +353,20 @@ async def test_a_busy_document_goes_to_the_retry_cursor(world: dict[str, Any]) -
     assert world["result"].busy == 1
     held = await anchor_subject.retry_cursor(ORG, CNS).read()
     assert held == {"docs": [list(DOC)]}
+
+
+@pytest.mark.parametrize("cns", [CNS, "team/x", "50%", "a%2Fb", "a%25b"])
+def test_a_plain_orgs_retry_cursor_key_joins_its_names_as_they_are(cns: str) -> None:
+    """Fails when the key of an org whose name holds no `/` or `%` is not the two names
+    joined as they are, whatever the code namespace's name holds: the documents a
+    deployment holds under that key would not be retried."""
+    assert anchor_subject.retry_cursor(ORG, cns).name == f"retry/{ORG}/{cns}"
+
+
+def test_a_retry_cursors_key_names_one_repository() -> None:
+    """Fails when two repositories whose names join to one string share a key."""
+    assert anchor_subject.retry_cursor("a/b", "c").name == "retry/a%2Fb/c"
+    assert anchor_subject.retry_cursor("a", "b/c").name == "retry/a/b/c"
 
 
 def _busy_two(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

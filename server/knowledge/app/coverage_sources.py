@@ -17,6 +17,14 @@ and a read past the bound is kept as long as a listing for the namespaces it rea
 `live_sources` answers the source ids of the same read, so a search that labels its hits
 by their sources' cards reads the sources once.
 
+Each source's documents queued for its daily mining budget are counted apart
+(`_queued`): the count reads every mining row of the sources FINAL, many times what the
+states read costs, and what it counts changes only in the decision mining worker's
+passes. No search waits for a count: each lists the one this process holds for the
+namespace when it answers, and a states read counts a namespace again in the background
+once its count is `_RECOUNT_S` old, or when it holds none. Until a first count lands the
+namespace's sources are listed without one.
+
 A source shown to every reader of its namespace is listed under its name. A mirrored
 source is listed when the request reads its mirror (`ReadPlan.searched_sources`): for
 every viewer of the namespace a shared source's, for its owner alone a worker source's,
@@ -24,7 +32,7 @@ and a connected or crawled source's while its owner's or operator's authority ho
 listing is per source, as `knowledge.source.list` names every source of the namespace: a
 viewer whose access list admits none of a mirrored source's copies is still told the
 source's state, since its mirror was searched for them and the answer's completeness
-rests on it.
+rests on it. A search filtered by source lists the sources it selected alone.
 """
 
 from __future__ import annotations
@@ -32,12 +40,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from server.auth.context import org_quota_key
+from server.core.background import TaskSet
 from server.core.ch import set_query_tag, set_quota_key
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
@@ -47,10 +57,14 @@ from server.core.read_envelope import SourceCoverage, SourceState
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app.namespace_reads import NamespaceReads
 from server.knowledge.app.sync_health import health_rows
-from server.knowledge.domain.sources import NAMESPACE_ACCESS
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import sources as store
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.knowledge.app.source_filter import SourceSelection
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +103,15 @@ class _Listed:
     lag_bound_s: int | None
 
 
+@dataclass(frozen=True, slots=True)
+class _Counted:
+    """The documents of a namespace's sources queued for a daily mining budget, by source
+    id (a source with none left out), and when their count started (`time.monotonic()`)."""
+
+    at: float
+    queued: Mapping[str, int]
+
+
 # What one read answers: the judged sources of each namespace it read.
 _Read = dict[str, tuple[_Listed, ...]]
 
@@ -108,6 +131,17 @@ _over_bound: TtlCache[tuple[str, frozenset[str]], bool] = TtlCache(
     name="knowledge.coverage_sources_over_bound",
     maxsize=1_000,
 )
+# not a setting: the decision mining worker's interval, since its passes alone change what
+# is queued: a count younger than it is listed as it is
+_RECOUNT_S = 120.0
+# not a setting: how long a count is listed when no states read counted again, so a
+# namespace searched now and then lists one while its next count runs
+_QUEUED_KEPT_S = 10 * _RECOUNT_S
+# Each namespace's last count of its sources' queued documents.
+_queued: TtlCache[tuple[str, str], _Counted] = TtlCache(
+    _QUEUED_KEPT_S, name="knowledge.coverage_mining_queued", maxsize=10_000
+)
+_counting = TaskSet()  # the counts no read waits for
 # Sources one read returns; a read that finds more is a failed read.
 SOURCE_READ_ROWS = 10_000  # not a setting: a bound on one statement
 # How long a search that answered waits for the source states read beside it.
@@ -123,6 +157,7 @@ def forget(org: str, namespace: str) -> None:
 def reset() -> None:
     """Tests only."""
     _reads.clear()
+    _queued.clear()
 
 
 async def beside[T](
@@ -131,6 +166,7 @@ async def beside[T](
     namespaces: Sequence[str],
     *,
     mirrors: Mapping[tuple[str, str], str] | None = None,
+    selection: SourceSelection | None = None,
     left: Callable[[], float] | None = None,
 ) -> tuple[T, Sources]:
     """What `work` answers and the `coverage_sources` of `namespaces`, read while it
@@ -139,7 +175,9 @@ async def beside[T](
     answers `SourcesUnread`, so the states add at most that to a search, never cost it
     its answer, and the read runs on to fill the cache for the next one. `work` raising
     stops the wait, not the read."""
-    sources = asyncio.ensure_future(coverage_sources(org, namespaces, mirrors=mirrors))
+    sources = asyncio.ensure_future(
+        coverage_sources(org, namespaces, mirrors=mirrors, selection=selection)
+    )
     try:
         found = await work
         grace = GRACE_S if left is None else max(0.0, min(GRACE_S, left()))
@@ -159,18 +197,24 @@ async def coverage_sources(
     namespaces: Sequence[str],
     *,
     mirrors: Mapping[tuple[str, str], str] | None = None,
+    selection: SourceSelection | None = None,
 ) -> Sources:
     """The active sources of `namespaces` with their sync states, those that are not
     current first, then by name. `mirrors` is the request's discovery scope
     (`{(mirror, source id): namespace}`): a mirrored source is listed only when it is
-    there. Never raises: a failed read answers `SourcesUnread` and is noted
-    `coverage_sources_unread`."""
+    there. Under a source filter (`selection`) only the selected sources are listed: no
+    other could serve a hit, so its state does not judge the answer. Never raises: a
+    failed read answers `SourcesUnread` and is noted `coverage_sources_unread`. Each source
+    lists the documents queued for its mining budget as this process last counted them
+    (`_queued_in`)."""
     asked = _asked(namespaces)
     try:
         found = await _judged(org, asked)
     except Exception as e:  # noqa: BLE001 — unread source states leave the leg partial, never fail the read
         return _unread(e)
     searched = {(namespace, source) for (_mirror, source), namespace in (mirrors or {}).items()}
+    selected = None if selection is None else {s.source_id for s in selection.sources}
+    queued = {ns: _queued_in(org, ns) for ns in asked if found[ns]}
     listed = [
         SourceCoverage(
             name=src.name,
@@ -178,22 +222,31 @@ async def coverage_sources(
             state=src.state,
             last_synced_at=src.last_synced_at,
             lag_bound_s=src.lag_bound_s,
+            mining_queued=queued[namespace].get(src.source_id),
         )
         for namespace in asked
         for src in found[namespace]
-        if src.shown_to_all or (namespace, src.source_id) in searched
+        if (selected is None or src.source_id in selected)
+        and (src.shown_to_all or (namespace, src.source_id) in searched)
     ]
     listed.sort(key=lambda s: (s.state == "current", s.name))
     return listed
 
 
-async def live_sources(org: str, namespaces: Sequence[str]) -> dict[tuple[str, str], str]:
-    """`{(namespace, name): source id}` of the active sources of `namespaces`, from the
-    read `coverage_sources` makes and keeps. Raises what that read raised:
-    `SourcesOverBound` past `SOURCE_READ_ROWS` sources."""
+async def live_sources(
+    org: str, namespaces: Sequence[str], *, kinds: Collection[str] = ()
+) -> dict[tuple[str, str], str]:
+    """`{(namespace, name): source id}` of the active sources of `namespaces`, those of
+    `kinds` alone when it names any, from the read `coverage_sources` makes and keeps.
+    Raises what that read raised: `SourcesOverBound` past `SOURCE_READ_ROWS` sources."""
     asked = _asked(namespaces)
     found = await _judged(org, asked)
-    return {(ns, src.name): src.source_id for ns in asked for src in found[ns]}
+    return {
+        (ns, src.name): src.source_id
+        for ns in asked
+        for src in found[ns]
+        if not kinds or src.kind in kinds
+    }
 
 
 def _asked(namespaces: Sequence[str]) -> list[str]:
@@ -233,21 +286,22 @@ async def _shared_read(org: str, namespaces: list[str], tag: str) -> _Read:
 
 
 async def _read(org: str, namespaces: list[str]) -> _Read:
-    """Read the active sources of `namespaces` and their states, and judge each source:
-    two statements for the names one parameter carries. Raises `SourcesOverBound` past
-    `SOURCE_READ_ROWS` sources, and keeps that for the set read."""
+    """Read the active sources of `namespaces`, then their states, and judge each source:
+    a statement for the names one parameter carries, then the other. Their documents
+    queued for a mining budget are counted again in the background where a count is due
+    (`_recount`). Raises `SourcesOverBound` past `SOURCE_READ_ROWS` sources, and keeps
+    that for the set read."""
     began = time.monotonic()
     sources = await store.coverage_sources_in(org, namespaces, limit=SOURCE_READ_ROWS + 1)
     if len(sources) > SOURCE_READ_ROWS:
         _over_bound.put((org, frozenset(namespaces)), True, started=began)
         raise SourcesOverBound()
-    states = (
-        await store.read_states_of(
+    states: dict[tuple[str, str], dict[str, str]] = {}
+    if sources:
+        _recount(org, sources)
+        states = await store.read_states_of(
             org, {(src.namespace, src.name): src.source_id for src in sources}
         )
-        if sources
-        else {}
-    )
     # No budget pause: a search never reads the budget store.
     healths = health_rows(sources, states, {}, utc_now())
     judged: dict[str, list[_Listed]] = {ns: [] for ns in namespaces}
@@ -265,3 +319,47 @@ async def _read(org: str, namespaces: list[str]) -> _Read:
             )
         )
     return {namespace: tuple(listed) for namespace, listed in judged.items()}
+
+
+def _queued_in(org: str, namespace: str) -> Mapping[str, int]:
+    """The documents of `namespace`'s sources queued for a mining budget, by source id, as
+    this process last counted them: none before a first count lands. Nothing is noted
+    then: the count is a figure beside each source, not a part of what the search read."""
+    kept = _queued.get((org, namespace))
+    return {} if kept is None else kept.queued
+
+
+def _recount(org: str, sources: Sequence[KnowledgeSource]) -> None:
+    """Count again in the background the queued documents of `sources` of each namespace
+    whose count is `_RECOUNT_S` old, or that has none: what one read starts, the next
+    lists."""
+    now = time.monotonic()
+    due = {
+        namespace
+        for namespace in {src.namespace for src in sources}
+        if (kept := _queued.get((org, namespace))) is None or now - kept.at >= _RECOUNT_S
+    }
+    if due:
+        counted = [src for src in sources if src.namespace in due]
+        _counting.spawn(_count_queued(org, counted), name=f"{_TAG}.mining_queued")
+
+
+async def _count_queued(org: str, sources: Sequence[KnowledgeSource]) -> None:
+    """Keep the documents of `sources`, every active source of their namespaces, queued
+    for a mining budget, by namespace: one statement for a form field's worth of sources.
+    A count that fails keeps nothing, logged: the count before is listed until it expires,
+    and the next states read counts again."""
+    began = time.monotonic()
+    try:
+        counted = await mining_store.queued_counts(org, [src.source_id for src in sources])
+    except Exception as e:  # noqa: BLE001 — a failed count leaves the one before listed
+        log.warning(
+            "coverage mining counts unread for org %s: %s", log_value(org), error_summary(e)
+        )
+        return
+    kept: dict[str, dict[str, int]] = {src.namespace: {} for src in sources}
+    for src in sources:
+        if n := counted.get(src.source_id):
+            kept[src.namespace][src.source_id] = n
+    for namespace, queued in kept.items():
+        _queued.put((org, namespace), _Counted(began, queued), started=began)

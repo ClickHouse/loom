@@ -10,10 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import shutil
 import sys
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +21,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._indexed_repo import Repo, index_commit  # noqa: E402
+from tests.integration._indexed_repo import Registered, registered  # noqa: E402
+from tests.integration._indexed_repo import acting as indexed_acting  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
@@ -55,60 +55,15 @@ DOCUMENT_KEYS = {
 }
 
 
-@contextlib.contextmanager
-def acting(*namespaces: str, subject: str = MEMBER) -> Iterator[None]:
+def acting(*namespaces: str, subject: str = MEMBER) -> contextlib.AbstractContextManager[None]:
     """In-process calls in this block act as `subject`'s writer token on `namespaces`."""
-    from server.auth.context import current_auth, set_current_auth
-    from server.auth.jwt import AuthInfo
-    from server.operations.base import Role
-
-    before = current_auth()
-    set_current_auth(
-        AuthInfo(
-            subject=subject,
-            org=ORG,
-            namespaces=namespaces,
-            roles=(Role.WRITER,),
-            is_service_account=False,
-        )
-    )
-    try:
-        yield
-    finally:
-        set_current_auth(before)
+    return indexed_acting(ORG, *namespaces, subject=subject)
 
 
-@dataclasses.dataclass
-class _Repo:
-    git: Repo
-    trunk: str
-    rid: str
+@dataclasses.dataclass(kw_only=True)
+class _Repo(Registered):
     ns: str  # the session's documents and memory namespace
     tag: str
-    head: str = ""
-
-    async def commit(self, files: dict[str, str]) -> str:
-        self.head = self.git.commit(files)
-        await index_commit(ORG, self.trunk, self.git, self.head, list(files))
-        return self.head
-
-    async def write(self, namespace: str, uri: str, text: str, **fields: Any) -> None:
-        """A document of `namespace` by a writer who reads it and the repository; a
-        repository's own document when `namespace` is the trunk."""
-        from server.code.domain.index.repo_documents import KIND_TAG
-        from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
-        from server.knowledge.app.writes import handle_knowledge_upsert
-
-        own = namespace == self.trunk
-        tags = [KIND_TAG, f"repo:{self.rid}"] if own else [f"repo:{self.rid}"]
-        route = {"review_route": "internal:repo-documents"} if own else {}
-        with acting(namespace, self.trunk, subject="author@example.com"):
-            await handle_knowledge_upsert(
-                KnowledgeUpsertInput(
-                    org=ORG, namespace=namespace, source_uri=uri, content=text, tags=tags, **fields
-                ),
-                **route,
-            )
 
     async def follow(self) -> None:
         """The follow pass on the trunk, then the org's documents marked reconciled once,
@@ -143,46 +98,14 @@ async def repo(
 ) -> AsyncIterator[_Repo]:
     """acme/gate-<tag> registered at its trunk with `src/auth/token.py` indexed and the
     anchor worker on."""
-    from server.code.app.index import repo_registry
-    from server.code.domain.index.remote import repo_tag
-    from server.code.domain.index.repos import RepoConfig, set_registry_repos
     from server.core.ch import get_client
-    from server.memory.app import for_file
-    from server.settings import settings
 
-    if shutil.which("git") is None:
-        pytest.skip("git is not installed")
     await get_client().connect()
     tag = uuid.uuid4().hex[:6]
-    remote = f"https://github.com/acme/gate-{tag}.git"
-    git = Repo(tmp_path / "gate")
-    cfg = RepoConfig(
-        org=ORG,
-        namespace=f"code-gate-{tag}",
-        repo=f"acme/gate-{tag}",
-        git_dir=str(git.root / ".git"),
-        git_remote=remote,
-        git_branch="main",
-        path_prefixes=("",),
-        github_token="",
-        source="registry",
-    )
-    set_registry_repos([cfg], frozenset())
-    monkeypatch.setattr(settings, "code_self_service_enabled", True)
-    monkeypatch.setattr(settings, "code_doc_anchors_enabled", True)
-    # the documents read is not cut by its wall-clock bound: these tests assert what it
-    # serves, and tests/unit/test_memory_for_file_documents.py covers the bound
-    monkeypatch.setattr(for_file, "_DOCUMENTS_SECONDS", 30.0)
-
-    async def no_refresh(**kw: Any) -> list[Any]:
-        return []
-
-    monkeypatch.setattr(repo_registry, "refresh_db_repos", no_refresh)
-    monkeypatch.setattr(repo_registry, "registry_read", lambda: True)
-    env = _Repo(git, cfg.namespace, repo_tag(remote).removeprefix("repo:"), f"kf-{tag}", tag)
-    await env.commit({PATH: TOKEN_PY})
-    yield env
-    set_registry_repos([], frozenset())
+    with registered(ORG, f"gate-{tag}", tmp_path, monkeypatch) as reg:
+        env = _Repo(ORG, reg.git, reg.trunk, reg.rid, ns=f"kf-{tag}", tag=tag)
+        await env.commit({PATH: TOKEN_PY})
+        yield env
 
 
 async def _remember(env: _Repo) -> None:

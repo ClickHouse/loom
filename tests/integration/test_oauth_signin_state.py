@@ -669,14 +669,15 @@ async def test_the_migrated_table_carries_the_raised_key_limit(store: Any) -> No
 async def test_a_grant_put_back_wins_over_one_a_replica_ahead_wrote(store: Any) -> None:
     # A faster replica wrote the grant; this one puts it back with the IdP
     # token it rotated, and that one must be what FINAL serves.
-    from server.auth.oauth_store import _REFRESH_TYPE, UPSTREAM_PURPOSE
+    from server.auth.oauth_store import UPSTREAM_PURPOSE
+    from server.auth.pg_oauth_store import SESSION_REFRESH
     from server.core.ch import get_client
     from server.core.secrets_at_rest import seal
 
     rid, grant = token_id(secrets.token_urlsafe(32)), _grant("loom-mcp")
     ahead = time.time_ns() + 4 * 10**9
     row = {
-        "record_type": _REFRESH_TYPE,
+        "record_type": SESSION_REFRESH,
         "id": rid,
         "client_id": grant["client_id"],
         "subject": grant["subject"],
@@ -704,13 +705,13 @@ async def test_reseal_counts_a_sign_in_in_flight_under_the_previous_root(
     from server.settings import settings
 
     old, new = secrets.token_hex(16), secrets.token_hex(16)
-    monkeypatch.setattr(settings, "jwt_secret", old)
+    monkeypatch.setattr(settings, "sealing_secret", old)
     state = secrets.token_hex(8)
     sealed = seal(oauth.UPSTREAM_PURPOSE, "idp-refresh")
     await store.save_pending(state, {"kind": "connect", "upstream_refresh": sealed}, ttl=60)
     try:
-        monkeypatch.setattr(settings, "jwt_secret", new)
-        monkeypatch.setattr(settings, "jwt_secret_previous", old)
+        monkeypatch.setattr(settings, "sealing_secret", new)
+        monkeypatch.setattr(settings, "sealing_secret_previous", old)
         pending, until = await in_flight(get_client())
         assert pending == 1 and until >= int(time.time()) + 50
     finally:

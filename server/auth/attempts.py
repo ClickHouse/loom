@@ -43,6 +43,8 @@ from server.auth import pg_attempts
 from server.core import mode_steps, pg
 from server.core.ch import sequential_reads
 from server.core.ch_writes import async_insert_settings
+from server.core.datetimes import to_naive_utc
+from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _default_client
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
@@ -99,7 +101,7 @@ class Attempts:
             return True
         try:
             async with slot():
-                tallies = await _tallies([(self, key)], released=False)
+                tallies, _ = await _tallies([(self, key)], released=False)
         except Busy:
             return True
         n = tallies.get(known, 0)
@@ -112,7 +114,7 @@ class Attempts:
         """Count one failed attempt of `key`. Under Postgres a key that holds no row
         spends a new-key admission first, and with none left nothing is written."""
         if not pg.enabled():
-            await _insert([(self.kind, key)], _at())
+            await _insert([(self.kind, key)])
             return
         digest = _digest(key)
         if await pg_attempts.record_held(self.kind, digest, self.window_s):
@@ -123,8 +125,8 @@ class Attempts:
 
 @dataclass(frozen=True)
 class Admission:
-    """An admitted attempt: its gates and the time its rows carry, which its
-    release repeats so the two leave the window together."""
+    """An admitted attempt: its gates and the time its rows carry, on the store's clock,
+    which its release repeats so the two leave the window together."""
 
     gates: list[tuple[Attempts, str]]
     at: datetime
@@ -198,19 +200,12 @@ def _clock() -> float:
     return time.time()
 
 
-def _at() -> datetime:
-    """Now on the ClickHouse server's clock, as the keyring last measured it."""
-    from server.auth import keyring
-
-    return keyring.server_now()
-
-
 async def _admit(gates: list[tuple[Attempts, str]], *, released: bool) -> Admission | None:
     """`released`: the gates count failures (attempts less their releases)."""
     now = _clock()
     if any(_known_over.get((g.kind, _digest(key)), 0.0) > now for g, key in gates):
         return None
-    tallies = await _tallies(gates, released=released)
+    tallies, at = await _tallies(gates, released=released)
     if _over(gates, _net(gates, tallies, released=released), with_this_one=False):
         return None
     if pg.enabled():
@@ -221,8 +216,9 @@ async def _admit(gates: list[tuple[Attempts, str]], *, released: bool) -> Admiss
         at = await pg_attempts.insert([(g.kind, _digest(key)) for g, key in gates])
         admission = Admission(gates, at)
     else:
-        admission = Admission(gates, _at())
-        await _insert([(g.kind, key) for g, key in gates], admission.at)
+        assert at is not None  # the ClickHouse count says the server's time
+        admission = Admission(gates, at)
+        await _insert([(g.kind, key) for g, key in gates], at)
     if not _over(gates, await _counts(gates, released=released), with_this_one=True):
         return admission
     if released:
@@ -248,7 +244,8 @@ def _remember_over(key: tuple[str, str]) -> None:
 async def _counts(gates: list[tuple[Attempts, str]], *, released: bool) -> list[int]:
     """Each gate's attempts in its window, less its `.ok` releases when
     `released`."""
-    return _net(gates, await _tallies(gates, released=released), released=released)
+    tallies, _ = await _tallies(gates, released=released)
+    return _net(gates, tallies, released=released)
 
 
 def _net(
@@ -264,33 +261,46 @@ def _net(
 
 async def _tallies(
     gates: list[tuple[Attempts, str]], *, released: bool
-) -> dict[tuple[str, str], int]:
+) -> tuple[dict[tuple[str, str], int], datetime | None]:
     """The attempts in the gates' window of each (kind, key digest), the `.ok` releases'
-    kinds too when `released`."""
+    kinds too when `released`, and under ClickHouse the server's time of the count, which
+    an admitted attempt's rows carry: they are counted against that clock. Under Postgres
+    the insert stamps them."""
     windows = {g.window_s for g, _ in gates}
     if len(windows) != 1:
         raise ValueError("limits counted together share one window")
     kinds = [(g.kind, f"{g.kind}.ok") if released else (g.kind,) for g, _ in gates]
     pairs = [(k, _digest(key)) for ks, (_, key) in zip(kinds, gates, strict=True) for k in ks]
     if pg.enabled():
-        return await pg_attempts.counts(pairs, windows.pop())
+        return await pg_attempts.counts(pairs, windows.pop()), None
     # Sequential: on another replica a plain read may miss an acknowledged attempt.
+    # One row, with no pair counted too: the server's time and the counted pairs. The
+    # setting keeps that row where a profile would answer an empty aggregation with none.
     with sequential_reads():
         rows = await _default_client().query_all(
+            "SELECT now64(3) AS now, groupArray((kind, key_sha256, n)) AS tallies FROM ("
             f"SELECT kind, key_sha256, count() AS n FROM {TABLE} "
             "WHERE (kind, key_sha256) IN {pairs:Array(Tuple(String, String))} "
             "AND at > now64(3) - toIntervalSecond({window:UInt32}) "
-            "GROUP BY kind, key_sha256",
+            "GROUP BY kind, key_sha256) "
+            "SETTINGS empty_result_for_aggregation_by_empty_set = 0",
             params={"pairs": pairs, "window": windows.pop()},
         )
+    if not rows:
+        raise BackendUnavailableError("auth attempts: the count returned no row; retry")
     # key_sha256 is a FixedString: the driver hands it back as bytes.
-    return {(str(r["kind"]), _text(r["key_sha256"])): int(r["n"]) for r in rows}
+    tallies = {(str(kind), _text(digest)): int(n) for kind, digest, n in rows[0]["tallies"]}
+    return tallies, to_naive_utc(rows[0]["now"])
 
 
-async def _insert(kinds_keys: list[tuple[str, str]], at: datetime) -> None:
+async def _insert(kinds_keys: list[tuple[str, str]], at: datetime | None = None) -> None:
+    """One attempt under each (kind, key), at `at` (an admission's count time, which its
+    release repeats) or, without one, the server's time of the write (the column's
+    default)."""
+    stamp = {} if at is None else {"at": at}
     await _default_client().insert(
         TABLE,
-        [{"kind": kind, "key_sha256": _digest(key), "at": at} for kind, key in kinds_keys],
+        [{"kind": kind, "key_sha256": _digest(key), **stamp} for kind, key in kinds_keys],
         # Answered once written: the recount sees the row, and a burst shares parts.
         settings=async_insert_settings(),
     )

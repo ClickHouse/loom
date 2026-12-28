@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import secrets
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -22,12 +21,13 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at
-from server.core import governance_journal, leases
+from server.core import governance_journal, sealed_keys
 from server.core.caller_regex import compile_caller_regex
-from server.core.ch import get_client, statement_timeout
+from server.core.ch import get_client
 from server.core.errors import OverloadedError, SecretRefusedError
 from server.core.hashing import as_valid_unicode
-from server.core.secrets_at_rest import seal, unseal
+from server.core.sealed_keys import SealedKey
+from server.core.secrets_at_rest import seal
 from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.domain import hidden_text, screen
 from server.knowledge.domain.discussion import TurnMap
@@ -35,7 +35,6 @@ from server.knowledge.domain.extract.artifact import Artifact, Block, Table
 from server.knowledge.domain.hidden_text import HiddenMarks, HiddenSpan
 from server.knowledge.domain.source_controls import SCREEN_MIGRATION, Controls, ControlsUnreadable
 from server.knowledge.store import held_items
-from server.knowledge.store import hold_key as hold_key_store
 from server.knowledge.store import sources as sources_store
 from server.memory.domain.lineage import source_name_of
 from server.observability import metrics
@@ -44,9 +43,7 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 HELD_SPAN_PURPOSE: Final = "knowledge.held_span"
-HOLD_KEY_PURPOSE: Final = "knowledge.hold_key"
-HOLD_KEY_LEASE: Final = "knowledge.hold_key"
-_HOLD_KEY_BYTES = 32
+HOLD_KEY: Final = SealedKey("knowledge.hold_key", "loom.knowledge_hold_key")
 # not a setting: an allow pattern's RE2 program, run on every write of its source
 ALLOW_PATTERN_MAX_MEM = 1 << 20
 
@@ -141,7 +138,8 @@ def combined(
     """The marks a write of `content` stores: `base` (an extraction's, or the head's for
     the same text) without the screen's reasons, which each write computes again, and the
     screen's `spans`, merged where they overlap."""
-    kept = [s for s in base.spans if s.reason not in hidden_text.SCREEN_REASONS] if base else []
+    stripped = hidden_text.without_screen(base)
+    kept = stripped.spans if stripped is not None else ()
     if base is not None and len(kept) == len(base.spans) and not spans:
         return base
     merged = hidden_text.merged(content, [*kept, *spans])
@@ -161,6 +159,20 @@ def policy_for(controls: Controls | None, *, source_name: str = "") -> ScreenPol
         compile_caller_regex(p, match_only=True, max_mem=ALLOW_PATTERN_MAX_MEM) for p in patterns
     )
     return ScreenPolicy(chosen, allow, source_name)  # type: ignore[arg-type]
+
+
+def masking_policy(pol: ScreenPolicy) -> ScreenPolicy:
+    """`pol`, where `refuse` masks instead: for text whose writer did not author all of it
+    (a stored document's rewrite, the pages a source's write quoted after an item)."""
+    return replace(pol, policy="redact") if pol.policy == "refuse" else pol
+
+
+def quoted(whole: Screened, own: Screened) -> Screened:
+    """`whole`, the screen of an item's text with the pages a source's write quoted after
+    it, whose original is dropped only when `own`, the screen of the item's own text,
+    drops it: the original's bytes hold the item alone, so a value masked, held or
+    unsigned in a page drops nothing."""
+    return replace(whole, drop_original=own.drop_original)
 
 
 async def owner_policy(org: str, namespace: str, tags: Sequence[str]) -> ScreenPolicy:
@@ -183,9 +195,7 @@ async def owner_policy(org: str, namespace: str, tags: Sequence[str]) -> ScreenP
         if src is not None:
             with contextlib.suppress(ControlsUnreadable):
                 controls = await source_controls.controls_of(src)
-        pol = policy_for(controls, source_name=src.name if src is not None else "")
-        if pol.policy == "refuse":
-            pol = replace(pol, policy="redact")
+        pol = masking_policy(policy_for(controls, source_name=src.name if src is not None else ""))
         _owner_policies.put(key, pol)
     return pol
 
@@ -217,28 +227,14 @@ async def hold_key() -> bytes:
         return _hold_key
     async with _hold_key_lock:
         if _hold_key is None:
-            _hold_key = await _load_or_draw()
+            try:
+                _hold_key = await sealed_keys.load_or_draw(HOLD_KEY, wait_s=30)
+            except sealed_keys.KeyUnopened:
+                raise OverloadedError(
+                    "the documents' hold key cannot be opened; check the sealing secret",
+                    retry_after_s=60,
+                ) from None
     return _hold_key
-
-
-async def _load_or_draw() -> bytes:
-    sealed = await hold_key_store.sealed_key()
-    if sealed is None:
-        async with leases.cluster_lease(HOLD_KEY_LEASE, ttl_s=60, wait_s=30):
-            with statement_timeout(leases.statement_bound(60)):
-                sealed = await hold_key_store.sealed_key()
-                if sealed is None:
-                    await hold_key_store.insert_key(
-                        seal(HOLD_KEY_PURPOSE, secrets.token_hex(_HOLD_KEY_BYTES))
-                    )
-                    sealed = await hold_key_store.sealed_key()
-    opened = unseal(HOLD_KEY_PURPOSE, sealed or "")
-    if len(opened) != 2 * _HOLD_KEY_BYTES:
-        raise OverloadedError(
-            "the documents' hold key cannot be opened; check the sealing secret",
-            retry_after_s=60,
-        )
-    return bytes.fromhex(opened)
 
 
 async def screen_text(
@@ -277,6 +273,21 @@ async def screen_texts(
     the event loop at once, and the decisions of every document it found a value in read
     in one statement. A refuse policy that meets a value refuses the whole call
     (SecretRefusedError naming the entry)."""
+    screens, refused = await screen_until_refused(org, namespace, texts, policy)
+    if refused is not None:
+        raise refused
+    return screens
+
+
+async def screen_until_refused(
+    org: str,
+    namespace: str,
+    texts: Sequence[tuple[str, str, str, str]],
+    policy: ScreenPolicy | None = None,
+) -> tuple[list[Screened], SecretRefusedError | None]:
+    """`screen_texts` that stops at the first text a refuse policy meets a value in: the
+    screens of the texts before it, and its refusal (naming the entry), or every screen
+    and None. A source worker's batch writes the documents before the refused one."""
     open_ = await screen_open()
     pol = policy or policy_for(None)
     found, heads = await _screened(
@@ -287,12 +298,16 @@ async def screen_texts(
         open_,
         [head for _, _, title, description in texts for head in (title, description)],
     )
-    for i, r in enumerate(found):
-        _refuse(r, entry=i)
-    return [
-        replace(_result(r, content, pol), title=heads[2 * i], description=heads[2 * i + 1])
-        for i, (r, (_, content, _, _)) in enumerate(zip(found, texts, strict=True))
-    ]
+    screens: list[Screened] = []
+    for i, (r, (_, content, _, _)) in enumerate(zip(found, texts, strict=True)):
+        try:
+            _refuse(r, entry=i)
+        except SecretRefusedError as refused:
+            return screens, refused
+        screens.append(
+            replace(_result(r, content, pol), title=heads[2 * i], description=heads[2 * i + 1])
+        )
+    return screens, None
 
 
 @dataclass(frozen=True)
@@ -724,7 +739,7 @@ def _masked_table(t: Table, allow: Sequence[Any]) -> Table:
 
 __all__ = [
     "HELD_SPAN_PURPOSE",
-    "HOLD_KEY_PURPOSE",
+    "HOLD_KEY",
     "NO_HELD",
     "ArtifactScreen",
     "Counts",
@@ -747,6 +762,7 @@ __all__ = [
     "screen_open",
     "screen_text",
     "screen_texts",
+    "screen_until_refused",
     "sync_turn",
     "turn_policy",
 ]

@@ -13,13 +13,18 @@ and calls no model."""
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.memory.domain.curator import DRAFT_OPEN_MAX, State, StatusSection
+from server.operations.arguments import PerItemInput
 
 
-class CuratorStatusInput(BaseModel):
+class CuratorStatusInput(PerItemInput, AudienceInput):
     """Report what in a namespace needs a person and what its sessions start with.
     The proposal queue, the facts that need a second look, the startup budget and the
     facts to pin or unpin, whether the curator's scheduled pass runs there and what it
@@ -174,7 +179,7 @@ class CuratorFinding(BaseModel):
     # or has no live head (`source_gone`), `document:` and the document's address, or
     # `knowledge:<namespace>/<address>` for a mined decision's document in another
     # namespace.
-    ref: str = ""
+    ref: Annotated[str, CONTENT] = ""
     # The write that applies the finding. For a flagged or stale fact and for a pin
     # candidate it carries the content hash memory.get serves for the fact, and leaves
     # the value to the person. Null for such a fact whose hash a report does not cite: a
@@ -518,7 +523,7 @@ class CuratorDraftEvidence(BaseModel):
     # With `found`: the document's text around the quotes, in the form quotes are
     # compared in; excerpts that do not touch are set apart by an empty line. Plain
     # text, never markup. Empty with any other verdict.
-    passage: str = ""
+    passage: Annotated[str, CONTENT] = ""
     # With `found`: each quote's [start, end] in code points of `passage`, in order;
     # quotes that overlap are one span.
     quote_spans: list[list[int]] = Field(default_factory=list)
@@ -537,7 +542,7 @@ class CuratorDraft(BaseModel):
     content_sha256: str
     # The question the draft answers; null when `question_state` is `expired`, and
     # for a draft that answers a report.
-    question: str | None = None
+    question: Annotated[str | None, CONTENT] = None
     # `current` while `knowledge.gaps.list` shows the question; `expired` once it does
     # not: the question left the namespace's gaps, or the gaps are not shown. Always
     # `current` for a draft that answers a report.
@@ -549,8 +554,9 @@ class CuratorDraft(BaseModel):
     # The address and the revision of the shared document the draft cites.
     source_uri: str = ""
     revision: int = 0
-    # Who wrote the cited revision, the class of its content and when it was written,
-    # in UTC to the millisecond; "" and null unless the check compared that revision's
+    # Who wrote the cited revision, the class its content is read by (`imported` for a
+    # document that stores none or one Loom does not know) and when it was written, in
+    # UTC to the millisecond; "" and null unless the check compared that revision's
     # text. A later revision that holds the same text is compared too, and its writer
     # is not served here.
     source_actor: str = ""
@@ -597,11 +603,11 @@ class CuratorQuestionCount(BaseModel):
     # the pass took up to draft an
     # answer to: `drafted`; `unchanged`, `answer_none`, `invalid_output`,
     # `sensitive_value`, `unquoted_link`, `quote_not_found`, `duplicate_of_fact`,
-    # `blacklisted`, `key_holds_fact`, `pinned_conflict` or `write_refused`, which hold
-    # until the passages change; `model_error`, `timeout`, `over_cap`, `time_bound`,
-    # `store_busy` or `draft_cap`, after which the next pass takes it up again;
-    # `report_closed` for a report that was no longer open when its draft was to be
-    # stored.
+    # `blacklisted`, `key_holds_fact`, `pinned_conflict`, `write_refused` or
+    # `rolling_source`, which hold until the passages change; `model_error`, `timeout`,
+    # `over_cap`, `time_bound`, `store_busy` or `draft_cap`, after which the next pass
+    # takes it up again; `report_closed` for a report that was no longer open when its
+    # draft was to be stored.
     code: str
     # The code in words, the same on every surface.
     title: str
@@ -671,7 +677,7 @@ class CuratorLastPass(BaseModel):
     corrections: list[CuratorCorrectionCount] = Field(default_factory=list)
 
 
-class CuratorStatusOutput(BaseModel):
+class CuratorStatusOutput(AudienceEcho):
     """The state of the scheduled pass and each section asked for.
 
     The state comes with the namespace's newest pass and what the curator needs there;
@@ -706,7 +712,7 @@ class CuratorStatusOutput(BaseModel):
     proposals: CuratorProposals | None = None
     # Accepted facts with an open `incorrect` or `outdated` report, most open reports
     # first, then those with a harm report, most reports first, then those that runs
-    # graded `fail` relied on, most failed runs first. A conflicted fact is left to the
+    # graded `fail` used, most failed runs first. A conflicted fact is left to the
     # conflicts list. `reports` counts the namespace's open reports by kind and lists
     # the reported documents.
     flagged: CuratorFlagged | None = None

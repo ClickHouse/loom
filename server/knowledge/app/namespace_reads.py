@@ -7,7 +7,8 @@ read's answer is every waiting request's, so it runs in a context of its own, wi
 request's query tag, quota key or deadline, and each request waits for it shielded: one
 that stops waiting leaves it to the others and to the cache. A namespace forgotten while
 its read runs is not kept from that read, which may predate the change that made the
-caller forget it. A read that fails keeps nothing.
+caller forget it. A read that fails keeps nothing, nor does an answer the owner's `keep`
+refuses, which still answers every request that waited for it.
 """
 
 from __future__ import annotations
@@ -25,9 +26,16 @@ from server.core.ttl_cache import MISS, TtlCache
 class NamespaceReads[V]:
     """The answers of `cache`, keyed by (org, namespace), and the reads in flight."""
 
-    def __init__(self, cache: TtlCache[tuple[str, str], V], *, name: str) -> None:
+    def __init__(
+        self,
+        cache: TtlCache[tuple[str, str], V],
+        *,
+        name: str,
+        keep: Callable[[V], bool] | None = None,
+    ) -> None:
         self.cache = cache
         self.name = name  # the name of each read's task
+        self._keep = keep  # whether an answer is kept; None keeps every one
         # The read in flight under each (org, namespace) it reads; it leaves when it ends.
         self._reading: dict[tuple[str, str], asyncio.Task[dict[str, V]]] = {}
 
@@ -73,8 +81,11 @@ class NamespaceReads[V]:
         began = time.monotonic()
         found = await read(org, namespaces)
         for namespace in namespaces:
-            if self._reading.get((org, namespace)) is mine:
-                self.cache.put((org, namespace), found[namespace], started=began)
+            answer = found[namespace]
+            if self._reading.get((org, namespace)) is mine and (
+                self._keep is None or self._keep(answer)
+            ):
+                self.cache.put((org, namespace), answer, started=began)
         return found
 
     def _ended(self, org: str, namespaces: list[str], task: asyncio.Task[dict[str, V]]) -> None:

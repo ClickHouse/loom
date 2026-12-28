@@ -55,6 +55,8 @@ class RollbackPlan:
     skipped_no_head: int = 0
     # Keys created after T that are already tombstoned: nothing to do.
     skipped_already_gone: int = 0
+    # Keys whose head only a person may change.
+    skipped_protected: int = 0
 
     @property
     def changes(self) -> int:
@@ -68,11 +70,15 @@ def plan_rollback(rows: list[dict[str, Any]]) -> RollbackPlan:
       version_now      head version now, 0 when the key has no head row
       tombstoned_now   1 when that head is a tombstone
       version_at       highest version ≤ T, 0 when the key did not exist at T
+      protected_now    1 when only a person may change that head: the key stays
+      protected        how many keys that differ are, on every row
     Rows where the two versions agree are already filtered by the query but
     are tolerated here.
     """
-    plan = RollbackPlan()
+    plan = RollbackPlan(skipped_protected=int(rows[0].get("protected") or 0) if rows else 0)
     for r in rows:
+        if r.get("protected_now"):
+            continue
         v_now = int(r.get("version_now") or 0)
         v_at = int(r.get("version_at") or 0)
         tomb_now = bool(int(r.get("tombstoned_now") or 0))

@@ -105,19 +105,17 @@ import contextlib
 import dataclasses
 import json
 import logging
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from itertools import batched
 from typing import Any
 
-from server.auth import machines
-from server.auth.context import current_auth_var
 from server.code.app.index import gitrepo
 from server.code.app.index.denylist import denylist_for, load_denylist
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index.repos import repo_members
-from server.core import org_quota
+from server.core import instances, org_quota
 from server.core.ch import get_client
 from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.pg_lease import PublicationPending
@@ -136,7 +134,7 @@ from server.knowledge.domain.removals import RETIREMENT_QUEUE
 from server.knowledge.domain.source_controls import new_pass_id
 from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR as ACTOR
-from server.memory.domain.provenance import pipeline_actor
+from server.memory.app.provenance import acting_as
 from server.observability import audit
 from server.settings import settings
 from server.workers import pass_context
@@ -165,24 +163,12 @@ async def _documents_bound() -> int | None:
     selection would retire every document past it."""
     bound = settings.knowledge_source_max_documents
     if bound > DOCUMENTS_BEFORE_GATE:
-        upgraded = await machines.fleet_state(get_client(), MAX_DOCUMENTS_MIGRATION)
+        upgraded = await instances.fleet_state(get_client(), MAX_DOCUMENTS_MIGRATION)
         if upgraded is None:
             return None
         if not upgraded:
             return DEFAULT_BEFORE_GATE
     return min(bound, MAX_DOCUMENTS)
-
-
-@contextlib.contextmanager
-def _as_pipeline() -> Iterator[None]:
-    """Writes in the block are the leg's own: `ACTOR`, and no end user. A pass that
-    `code.refresh` runs carries its caller's token, which would otherwise author them."""
-    bound = current_auth_var.set(None)
-    try:
-        with pipeline_actor(ACTOR):
-            yield
-    finally:
-        current_auth_var.reset(bound)
 
 
 @dataclasses.dataclass(slots=True)
@@ -816,7 +802,7 @@ async def _retire(cfg: Any, namespace: str, uri: str, keeps: _Keeps) -> bool:
         expected_revision=doc.revision or None,
     )
     try:
-        with _as_pipeline():
+        with acting_as(ACTOR):
             out = await writes.handle_knowledge_delete(
                 request, review_route="internal:repo-documents"
             )
@@ -933,7 +919,7 @@ async def _write(
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing
     try:
         with (
-            _as_pipeline(),
+            acting_as(ACTOR),
             org_quota.retiring(1 if former else 0),
             contextlib.suppress(PublicationPending),
         ):
@@ -942,6 +928,7 @@ async def _write(
                 request,
                 duplicate_hints=False,
                 review_route="internal:repo-documents",
+                author_kind="",  # a repository's file names no author kind
                 # A live document at the address keeps its own settings.
                 moved_from=_replaced(found, former) if doc is None else None,
             )

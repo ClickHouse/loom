@@ -18,6 +18,7 @@ from server.core.errors import QuotaExceededError
 from server.knowledge.domain.sources import SYNC_STATE_COPY
 from server.settings import settings
 from tests.integration._pg_database import own_database
+from tests.integration._review_rule import rules_off
 
 pytestmark = pytest.mark.asyncio
 
@@ -235,13 +236,6 @@ async def test_the_recount_counts_the_live_heads_and_corrects_the_sum(dsn: str) 
     assert await usage_counts.due(3600, 10) == []  # counted within the interval
     [shard0] = [r for r in await _rows(dsn, "o") if r["shard"] == 0]
     assert shard0["counted_at"] is not None
-    # A head that owes ClickHouse nothing and is dropped: a live one leaves the count.
-    from server.knowledge.store import pg_documents
-
-    await pg_documents.drop_unbacked("o", "ns", "s0", 1)
-    await pg_documents.drop_unbacked("o", "ns", "s3", 1)  # a deleted one was not counted
-    assert await _sum("o", DOCUMENTS) == 2
-    assert await usage_counts.recount("o", DOCUMENTS, timeout_s=10) == 0
 
 
 async def test_the_knowledge_head_sites_apply_their_deltas(
@@ -398,7 +392,9 @@ async def test_a_memory_commit_applies_its_delta_and_is_refused_past_the_limit(
 
     async def _commit(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         audits = [audit_row_for(r, request_id="", writer="") for r in rows]
-        done = await pg_memory.commit_versions(rows, audits, writer="human:test", rules={})
+        done = await pg_memory.commit_versions(
+            rows, audits, writer="human:test", rules=rules_off(rows), protection=frozenset()
+        )
         return done.rows
 
     [a, _b] = await _commit([_row("a"), _row("b")])  # two new keys: +2
@@ -414,9 +410,9 @@ async def test_a_memory_commit_applies_its_delta_and_is_refused_past_the_limit(
     with pytest.raises(QuotaExceededError):
         await _commit([_row("a", memory_id=str(a["memory_id"]))])  # back over a tombstone
     assert await _sum("o", MEMORIES) == 1
-    assert await pg_memory.live_keys("o", "ns", ["a", "b", "c"]) == {"b"}
+    assert await pg_memory.live_keys("o", ["ns"], ["a", "b", "c"]) == {"b"}
     # The deleted key keeps its tombstone as a head; the refused one never had one.
-    assert await pg_memory.live_keys("o", "ns", ["a", "b", "c"], deleted=True) == {"a", "b"}
+    assert await pg_memory.live_keys("o", ["ns"], ["a", "b", "c"], deleted=True) == {"a", "b"}
 
     # An erasure removes the live head and the tombstoned one; only the live one counted.
     # Its pages' refusal twin goes to ClickHouse, which this test does not reach.

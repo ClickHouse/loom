@@ -24,10 +24,10 @@ import { AgentDraftsControl, ProtectedPrefixesControl, rulesLockedReason } from 
 import { invalidateSharedCollections } from "../../lib/collectionPlaces";
 import { collectionsBelow, collectionTitle } from "../../lib/collections";
 import { docsCount, docsText } from "../../lib/docsText";
-import { ApiError } from "../../lib/errors";
 import { humanizeError, refusalLine } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { needsRole } from "../../lib/namespaceRole";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { useStore } from "../../lib/state";
 
 /** The rules of a collection that holds none. */
@@ -61,9 +61,7 @@ export function childPatch(rules: DocumentRulesOut, held: DocumentRulesOut | nul
 
 /** The words a refused save is told in. */
 function refusal(e: unknown): string {
-  if (e instanceof ApiError && e.status === 404 && e.code !== "RESOURCE_NOT_FOUND")
-    return docsText("ui.review.not_served");
-  return refusalLine(e);
+  return isOpAbsent(e) ? docsText("ui.review.not_served") : refusalLine(e);
 }
 
 /** Apply's result on one child, and the note it then shows in the list: it was read and

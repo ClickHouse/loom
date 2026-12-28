@@ -3,18 +3,29 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
-from server.operations.reply_shape import ReplyChars
+from server.memory.api.models_context_offload import DEFAULT_TTL_SECONDS
+from server.memory.api.models_labels import (
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 DEFAULT_CHAR_LIMIT = 4096
 MAX_CHAR_LIMIT = 16384
 
 
-class WorkingMemorySetInput(_Identity):
+class WorkingMemorySetInput(_Identity, LabelFields, PerItemOutcomeField):
     """Overwrite one working-memory block."""
 
     # The block to write, within the caller's (agent, user, session, run) scope.
@@ -25,18 +36,27 @@ class WorkingMemorySetInput(_Identity):
     char_limit: int = Field(default=DEFAULT_CHAR_LIMIT, ge=1, le=MAX_CHAR_LIMIT)
 
 
-class WorkingMemoryAppendInput(_Identity):
+class WorkingMemoryAppendInput(_Identity, LabelFields, PerItemOutcomeField):
     """Append text to a working-memory block, creating it when missing."""
 
     # The block to append to; a missing block is created with the default size cap.
     block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
     # Text added at the end of the block.
     addition: str = Field(..., min_length=1, max_length=MAX_CHAR_LIMIT)
-    # Put between the existing text and `addition`; unused when the block is new.
+    # Put between the existing text and `addition`; unused when either is empty.
     separator: str = "\n"
+    # Behavior when appending would exceed `char_limit`: `"error"` (default) refuses
+    # with 422 `WORKING_MEMORY_LIMIT_EXCEEDED`; `"compact"` archives the oldest prefix
+    # to `context.offload`, prepends its pointer bookmark, and appends atomically.
+    on_overflow: Literal["error", "compact"] = "error"
+    # Optional one-line summary for the archived prefix when `on_overflow="compact"` triggers.
+    compact_summary: str = Field(default="", max_length=2000)
+    # How long the archived blob stays fetchable when `on_overflow="compact"` triggers,
+    # in seconds (1 minute to 90 days).
+    ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=60, le=90 * 86_400)
 
 
-class WorkingMemoryReplaceInput(_Identity):
+class WorkingMemoryReplaceInput(_Identity, LabelFields, PerItemOutcomeField):
     # The block to edit; a missing block is a 404.
     block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
     # Text to find; every occurrence is replaced, and absent text is a 422.
@@ -45,7 +65,41 @@ class WorkingMemoryReplaceInput(_Identity):
     new: str = ""
 
 
-class WorkingMemoryGetInput(_Identity, ReplyChars):
+class WorkingMemoryCompactInput(_Identity, LabelFields):
+    """Archive a slice of a working-memory block to `context.offload` and replace it
+    with a deterministic pointer bookmark under the block's write lease."""
+
+    # The block to compact; a missing block is a 404.
+    block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
+    # Archive this many leading characters of the block (mutually exclusive with
+    # `target_text` and `keep_tail_chars`).
+    replace_prefix_chars: int | None = Field(default=None, ge=1, le=MAX_CHAR_LIMIT)
+    # Archive this exact substring of the block (mutually exclusive with
+    # `replace_prefix_chars` and `keep_tail_chars`).
+    target_text: str | None = Field(default=None, min_length=1, max_length=MAX_CHAR_LIMIT)
+    # Keep at most this many trailing characters in the block, archiving the oldest
+    # prefix (mutually exclusive with `replace_prefix_chars` and `target_text`).
+    keep_tail_chars: int | None = Field(default=None, ge=0, le=MAX_CHAR_LIMIT)
+    # Optional one-liner describing the archived slice; empty derives from the archived
+    # text. No LLM call is made.
+    summary: str = Field(default="", max_length=2000)
+    # How long the archived blob stays fetchable, in seconds (1 minute to 90 days).
+    ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=60, le=90 * 86_400)
+
+    @model_validator(mode="after")
+    def _check_slice_selector(self) -> WorkingMemoryCompactInput:
+        chosen = sum(
+            x is not None
+            for x in (self.replace_prefix_chars, self.target_text, self.keep_tail_chars)
+        )
+        if chosen != 1:
+            raise ValueError(
+                "specify exactly one of replace_prefix_chars, target_text, or keep_tail_chars"
+            )
+        return self
+
+
+class WorkingMemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # The block to read, within the caller's (agent, user, session, run) scope.
     block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
 
@@ -55,7 +109,7 @@ class WorkingMemoryDeleteInput(_Identity):
     block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
 
 
-class WorkingMemoryRenderInput(_Identity, ReplyChars):
+class WorkingMemoryRenderInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # Only these blocks (at most 20); empty = every live block in the scope.
     block_keys: list[str] = Field(default_factory=list, max_length=20)
     # `xml` wraps each block in a `<working-memory block=...>` tag;
@@ -71,9 +125,13 @@ class WorkingMemoryBlock(BaseModel):
     char_limit: int
     version: int
     updated_at: datetime | None = None
+    # The stored row the block was read from: a reader whose answer carries the block notes
+    # its namespace and label columns for the run's record (`scratchpad.note_served_blocks`).
+    # Private, never on the wire.
+    _row: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
-class WorkingMemoryGetOutput(BaseModel):
+class WorkingMemoryGetOutput(AudienceEcho):
     # False when the scope holds no live block under this key; the rest is then defaults.
     found: bool
     # Echo of the block's key.
@@ -92,7 +150,7 @@ class WorkingMemoryGetOutput(BaseModel):
     fill_ratio: float = 0.0
 
 
-class WorkingMemoryMutationOutput(BaseModel):
+class WorkingMemoryMutationOutput(LabelReply, PerItemRow, PerItemApplied):
     # The block that was written.
     block_key: str
     # Version of the row this write created (a nanosecond timestamp).
@@ -105,6 +163,34 @@ class WorkingMemoryMutationOutput(BaseModel):
     fill_ratio: float = 0.0
 
 
+class WorkingMemoryAppendOutput(WorkingMemoryMutationOutput):
+    # When overflow compaction ran, the content-addressed key in `context.offload`.
+    archived_blob_key: str | None = None
+    # When overflow compaction ran, how many characters were archived.
+    archived_chars: int = 0
+    # When overflow compaction ran, the archive bookmark without the summary.
+    pointer: str | None = None
+
+
+class WorkingMemoryCompactOutput(BaseModel):
+    # The block that was compacted.
+    block_key: str
+    # Version of the row this compaction created (or existing version when no-op).
+    version: int
+    # The block's size cap in characters after the compaction.
+    char_limit: int
+    # Length of the block's content after the compaction, in characters.
+    value_length: int
+    # `value_length / char_limit`, to three places.
+    fill_ratio: float = 0.0
+    # Content-addressed key of the archived slice in `context.offload` (empty when no-op).
+    archived_blob_key: str = ""
+    # Number of characters archived to `context.offload` (0 when no-op).
+    archived_chars: int = 0
+    # Metadata-only offload bookmark (key and byte/line counts; no user text).
+    pointer: str = ""
+
+
 class WorkingMemoryDeleteOutput(BaseModel):
     # False when the scope held no live block under this key.
     deleted: bool
@@ -112,9 +198,9 @@ class WorkingMemoryDeleteOutput(BaseModel):
     block_key: str
 
 
-class WorkingMemoryRenderOutput(BaseModel):
+class WorkingMemoryRenderOutput(AudienceEcho):
     # The blocks as one text in the chosen `format`; empty when the scope has none.
-    rendered: str
+    rendered: Annotated[str, CONTENT]
     # The rendered blocks with their size caps and versions, in `block_key` order.
     blocks: list[WorkingMemoryBlock] = Field(default_factory=list)
     # How many blocks were rendered.

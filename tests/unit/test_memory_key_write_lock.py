@@ -234,6 +234,33 @@ async def test_a_pin_holds_the_keys_lock(monkeypatch: pytest.MonkeyPatch) -> Non
     assert seen == [1]
 
 
+@pytest.mark.parametrize("filed", ["while read", "before read"])
+async def test_a_kept_row_filed_under_its_person_holds_both_keys_locks(
+    monkeypatch: pytest.MonkeyPatch, filed: str
+) -> None:
+    """A conditional write is checked against the key its request named and, kept for a
+    person, lands under that person's key: settled so while it reads the key, it runs
+    again holding the person's key's lock too; filed under the person by its own reads
+    before, it holds both from the start. Each is let go once the write is done."""
+    locks = _locks(FakeKeeper(), monkeypatch)
+    person = "p@example.com"
+    seen: list[tuple[int, str]] = []
+
+    async def phases(input: Any) -> str:
+        seen.append((len(locks), input._locked_person))
+        if filed == "while read" and input._locked_person != person:
+            raise write_mod._FiledUnderPerson(person)
+        return "written"
+
+    monkeypatch.setattr(write_mod, "_memory_set_phases", phases)
+    body = _set_input("x", "v1")
+    if filed == "before read":
+        body._asked_user, body.user_id = body.user_id, person
+    assert await write_mod._handle_memory_set(body) == "written"
+    assert seen == ([(1, ""), (2, person)] if filed == "while read" else [(2, "")])
+    assert len(locks) == 0
+
+
 async def test_conditional_update_rereads_the_head_under_the_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -255,6 +282,7 @@ async def test_conditional_update_rereads_the_head_under_the_lock(
         pipeline: bool = False,
         files: Any = None,
         owed_ok: bool = False,
+        relabel: Any = None,
     ) -> str:
         written.append(existing)
         return "ok"
@@ -309,6 +337,20 @@ async def test_a_held_lease_is_busy_and_the_body_errors_are_its_own(
         async with locks.lease("other-job"):
             raise PreconditionFailedError("the body's own")
     assert "other-job" not in ch.keys  # released
+
+
+@pytest.mark.parametrize("own", [True, False])
+async def test_a_review_reports_the_lost_lease_for_its_own_key(
+    monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
+    ch = FakeKeeper()
+    locks = _locks(ch, monkeypatch)
+    name = kl.lock_name(*_IDENT)
+    with pytest.raises(BackendUnavailableError if own else kl.LeaseLost):
+        async with locks.hold(*_IDENT, for_review=True):
+            assert name in ch.keys
+            raise kl.LeaseLost(name if own else "another-key")
+    assert name not in ch.keys and len(locks) == 0
 
 
 async def test_a_hold_cancelled_after_its_insert_landed_releases_the_key(

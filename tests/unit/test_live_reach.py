@@ -37,7 +37,7 @@ def row_reach(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Role]]:
 
 
 def _reach(**kw: Any) -> LiveReach:
-    return LiveReach(org="acme", subject="alice@example.com", principal="p", headless=False, **kw)
+    return LiveReach(org="acme", subject="alice@example.com", principal="p", **kw)
 
 
 async def test_each_namespace_and_role_is_read_once(row_reach: list[tuple[str, Role]]) -> None:

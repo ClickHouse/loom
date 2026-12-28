@@ -618,6 +618,27 @@ async def test_a_rule_files_for_the_resolved_agent_and_nothing_without_one(queue
 
 
 @pytest.mark.asyncio
+async def test_a_capture_per_item_reads_attribute_files_no_rule(queue: _Queue) -> None:
+    """Fails when a capture whose facts per-item reads store apart files the rules its
+    assistant stated as candidates: a candidate carries no label and no user, the
+    namespace's admins review it and a promoted rule reaches every user of the bot, so text
+    drawn from items their lists leave out would reach them. The call says it skipped
+    them."""
+    from server.observability import degradations
+
+    degradations.begin()
+    assert await _file(_state("alice", "s1", attributed=True)) == 0
+    assert queue.rows == {} and queue.support(_cid()) == []
+    assert degradations.current() == [
+        "learning_candidates: projection_skipped (capture stored apart for its label)"
+    ]
+    # With no agent to file under, nothing would have been filed: nothing was skipped.
+    degradations.begin()
+    assert await _file(_state("bob", "s2", attributed=True, rule_agent="")) == 0
+    assert degradations.current() == []
+
+
+@pytest.mark.asyncio
 async def test_a_supporter_row_names_the_principal_that_wrote_it(queue: _Queue) -> None:
     # One writer sending two user_ids: the rows say both came from it.
     with pipeline_actor("user:svc"):
@@ -860,7 +881,7 @@ async def test_a_request_cannot_turn_filing_on(
     seen: list[tuple[Any, str, bool]] = []
 
     async def fake_inner(
-        input: Any, rule_agent: str, learnings_on: bool
+        input: Any, rule_agent: str, learnings_on: bool, replayed: bool
     ) -> MemorySetFromMessagesOutput:
         # The setting changes mid-call: the extraction keeps the value read on entry.
         monkeypatch.setattr(settings, "memory_extract_agent_learnings", not setting)
@@ -889,7 +910,7 @@ async def test_a_declared_request_files_no_learning(
     seen: list[tuple[Any, bool]] = []
 
     async def fake_inner(
-        input: Any, rule_agent: str, learnings_on: bool
+        input: Any, rule_agent: str, learnings_on: bool, replayed: bool
     ) -> MemorySetFromMessagesOutput:
         seen.append((input.agent_learnings, learnings_on))
         return MemorySetFromMessagesOutput()
@@ -953,6 +974,7 @@ def test_the_transport_keeps_an_ops_own_ignored_args() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_the_write_step_files_rules_and_never_writes_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1347,6 +1369,15 @@ def test_a_bots_promoted_rule_serves_only_that_bot() -> None:
     assert serves_agent(["agent:support-bot", "runbook"], "sales-bot")
 
 
+def test_only_a_bots_promoted_rule_serves_some_agents_alone() -> None:
+    from server.memory.domain.assistant_rules import serves_every_agent
+
+    assert not serves_every_agent(["source-kind:assistant_turn", "agent:support-bot"])
+    assert serves_every_agent(["promoted-from-learning", "source-kind:assistant_turn"])
+    assert serves_every_agent(["agent:support-bot", "runbook"])
+    assert serves_every_agent([])
+
+
 @pytest.mark.asyncio
 async def test_other_bots_rules_ranked_first_leave_the_knowledge_section_full(
     monkeypatch: pytest.MonkeyPatch,
@@ -1573,9 +1604,7 @@ async def test_a_pinned_tokens_loom_search_serves_its_signed_bots_rules(
     monkeypatch.setattr(fanout, "tracker_leg", leg_down)
     monkeypatch.setattr(fanout, "request_scope", lambda: None)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
-    monkeypatch.setattr(
-        fanout, "answer_first", lambda payload, _ns, explain, moved, keep_conversations: Lead()
-    )
+    monkeypatch.setattr(fanout, "answer_first", lambda *_a, **_k: Lead())
     payload, _ = await fanout.search_sections(
         await search_plan(
             org="o",
@@ -1715,18 +1744,18 @@ async def test_an_unpinned_ask_under_the_default_agent_serves_every_bots_rules(
 
 @pytest.mark.asyncio
 async def test_hits_at_the_search_cap_answer_without_a_second_search() -> None:
-    """At knowledge.search's cap a wider search would send the same query again."""
-    from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+    """At knowledge.search's cap (`search_top_k_max`) a wider search would send the same
+    query again."""
+    from server.settings import settings
 
+    cap = settings.search_top_k_max
     other = ["source-kind:assistant_turn", "agent:sales-bot"]
-    hits = [{"id": 0, "tags": other}] + [{"id": i, "tags": []} for i in range(1, MAX_SEARCH_TOP_K)]
+    hits = [{"id": 0, "tags": other}] + [{"id": i, "tags": []} for i in range(1, cap)]
 
     async def widen(_k: int) -> list[dict[str, Any]]:
         raise AssertionError("no second query")
 
-    served = await agent_rules.served_hits(
-        hits, widen, lambda h: h["tags"], "support-bot", MAX_SEARCH_TOP_K
-    )
+    served = await agent_rules.served_hits(hits, widen, lambda h: h["tags"], "support-bot", cap)
     assert served == hits[1:]
 
 

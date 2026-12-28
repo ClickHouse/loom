@@ -76,8 +76,19 @@ def command_owner(monkeypatch, tmp_path):
     original_stat, original_close = fixture.os.stat, fixture.os.close
     monkeypatch.setattr(fixture, "source", lambda _: None)
     monkeypatch.setattr(fixture.subprocess, "Popen", Process)
-    monkeypatch.setattr(fixture.os, "pidfd_open", lambda pid: 900 if pid == 200 else None)
-    monkeypatch.setattr(fixture.signal, "pidfd_send_signal", send)
+    # The fake child has a Linux boot identity even on other test hosts.
+    read_text = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if str(path) == "/proc/sys/kernel/random/boot_id":
+            return "boot"
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(
+        fixture.os, "pidfd_open", lambda pid: 900 if pid == 200 else None, raising=False
+    )
+    monkeypatch.setattr(fixture.signal, "pidfd_send_signal", send, raising=False)
     monkeypatch.setattr(
         fixture.os,
         "stat",

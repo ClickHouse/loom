@@ -45,23 +45,27 @@ def test_callables_and_classes_keep_their_qualified_names(descriptor, expected):
 
 
 def test_python_references_outside_a_function_are_not_attributed_to_it():
-    def occurrence(symbol, line, *, roles=0, span=()):
+    source = "def helper():\n    called()\n\n\nclass App:\n    class_body()\noutside()\n"
+
+    def occurrence(symbol, line, token, *, roles=0, span=()):
+        col = source.splitlines()[line].index(token)
         return SimpleNamespace(
             symbol=_PREFIX + symbol,
-            range=[line, 0, 5],
+            range=[line, col, col + len(token)],
             enclosing_range=list(span),
             symbol_roles=roles,
         )
 
     document = SimpleNamespace(
         relative_path="pkg/app.py",
+        text=source,
         symbols=[],
         occurrences=[
-            occurrence("`pkg.app`/helper().", 0, roles=1, span=(0, 0, 2, 0)),
-            occurrence("`pkg.other`/called().", 1),
-            occurrence("`pkg.other`/outside().", 5),
-            occurrence("`pkg.app`/App#", 4, roles=1, span=(4, 0, 7, 0)),
-            occurrence("`pkg.other`/class_body().", 6),
+            occurrence("`pkg.app`/helper().", 0, "helper", roles=1, span=(0, 0, 2, 0)),
+            occurrence("`pkg.other`/called().", 1, "called"),
+            occurrence("`pkg.other`/outside().", 6, "outside"),
+            occurrence("`pkg.app`/App#", 4, "App", roles=1, span=(4, 0, 6, 0)),
+            occurrence("`pkg.other`/class_body().", 5, "class_body"),
         ],
     )
     run = c._Run(c._SourceLines(None), False, False, {}, {}, False, is_python=True)

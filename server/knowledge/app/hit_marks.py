@@ -37,7 +37,7 @@ from server.knowledge.domain.mark_notes import (
     WriteMode,
 )
 from server.knowledge.domain.sources import json_object
-from server.knowledge.domain.text_owner import LOOM_OWNER, TextOwner, text_owner
+from server.knowledge.domain.text_owner import LOOM_OWNER, TextOwner, as_noted, text_owner
 from server.knowledge.store.documents import PageDocument
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain import code_change
@@ -238,13 +238,15 @@ def apply(
     page: ServedPage,
     *,
     order: str,
+    fenced: bool,
     rules: Mapping[str, ReviewRules] | None = None,
 ) -> list[_SearchHit]:
     """Set each hit's text owner, code fields, replacer, note (worded for the verdict the
     caller's write would get under `rules`, `publish` without them) and use guidance; in
-    relevance order, move each hit whose section ranks lower, or that a live document
-    replaces, below its fresh peers. A page whose marks were not read serves every hit's
-    code as unknown. Answers the hits in served order."""
+    a reply that fences copied text (`fenced`) a copied repository path is named by its
+    field (`as_noted`). In relevance order, move each hit whose section ranks lower, or
+    that a live document replaces, below its fresh peers. A page whose marks were not read
+    serves every hit's code as unknown. Answers the hits in served order."""
     marks = page.marks
     judged = _verdicts(hits, found, page, rules)
     demoted: list[bool] = []
@@ -264,7 +266,7 @@ def apply(
         view = _view(hit, row, doc)
         replacer = doc.replaced_by if doc is not None and row is not None else None
         mode = mark_notes.write_mode(owner, judged.get(key, "publish"))
-        _set_fields(hit, view, owner, mode, replacer)
+        _set_fields(hit, view, as_noted(owner, hit.source_class, fenced=fenced), mode, replacer)
         lowering = next((m for m in view.marks if m.demotes), None)
         hit._lowered_by = lowering.section_key if lowering is not None else None
         hit.use_guidance = document_guidance(
@@ -299,7 +301,8 @@ async def mark_passages(org: str, hits: list[_SearchHit], *, op: str) -> list[_S
     said a passage of a meeting or chat (`discussion_hits`); the hits in relevance order.
     A failed document read serves every hit's code and every copy's source as unknown,
     and names no speaker; a failed marks or rules read serves the code as unknown and
-    keeps the rows that were read."""
+    keeps the rows that were read. The notes name a repository path as its owner gives
+    it: such a surface serves no `text_owner`, and its citation prints the address."""
     if not hits:
         return hits
     try:
@@ -314,7 +317,7 @@ async def mark_passages(org: str, hits: list[_SearchHit], *, op: str) -> list[_S
     for hit in hits:
         hit._source_state = states.get(stored_at(hit), "")
     await discussion_hits.attach_discussion(org, hits, include_turns=False, rows=found)
-    return apply(hits, found, page, order="relevance", rules=rules)
+    return apply(hits, found, page, order="relevance", rules=rules, fenced=False)
 
 
 def served_key(hit: _SearchHit) -> tuple[str, str, int]:

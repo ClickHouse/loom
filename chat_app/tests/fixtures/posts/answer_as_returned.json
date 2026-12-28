@@ -1,0 +1,26 @@
+{
+  "app_id": "A0ACME0001",
+  "blocks": [
+    { "text": "Deploys freeze on Fridays [1].", "type": "markdown" },
+    {
+      "elements": [{ "emoji": false, "text": "[1] Release calendar (Mar 2026)", "type": "plain_text" }],
+      "type": "context"
+    }
+  ],
+  "bot_id": "B0ACME0001",
+  "bot_profile": { "app_id": "A0ACME0001", "id": "B0ACME0001", "name": "Loom", "team_id": "T0ACME0001" },
+  "metadata": {
+    "event_payload": {
+      "part": "answer",
+      "run_id": "run-1",
+      "turn_id": "4b29139a3b5343888006777f5f66ddf7bd3ef84f766536ba772b0fde5976ae3f"
+    },
+    "event_type": "loom_answer"
+  },
+  "team": "T0ACME0001",
+  "text": "Deploys freeze on Fridays [1].\n\n[1] Release calendar (Mar 2026)",
+  "thread_ts": "1714813200.000100",
+  "ts": "1714813260.000200",
+  "type": "message",
+  "user": "U0ACME0002"
+}

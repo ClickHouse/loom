@@ -1,4 +1,5 @@
-"""A code call names a branch as `<repository or namespace>@<branch>`.
+"""A code call, and a vector search status or set, names a branch as `<repository or
+namespace>@<branch>`.
 
 HTTP and MCP resolve the form alike, before the gate: the gate then authorizes the
 namespace the name resolves to, as it authorizes any other. A branch the repository
@@ -23,6 +24,7 @@ from pydantic import BaseModel
 import server.auth.bearer as bearer_mod
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
+from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo, TokenError
 from server.code.domain.index import repos
 from server.operations.base import Operation, Role
@@ -481,6 +483,35 @@ def test_an_unreadable_or_unindexed_branch_is_refused_before_the_gate_on_both(
     assert probe["ledger"] == [("http", "UNKNOWN_BRANCH"), ("mcp", "UNKNOWN_BRANCH")] * 2
 
 
+def test_a_grants_only_bots_branch_name_is_refused_as_given_on_both(
+    probe: dict[str, Any],
+) -> None:
+    """Fails when either transport resolves a branch name for a grants-only bot: the gate
+    refuses the call on the name as given, so an indexed branch answers as one that is
+    not."""
+    probe["tokens"]["courier"] = AuthInfo(
+        subject="sa:courier",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        bot_flags=BotFlags(grants_only=True),
+    )
+    answers = []
+    for name in ("kj@26.7", "kj@26.9"):
+        r = _http(probe, "courier", name)
+        detail = r.json()["detail"]
+        assert r.status_code == 403 and detail["code"] == "AUTH_INSUFFICIENT", r.text
+        out = _mcp(probe, "courier", name)
+        said = out["structuredContent"]
+        assert out["isError"] and said["code"] == "AUTH_INSUFFICIENT"
+        # The bot's refusal, not an index's: its reason on both transports.
+        assert detail["reason"] == said["reason"] == "grants_only"
+        answers.append((r.json(), out))
+    assert answers[0] == answers[1]
+    assert probe["authz"] == [] and probe["ran"] == []
+
+
 def test_a_check_that_could_not_run_is_refused_as_the_servers_failure_on_both(
     probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -532,6 +563,51 @@ def test_a_refused_subject_on_a_branch_name_is_the_op_gates_refusal_over_http(
     assert probe["authz"] == [] and probe["ran"] == []
 
 
+@pytest.mark.parametrize("status", [503, 404])
+def test_a_read_check_that_raises_on_a_branch_name_is_ledgered_and_answered_over_mcp(
+    probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """The gate's read check raises a Loom error while the branch's namespaces are read,
+    which `gates.may_read` passes on. Fails when it leaves the tool call as a raise, which
+    answers the HTTP request with no JSON-RPC frame: a 5xx is the error a gate's 503 gets
+    and a 4xx a tool error, each with one row, and neither the gate nor the handler
+    runs."""
+    from server.auth import authz
+    from server.core.errors import BackendUnavailableError, LoomServerError, NotFoundError
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+
+    raised: LoomServerError = (
+        BackendUnavailableError("the grants could not be read", retryable=True)
+        if status == 503
+        else NotFoundError("no such row")
+    )
+
+    async def unread(*_a: Any, **_k: Any) -> None:
+        raise raised
+
+    monkeypatch.setattr(gates, "may_read", GATE_MAY_READ)
+    monkeypatch.setattr(authz, "check_authorized", unread)
+    rows = _ledger_rows(probe, monkeypatch)
+    params = {"name": TOOL, "arguments": {"org": ORG, "namespace": "kj@26.7"}}
+    out = asyncio.run(mcp_call._call_tool(1, params, auth=probe["tokens"]["alice"]))
+    by = "server" if status == 503 else "client"
+    assert [(e.transport, e.operation, e.error_code, e.status_class) for e in rows] == [
+        ("mcp", "code.test_branch_probe", raised.code, by)
+    ]
+    assert probe["authz"] == [] and probe["ran"] == []
+    if status == 404:
+        result = out["result"]
+        assert result["isError"] and result["structuredContent"]["code"] == raised.code
+        return
+    assert "result" not in out, out
+    error = out["error"]
+    assert error["code"] == TOOL_EXEC_FAILED
+    assert error["message"].startswith("code.test_branch_probe did not run. BACKEND_UNAVAILABLE")
+    data = error["data"]
+    assert (data["code"], data["status"]) == ("BACKEND_UNAVAILABLE", 503)
+    assert data["op"] == "code.test_branch_probe"
+
+
 def test_a_name_that_is_no_branch_form_reaches_the_gate_as_given(probe: dict[str, Any]) -> None:
     for name in ("code-kj", "nosuch@master"):
         _http(probe, "alice", name)
@@ -544,10 +620,15 @@ def test_a_name_that_is_no_branch_form_reaches_the_gate_as_given(probe: dict[str
     ]
 
 
-def test_only_a_code_op_reads_the_form() -> None:
+def test_only_a_code_op_and_the_vector_search_ops_read_the_form() -> None:
+    """The vector search method of a code branch is set and read on the namespace that
+    indexes it; no other op outside the code plane reads the form."""
     args = {"org": ORG, "namespace": "kj@26.7"}
     for name, want in (
         ("code.search", "code-kj-26-7"),
+        ("knowledge.vector_search_status", "code-kj-26-7"),
+        ("knowledge.vector_search_set", "code-kj-26-7"),
+        ("knowledge.search", "kj@26.7"),
         ("memory.search", "kj@26.7"),
         ("tracker.item", "kj@26.7"),
     ):
@@ -559,14 +640,11 @@ def test_only_a_code_op_reads_the_form() -> None:
 # ------------------------------------------------------------------ the MCP screen
 
 
-class _Auth:
-    org = ORG
-    subject = "sa:agent-x"
-    # What a refusal reads to say whether a role is held without being wielded: none is.
-    roles = wielded_roles = ()
-
-    def can_access(self, org: str, ns: str) -> bool:
-        return True
+# The token the screen is handed, as `authenticate_token` builds it, holding no role: a refusal
+# adds no unwielded `platform_admin` note.
+_AUTH = AuthInfo(
+    subject="sa:agent-x", org=ORG, namespaces=("*",), roles=(), is_service_account=True
+)
 
 
 def _screen(  # type: ignore[no-untyped-def]
@@ -593,7 +671,7 @@ def _screen(  # type: ignore[no-untyped-def]
     }
 
     async def run() -> tuple[Any, Any]:
-        refused = await mcp_auth._screen_tool_call(req, _Auth())  # type: ignore[arg-type]
+        refused = await mcp_auth._screen_tool_call(req, _AUTH)
         return refused, nr.RESOLVED.get()
 
     refused, note = asyncio.run(run())
@@ -634,6 +712,36 @@ def test_the_mcp_screen_refuses_a_check_that_could_not_run_as_the_servers_failur
     assert args["namespace"] == "kj@26.7" and faults == [True]
 
 
+@pytest.mark.parametrize(
+    "tool", ["loom_knowledge_vector_search_status", "loom_knowledge_vector_search_set"]
+)
+def test_the_mcp_screen_refuses_a_vector_search_tools_unchecked_branch_with_the_gates_code(
+    monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """The branch form is the code plane's on every tool that reads it. Fails when the
+    screen answers a check that could not run with another code than HTTP answers the
+    gate's refusal of the same call with, or files it as the caller's."""
+    from server.transport import mcp_auth
+
+    ledgered: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        mcp_auth,
+        "_ledger_refusal",
+        lambda *a, **k: ledgered.append((k["error_code"], k.get("server_fault", False))),
+    )
+    refused, args, _ = _screen(monkeypatch, tool, "kj@26.7", set(), {"code-kj-26-7"})
+    assert refused is not None
+    body = refused["result"]["structuredContent"]
+    assert (body["code"], body.get("reason")) == (gates.ROLE_REFUSAL_CODE, "NO_REPO_ACCESS")
+    assert body["retry"] is False  # the plane's refusal, whether or not the check ran
+    assert args["namespace"] == "kj@26.7" and ledgered == [(gates.ROLE_REFUSAL_CODE, True)]
+    # The refusal HTTP answers with that code (`http._resolve_branch_name`).
+    op = mcp_call.TOOLS_BY_NAME[tool]
+    with pytest.raises(PermissionError) as unchecked:
+        asyncio.run(gates.with_branch_name(op, {"org": ORG, "namespace": "kj@26.7"}, _AUTH))
+    assert getattr(unchecked.value, "unverified", False) is True
+
+
 def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -649,7 +757,7 @@ def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gat
     args = {"namespace": "kj@26.7", "query": "q"}
     params = {"name": "loom_code_search", "arguments": args}
     req = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params}
-    refused = asyncio.run(mcp_auth._screen_tool_call(req, _Auth()))  # type: ignore[arg-type]
+    refused = asyncio.run(mcp_auth._screen_tool_call(req, _AUTH))
     assert refused is not None
     body = refused["result"]["structuredContent"]
     # The op gate's refusal over MCP (`_authorize_call`), with no index reason.
@@ -661,6 +769,35 @@ def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gat
     }
     assert ledgered == [("AUTH_INSUFFICIENT", False)]
     assert args["namespace"] == "kj@26.7"
+
+
+@pytest.mark.parametrize(
+    "tool", ["loom_knowledge_vector_search_status", "loom_knowledge_vector_search_set"]
+)
+def test_the_mcp_screen_rewrites_a_vector_search_tools_branch_name(
+    monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    refused, args, note = _screen(monkeypatch, tool, "Acme/kj@26.10", set())
+    assert refused is None and args["namespace"] == "code-kj-26-10"
+    assert note == {"from": "Acme/kj@26.10", "to": "code-kj-26-10"}
+    refused, args, _ = _screen(monkeypatch, tool, "kj@26.7", {"code-kj-26-7"})
+    assert refused is not None and args["namespace"] == "kj@26.7"
+    assert refused["result"]["structuredContent"]["code"] == "UNKNOWN_BRANCH"
+
+
+def test_a_vector_search_set_of_a_branch_the_caller_cannot_read_is_an_unknown_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.errors import UnknownBranchError
+
+    async def may_read(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        return ns != "code-kj-26-7", False
+
+    monkeypatch.setattr(gates, "may_read", may_read, raising=False)
+    op = OPERATIONS_BY_NAME["knowledge.vector_search_set"]
+    with pytest.raises(UnknownBranchError) as unknown:
+        asyncio.run(gates.with_branch_name(op, {"org": ORG, "namespace": "kj@26.7"}, _AUTH))
+    assert "26.7" not in unknown.value.extra["branches"]
 
 
 def test_the_mcp_screen_leaves_a_tracker_tool_alone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -837,7 +974,7 @@ def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transpo
     monkeypatch.setattr(gates, "may_read", may_read, raising=False)
 
     op = OPERATIONS_BY_NAME["code.search"]
-    http = asyncio.run(gates.with_branch_name(op, {"namespace": "pl@26.7"}, _Auth()))  # type: ignore[arg-type]
+    http = asyncio.run(gates.with_branch_name(op, {"namespace": "pl@26.7"}, _AUTH))
     http_reads = list(reads)
     reads.clear()
 
@@ -848,7 +985,7 @@ def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transpo
         "method": "tools/call",
         "params": {"name": "loom_code_search", "arguments": args},
     }
-    assert asyncio.run(mcp_auth._screen_tool_call(req, _Auth())) is None  # type: ignore[arg-type]
+    assert asyncio.run(mcp_auth._screen_tool_call(req, _AUTH)) is None
     assert http["namespace"] == args["namespace"] == "code-pl-26-7"
     # the screen then reads the namespace it resolved to: in that org too, never the token's
     assert reads[: len(http_reads)] == http_reads and reads[-1] == (plane, "code-pl-26-7")
@@ -857,5 +994,5 @@ def test_an_omitted_org_resolves_and_reads_in_the_code_plane_org_on_both_transpo
     # a name that is no branch is read in the code plane's org as well
     reads.clear()
     req["params"]["arguments"] = {"namespace": "code-pl", "query": "q"}
-    assert asyncio.run(mcp_auth._screen_tool_call(req, _Auth())) is None  # type: ignore[arg-type]
+    assert asyncio.run(mcp_auth._screen_tool_call(req, _AUTH)) is None
     assert reads == [(plane, "code-pl")]

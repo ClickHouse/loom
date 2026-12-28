@@ -11,6 +11,7 @@ import {
   formatMcpConfig,
   isClientId,
   pluginInstallLines,
+  setToolset,
   withToolset,
   type ClientId,
 } from "./clients";
@@ -33,12 +34,31 @@ describe("withToolset", () => {
   });
 });
 
+describe("setToolset", () => {
+  it("names the toolset on a bare URL and after a query", () => {
+    expect(setToolset(URL, "context")).toBe(`${URL}?toolset=context`);
+    expect(setToolset(`${URL}?a=1`, "coding+context")).toBe(`${URL}?a=1&toolset=coding+context`);
+  });
+  it("replaces every toolset the URL names where the first stood, keeping the rest", () => {
+    expect(setToolset(`${URL}?toolset=core&schema_profile=plugin`, "context")).toBe(
+      `${URL}?toolset=context&schema_profile=plugin`,
+    );
+    expect(setToolset(`${URL}?a=1&toolset=core&toolset=tracker`, "context")).toBe(`${URL}?a=1&toolset=context`);
+    expect(setToolset(`${URL}?mytoolset=x`, "context")).toBe(`${URL}?mytoolset=x&toolset=context`);
+  });
+  it("names none for the client default", () => {
+    expect(setToolset(`${URL}?toolset=core&schema_profile=plugin`, "")).toBe(`${URL}?schema_profile=plugin`);
+    expect(setToolset(`${URL}?toolset=core`, "")).toBe(URL);
+    expect(setToolset(URL, "")).toBe(URL);
+  });
+});
+
 describe("formatMcpConfig — Claude Code", () => {
   const cfg = formatMcpConfig({ client: "claude-code", token: T, mcpUrl: URL });
 
   it("emits the claude mcp add command at user scope with the coding toolset", () => {
     expect(cfg.command).toBe(
-      `claude mcp add --transport http loom "${URL}?toolset=coding" -H "Authorization: Bearer ${T}" -s user`,
+      `claude mcp add --transport http loom "${URL}?toolset=coding&schema_profile=compact" -H "Authorization: Bearer ${T}" -s user`,
     );
     expect(claudeMcpAddCommand({ mcpUrl: URL, token: T, name: "mem" })).toContain("--transport http mem ");
   });
@@ -49,7 +69,7 @@ describe("formatMcpConfig — Claude Code", () => {
       mcpServers: {
         loom: {
           type: "http",
-          url: `${URL}?toolset=coding`,
+          url: `${URL}?toolset=coding&schema_profile=compact`,
           headers: { Authorization: `Bearer ${T}` },
         },
       },
@@ -69,10 +89,16 @@ describe("formatMcpConfig — Cursor", () => {
   it("carries ?toolset=coding for a coding client", () => {
     const cfg = formatMcpConfig({ client: "cursor", token: T, mcpUrl: URL });
     const loom = rec(rec(cfg.block.mcpServers).loom);
-    expect(loom.url).toBe(`${URL}?toolset=coding`);
+    expect(loom.url).toBe(`${URL}?toolset=coding&schema_profile=compact`);
     expect(loom.type).toBeUndefined();
     expect(cfg.command).toBeUndefined();
   });
+});
+
+it("preserves an explicit schema profile on a coding client", () => {
+  const mcpUrl = `${URL}?schema_profile=standard`;
+  const cfg = formatMcpConfig({ client: "vscode", token: T, mcpUrl });
+  expect(rec(rec(cfg.block.servers).loom).url).toBe(`${mcpUrl}&toolset=coding`);
 });
 
 describe("formatMcpConfig — every other client keeps the bare URL", () => {
@@ -106,7 +132,9 @@ describe("formatMcpConfig — Codex", () => {
   const cfg = formatMcpConfig({ client: "codex", token: T, mcpUrl: URL });
 
   it("registers through codex mcp add with the bearer read from LOOM_API_KEY", () => {
-    expect(cfg.command).toBe(`codex mcp add loom --url "${URL}?toolset=coding" --bearer-token-env-var LOOM_API_KEY`);
+    expect(cfg.command).toBe(
+      `codex mcp add loom --url "${URL}?toolset=coding&schema_profile=compact" --bearer-token-env-var LOOM_API_KEY`,
+    );
     expect(codexMcpAddCommand({ mcpUrl: URL, name: "mem" })).toContain("codex mcp add mem ");
   });
 
@@ -116,14 +144,14 @@ describe("formatMcpConfig — Codex", () => {
     expect(cfg.block).toEqual({
       mcp_servers: {
         loom: {
-          url: `${URL}?toolset=coding`,
+          url: `${URL}?toolset=coding&schema_profile=compact`,
           bearer_token_env_var: "LOOM_API_KEY",
           tools: { loom_code_read: limit, loom_code_rename_plan: limit, loom_op: limit },
         },
       },
     });
     expect(cfg.fileText).toBe(
-      `[mcp_servers.loom]\nurl = "${URL}?toolset=coding"\nbearer_token_env_var = "LOOM_API_KEY"\n` +
+      `[mcp_servers.loom]\nurl = "${URL}?toolset=coding&schema_profile=compact"\nbearer_token_env_var = "LOOM_API_KEY"\n` +
         "\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n" +
         "\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n" +
         "\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",

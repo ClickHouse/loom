@@ -5,11 +5,13 @@ profile or of both, run before anything is recorded, qualified or approved.
 
 It reads only the files it is given, needs no settings file, opens no connection and
 never opens a file a profile names: a credential's path is held to be absolute, and is
-not read. Each finding names the file, the JSON path of the key at fault, the reason and
-a code, and never a value, since a spec is operator input and may hold a token pasted by
-mistake. Exit 0 with each file's digest when nothing is found, 1 with a line a finding,
-2 for a usage error or a file that cannot be read. `qualify` runs the same checks before
-it builds a reader.
+not read. A mapping whose calls mix tool calls and HTTP requests, which no reader runs,
+is refused at `$`. The mapping a mapped profile holds is checked as a mapping file is,
+each finding at its key under `$.mapping`. Each finding names the file, the JSON path
+of the key at fault, the reason and a code, and never a value, since a spec is operator
+input and may hold a token pasted by mistake. Exit 0 with each file's digest when
+nothing is found, 1 with a line a finding, 2 for a usage error or a file that cannot be
+read. `qualify` runs the same checks before it builds a reader.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from pydantic import ValidationError
 
 from . import service_backend
 from ._startup import read_file
-from ._syntax import WrittenTwice, canonical, key_path, walk
+from ._syntax import ProfileRefused, WrittenTwice, canonical, key_path, walk
 from .conformance.spec import Conformance
 from .mapping import Mapping, digest, load
 from .mapping_budget import (
@@ -41,7 +43,14 @@ from .mapping_budget import (
     sent_values,
 )
 from .mapping_budget import Rule as BudgetRule
-from .service_backend import PROFILE_BYTES, PROFILE_OWN_KEYS, Profile, ProfileRefused, parse_profile
+from .mapping_read import transport
+from .service_backend import (
+    MAPPED_READERS,
+    PROFILE_BYTES,
+    PROFILE_OWN_KEYS,
+    Profile,
+    parse_profile,
+)
 
 PROG: Final = "loom-source-sync spec-check"
 _DESCRIPTION: Final = (
@@ -93,11 +102,24 @@ _SCHEME: Final = re.compile(r"(?:bearer|basic)\s+\S", re.IGNORECASE)
 # request carries.
 _MATCHED_TEXT: Final = frozenset({"drop_leading_blockquote_prefix"})
 _INLINE: Final = "a credential's value: name a file the operator mounts instead"
+# The top-level key of a field profile, in a mapping and in a table profile, which the
+# credential rules do not read. Its paths are the upstream record's: no request of a
+# mapping carries one, and a table profile writes each kept top-level name into its
+# fetch statement as a column, whose name is a plain identifier (`readers.table._NAME`)
+# with no space or dash, so it can neither hold a scheme and its token nor start a PEM
+# block. A field named like a credential, which a redaction is for, is no credential,
+# and the profile's own check refuses any other value, naming an entry by its position
+# and never its text.
+_FIELDS: Final = "fields"
+# The key of a mapped profile that holds its read mapping, and that key's JSON path.
+_HELD: Final = "mapping"
+_HELD_PATH: Final = f"$.{_HELD}"
 
 
 class Finding(NamedTuple):
     """One key a check refuses: its JSON path, the reason, and a code, `missing`,
-    `invalid`, `too_large`, `credential_inline` or `budget:<rule>`."""
+    `invalid`, `too_large`, `credential_inline`, `budget:<rule>` or the code of a table
+    contract rule (`readers.table_contract`)."""
 
     path: str
     message: str
@@ -108,6 +130,7 @@ class Finding(NamedTuple):
 
 
 _TOO_DEEP: Final = Finding("$", "the document nests too deep", "invalid")
+_MIXED: Final = "every call of a mapping is a tool call, or every one an HTTP request"
 
 
 def _json_path(where: str) -> str:
@@ -165,23 +188,35 @@ def _reader_values(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
 _Sent = Callable[[dict[str, Any]], Iterator[tuple[str, Any]]]
 
 
-def _document(raw: bytes, sent: _Sent) -> tuple[Any, list[Finding]]:
+def _holds_mapping(document: Any) -> bool:
+    """Whether a profile is a mapped reader's that holds a read mapping."""
+    if not isinstance(document, dict) or _HELD not in document:
+        return False
+    reader = document.get("reader")
+    return isinstance(reader, str) and reader in MAPPED_READERS
+
+
+def _document(raw: bytes, sent: _Sent, *, profile: bool = False) -> tuple[Any, list[Finding]]:
     """The JSON document `raw` holds with its credential findings, or None and why
     there is none. A finding is a key named like a credential that holds a value written
     in it, a value that starts a PEM block, or a value a request may carry, as `sent`
     answers them, that starts with an authorization scheme and its token. A position is
-    named, never the text at it. A key written twice is read in its copy written last,
-    as `json` reads it: the file fails on that key, and the copy the operator keeps is
-    checked on the next run."""
+    named, never the text at it, and the field profile, `fields`, is not read, nor, for
+    a `profile`, the mapping a mapped profile holds, which `_held_findings` checks. A key
+    written twice is read in its copy written last, as `json` reads it: the file fails on
+    that key, and the copy the operator keeps is checked on the next run."""
     try:
         document = json.loads(raw.decode("utf-8"))
-        findings = list(_inline_credentials(document, "$"))
-        if isinstance(document, dict):
-            findings += [
-                Finding(where, _INLINE, "credential_inline")
-                for where, value in sent(document)
-                if isinstance(value, str) and _SCHEME.match(value)
-            ]
+        if not isinstance(document, dict):
+            return document, list(_inline_credentials(document, "$"))
+        apart = {_FIELDS, _HELD} if profile and _holds_mapping(document) else {_FIELDS}
+        read = {key: value for key, value in document.items() if key not in apart}
+        findings = list(_inline_credentials(read, "$"))
+        findings += [
+            Finding(where, _INLINE, "credential_inline")
+            for where, value in sent(read)
+            if isinstance(value, str) and _SCHEME.match(value)
+        ]
         return document, findings
     except UnicodeDecodeError:
         return None, [Finding("$", "the file is not UTF-8 text", "invalid")]
@@ -261,6 +296,9 @@ def check_mapping(raw: bytes) -> tuple[Mapping | None, list[Finding]]:
     except ValueError as e:
         # Any other refusal of the format, which names no value.
         findings.append(Finding("$", str(e), "invalid"))
+    if mapping is not None and transport(mapping) is None:
+        # The format reads each call alone, and no reader runs both transports.
+        findings.append(Finding("$", _MIXED, "invalid"))
     return (None, sorted(set(findings))) if findings else (mapping, [])
 
 
@@ -276,6 +314,22 @@ def _conformance_findings(block: Any) -> list[Finding]:
     return []
 
 
+def _held_findings(document: Any) -> list[Finding]:
+    """What `check_mapping` finds in the mapping a mapped profile holds, each finding at
+    its key under `$.mapping`; none for any other profile."""
+    if not _holds_mapping(document):
+        return []
+    try:
+        held = canonical(document[_HELD])
+    except ValueError:
+        # A number JSON has no spelling for: the profile's own parse refuses it.
+        return []
+    except RecursionError:
+        return [_TOO_DEEP]
+    _, findings = check_mapping(held)
+    return [finding._replace(path=_HELD_PATH + finding.path[1:]) for finding in findings]
+
+
 def check_profile(raw: bytes) -> tuple[Profile | None, list[Finding]]:
     """The service profile `raw` holds and every key of it that the profile format, its
     reader or the credential rule refuses, by path: the profile when there is none,
@@ -283,9 +337,11 @@ def check_profile(raw: bytes) -> tuple[Profile | None, list[Finding]]:
     names is opened."""
     if len(raw) > PROFILE_BYTES:
         return None, [Finding("$", f"a profile holds at most {PROFILE_BYTES:,} bytes", "too_large")]
-    document, findings = _document(raw, _reader_values)
+    document, findings = _document(raw, _reader_values, profile=True)
     if document is None:
         return None, findings
+    held = _held_findings(document)
+    findings += held
     readers = service_backend.READERS
     profile = None
     try:
@@ -293,12 +349,13 @@ def check_profile(raw: bytes) -> tuple[Profile | None, list[Finding]]:
         if profile.reader not in readers:
             runs = ", ".join(sorted(readers))
             findings.append(Finding("$.reader", f"this worker runs the readers {runs}", "invalid"))
-        else:
+        elif not held:
             # A reader class checks its own keys when it is built, and opens nothing.
             readers[profile.reader](profile)
     except ProfileRefused as e:
         block = _conformance_findings(document["conformance"]) if e.where == "$.conformance" else []
-        findings += block or [Finding(e.where, str(e), "invalid")]
+        # A rule of a reader's contract is named by its code.
+        findings += block or [Finding(e.where, str(e), e.code or "invalid")]
     except WrittenTwice as e:
         findings.append(_written_twice(e))
     except ValidationError as e:

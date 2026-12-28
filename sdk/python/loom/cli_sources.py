@@ -1,6 +1,7 @@
 """`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed
 and cancelled, its held values listed, released or purged, a Zoom source's recording links
-turned on or off, and a Slack source's opt-out reaction set or cleared.
+turned on or off, a Slack source's opt-out reaction set or cleared, and the catalogue's
+cards printed with their lint findings.
 
   loom sources show --namespace legal --name board-calls
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
@@ -13,15 +14,16 @@ turned on or off, and a Slack source's opt-out reaction set or cleared.
   loom sources links --namespace legal --name board-calls --on
   loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\
       --confirm eng-chat
+  loom sources catalog --namespace eng --lint
 
 Signs in with the `loom login` session (pip install clickhouse-loom). `show` prints what the
-caller may read of the source; every other command needs a namespace admin. A change that
-deletes stored documents is previewed first and confirmed with the source's name and the
-preview's hash; turning recording links on and setting an opt-out reaction are confirmed
-with the source's name. Adding a
-source, its items or channels, and letting an excluded document back in are the server
-CLI's `loom knowledge source` (in the server package and image; it reaches a remote server
-with --server-url and a minted token).
+caller may read of the source, and `catalog` the cards of the sources the caller reads;
+every other command needs a namespace admin. A change that deletes stored documents is
+previewed first and confirmed with the source's name and the preview's hash; turning
+recording links on and setting an opt-out reaction are confirmed with the source's name.
+Adding a source, its items or channels, and letting an excluded document back in are the
+server CLI's `loom knowledge source` (in the server package and image; it reaches a remote
+server with --server-url and a minted token).
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
-from loom import cli_output, cli_source_held, cli_source_rules
+from loom import cli_catalog, cli_output, cli_source_held, cli_source_rules
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import CLI_TEXT, docs_session, on_terminal
 from loom.cli_holds import cause_words
@@ -54,6 +56,7 @@ KIND_NOUNS: Final[Mapping[str, str]] = MappingProxyType(
         "gdrive": "Google Drive",
         "notion": "Notion",
         "linear": "Linear",
+        "github": "GitHub issues",
     }
 )
 # Item types as a count names them: (one, many).
@@ -62,6 +65,7 @@ TYPE_NOUNS: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
         "meeting_transcript": ("meeting transcript", "meeting transcripts"),
         "slack_thread": ("Slack thread", "Slack threads"),
         "slack_channel_day": ("Slack channel day", "Slack channel days"),
+        "issue_thread": ("issue", "issues"),
         "other_document": ("document", "documents"),
     }
 )
@@ -75,6 +79,8 @@ KEPT_WHILE: Final[Mapping[str, str]] = MappingProxyType(
         "slack": "while Slack has them",
         "notion": "while Notion has them",
         "linear": "while Linear has them",
+        "github": "while GitHub has them",
+        "mcp": "until its worker reports them gone",
     }
 )
 # What a recording source that follows the store keeps, after "kept".
@@ -96,7 +102,9 @@ first: at a terminal without --preview-sha256 the command previews, prints the c
 asks for the source's name; elsewhere --dry-run prints the counts and the exact command that
 applies them, with the full hash. A confirmed deletion waits one hour; stop it with
 --cancel-pending and the id it printed. --follow-store deletes the transcripts Zoom has
-deleted, once a Zoom check (--check-store) has finished. Needs a namespace admin. Exit 0
+deleted, once a Zoom check (--check-store) has finished. On a source assigned to a worker,
+--backfill-days and --backfill-all set how far back its first run reads, at once: the
+window deletes nothing stored. Needs a namespace admin. Exit 0
 when the change was applied, made pending, cancelled or previewed, or the check started; 1
 when the server refused it (the counts changed since the preview, a change already waits, a
 missing confirm, no finished check), does not support it yet, or did not answer; 2 for flags
@@ -109,6 +117,7 @@ that do not go together.
   loom sources retention --namespace legal --name board-calls --no-retention
   loom sources retention --namespace legal --name board-calls --check-store
   loom sources retention --namespace legal --name board-calls --follow-store --dry-run
+  loom sources retention --namespace eng --name tickets --backfill-days 730
 """
 _SHOW_HELP: Final = (
     "Print one source's retention, its pending deletions with the commands that stop them, "
@@ -164,7 +173,7 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "sources",
         help="one source's retention, exclusion rules and held values, previewed and "
-        "confirmed, and a Zoom source's links",
+        "confirmed, a Zoom source's links, and the catalogue's cards",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -230,6 +239,19 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="Zoom sources: start a Zoom check of every stored transcript; send it alone",
     )
+    window = retention.add_mutually_exclusive_group()
+    window.add_argument(
+        "--backfill-days",
+        type=int,
+        metavar="M",
+        help="on the first run, also read items from up to M days before the source was "
+        "added; 0 reads only items from after it was added; deletes nothing stored",
+    )
+    window.add_argument(
+        "--backfill-all",
+        action="store_true",
+        help="read every item on the first run, the default for a source never given a window",
+    )
 
     show = cmds.add_parser("show", help="print one source's retention", description=_SHOW_HELP)
     _common(show)
@@ -247,6 +269,7 @@ def add_parser(sub: Any) -> None:
     _add_optout_reaction(cmds)
     cli_source_rules.add_parser(cmds, _common)
     cli_source_held.add_parser(cmds, _common)
+    cli_catalog.add_parser(cmds)
 
 
 def _add_optout_reaction(cmds: Any) -> None:
@@ -308,10 +331,20 @@ def _change_counts(change: Mapping[str, Any], kind: str) -> str:
     return typed_counts(change.get("by_type"))
 
 
+def window_words(days: object) -> str:
+    """How far back an assigned source's first run reads, after "First run reads": a
+    number of days, none from before it was added (0), or every item (null)."""
+    if isinstance(days, bool) or not isinstance(days, int):
+        return "every item"
+    if days == 0:
+        return "only items from after the source was added"
+    return f"back {_plural(days, 'day')}"
+
+
 def retention_clause(days: object, scope: object, kind: str) -> str:
     """`30 days after the meeting`, or `none`: counted from the kind's item time, a
-    meeting's start on a recording source and a file's or page's last change elsewhere
-    (a Meet transcript in Drive included)."""
+    meeting's start on a recording source, an issue's last change on a GitHub one and a
+    file's or page's last change elsewhere (a Meet transcript in Drive included)."""
     if not isinstance(days, int) or days <= 0:
         return "none"
     span = _plural(days, "day")
@@ -319,6 +352,8 @@ def retention_clause(days: object, scope: object, kind: str) -> str:
         return f"{span} after the meeting"
     if kind == "slack":
         return f"{span} after the conversation"
+    if kind == "github":
+        return f"{span} after the issue's last change"
     if scope == "discussions":
         return f"{span} after each document's last change, for meeting transcripts"
     return f"{span} after each document's last change"
@@ -512,6 +547,10 @@ def _body(args: argparse.Namespace) -> dict[str, Any]:
         body["retention_days"] = args.retention_days
     if args.retention_scope:
         body["retention_scope"] = args.retention_scope
+    if args.backfill_all:
+        body["backfill_all"] = True
+    elif args.backfill_days is not None:
+        body["backfill_days"] = args.backfill_days
     if args.dry_run:
         body["dry_run"] = True
     if args.confirm:
@@ -532,7 +571,15 @@ def _value_flags(args: argparse.Namespace) -> list[str]:
         flags += ["--retention-days", str(args.retention_days)]
     if args.retention_scope:
         flags += ["--retention-scope", args.retention_scope]
+    if args.backfill_all:
+        flags.append("--backfill-all")
+    elif args.backfill_days is not None:
+        flags += ["--backfill-days", str(args.backfill_days)]
     return flags
+
+
+def _window_asked(args: argparse.Namespace) -> bool:
+    return args.backfill_all or args.backfill_days is not None
 
 
 def _say(out: TextIO, lines: Sequence[str]) -> None:
@@ -604,6 +651,12 @@ def preview_lines(
     )
     now = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
     lines = [f"Retention of {_line(name)}: {asked} (now: {now})."]
+    if _window_asked(args):
+        window = None if args.backfill_all else args.backfill_days
+        lines.append(
+            f"First run reads {window_words(window)} "
+            f"(now: {window_words(answer.get('backfill_days'))})."
+        )
     would = answer.get("would_delete") or {}
     lines += would_delete_lines(would)
     if answer.get("retention_unreadable"):
@@ -663,6 +716,8 @@ def answer_lines(
     else:
         clause = retention_clause(answer.get("retention_days"), answer.get("retention_scope"), kind)
         lines.append(f"Retention of {_line(name)} already reads {clause}; nothing was changed.")
+    if _window_asked(args) and answer.get("changed"):
+        lines.append(f"First run reads {window_words(answer.get('backfill_days'))}.")
     if answer.get("retention_unreadable"):
         lines.append(UNREADABLE)
     return lines
@@ -785,6 +840,9 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         lines.append(f"{no_retention_label(kind, following=following)}.")
     if kind == "recording" and "follow_store" in answer:
         lines += _follow_lines(answer, namespace, name, args)
+    # A source assigned to a worker: the only `mcp` source whose retention is read back.
+    if kind == "mcp" and answer.get("retention_scope") and not answer.get("retention_unreadable"):
+        lines.append(f"First run reads {window_words(answer.get('backfill_days'))}.")
     for change in answer.get("pending_changes") or []:
         if not isinstance(change, Mapping):
             continue
@@ -832,14 +890,34 @@ def _secrets_line(answer: Mapping[str, Any]) -> str:
 def _follow_lines(
     answer: Mapping[str, Any], namespace: str, name: str, args: argparse.Namespace
 ) -> list[str]:
-    """A recording source's follow-the-store switch, then its store check when served."""
+    """A recording source's follow-the-store switch, the deletions held while it is on,
+    then its store check when served."""
     following = answer.get("follow_store") is True
     lines = [f"Delete transcripts Zoom has deleted: {'on' if following else 'off'}."]
+    sync = answer.get("sync")
+    held = sync.get("store_deleted_held") if isinstance(sync, Mapping) else None
+    if following and isinstance(held, int) and held > 0:
+        lines += held_lines(held, namespace, name, args)
     check = answer.get("store_check")
     if isinstance(check, Mapping):
         if line := store_check_line(check, namespace, name, args, following=following):
             lines.append(line)
     return lines
+
+
+def held_lines(held: int, namespace: str, name: str, args: argparse.Namespace) -> list[str]:
+    """The copies (transcripts and summaries) of meetings Zoom deleted or trashed that Loom
+    holds, more than it removes at once, and the three commands out of the hold."""
+    off = command(namespace, name, args, "--no-follow-store")
+    check = command(namespace, name, args, "--check-store")
+    on = command(namespace, name, args, "--follow-store", "--dry-run")
+    return [
+        f"  Loom holds {_plural(held, 'copy', 'copies')} of meetings Zoom deleted or trashed, "
+        "more than it removes on its own: none was removed.",
+        f"  To remove them, turn it off: {off}",
+        f"  then check Zoom: {check}",
+        f"  then turn it on again and confirm what the check found: {on}",
+    ]
 
 
 async def _show(args: argparse.Namespace, base_url: str | None) -> int:
@@ -1053,6 +1131,8 @@ async def _optout_confirmed(
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom sources`."""
+    if args.sources_cmd == "catalog":
+        return cli_catalog.run(args, base_url)
     if args.sources_cmd == "rules":
         return cli_source_rules.run(args, base_url)
     if args.sources_cmd == "held":
@@ -1077,6 +1157,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         or args.dry_run
         or args.confirm
         or args.preview_sha256
+        or _window_asked(args)
     )
     if args.cancel_pending and (values or args.check_store):
         print("loom sources retention: --cancel-pending goes alone", file=sys.stderr)
@@ -1088,6 +1169,13 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         print(
             "loom sources retention: --retention-days takes 1 to 36500; clear it with "
             "--no-retention",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if args.backfill_days is not None and not 0 <= args.backfill_days <= 36500:
+        print(
+            "loom sources retention: --backfill-days takes 0 to 36500; read every item with "
+            "--backfill-all",
             file=sys.stderr,
         )
         return EXIT_USAGE

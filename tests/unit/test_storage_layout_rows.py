@@ -22,7 +22,7 @@ from pathlib import Path
 
 from server.core.schema import pg_migrate
 from server.core.schema.migrate_lease import LOCK_DDL, RUNNER_TABLES
-from server.erasure.store import census
+from server.erasure.store import census, steps_proven
 from tests.unit._table_mentions import names_table
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -270,6 +270,10 @@ def _erasure_cell(table: str) -> set[str]:
     for step, tables in census.STEP_ONLY_TABLES.items():
         if qualified in tables:
             parts.add(f"step `{step}`")
+    if qualified in census.PRINCIPAL_RESIDUE.values():
+        parts.add(f"principal census, `{census._PRINCIPAL_OWNER}`")
+    if qualified in steps_proven.PROVEN_TABLES:
+        parts.add(f"proven-query census, `{steps_proven.PROVEN_STEP}`")
     if qualified in census.CANONICAL_OWNER_TABLES:
         parts.add(f"canonical-owner census, `{census.CANONICAL_OWNER_TABLES[qualified]}`")
     if qualified in census.NO_MEMORY_CONTENT:
@@ -354,9 +358,10 @@ _NAME_LIST = re.compile(
     r"\b(?:DROP\s+TABLE(?:\s+IF\s+EXISTS)?|RENAME\s+TABLE)\s+([^;]+)", re.IGNORECASE
 )
 _LIST_NAME = r"(?:^|,|\bTO\b)\s*(?!IF\b)"
-# ClickHouse migrations name both databases; Postgres migrations name the loom schema.
+# ClickHouse migrations name both databases; Postgres migrations name the loom schema, or
+# pg_repack's, where migration 154 drops what a killed run left.
 _CH_SCHEMAS = "loom(?:_telemetry)?"
-_PG_SCHEMAS = "loom"
+_PG_SCHEMAS = "(?:loom|repack)"
 
 
 def _unqualified(text: str, schemas: str = _CH_SCHEMAS) -> bool:
@@ -396,8 +401,8 @@ def test_qualify_guard_forms() -> None:
     assert _unqualified("DROP TABLE IF EXISTS loom.a, _b")
     assert _unqualified("RENAME TABLE loom.a TO loom.b, c TO loom.d")
     assert not _unqualified("RENAME TABLE loom.a TO loom.b, loom.c TO loom.d")
-    assert not _unqualified("ALTER TABLE ONLY loom.memory_revisions ADD COLUMN x int")
-    assert _unqualified("ALTER TABLE ONLY memory_revisions ADD COLUMN x int")
+    assert not _unqualified("ALTER TABLE ONLY loom.memory_deliveries ADD COLUMN x int")
+    assert _unqualified("ALTER TABLE ONLY memory_deliveries ADD COLUMN x int")
     assert not _unqualified("RENAME TABLE loom.tmp TO loom._migrations")
     assert not _unqualified("CREATE TABLE IF NOT EXISTS `loom`.`_x` (a UInt8) ENGINE = Log")
 

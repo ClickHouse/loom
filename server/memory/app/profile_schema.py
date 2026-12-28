@@ -9,6 +9,7 @@ in the current schema's shape and says whether it is current.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 from typing import Any
@@ -29,9 +30,10 @@ from server.memory.api.models_profile import (
 )
 from server.memory.app.profile import write_section
 from server.memory.app.provenance import writer_actor
+from server.memory.app.search import pg_validation
 from server.memory.domain import profile_schema
+from server.memory.store import pg_memory, profile_sources
 from server.memory.store import profile_schemas as repo
-from server.memory.store import profile_sources
 from server.memory.store.rows import next_version
 from server.settings import settings
 
@@ -39,7 +41,9 @@ from server.settings import settings
 async def handle_profile_schema_set(input: ProfileSchemaSetInput) -> ProfileSchemaOutput:
     """Set the namespace's profile schema. A changed schema leaves every
     profile built under the old one `stale` until the worker rebuilds it."""
-    props = profile_schema.parse(input.json_schema)
+    # On a worker thread: the patterns of one schema can take seconds to compile, and the
+    # event loop serves other requests between two of them.
+    props = await asyncio.to_thread(profile_schema.parse, input.json_schema)
     now = naive_utc_now()
     row = {
         "org": input.org,
@@ -138,7 +142,10 @@ async def write_structured_profile(
 
 async def handle_profile_structured(input: ProfileStructuredInput) -> ProfileStructuredOutput:
     """The user's structured profile and whether it is current. No model call:
-    a profile that is behind is served as built, marked `stale`."""
+    a profile that is behind is served as built, marked `stale`. Under Postgres the
+    memories are read once ClickHouse holds what the namespace still owed it (503
+    PROJECTION_BEHIND past the wait), as memory.list reads them: before that, a profile
+    behind a fact just saved would read `ready`. A parked delivery is not waited for."""
     # Lazy: server.auth.context pulls in authz -> operations -> the handlers, this one too.
     from server.auth.context import current_auth
 
@@ -161,15 +168,17 @@ async def handle_profile_structured(input: ProfileStructuredInput) -> ProfileStr
 
     with own_write_reads():
         schema = await repo.get(input.org, input.namespace)
-        if schema is None:
-            return ProfileStructuredOutput(status="no_schema")
-        try:
-            props = profile_schema.parse(json.loads(schema["schema_json"]))
-        except (ValueError, ValidationError):
-            # A stored schema that no longer parses is the namespace's to fix, never
-            # the reader's: the worker builds nothing under it either.
-            return ProfileStructuredOutput(status="no_schema")
-        sha = str(schema["schema_sha256"])
+    if schema is None:
+        return ProfileStructuredOutput(status="no_schema")
+    try:
+        props = profile_schema.parse_stored(schema["schema_json"])
+    except (ValueError, ValidationError):
+        # A stored schema that no longer parses is the namespace's to fix, never
+        # the reader's: the worker builds nothing under it either.
+        return ProfileStructuredOutput(status="no_schema")
+    sha = str(schema["schema_sha256"])
+    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    with own_write_reads():
         row = await profile_sources.profile_row(
             org=input.org,
             namespace=input.namespace,

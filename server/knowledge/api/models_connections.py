@@ -4,10 +4,10 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
-class ConnectionListInput(ReplyChars):
+class ConnectionListInput(ReplyResume):
     """List the signed-in caller's own connected provider accounts."""
 
     org: str = Field(description="The caller's organization.")
@@ -33,6 +33,15 @@ class ConnectionEntry(BaseModel):
     account_email: str | None = None
     scopes: list[str] = Field(default_factory=list)
     connect_url: str
+    covered: int | None = Field(
+        default=None,
+        description=(
+            "The items the caller's connected sources of this provider did not store at "
+            "their last complete passes because a shared source of the same upstream holds "
+            "them and admits the caller, who reads them there; null before any of them "
+            "counted, and when the counts could not be read."
+        ),
+    )
 
 
 class ConnectionListOutput(BaseModel):

@@ -19,7 +19,6 @@ from typing import Any, Final
 from server.core.remote_ch import connect
 from server.live.domain.checks import COMMENT_CHARS
 
-CREDENTIAL_PURPOSE: Final = "live_sources.credential"
 # The bound of a connection and of each check statement.
 # not a setting: a protocol bound, alike on every deployment
 _CONNECT_TIMEOUT_S: Final = 10.0

@@ -1,15 +1,16 @@
 // The Memories list says why each search hit ranked where it did: every non-zero score
 // component by magnitude, signed, in plain words. The base scores (`rank_score`,
 // `rank_score_raw`, a reranked row's `rank_score_pre_rerank`) and a rerank's trail of
-// positions (`rerank_*`) are not reasons, so they are skipped. Four moves count places, not
+// positions (`rerank_*`) are not reasons, so they are skipped. Five moves count places, not
 // score: a reranker's (`rerank_delta`, shown as `reranked`), a memory whose linked code
 // changed (`code_changed_places`, shown as `code changed`), a memory that rests on one
-// that changed (`upstream_changed_places`, shown as `upstream changed`) and a refuted or
-// set-aside memory (`not_current_places`, shown as `not current`). One move down records
-// each of the last three that applies with the same places, so it shows once under their
-// joined words (`code and upstream changed`, `code changed and not current`). A hit that
-// matched an asked entity through another name of its cluster names that name on the
-// entity term ("entity (via x)").
+// that changed (`upstream_changed_places`, shown as `upstream changed`), a refuted or
+// set-aside memory (`not_current_places`, shown as `not current`) and one that nobody
+// decided or that applies elsewhere (`not_here_places`, shown as `undecided or
+// elsewhere`). One move down records each of the last four that applies with the same
+// places, so it shows once under their joined words (`code and upstream changed`, `code
+// changed and not current`). A hit that matched an asked entity through another name of its
+// cluster names that name on the entity term ("entity (via x)").
 
 export interface WhyTerm {
   /** Plain-language label for the ranking term. */
@@ -46,10 +47,11 @@ const MOVES = new Map([
   ["code_changed_places", "code changed"],
   ["upstream_changed_places", "upstream changed"],
   ["not_current_places", "not current"],
+  ["not_here_places", "undecided or elsewhere"],
 ]);
 
 // The moves down one move records together, each term with the same places.
-const MOVED_DOWN = ["code_changed_places", "upstream_changed_places", "not_current_places"];
+const MOVED_DOWN = ["code_changed_places", "upstream_changed_places", "not_current_places", "not_here_places"];
 
 const SKIP = new Set(["rank_score_raw", "rank_score", "rank_score_pre_rerank"]);
 const MIN_ABS = 0.005;
@@ -87,7 +89,8 @@ export function whyTerms(components: Record<string, unknown> | null | undefined,
     for (const name of rest) moves.delete(name);
   }
   // A move counts places, not score: the reranker's, then a stale memory's, then one whose
-  // upstream changed, then a refuted or set-aside one's, lead, as in the MCP why note.
+  // upstream changed, then a refuted or set-aside one's, then an undecided one's or one of
+  // elsewhere, lead, as in the MCP why note.
   return [...[...MOVES.keys()].flatMap((name) => moves.get(name) ?? []), ...out];
 }
 
@@ -96,7 +99,9 @@ export function whyTerms(components: Record<string, unknown> | null | undefined,
 function movedDownWords(names: string[]): string {
   const changed = ["code", "upstream"].filter((what) => names.includes(`${what}_changed_places`));
   const words = changed.length ? [`${changed.join(" and ")} changed`] : [];
-  if (names.includes("not_current_places")) words.push("not current");
+  for (const name of ["not_current_places", "not_here_places"]) {
+    if (names.includes(name)) words.push(MOVES.get(name) ?? name);
+  }
   return words.join(" and ");
 }
 

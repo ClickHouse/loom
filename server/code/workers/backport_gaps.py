@@ -15,7 +15,9 @@ back on, writes nothing for it (a night of `unknown` rows would overwrite a
 day of verdicts) and the next fix runs. A read that made only notes
 `backport.BRANCH_NOTES` lists does not count. Rows are inserted in batches,
 never one fix at a time. Restricted trunks are skipped: the table would hold
-the private record's titles.
+the private record's titles. So is a trunk bound to a tracker on Loom's store
+(`packs.tracker_on_loom_store`): that binding reads only for a signed-in caller,
+and the table serves every reader of the trunk.
 """
 
 from __future__ import annotations
@@ -131,6 +133,7 @@ async def _run(
     from server.code.app.backport import run_backport_gap
     from server.code.app.index import shards
     from server.code.app.index.bootstrap import awaits_first_index
+    from server.code.app.index.packs import tracker_on_loom_store
     from server.code.domain.index.repos import derived_once
     from server.code.store.backport_gaps import CodeBackportGapsRepo
     from server.code.store.index import CodeRepo
@@ -151,6 +154,8 @@ async def _run(
             try:
                 if await awaits_first_index(cfg, code_repo):
                     continue
+                if await tracker_on_loom_store(cfg.org, cfg.namespace):
+                    continue  # the binding reads only for a signed-in caller
                 await refresh_namespace(
                     cfg,
                     sibs,

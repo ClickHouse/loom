@@ -442,7 +442,9 @@ def _a_rule_that_denies_in(
         decision="deny", determining_rules=["r"], errors=[], verdicts=[], enforcing_rules=["r"]
     )
 
-    async def _gate(op: Operation, identity: dict[str, Any], _raw: Any, *, request_id: str) -> None:
+    async def _gate(
+        op: Operation, identity: dict[str, Any], _raw: Any, *, request_id: str, **_: Any
+    ) -> None:
         asked.append((op.name, identity["namespace"]))
         if (identity["org"], identity["namespace"]) == (org, namespace):
             raise policy_gate.PolicyForbiddenError(f"{op.name} denied by policy r", denied)
@@ -751,6 +753,7 @@ def test_a_draft_leaves_the_row_of_the_restricted_namespace_it_writes_to(
     monkeypatch.setattr(draft_doc.machines, "fleet_at", _ready)
     monkeypatch.setattr(repo_scope, "anchor_targets", _nothing)
     monkeypatch.setattr(draft_doc, "index_as_of", _nothing)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _nothing)
     monkeypatch.setattr(draft_doc, "CodeRepo", lambda: SimpleNamespace(get_state=_no_head))
     monkeypatch.setattr(draft_doc.document_rules, "review_actor", lambda: "human:alice")
     monkeypatch.setattr(draft_doc, "_model", lambda: None)

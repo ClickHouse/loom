@@ -3,10 +3,11 @@
 Every route that publishes or deletes a document calls one of these, inside its claim,
 right after the insert: the document's sections and anchors are recorded
 (`anchoring`), with the sources it names, the documents it replaces and its source mark
-(`link_effects`); the pages built from it are marked when its title or text changed or it
-went, the documents it newly replaces have their marks closed, a hidden passage that
-arrived after a person's review is audited, and the drafts the new head overtook are
-stored `outdated` (`drafts`). A multi-document route hands its documents over at once;
+(`link_effects`); its owned links and aliases are derived or retracted
+(`item_links_write`); the pages built from it are marked when its title or text changed
+or it went, the documents it newly replaces have their marks closed, a hidden passage
+that arrived after a person's review is audited, and the drafts the new head overtook
+are stored `outdated` (`drafts`). A multi-document route hands its documents over at once;
 they are planned a few at a time over one read of their parse records and open marks,
 and inserted in waves, one insert per table a wave.
 
@@ -27,6 +28,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import batched
 
+from server.core import audit_label
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_anchors import (
@@ -41,7 +43,9 @@ from server.knowledge.app import (
     code_readers,
     decision_links,
     drafts,
+    item_links_write,
     link_effects,
+    mirror_access_sets,
 )
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WaveReads, WriterReads
 from server.knowledge.app.link_effects import (
@@ -92,6 +96,11 @@ class WriteContext:
     published_draft_id: str = ""
     anchor_at: Mapping[str, str] | None = None
     draft_clears: frozenset[tuple[str, str]] | None = None
+    # the `keys` digest of the source profile whose key outputs keyed the stored chunks
+    # (`key_outputs.keyed`; '' for new chunks no key output keyed), which the derive
+    # stamps on the item's record; None for a write that stored no new chunks, whose
+    # record keeps its part
+    keys_digest: str | None = None
 
     @classmethod
     def stored(
@@ -107,6 +116,7 @@ class WriteContext:
         published_draft_id: str = "",
         anchor_at: Mapping[str, str] | None = None,
         draft_clears: frozenset[tuple[str, str]] | None = None,
+        keys_digest: str | None = None,
     ) -> WriteContext:
         """A route's published `row`, written over `prior`."""
         # not served: the published row the write's effects run on
@@ -125,6 +135,7 @@ class WriteContext:
             published_draft_id,
             anchor_at,
             draft_clears,
+            keys_digest,
         )
 
     def item(self, plan: RevisionPlan | None) -> LinkItem:
@@ -405,10 +416,15 @@ async def _outdate_drafts(ctxs: Sequence[WriteContext], at: datetime) -> None:
 async def after_publish_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     """The effects of documents a route stored (or deleted, `row` None), in waves of
     WAVE_MAX: each wave's plans are made EFFECTS_CONCURRENCY at a time and inserted
-    with one insert per table. The outcomes are in the order of `ctxs`."""
+    with one insert per table. The outcomes are in the order of `ctxs`. A mirror
+    document whose list changed and whose text did not keeps its chunks, whose copy rows
+    move to its new access set (`mirror_access_sets.after_lists`)."""
     outcomes: list[AnchorOutcome] = []
     for wave in batched(ctxs, WAVE_MAX):
         outcomes += await _wave(wave)
+        # Inside the route's claim, so two derives of one document never interleave.
+        await item_links_write.on_wave(wave)
+    await mirror_access_sets.after_lists(ctxs)
     for ctx in ctxs:
         await _audit_new_hidden(ctx)
     return outcomes
@@ -441,6 +457,7 @@ async def _audit_new_hidden(ctx: WriteContext) -> None:
             "revision": row.revision,
             "passages": sorted(arrived),
             "reasons": sorted(reasons),
+            **audit_label.subject_field(row),
         },
     )
 

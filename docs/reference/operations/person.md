@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Enter an email alias for a person, pending until the person proves it by signing in with it at the identity provider.
 
-`POST /v1/person.alias_add` · MCP `loom_person_alias_add` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/person.alias_add` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -46,7 +46,7 @@ Start the proof of one of the caller's own pending aliases: the dashboard posts 
 
 Remove a person's email alias; a list naming the address admits them no longer.
 
-`POST /v1/person.alias_remove` · MCP `loom_person_alias_remove` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/person.alias_remove` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

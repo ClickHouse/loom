@@ -203,6 +203,78 @@ async def test_the_status_answers_the_delete_the_row_records(
     assert (await _status(monkeypatch, {**old, "status": "in_progress"})).purge is True
 
 
+def _reached() -> str:
+    from server.erasure.domain import receipts
+
+    reach = receipts.copies_reached(
+        {"loom.memory": 0, receipts.NONCURRENT_RESIDUE: 0},
+        [("memory.retire", 4)],
+        {"memory.retire": ("loom.memory",)},
+        completed_at=_AT,
+        bucket=receipts.BucketReach(True, 1, True),
+        cache_ttl_s=60.0,
+        mirrors=0,
+    )
+    return receipts.with_reach('{"counts": {"turns_removed": 1}}', reach, _AT)
+
+
+async def test_the_status_names_every_store_the_saga_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = await _status(monkeypatch, _status_row(detail=_reached()))
+    assert [(c.store, c.label, c.residue, c.rows) for c in out.copies_reached] == [
+        ("loom.memory", "Memory", 0, 4),
+        ("objects.noncurrent_versions", "Earlier versions of document files", 0, None),
+        ("process_caches", "Server caches", 0, None),
+    ]
+    assert out.copies_reached[1].gone_by == datetime(2026, 1, 4, tzinfo=UTC)
+    assert out.copies_reached[1].note == "noncurrent_days:1"
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"status": "in_progress", "completed_at": None},  # the detail is an earlier run's
+        # Another run ended the saga since: an older build's, which kept the detail.
+        {"status": "completed", "completed_at": _AT.replace(second=7)},
+        {"detail": ""},  # an older build's receipt, or a replayed one
+        {"detail": '{"counts": {"turns_removed": 1}}'},  # a speaker saga's counts alone
+        {"detail": "not json"},
+    ],
+)
+async def test_a_receipt_without_a_readable_record_names_no_store(
+    monkeypatch: pytest.MonkeyPatch, over: dict[str, Any]
+) -> None:
+    row = _status_row(detail=_reached())
+    row.update(over)
+    assert (await _status(monkeypatch, row)).copies_reached is None
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [[{"residue": 0}], 3, [3]],  # an entry without its store, no list, an entry not a record
+)
+async def test_a_malformed_record_names_no_store_and_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, entries: Any
+) -> None:
+    """Stamped with the row's `completed_at`, so the entries themselves are read."""
+    from server.erasure.app import handlers
+    from server.erasure.domain.receipts import COPIES_REACHED, REACHED_AT, reached_stamp
+
+    detail = json.dumps({COPIES_REACHED: entries, REACHED_AT: reached_stamp(_AT)})
+    with caplog.at_level("WARNING", logger=handlers.log.name):
+        out = await _status(monkeypatch, _status_row(detail=detail))
+    assert out.copies_reached is None
+    assert [r.getMessage() for r in caplog.records if r.name == handlers.log.name] == [
+        f"erasure.status: unreadable copies_reached on {out.erasure_id}"
+    ]
+
+
+async def test_a_mirror_receipt_names_no_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    out = await _status(monkeypatch, _status_row(detail=_reached(), mirror_marked=1))
+    assert out.copies_reached == []
+
+
 async def test_the_status_read_stops_at_89_days() -> None:
     """The statement sent, not the source text: the predicate must reach the WHERE."""
     sent: list[str] = []

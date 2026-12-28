@@ -22,6 +22,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.code.domain.index.remote import RepoReference
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.memory.domain.session_brief import (
     BRIEF_KEY_PATTERN,
@@ -31,8 +33,9 @@ from server.memory.domain.session_brief import (
     BriefEvent,
     BriefSections,
 )
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 MAX_EVENTS = 4000
 # Each prefix is one primary-key range of the list's read.
@@ -42,7 +45,7 @@ _KEY_OR_EMPTY = r"^$|" + STORED_KEY_PATTERN
 Trigger = Literal["precompact", "session_end", "stop", "manual", "model"]
 
 
-class SessionBriefSaveInput(_Identity):
+class SessionBriefSaveInput(_Identity, PerItemInput, AudienceInput):
     """Revise (or start) one brief. Give `events` (what happened since the
     last save) or `sections` (a brief you wrote yourself), or both."""
 
@@ -104,7 +107,7 @@ class SessionBriefStats(BaseModel):
     llm_model: str = ""
 
 
-class SessionBriefSaveOutput(BaseModel):
+class SessionBriefSaveOutput(AudienceEcho):
     # The key the brief was saved under (the resolved automatic key when none was given).
     brief_key: str
     # The brief's revision after this call (the stored one when unchanged; 0 when none is live).
@@ -120,12 +123,12 @@ class SessionBriefSaveOutput(BaseModel):
     # to revise the brief); empty when `changed`.
     reason: str = ""
     # The brief as text, ready to show; the stored one when nothing changed.
-    rendered: str = ""
+    rendered: Annotated[str, CONTENT] = ""
     # Counts for this save: events, windows, sizes, tokens and the model used.
     stats: SessionBriefStats = Field(default_factory=SessionBriefStats)
 
 
-class SessionBriefGetInput(_Identity, ReplyChars):
+class SessionBriefGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     """Load a brief: by `brief_key`, else the newest brief a given session
     wrote (`from_session`), else the newest for `project`."""
 
@@ -151,7 +154,7 @@ class SessionBriefGetInput(_Identity, ReplyChars):
     full: bool = False
 
 
-class SessionBriefGetOutput(BaseModel):
+class SessionBriefGetOutput(AudienceEcho):
     # False when no brief matched, the brief is deleted, or the revision is not in its history.
     found: bool
     # Key of the brief that matched.
@@ -164,7 +167,7 @@ class SessionBriefGetOutput(BaseModel):
     snapshot_key: str = ""
     # The brief as text: for a workstream brief (`work/<name>`) a first line names it, its
     # state and its branches; the client's compaction summary is appended when `full`.
-    rendered: str = ""
+    rendered: Annotated[str, CONTENT] = ""
     # The structured brief; None unless `include_sections` was set.
     sections: BriefSections | None = None
     # Project stored on the brief.
@@ -207,7 +210,7 @@ class SessionBriefGetOutput(BaseModel):
     repos: list[str] = Field(default_factory=list)
 
 
-class SessionBriefListInput(_Identity, ReplyChars):
+class SessionBriefListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # Only briefs of this project; empty = every project.
     project: str = Field(default="", max_length=120)
     # True = only the calling agent's briefs; default every agent's.
@@ -241,8 +244,8 @@ class SessionBriefSummary(BaseModel):
     project: str = ""
     branch: str = ""
     agent: str = ""
-    goal: str = ""
-    status: str = ""
+    goal: Annotated[str, CONTENT] = ""
+    status: Annotated[str, CONTENT] = ""
     author: str = ""
     # The principal that saved the revision, as on session.brief_get.
     actor: str = ""
@@ -270,11 +273,11 @@ class SessionBriefSummary(BaseModel):
     mine: bool = False
 
 
-class SessionBriefListOutput(BaseModel):
+class SessionBriefListOutput(AudienceEcho):
     # Live briefs, most recently saved first; empty when the namespace holds none.
     briefs: list[SessionBriefSummary] = Field(default_factory=list)
     # One line per brief, ready to show.
-    rendered: str = ""
+    rendered: Annotated[str, CONTENT] = ""
 
 
 class SessionBriefDeleteInput(_Identity):

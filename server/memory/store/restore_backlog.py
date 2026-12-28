@@ -2,8 +2,8 @@
 republishes the Postgres authority's memory rows through, in bulk
 (docs/operations/backup-and-recovery.md, "Republication").
 
-One Postgres `COPY` streams the rows as JSON lines into the table, a sealed row opened
-with its content key on the way. Then one `INSERT ... SELECT` a target table (per 100 of
+One Postgres `COPY` streams the rows as JSON lines into the table, each opened with its
+content key on the way. Then one `INSERT ... SELECT` a target table (per 100 of
 its partitions, and the search documents' and retirements' per batch of namespaces)
 publishes them: the memory rows (`loom.memory_versions` follows through its view); for
 each head that serves a search document ClickHouse lacks at the head's version, the
@@ -40,10 +40,10 @@ from server.core.repo_base import _CHClient
 from server.core.retention_stamps import STAMP_COLUMNS, stamp_rows
 from server.core.schema.replicated_mergetree import deployment_uses_replicated_mergetree
 from server.core.vectors.placeholders import placeholder_width
-from server.memory.domain.content_keys import SEALED, key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.memory_types import KIND_TYPES, NON_SEARCHABLE_TYPES
 from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.sealed_memory import key_sql, open_row
 from server.memory.store import pg_memory, pg_publish
 from server.memory.store.conflict_resolver import OWED_MARK
 from server.memory.store.records import tombstone_kind_records
@@ -170,9 +170,9 @@ def _line(row: str, alias: str, extra: str) -> str:
     """The JSON line of the stored row `row` of journal row or head `alias`, as the table
     takes it: the defaults a stored row leaves out ($1), the row, `requires_review` where
     the row leaves it out (`pg_memory.decode_row`), the typed columns laid over it
-    (`head_row`), then `extra` (pairs of `jsonb_build_object`). Beside it, a sealed row's
-    content key as hex ('-' when it has none), for `_opened`; NULL for a plain row. `row` is
-    parenthesized: Postgres binds `->` and `||` alike, left to right."""
+    (`head_row`), then `extra` (pairs of `jsonb_build_object`). Beside it, the row's content
+    key as hex ('-' when it has none), for `_opened`. `row` is parenthesized: Postgres binds
+    `->` and `||` alike, left to right."""
     row = f"({row})"
     typed = ", ".join(
         f"'{c}', {alias}.{c}::text" if c == "memory_id" else f"'{c}', {alias}.{c}"
@@ -183,7 +183,7 @@ def _line(row: str, alias: str, extra: str) -> str:
         f"ELSE to_jsonb((coalesce({row}->>'status', $1::jsonb->>'status') "
         "IN ('proposed', 'rejected'))::int) END"
     )
-    key = f"CASE WHEN {row} ? '{SEALED}' THEN coalesce(encode({key_sql(alias)}, 'hex'), '-') END"
+    key = f"coalesce(encode({key_sql(alias)}, 'hex'), '-')"
     return (
         f"($1::jsonb || {row} || jsonb_build_object('requires_review', {review}, {typed}, "
         f"{extra}))::text, {key}"
@@ -308,19 +308,13 @@ async def _stream(sql: str, args: Sequence[Any], insert: Callable[[bytes], Await
 
 
 def _opened(data: bytes) -> bytes:
-    """`COPY`'s lines as JSON lines: a plain row's as written, its empty key column cut,
-    and a sealed row's opened with its content key (`content_keys.open_row`), which
-    refuses one read without it."""
-    data = data.replace(b"\x1f\n", b"\n")
-    if b"\x1f" not in data:
-        return data
+    """`COPY`'s lines as JSON lines, each row opened with its content key
+    (`sealed_memory.open_row`), which refuses one read without it."""
     out = []
     for line in data.removesuffix(b"\n").split(b"\n"):
         text, _, key = line.partition(b"\x1f")
-        if key:
-            row = open_row(json.loads(text), None if key == b"-" else bytes.fromhex(key.decode()))
-            text = json.dumps(row).encode()
-        out.append(text + b"\n")
+        row = open_row(json.loads(text), None if key == b"-" else bytes.fromhex(key.decode()))
+        out.append(json.dumps(row).encode() + b"\n")
     return b"".join(out)
 
 

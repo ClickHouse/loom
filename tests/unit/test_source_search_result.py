@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.read_envelope import rerank_leg
 from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
 from server.knowledge.app import knowledge_search as app
 from server.knowledge.app.search import ChunkHit
@@ -122,9 +123,12 @@ def _rerank_fails_then(monkeypatch, *checks):
     from server.knowledge.app import source_access, source_search_passes
     from server.observability import degradations
 
-    async def rerank(_endpoint, _query, hits, _top):
+    async def rerank(endpoint, _query, hits, _top, *, org, reserve_s):
+        if len(hits) < 2:
+            # a head of one hit is sent to no reranker
+            return app.RerankStep(hits, [], rerank_leg(endpoint, "skipped", "too_few"), False)
         degradations.partial("rerank", "input_order_kept", TimeoutError())
-        return hits, False
+        return app.RerankStep(hits, [], rerank_leg(endpoint, "skipped", "timeout"), True)
 
     proofs = SimpleNamespace(mirrored=True, check=AsyncMock(side_effect=list(checks)))
     mirrored = [("team", [ChunkHit("team", f"gdrive:{n}", 0, n, [], 0.1, score=0.9) for n in "ab"])]
@@ -177,9 +181,12 @@ async def test_a_served_render_carries_its_unkeepable_mark_to_the_callers_unit(m
     unit out of its caches, though it names nothing."""
     from server.observability import degradations
 
-    async def marks(_endpoint, _query, hits, _top):
+    async def marks(endpoint, _query, hits, _top, *, org, reserve_s):
+        if len(hits) < 2:
+            # a head of one hit is sent to no reranker
+            return app.RerankStep(hits, [], rerank_leg(endpoint, "skipped", "too_few"), False)
         degradations.unkeepable()
-        return hits, True
+        return app.RerankStep(hits, list(hits), rerank_leg(endpoint, "applied", None), True)
 
     pending = _rerank_fails_then(monkeypatch, None, None, None, None)
     monkeypatch.setattr(app, "_rerank", marks)

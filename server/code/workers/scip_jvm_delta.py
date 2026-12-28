@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from server.code.app.index import gitrepo, tier_caches, tier_checkout, tier_health
 from server.code.app.index.compiler_tier import (
+    capped_heap_mb,
     checkout_fetch_args,
     compiler_target,
     fetch_timeout_s,
@@ -313,19 +314,6 @@ def _resolve_paths(cfg: RepoConfig) -> tuple[Path, bool, _Tools | None, str]:
     return checkout, fresh, tools, missing
 
 
-def _heap_mb() -> int:
-    """code_scip_jvm_heap_mb, capped at three quarters of code_sandbox_memory_mb (each
-    process's data memory), which leaves room for metaspace, code cache and stacks."""
-    cap = settings.code_sandbox_memory_mb * 3 // 4
-    if settings.code_scip_jvm_heap_mb <= cap:
-        return settings.code_scip_jvm_heap_mb
-    logger.info(
-        "code_scip_jvm_delta: heap capped at %d MiB, three quarters of LOOM_CODE_SANDBOX_MEMORY_MB",
-        cap,
-    )
-    return cap
-
-
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaResult) -> bool | None:
     """One entry's pass. False: a note stands (written by this pass, or found by a pass
     that finds the tier current), and run_tier writes no ok record over it; None:
@@ -515,7 +503,10 @@ def _harness_env(
         "JVM_GRADLE_HOME": str(dirs.gradle),
         "JVM_SBT_DIR": str(dirs.sbt),
         "JVM_COURSIER": str(dirs.coursier),
-        "JVM_HEAP_MB": str(_heap_mb()),
+        # the quarter of the data limit left is for metaspace, code cache and stacks
+        "JVM_HEAP_MB": str(
+            capped_heap_mb(settings.code_scip_jvm_heap_mb, "LOOM_CODE_SCIP_JVM_HEAP_MB")
+        ),
         "HOME": str(dirs.home),  # the sandbox replaces it with its scratch home
         "LANG": "C.UTF-8",
         **({"JVM_KEPT": str(kept)} if kept is not None else {}),

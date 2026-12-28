@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach
 from server.core.read_envelope import ABSENCE_SENTENCE, CoverageNotes, SourceCoverage, SourceNote
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
 from server.knowledge.app import coverage_tally, knowledge_search
@@ -39,7 +40,7 @@ def test_a_merged_answer_names_the_ranking_that_read_least() -> None:
 
 
 def test_a_ranking_that_read_a_sample_leaves_the_leg_partly_searched() -> None:
-    [leg] = _covered(_input(), _sourced(_output("capped"), [])).legs
+    [leg] = _covered(_input(), _sourced(_output("capped"), []), None).legs
     assert (leg.state, leg.reason, leg.hits, leg.lexical) == (
         "partial",
         "lexical_capped",
@@ -60,27 +61,49 @@ def test_the_namespace_limit_decides_first_then_the_sample_then_the_states() -> 
     assert (whole.state, whole.reason, whole.hits, whole.lexical) == ("searched", None, 0, None)
 
 
+def test_the_documents_leg_names_how_its_vector_reads_were_served() -> None:
+    assert knowledge_leg(None, [], sources_unread=False, tier="cold").tier == "cold"
+    assert knowledge_leg("capped", [], sources_unread=False, tier="warm").tier == "warm"
+    assert knowledge_leg(None, [], sources_unread=False).tier is None
+    output = _output()
+    output._tier = "cold"
+    [leg] = _covered(_input(), _sourced(output, []), None).legs
+    assert leg.tier == "cold"
+
+
 def test_the_answer_lists_its_sources_and_the_copies_it_withheld() -> None:
     output = _sourced(_output("exhaustive"), [BEHIND, CURRENT])
     with coverage_tally.collect():
         coverage_tally.add_withheld("unverified_copy", [("team", "a"), ("team", "a")])
-        full = _covered(_input(coverage="full"), output)
-        summary = _covered(_input(), output)
+        full = _covered(_input(coverage="full"), output, None)
+        summary = _covered(_input(), output, None)
     assert full.sources == [BEHIND, CURRENT] and full.withheld == {"unverified_copy": 1}
     assert not full.complete and full.summary.endswith(ABSENCE_SENTENCE)
     assert summary.sources == [BEHIND] and summary.sources_current == 1
 
 
+def test_the_namespaces_withheld_for_their_label_are_counted_apart_from_the_copies() -> None:
+    """Fails when the namespaces the request withheld for their default label are added
+    to, or replace, a count of copies: a namespace and its copies are no one number."""
+    output = _sourced(_output("exhaustive"), [CURRENT])
+    group = reach.Reach(org="acme", audience=reach.Audience("group", "g", "group:g"))
+    with coverage_tally.collect(), reach.bound(group):
+        coverage_tally.add_withheld("label", [("team", "a"), ("team", "b")])
+        reach.note_withheld("col-k", "labelled_namespace")
+        cov = _covered(_input(coverage="full"), output, None)
+    assert cov.withheld == {"label": 2, "labelled_namespace": 1}
+
+
 def test_unread_states_leave_the_documents_leg_partial() -> None:
     output = _sourced(_output(), SourcesUnread(ConnectionError("down")))
-    cov = _covered(_input(), output)
+    cov = _covered(_input(), output, None)
     assert [(leg.state, leg.reason) for leg in cov.legs] == [("partial", "sources_unread")]
     assert cov.sources == [] and not cov.complete
 
 
 def test_a_whole_search_of_current_sources_is_complete() -> None:
     output = _sourced(_output("pruned"), [CURRENT])
-    cov = _covered(_input(coverage="full"), output)
+    cov = _covered(_input(coverage="full"), output, None)
     assert cov.complete and cov.sources == [CURRENT] and cov.withheld == {}
     assert cov.legs[0].lexical == "pruned"
     assert cov.summary.endswith(ABSENCE_SENTENCE)  # the answer is empty
@@ -99,13 +122,27 @@ async def test_every_producer_on_one_render_reaches_the_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the op's coverage drops the notes of one of two producers that added
-    to the same render's slot."""
+    to the same render's slot, or names a failed recheck of a hit it does not serve."""
+    from server.knowledge.api.models_knowledge import _SearchHit
+
     handbook = SourceNote(name="Handbook", namespace="team")
 
     async def render(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
         output = _sourced(_output("pruned"), [CURRENT])
+        output.results = [
+            _SearchHit(
+                source_uri="doc://served",
+                content="q",
+                chunk_idx=0,
+                tags=[],
+                distance=0.5,
+                similarity=0.5,
+                namespace="team",
+                ref="r1",
+            )
+        ]
         output._coverage_notes.add(CoverageNotes(sources=[("source_withheld", handbook)]))
-        output._coverage_notes.add(CoverageNotes(rechecked=2, recheck_unavailable=["r1"]))
+        output._coverage_notes.add(CoverageNotes(rechecked=2, recheck_unavailable=["r1", "r2"]))
         return output
 
     monkeypatch.setattr(knowledge_search, "_ordinary_search", render)
@@ -152,6 +189,7 @@ async def test_the_glossary_pass_hands_the_notes_of_its_passages_to_the_answer(
             distance=0.5,
             similarity=0.5,
             namespace="team",
+            ref="r1",
         )
 
     handbook = SourceNote(name="Handbook", namespace="team")
@@ -185,7 +223,7 @@ async def test_the_glossary_pass_hands_the_notes_of_its_passages_to_the_answer(
     async def resolve(input: KnowledgeSearchInput) -> Any:
         return knowledge_search.SearchRequest(input, ("team",), ())
 
-    async def prepare(org: str, namespaces: list[str]) -> None:
+    async def prepare(org: str, namespaces: list[str], *, counts_left_out: bool = False) -> None:
         return None
 
     async def run(request: Any, plan: Any) -> Any:

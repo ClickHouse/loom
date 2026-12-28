@@ -48,10 +48,10 @@ def test_nothing_is_missing_without_a_listings_evidence() -> None:
     ("outcomes", "absent", "failing", "line"),
     [
         (["ok", "ok"], [], False, ""),
-        (["ok", "no_hit"], [], True, "1 of 2 examples found nothing"),
+        (["ok", "no_hit"], [], True, "1 of 2 examples failed"),
         (["unknown", "ok"], [], False, ""),
         (["ok"], ["severity"], True, "fields missing: severity"),
-        (["no_hit"], ["a", "b"], True, "1 of 1 examples found nothing; fields missing: a, b"),
+        (["no_hit"], ["a", "b"], True, "1 of 1 examples failed; fields missing: a, b"),
     ],
 )
 def test_a_probe_fails_on_a_no_hit_or_a_missing_field_and_says_which(

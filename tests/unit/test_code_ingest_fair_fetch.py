@@ -50,7 +50,12 @@ def test_a_shared_mirror_is_fetched_once_for_all_its_branches(
     calls: list[tuple[str, tuple[str, ...]]] = []
 
     async def fetch_many(
-        git_dir: str, remote: str, branches: list[str], token: str = "", proxy_identity: str = ""
+        git_dir: str,
+        remote: str,
+        branches: list[str],
+        token: str = "",
+        proxy_identity: str = "",
+        by_path: bool = False,
     ) -> None:
         calls.append((git_dir, tuple(branches)))
 
@@ -447,7 +452,12 @@ def test_run_repo_skips_the_fetch_its_mirror_did_and_leaves_the_commits_pending(
     fetched: list[str] = []
 
     async def fetch(
-        git_dir: str, remote: str, branch: str, token: str = "", proxy_identity: str = ""
+        git_dir: str,
+        remote: str,
+        branch: str,
+        token: str = "",
+        proxy_identity: str = "",
+        by_path: bool = False,
     ) -> None:
         fetched.append(branch)
 

@@ -269,7 +269,9 @@ describe("The Library at a record time", () => {
   it("reads today's document and offers the writes with no time set", async () => {
     api.getKnowledge.mockResolvedValue({ found: true, source_uri: URI, content: "today's text" });
     const dialog = await openHandbook("/documents");
-    expect(api.getKnowledge).toHaveBeenLastCalledWith(expect.objectContaining({ namespace: "team" }), URI, {});
+    expect(api.getKnowledge).toHaveBeenLastCalledWith(expect.objectContaining({ namespace: "team" }), URI, {
+      replyChars: 100_000,
+    });
     expect(api.fetchKnowledgePreview).toHaveBeenCalled();
     expect(within(dialog).getByRole("button", { name: "Edit content" })).not.toHaveAttribute("aria-disabled");
     expect(screen.queryByTestId("past-time-coverage")).toBeNull();

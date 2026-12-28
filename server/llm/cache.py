@@ -7,7 +7,8 @@ user prompt, `max_tokens`, the response format and any extra keyword the
 caller passed (a temperature, a tool schema), and the org the client serves:
 one org is never served another's answer, nor learns from a fast reply that
 another asked the same, and a client built with no org calls the provider.
-After a provider call it writes the row fire-and-forget. The evidence a
+After a provider call it writes the row fire-and-forget, except in a request that
+served a per-item item, whose completions hold what only its reader may read. The evidence a
 synthesis read is inside the user prompt, so a memory that changes, arrives or
 leaves the window changes the key — staleness is impossible by construction,
 not by TTL (a question-keyed cache could serve an answer its evidence no longer
@@ -36,6 +37,7 @@ from collections.abc import Iterable, Iterator
 from contextvars import ContextVar
 from typing import Any
 
+from server.core import request_work
 from server.core.background import TaskSet
 from server.llm import customer
 from server.llm.client import LLMClient, LLMResult
@@ -234,8 +236,11 @@ class CachedLLMClient:
         """Fire-and-forget insert; never awaited by the request. Nothing in
         here may raise into the answer: a stub result without token counts,
         a client that is not connected, a missing table all cost one
-        provider call later, not the ask."""
+        provider call later, not the ask. A request that served a per-item
+        item (`request_work.mirror_marked`) keeps no completion."""
         global errors
+        if request_work.mirror_marked():
+            return
         try:
             asyncio.get_running_loop()
             from server.core.datetimes import naive_utc_now
@@ -331,6 +336,8 @@ class CachedLLMClient:
             try:
                 from server.observability.cost_accumulator import llm_cost_usd
 
+                # An estimate: a re-sent call stores the tokens of all its requests, priced
+                # here as one request, whose rate may step up past a prompt-size tier.
                 usd = llm_cost_usd(self.model, tokens_in, tokens_out)
                 saved_usd += usd
                 self.saved_usd += usd

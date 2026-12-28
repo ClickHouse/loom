@@ -15,18 +15,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.app.run_links import repo_id_of_entry
+from server.code.domain.author_text import TEXT_COLUMNS
 from server.code.domain.index.remote import issue_web_url, pr_web_url
 from server.erasure.domain.speaker_match import CODE_HOST_KIND, SuppressionEntry
 from server.knowledge.app import suppression
 from server.knowledge.domain.discussion import speaker_key
 
 WORKER_ACTOR = "worker:code-pr-history"  # what the history worker's audit rows are written as
-# The columns of each change-history table that hold an author's words.
-TEXT_COLUMNS: dict[str, tuple[str, ...]] = {
-    "code_pr_history": ("title", "body_excerpt", "lexemes"),
-    "code_pr_reviews": ("body",),
-    "code_gh_items": ("title",),
-}
 # What the audit rows count each table's rows as, the `kind` of their subject: a change's
 # or an issue's own text (its history row and its item row hold one text, counted once)
 # or a review comment on it.
@@ -108,4 +103,4 @@ class KeepOut:
         )
 
 
-__all__ = ["ROW_KINDS", "TEXT_COLUMNS", "WORKER_ACTOR", "KeepOut"]
+__all__ = ["ROW_KINDS", "WORKER_ACTOR", "KeepOut"]

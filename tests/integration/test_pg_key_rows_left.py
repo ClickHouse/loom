@@ -1,7 +1,7 @@
 """Under the Postgres authority a speaker erasure's decision residue counts the rows its
 purged keys still hold (`pg_memory.key_rows_left`), on a database of the test's own: a key's
-head, its journal rows and the revisions an older build left, and none of the same key under
-another org, namespace, agent, user or session."""
+head and its journal rows, and none of the same key under another org, namespace, agent, user
+or session."""
 
 from __future__ import annotations
 
@@ -30,8 +30,7 @@ OTHERS = [
 
 
 async def _rows(conn: Any, key: tuple[str, ...], seq: int, journal: int) -> None:
-    """The key's head, `journal` journal rows from `seq` on, and one revision an older build
-    wrote, whose payload names the key."""
+    """The key's head and `journal` journal rows from `seq` on."""
     org, namespace, agent, user_id, session_id, memory_key = key
     await conn.execute(
         "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
@@ -53,23 +52,9 @@ async def _rows(conn: Any, key: tuple[str, ...], seq: int, journal: int) -> None
         seq,
         seq + journal - 1,
     )
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, row, audit) "
-        "VALUES ($1, $2, $3, $4, gen_random_uuid(), 1, 'x', 'a', 'derived', "
-        "jsonb_build_object('agent', $5::text, 'session_id', $6::text, "
-        "'memory_key', $7::text), '{}')",
-        org,
-        namespace,
-        seq,
-        user_id,
-        agent,
-        session_id,
-        memory_key,
-    )
 
 
-async def test_a_keys_rows_left_count_its_head_journal_and_revisions_alone(
+async def test_a_keys_rows_left_count_its_head_and_journal_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncpg
@@ -85,12 +70,10 @@ async def test_a_keys_rows_left_count_its_head_journal_and_revisions_alone(
             assert await pg_memory.key_rows_left([KEY]) == {
                 "memory_current": 1,
                 "memory_journal": 2,
-                "memory_revisions": 1,
             }
             assert await pg_memory.key_rows_left([KEY, *OTHERS]) == {
                 "memory_current": 6,
                 "memory_journal": 7,
-                "memory_revisions": 6,
             }
             assert await pg_memory.key_rows_left([(*KEY[:5], "missing")]) == {}
         finally:

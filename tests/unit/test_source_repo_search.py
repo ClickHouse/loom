@@ -42,7 +42,7 @@ def install(monkeypatch, *, revoke=False, extra_error=False, base_error=False):
     expired = False
     base_ready = asyncio.Event()
 
-    async def resolve(inp):
+    async def resolve(inp, *, scope=None):
         events.append("resolve:" + inp.namespace)
         return search.SearchRequest(inp.model_copy(deep=True), (inp.namespace,), ())
 
@@ -151,7 +151,7 @@ async def test_additive_scope_failure_keeps_the_base_and_drops_its_discovery_sco
     original = search.resolve_search
     cleanup = []
 
-    async def resolve(inp):
+    async def resolve(inp, *, scope=None):
         if inp.namespace == "repo":
             if failure == "error":
                 raise RuntimeError("PRIVATE-SCOPE-DETAIL")
@@ -173,7 +173,7 @@ async def test_additive_scope_failure_keeps_the_base_and_drops_its_discovery_sco
 async def test_base_scope_failure_never_starts_discovery_or_providers(monkeypatch):
     events, _ = install(monkeypatch)
 
-    async def fail(inp):
+    async def fail(inp, *, scope=None):
         raise RuntimeError("base scope refused")
 
     monkeypatch.setattr(search, "resolve_search", fail)
@@ -602,6 +602,22 @@ async def test_a_merged_answer_is_incomplete_when_either_ranking_read_a_sample(
     assert [child.output._lexical for child in children] == [
         "capped" if ns == sampled else "pruned" for ns in ("home", "repo")
     ]
+
+
+@pytest.mark.parametrize("cold", ["home", "repo", None])
+async def test_a_merged_answer_is_cold_when_either_search_read_cold(monkeypatch, cold):
+    """Fails when the merged answer drops a cold vector read, the repository's included,
+    or names one when both searches read warm."""
+    install(monkeypatch)
+    request = await repo_docs.resolve_repo_search(INPUT, repo_namespace="repo")
+    children = []
+    for ns, score in (("home", 0.9), ("repo", 0.8)):
+        output = KnowledgeSearchOutput(results=[hit(ns, score, ns)], embedding_model="m")
+        output._tier = "cold" if ns == cold else "warm"
+        children.append(search.CheckedSearch(output, None, SimpleNamespace(marked=False), [], 0))
+    assert repo_docs.RepoSearch(request, *children).output._tier == (
+        "warm" if cold is None else "cold"
+    )
 
 
 @pytest.mark.parametrize("repo_hits", [1, 0], ids=["repo_hit", "no_repo_hit"])

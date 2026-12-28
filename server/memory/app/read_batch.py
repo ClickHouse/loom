@@ -1,7 +1,9 @@
-"""The rows a read leaves after its answer, sent in one batch per process.
+"""The rows a read or a checked citation leaves after its answer, sent in one batch per
+process.
 
 A receipted answer's `loom.read_receipts` or `loom.read_receipts_private` rows
-(`read_receipts`) and a read's `loom.memory_exposures` row (`exposure_ledger`) queue here.
+(`read_receipts`), a read's `loom.memory_exposures` row (`exposure_ledger`) and a checked
+citation's `loom.citation_credits` rows (`citation_credits`) queue here.
 One sender per process waits half a second, then sends what each table queued in one
 insert, one table after the other. The rows therefore hold one ClickHouse connection and
 take at most two inserts a table a second whatever the read rate; the batches grow with
@@ -30,7 +32,7 @@ log = logging.getLogger(__name__)
 
 # Past the bound a table's new rows are dropped and counted: a slow store must not grow
 # the process, and a lost row reads as "not recorded".
-_MAX_QUEUED_ROWS = 10_000  # not a setting: a bound on memory held, not a capacity to tune
+MAX_QUEUED_ROWS = 10_000  # not a setting: a bound on memory held, not a capacity to tune
 # The sender waits this long before each round. An insert costs the process about two
 # milliseconds of CPU whatever it carries, so the reads of the interval share one.
 _SEND_INTERVAL_S = 0.5  # not a setting: the insert rate the design pages state follows from it
@@ -69,7 +71,7 @@ class Table:
             asyncio.get_running_loop()
         except RuntimeError:
             return
-        if len(self.queued) + len(rows) > _MAX_QUEUED_ROWS:
+        if len(self.queued) + len(rows) > MAX_QUEUED_ROWS:
             self.dropped += len(rows)
             metrics.record_read_batch_drop(self.name, len(rows))
             if self.log_due("queue"):

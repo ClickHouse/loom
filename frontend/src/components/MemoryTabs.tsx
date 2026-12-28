@@ -5,18 +5,20 @@ import { isReferenceKind, kindOf } from "../lib/namespace";
 import { navigationHref, useStore } from "../lib/state";
 
 /**
- * Memories, Recall and Copy rules are one section with three tabs, not three rail
- * destinations. Recall is the "why did this rank here" tool over the same namespace's
- * memories, a mode of reading them, and Copy rules are what feeds the namespace from
- * another, so both sit under the Memories heading. Each page renders this strip under its
- * title; each is a route (`/memories`, `/recall`, `/copy-rules`), so deep links, Back and
- * the route budget hold. What the namespace's usage says as a whole is the assistant's
- * starters (the Memories header's Insights button).
+ * Memories, Clean up, Recall and Copy rules are one section with four tabs, not four rail
+ * destinations. Clean up lists the memories to consider removing, Recall is the "why did
+ * this rank here" tool over the same namespace's memories, a mode of reading them, and
+ * Copy rules are what feeds the namespace from another, so all sit under the Memories
+ * heading. Each page renders this strip under its title; each is a route (`/memories`,
+ * `/clean-up`, `/recall`, `/copy-rules`), so deep links, Back and the route budget hold.
+ * What the namespace's usage says as a whole is the assistant's starters (the Memories
+ * header's Insights button).
  */
-export type MemoryTab = "memories" | "recall" | "copy-rules";
+export type MemoryTab = "memories" | "clean-up" | "recall" | "copy-rules";
 
 const MEMORY_TABS: Array<{ id: MemoryTab; label: string; icon: IconName }> = [
   { id: "memories", label: "Memories", icon: "clock" },
+  { id: "clean-up", label: "Clean up", icon: "filter" },
   { id: "recall", label: "Recall", icon: "flask" },
   { id: "copy-rules", label: "Copy rules", icon: "copy" },
 ];
@@ -30,7 +32,7 @@ function tabHref(tab: MemoryTab): string {
 
 function go(tab: MemoryTab) {
   const { navigate, setView } = useStore.getState();
-  // Recall and Copy rules carry no query of their own.
+  // The other tabs carry no query of their own.
   if (tab === "memories") navigate("memories", { query: {} });
   else setView(tab);
 }
@@ -38,7 +40,7 @@ function go(tab: MemoryTab) {
 export function MemoryTabs({ active }: { active: MemoryTab }) {
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const mine = useStore((s) => s.myNamespaces);
-  // Recall and Copy rules never open on a code namespace: on a repository's trunk, where
+  // The other tabs never open on a code namespace: on a repository's trunk, where
   // Memories opens for its review alone, there is no section to switch in.
   if (isReferenceKind(kindOf(namespace, mine))) return null;
   // Each tab is a link to its page, so a modified click still opens it in a new tab. The

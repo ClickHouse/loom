@@ -33,7 +33,7 @@ import { useStore } from "../lib/state";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
-import { FOLLOW_CHANNELS_LABEL } from "./SourceRegistrationFields";
+import { FOLLOW_CHANNELS_LABEL } from "./sourceKinds/slack";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
@@ -406,6 +406,31 @@ describe("a slack source's channels waiting for their notice", () => {
     expect(screen.queryByRole("heading", { name: /^Channels waiting for their notice/ })).toBeNull();
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("button", { name: "Confirm…" })).toBeNull();
+  });
+
+  // Fails when a reader's count takes in the channels waiting for the mining notice, which
+  // are read and which the follow item's count leaves out, on a source without one.
+  it("counts for a reader the channels not read yet, with or without a follow item", async () => {
+    const unmined = (n: number): KnowledgeSourceChannel => ({
+      ...pending(n),
+      status: "mining_pending_notice",
+      follow: "",
+      read_from: "2026-11-01T00:00:00+00:00",
+    });
+    const offered = { ...pending(1), follow: "proposed", proposed_since: "2026-12-01T09:00:00+00:00" };
+    const reader = { ...ADMIN, admin: false, writer: false };
+    const waits = [offered, unmined(2), unmined(3)];
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue({
+      ...detail(waits),
+      follow: { ...detail(waits).follow!, pending: 1 },
+    });
+    details(reader);
+    expect(await screen.findByText("1 channel waits for an admin to confirm its notice.")).toBeInTheDocument();
+    cleanup();
+
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue({ ...detail(waits), follow: null });
+    details(reader);
+    expect(await screen.findByText("1 channel waits for an admin to confirm its notice.")).toBeInTheDocument();
   });
 
   it("lists nothing when no channel waits", async () => {

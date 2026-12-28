@@ -110,7 +110,9 @@ def test_schema_status_accounts_for_boot_views_and_keeps_missing_and_extra_drift
 ):
     from server.insights.app import admin_routes
     from server.insights.domain.analysis import EVENT_VIEWS
+    from server.settings import settings
 
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     (tmp_path / "001_base.sql").write_text("CREATE TABLE loom.memory (value UInt8);")
     monkeypatch.setattr(admin_routes, "MIGRATIONS_DIR", tmp_path)
     present = ["memory", "_migration_lock", *(view for view in EVENT_VIEWS if view != missing_view)]
@@ -130,20 +132,34 @@ def test_schema_status_accounts_for_boot_views_and_keeps_missing_and_extra_drift
     assert body["drift"] is bool(missing_view or extra_view)
 
 
-def test_schema_status_on_lite_expects_no_analyst_views(client, monkeypatch, tmp_path):
-    # Only the analyst user's setup writes them, and chDB has no analyst user.
+@pytest.mark.parametrize(
+    ("field", "value", "views_left"),
+    [
+        ("storage", "chdb", False),
+        ("ch_analysis_enabled", False, False),
+        ("ch_analysis_enabled", False, True),
+    ],
+)
+def test_schema_status_reports_no_analyst_view_drift_where_the_analyst_does_not_run(
+    client, monkeypatch, tmp_path, field, value, views_left
+):
+    # Only the analyst user's setup writes them: chDB has no analyst user, and a
+    # deployment that switched insights.query off never runs the setup. The switch
+    # drops nothing, so the views a setup wrote before it are expected, not drift.
     from server.insights.app import admin_routes
+    from server.insights.domain.analysis import EVENT_VIEWS
     from server.settings import settings
 
     (tmp_path / "001_base.sql").write_text("CREATE TABLE loom.memory (value UInt8);")
     monkeypatch.setattr(admin_routes, "MIGRATIONS_DIR", tmp_path)
-    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, field, value)
 
     async def listed():
-        return ["memory", "_migration_lock"]
+        return ["memory", "_migration_lock", *(EVENT_VIEWS if views_left else ())]
 
     monkeypatch.setattr(admin_repo, "list_loom_tables", listed)
     body = client.get("/v1/admin/schema.status").json()
+    assert (set(EVENT_VIEWS) <= set(body["expected"])) is views_left
     assert (body["missing"], body["extra"], body["drift"]) == ([], [], False)
 
 
@@ -511,11 +527,12 @@ def _adopt(
     directory: str = "read",
     granted: bool = False,
     claim: tuple[str, ...] = ("*",),
+    platform_admin_of: str = "",
 ) -> Any:
-    """Run namespace.adopt as an org admin of acme, its token's claim `claim`, whose
-    directory holds `ops` and the restricted `repo-secret`; the caller holds a
-    direct admin grant on the latter only when `granted`. The restricted gate
-    itself decides."""
+    """Run namespace.adopt as an org admin of acme, its token's claim `claim`, or as a
+    platform admin of org `platform_admin_of`, in acme, whose directory holds `ops` and
+    the restricted `repo-secret`; the caller holds a direct admin grant on the latter
+    only when `granted`. `may_administer` and the restricted gate decide."""
     import asyncio
     from datetime import datetime
 
@@ -530,9 +547,9 @@ def _adopt(
     async def org_admin(_request: object) -> AuthInfo:
         return AuthInfo(
             subject="eve",
-            org="acme",
+            org=platform_admin_of or "acme",
             namespaces=claim,
-            roles=(Role.ORG_ADMIN,),
+            roles=(Role.PLATFORM_ADMIN if platform_admin_of else Role.ORG_ADMIN,),
             is_service_account=False,
         )
 
@@ -557,7 +574,7 @@ def _adopt(
     async def adopt(org: str, ns: str, new_admin: str, *, actor: str) -> datetime | None:
         if granted and ns in ("repo-secret", "just-restricted"):
             return None  # the caller's own grant is an active admin: nothing written
-        assert ns == "ops", "a refused adoption writes nothing"
+        assert ns in ("ops", "repo-secret", "just-restricted"), "a refused adoption writes nothing"
         adopted.append((org, ns, new_admin))
         return datetime(2026, 1, 1)
 
@@ -572,19 +589,29 @@ def _adopt(
     return out
 
 
-def test_namespace_adopt_answers_a_restricted_namespace_as_a_missing_one(
+def test_an_org_admin_adopts_an_orphaned_restricted_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An orphaned restricted namespace has no direct admin, and an org admin is no
-    admin of it: adopting it would install one past the restricted gate. It gets
-    the very answer a name with no directory row gets, before any write, so the
-    answer tells neither apart."""
+    """An org admin's own token administers access on every namespace of its org, a
+    restricted one included, by the snapshot or by a directory row newer than it."""
+    for namespace in ("repo-secret", "just-restricted"):
+        assert _adopt(monkeypatch, namespace)["adopted"] is True
+
+
+@pytest.mark.parametrize("platform_admin_of", ["ops", "acme"])
+def test_namespace_adopt_answers_a_restricted_namespace_as_a_missing_one(
+    monkeypatch: pytest.MonkeyPatch, platform_admin_of: str
+) -> None:
+    """A platform admin, of another org or of this one, is no admin of an orphaned
+    restricted namespace: adopting it would install one past the restricted gate. It gets
+    the very answer a name with no directory row gets, before any write, so the answer
+    tells neither apart."""
     from server.core.errors import NamespaceNotFoundError
 
     answers = []
     for namespace in ("repo-secret", "never-registered", "col-u-alice", "just-restricted"):
         with pytest.raises(NamespaceNotFoundError) as err:
-            _adopt(monkeypatch, namespace)
+            _adopt(monkeypatch, namespace, platform_admin_of=platform_admin_of)
         detail = err.value.to_detail()
         detail["message"] = detail["message"].replace(namespace, "<ns>")
         answers.append((err.value.status_code, detail))
@@ -603,20 +630,17 @@ def test_namespace_adopt_with_an_unreadable_classification_answers_not_found(
     assert (err.value.status_code, err.value.code) == (404, "NAMESPACE_NOT_FOUND")
 
 
-def test_a_restricted_namespace_is_never_adopted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The restricted gate admits only a caller with a token naming the namespace and
-    a direct admin grant there, and that grant is an active admin: the answer is
-    409, as for any namespace with an admin. A `*` claim does not name it, so the
-    same grant behind a `*` token gets the 404."""
+def test_a_restricted_namespace_with_an_admin_is_not_adopted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org admin's own direct admin grant there is an active admin: the answer is
+    409, as for any namespace with an admin, whatever its token's claim names."""
     from fastapi import HTTPException
 
-    from server.core.errors import NamespaceNotFoundError
-
-    with pytest.raises(HTTPException) as err:
-        _adopt(monkeypatch, "repo-secret", granted=True, claim=("ops", "repo-secret"))
-    assert err.value.status_code == 409
-    with pytest.raises(NamespaceNotFoundError):
-        _adopt(monkeypatch, "repo-secret", granted=True)
+    for claim in (("ops", "repo-secret"), ("*",)):
+        with pytest.raises(HTTPException) as err:
+            _adopt(monkeypatch, "repo-secret", granted=True, claim=claim)
+        assert err.value.status_code == 409
 
 
 def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_row(
@@ -638,10 +662,10 @@ def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_
     monkeypatch.setattr(settings, "restricted_audit_inline", True)
     monkeypatch.setattr(nc, "is_restricted_cached", lambda org, ns: ns == "repo-secret")
     with pytest.raises(NamespaceNotFoundError):  # refused: nothing was reached
-        _adopt(monkeypatch, "repo-secret", granted=True)
+        _adopt(monkeypatch, "repo-secret", platform_admin_of="ops")
     assert rows == []
     with pytest.raises(HTTPException):  # admitted; the caller's own grant answers 409
-        _adopt(monkeypatch, "repo-secret", granted=True, claim=("ops", "repo-secret"))
+        _adopt(monkeypatch, "repo-secret", granted=True)
     ((event, kw),) = rows
     assert event == "namespace.restricted_access"
     assert (kw["org"], kw["namespace"]) == ("acme", "repo-secret")
@@ -1030,6 +1054,47 @@ def test_the_settings_list_reports_clickhouse_against_the_floor(
     assert response.status_code == 200 and response.json()["clickhouse"] == unread
 
 
+def test_the_settings_list_reports_mirror_readiness_as_doctor_does(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list leaves out mirror readiness, a prerequisite's state, or the
+    line `loom doctor` prints for it, or when its states are not readiness's own."""
+    from typing import get_args
+
+    from server.core.schema import preflight
+    from server.insights.app.admin_models import MirrorState
+    from server.knowledge.app import mirror_readiness as mr
+
+    assert set(get_args(MirrorState)) == {s.value for s in mr.State}
+
+    async def oldest(ch: Any) -> str:
+        return "26.9.18.11"
+
+    readiness = mr.Readiness(
+        mr.State.RED,
+        (
+            mr.Result("census_complete", mr.State.GREEN, "every op is counted"),
+            mr.Result("fleet_mark", mr.State.RED, "every replica runs this release"),
+        ),
+    )
+
+    async def state() -> mr.Readiness:
+        return readiness
+
+    monkeypatch.setattr(preflight, "oldest_replica_version", oldest)
+    monkeypatch.setattr(mr, "state", state)
+    body = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"}).json()
+    assert body["mirror_readiness"] == {
+        "state": "red",
+        "switch": mr.asked(),
+        "prerequisites": [
+            {"name": "census_complete", "state": "green", "means": "every op is counted"},
+            {"name": "fleet_mark", "state": "red", "means": "every replica runs this release"},
+        ],
+        "summary": mr.describe(readiness),
+    }
+
+
 def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None:
     body = {"namespace": "ns-x", "op_class": "memory", "capacity": 3, "rate": 1}
     assert client.post("/v1/admin/ratelimit.set", json=body).status_code == 200
@@ -1069,3 +1134,86 @@ def test_a_setting_change_without_a_token_names_the_single_user(
     inp = admin_models.SettingSetInput(name="recall_default_limit", value=5)
     asyncio.run(admin.admin_settings_set(request, inp, None))  # type: ignore[arg-type]
     assert changed == [actor]
+
+
+@pytest.fixture
+def bots(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The registered bots, name -> org, as `machines.get` reads them."""
+    registry = {"b1": "acme"}
+
+    async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Any:
+        return {"name": name, "org": registry[name]} if name in registry else None
+
+    monkeypatch.setattr("server.auth.machines.get", get)
+    return registry
+
+
+def test_ratelimit_set_stores_a_bots_quota_and_applies_it_here(
+    client: TestClient, bots: dict[str, str]
+) -> None:
+    from server.core.bot_quota import DEFAULT, BotQuota
+    from server.core.ratelimit import get_limiter
+
+    body = {"org": "acme", "subject": "sa:b1", "daily_requests": 5000, "daily_cost_usd": 20}
+    r = client.post("/v1/admin/ratelimit.set", json=body)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["scope"], out["key"], out["subject"]) == ("subject", "b1", "sa:b1")
+    assert (out["daily_requests"], out["daily_cost_usd"], out["rate_per_s"]) == (5000, 20.0, None)
+    stored = {"daily_requests": 5000, "daily_cost_usd": 20.0}
+    assert persisted == [("ratelimit.subject", ("acme", "b1"), stored)]
+    assert get_limiter().bot_quota("acme", "b1") == BotQuota(
+        daily_requests=5000, daily_cost_usd=20.0
+    )
+    # A bare name is the same bot; a second set replaces the first. A rate's burst is
+    # stored as the bucket's size, one second's calls when unset.
+    body = {"org": "acme", "subject": "b1", "rate_per_s": 2}
+    r = client.post("/v1/admin/ratelimit.set", json=body)
+    assert r.status_code == 200 and r.json()["burst"] == 2.0
+    stored = {"rate_per_s": 2.0, "burst": 2.0}
+    assert persisted[-1] == ("ratelimit.subject", ("acme", "b1"), stored)
+    assert get_limiter().bot_quota("acme", "b1") == BotQuota(rate_per_s=2.0, burst=2.0)
+    clear = {"org": "acme", "subject": "sa:b1", "clear": True}
+    r = client.post("/v1/admin/ratelimit.set", json=clear)
+    assert r.status_code == 200 and r.json()["cleared"] is True
+    assert persisted[-1] == ("ratelimit.subject", ("acme", "b1"), None)
+    assert get_limiter().bot_quota("acme", "b1") == DEFAULT
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"org": "acme", "subject": "sa:b1", "op_class": "memory", "daily_requests": 5},
+        {"org": "acme", "subject": "sa:b1", "capacity": 5, "rate": 1},
+        {"namespace": "team", "subject": "sa:b1", "daily_requests": 5},
+        {"org": "acme", "subject": "sa:b1"},
+        {"org": "acme", "subject": "sa:b1", "daily_requests": 0},
+        {"org": "acme", "subject": "sa:b1", "burst": 5},
+        {"org": "acme", "subject": "sa:b1", "rate_per_s": 0},
+        {"org": "acme", "subject": "sa:b1", "daily_cost_usd": -1},
+        {"org": "acme", "subject": "", "daily_requests": 5},
+        {"org": "acme", "capacity": 5, "rate": 1},
+        # A quota field needs a subject: never dropped from an org's limit.
+        {"org": "acme", "op_class": "memory", "capacity": 5, "rate": 1, "daily_requests": 5},
+        {"namespace": "team", "op_class": "memory", "capacity": 5, "rate": 1, "burst": 5},
+    ],
+)
+def test_ratelimit_set_refuses_a_malformed_bot_quota_before_storing_it(
+    client: TestClient, bots: dict[str, str], body: dict[str, Any]
+) -> None:
+    r = client.post("/v1/admin/ratelimit.set", json=body)
+    assert r.status_code == 422, r.text
+    assert persisted == []
+
+
+def test_ratelimit_set_refuses_a_bot_another_org_holds_or_none_registered(
+    client: TestClient, bots: dict[str, str]
+) -> None:
+    bots["b2"] = "other"
+    for subject in ("sa:b2", "sa:ghost"):
+        body = {"org": "acme", "subject": subject, "daily_requests": 5}
+        r = client.post("/v1/admin/ratelimit.set", json=body)
+        assert r.status_code == 404, r.text
+        name = subject.removeprefix("sa:")
+        assert r.json()["detail"]["message"] == f"no bot {name!r} in org 'acme'"
+    assert persisted == []

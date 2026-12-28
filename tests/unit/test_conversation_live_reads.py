@@ -25,6 +25,7 @@ import pytest
 
 from server.cli import instance_export
 from server.core import pg, pg_code_repos
+from server.core.hashing import sha256_text
 from server.erasure.store import exports
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.domain import turn_liveness, turn_saves
@@ -71,7 +72,7 @@ def _filter(**kw: Any) -> session_lexical.TurnFilter:
 
 
 _SIZED = {"namespace": "ns", "thread_id": "t", "ts": AT, "msg_id": "m", "row_bytes": 2}
-_SIZED["bytes_before"] = 0
+_SIZED["rows_read"] = 1
 _RANKED = {"namespace": "ns", "session_id": "t", "agent": "a", "msg_id": "m", "h": 1}
 _THREAD = [{"thread_id": "t", "msg_count": 2, "first_seen": AT, "last_seen": AT}]
 _COUNTED = [{"thread_id": "t", "n": 2, "last_turn": ("a", "user", "hi")}]
@@ -98,7 +99,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
             user_id="u",
             embedding_model="e",
             role="user",
-            content="hi",
+            content_sha256=sha256_text("hi"),
             ch=ch,
         ),
         {},
@@ -185,7 +186,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
         {},
     ),
     "conversation_window": (
-        lambda ch: session_lexical.conversation_window("o", "ns", "t", 1, 5, ch=ch),
+        lambda ch: session_lexical.conversation_window("o", "ns", "t", range(1, 6), ch=ch),
         {},
     ),
     "batch_page": (lambda ch: batches.batch_page("o", "ns", ["w"], "b", turns=10, ch=ch), {}),
@@ -215,7 +216,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
             as_of=AT,
             ch=ch,
         ),
-        {"bytes_before_previous": [_SIZED]},
+        {"rows_read": [_SIZED]},
     ),
     "export_conversations.user": (
         lambda ch: exports.export_conversations(
@@ -228,7 +229,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
             as_of=AT,
             ch=ch,
         ),
-        {"bytes_before_previous": [_SIZED]},
+        {"rows_read": [_SIZED]},
     ),
     "list_saved_messages": (
         lambda ch: repo.list_saved_messages(
@@ -259,39 +260,39 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
 }
 
 
-# What ClickHouse-only sent before conversation tombstones became Postgres heads, by
-# builder: the SHA-256 of its statements (`_digest`), cut to 16 hex digits.
+# What ClickHouse-only sends, by builder: the SHA-256 of its statements (`_digest`), cut to
+# 16 hex digits. A change of a builder's ClickHouse-only text pins its new digest here.
 DIGESTS = {
-    "batch_page": "6f8c72770c4de3a3",
-    "batch_size": "b23e6ce0b41cabbc",
-    "candidate_partitions": "27d3741e58b980cd",
-    "conversation_turn_numbers": "d9b5e2f5358d3771",
-    "conversation_window": "eb0fdeac933c22f5",
-    "count_thread_msgs": "394c2f7c6a9244a2",
-    "embedding_state": "a29fd399524e7e52",
-    "export_conversations": "6335d0775065e261",
-    "export_conversations.user": "f5ee6db4d8c08461",
-    "instance_export._left_behind": "30a3070696fc5503",
-    "list_saved_messages": "23a81146a4118e9b",
-    "list_thread.agent": "f845ced56e14280f",
-    "list_thread.any_agent": "c3d6cafd3b94d168",
-    "live_messages": "c71df4850618988f",
-    "live_threads": "9f5a9e920e2c7da4",
-    "live_turns": "f0b659c976db77db",
-    "message_exists": "4520f2e6b9daab41",
-    "message_state": "c7adeb6e64a025df",
-    "opening_turns": "babbe8f98daa831f",
-    "rank_conversations": "612bf39c54359424",
-    "rank_conversations.saved": "aa19e0406aa62875",
-    "recent_threads": "b5c64b11d39794cb",
-    "removed_msg_ids": "4d6276bfd985db3d",
-    "saved_message_ids": "daaceb0ae188221c",
+    "batch_page": "fa7b825bf597a264",
+    "batch_size": "3143b2ffe4efe944",
+    "candidate_partitions": "5fcf6ec01c29fbfa",
+    "conversation_turn_numbers": "725182be4be5fd92",
+    "conversation_window": "df736562ab3df860",
+    "count_thread_msgs": "3070c2c43af3aeaa",
+    "embedding_state": "4df32587638098a4",
+    "export_conversations": "0eddae3339b3a76e",
+    "export_conversations.user": "d815c39efe319c8b",
+    "instance_export._left_behind": "a6bb97e78233e42a",
+    "list_saved_messages": "c0c0fa7a3ae9613c",
+    "list_thread.agent": "6d872a9b559f80c8",
+    "list_thread.any_agent": "4a5b492303be5c3f",
+    "live_messages": "5ec97043fe3e7734",
+    "live_threads": "8a3a6aff736237ad",
+    "live_turns": "8a942bcac23aca28",
+    "message_exists": "3a67416dd7e94817",
+    "message_state": "4f9fa6042ce5067d",
+    "opening_turns": "5dfd4a88e284a71a",
+    "rank_conversations": "8a6b79a3c1974954",
+    "rank_conversations.saved": "43f63b872838fa0b",
+    "recent_threads": "eac0d27a19a897fa",
+    "removed_msg_ids": "fa73337cc94a0f2f",
+    "saved_message_ids": "79690d4bb0348cfe",
     "term_freq.rebuild": "a104b62e0b14c82d",
     "thread_turns.has_live_turn": "1cd81155dd25a132",
     "thread_turns.live_threads": "72480e83c6f9c36f",
-    "thread_turns.opening_turns": "44ba0919fbf19cfb",
+    "thread_turns.opening_turns": "0a7466f16f89db21",
     "titler_candidates": "fa03f554a941d8f7",
-    "tombstone_embedding_if_message_gone": "8942e839b59640a1",
+    "tombstone_embedding_if_message_gone": "ac87768dc6c452f5",
     "tombstone_embeddings": "1840344f1d1df98f",
 }
 # Builders only the Postgres authority calls, and those whose ClickHouse-only text is its
@@ -504,7 +505,15 @@ def _reads_a_column(select: str, alias: str | None) -> bool:
     )
 
 
-_STATE_BUILDERS = ("saved_sql", "user_is_sql", "saved_by_sql", "state_join", "user_column")
+_STATE_BUILDERS = (
+    "saved_sql",
+    "user_is_sql",
+    "saved_by_sql",
+    "state_join",
+    "user_column",
+    "saved_column",
+    "saved_at_column",
+)
 # Builders whose Postgres statements keep the rows' own columns by design, with why.
 OWN_COLUMNS = {
     # The rows' owners decide a save before its claim; the head replaces their saved
@@ -703,8 +712,23 @@ ALLOWED = {
         "conversation_threads' own column, and the request's user_id"
     ),
     "server/erasure/app/handlers.py": "the request's user and scope, no statement",
+    "server/erasure/app/saga_steps.py": (
+        "the conversations vector class's index an erasure drops, and the erased user, no statement"
+    ),
+    "server/core/vectors/index/classes.py": (
+        "the conversations vector class, whose graph holds conversation_embeddings' and "
+        "session_summaries' rows by their own tombstone and user, no statement"
+    ),
+    "server/cli/doctor_rollback.py": (
+        "a rollback check asks whether any turn carries a label set; its tombstone test "
+        "reads another table"
+    ),
     "server/core/governance_journal.py": (
         "the tables a removal path deletes from, and a record's user, no statement"
+    ),
+    "server/core/label_scope.py": (
+        "names loom.conversations among the labelled tables; its user and tombstone tests "
+        "read loom.memory and the memory tables a point write keys, never a turn's"
     ),
     "server/erasure/domain/scopes.py": "a scope's user column, which the steps match",
     "server/erasure/store/census.py": "the census counts rows by scope",
@@ -714,7 +738,9 @@ ALLOWED = {
     "server/knowledge/api/models_conversations.py": "wire models",
     "server/memory/api/models_context.py": "wire models",
     "server/memory/app/context_pack.py": "the request's user, read through session search",
-    "server/observability/event_args.py": "event arguments, no statement",
+    "server/memory/store/declassify.py": (
+        "names loom.conversations among the tables it never rewrites, and reads none of it"
+    ),
     "server/settings/catalog.py": "setting comments",
     "server/transport/lean_results.py": "wire fields",
     "server/transport/mcp_tools.py": "wire fields",

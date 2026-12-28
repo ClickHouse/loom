@@ -23,11 +23,12 @@ async def fetch(row: dict[str, Any], stream: str, state: Any, api_key: str, team
     since, until = domain.window(state)
     batch = await client.pages(api_key, stream, team_id, since, until, max_pages=row["max_pages"])
     cursor = domain.next_window(state, batch.items, complete=batch.complete)
+    caught_up = domain.caught_up(state, complete=batch.complete)
     # A trashed issue or deleted comment is written too, without its text, so the copy
     # follows it.
     if stream == "comments":
         comments = [domain.comment_row(node, team_id) for node in batch.items]
-        return Scan(len(batch.items), {"feed_comments": comments}, [], cursor)
+        return Scan(len(batch.items), {"feed_comments": comments}, [], cursor, caught_up)
     issues = [domain.item_row(row["repository"], node, team_id) for node in batch.items]
     # A trashed issue's stored comments lose their text with it, whether or not a comment
     # scan sees them again.
@@ -36,4 +37,4 @@ async def fetch(row: dict[str, Any], stream: str, state: Any, api_key: str, team
         for issue, node in zip(issues, batch.items, strict=True)
         if node.get("trashed")
     ]
-    return Scan(len(batch.items), {"feed_issues": issues}, retracted, cursor)
+    return Scan(len(batch.items), {"feed_issues": issues}, retracted, cursor, caught_up)

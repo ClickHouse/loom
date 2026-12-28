@@ -53,6 +53,7 @@ from server.erasure.store.org_deletions import (
     WAIT,
     Deletion,
 )
+from server.erasure.store.steps_item_links import delete_check_cursors_by_org
 from server.erasure.store.steps_ledgers import drop_instance_transfers
 from server.knowledge.app.mcp_worker_credentials import (
     REVOKE_WAIT_S,
@@ -282,6 +283,7 @@ async def _erase_one(record: Deletion) -> bool:
     if record.final_sums is None:
         record.final_sums = await store.meter_totals(org)
     await drop_instance_transfers(org, org)
+    await delete_check_cursors_by_org(org)
     await org_scope.delete_objects(org)
     names = await store.org_namespaces(org)
     if names:
@@ -350,7 +352,8 @@ async def _delete(work: _Pass) -> int:
 # The warnings before the stuck line name the failure.
 _COPY_FIRST = (
     "fix what keeps this worker from the `loom authority migrate` pre-copy first (most "
-    "often LOOM_PG_DSN unset or naming another Postgres), then `loom org erase` runs it again"
+    "often LOOM_PG_DSN unset or naming another Postgres, or an unfinished `--abort`), then "
+    "`loom org erase` runs it again"
 )
 
 # A ClickHouse-only deployment reads the marker whether or not a pre-copy ever ran.

@@ -282,7 +282,7 @@ describe("Runs paging, sorting and search on the server", () => {
     await waitFor(() => expect(lastOpts()).toMatchObject({ orderBy: "duration_asc" }));
     expect(header("Took")).toHaveAttribute("aria-sort", "ascending");
 
-    fireEvent.click(within(header("Relied on")).getByRole("button", { name: "Relied on" }));
+    fireEvent.click(within(header("Used")).getByRole("button", { name: "Used" }));
     await waitFor(() => expect(lastOpts()).toMatchObject({ orderBy: "relied_on_desc" }));
     fireEvent.click(within(header("Started")).getByRole("button", { name: "Started" }));
     await waitFor(() => expect(lastOpts()).toMatchObject({ orderBy: "started_desc" }));
@@ -313,7 +313,7 @@ describe("Runs paging, sorting and search on the server", () => {
     server(30);
     render(<Runs />);
     await screen.findByRole("button", { name: "goal 1" });
-    expect(screen.queryByText(/memories relied on/)).toBeNull();
+    expect(screen.queryByText(/memories used/)).toBeNull();
     expect(screen.queryByText(/Newest 200 runs/)).toBeNull();
   });
 

@@ -156,35 +156,40 @@ the conversations, documents or repository revisions searched to answer them. Fo
 benchmark link for models, category results, limitations, artifact paths and the exact
 reproduction command.
 
-| Benchmark                                                                             | Exact task                                                                                                                                                                                                                                                                                    | Corpus and evaluation size                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Loom path and search depth                                                                                                                                                                                                                                                                                                                                                                       | Success definition or comparison                                                                                                                                                                                                                                                                                                                                                                                             |
-| ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Dashboard aliases](#dashboard-panel-and-alert-aliases)                               | Find the panels that explain a user question; supply gold annotations only to the scorer.                                                                                                                                                                                                     | All 22 panels and seven alerts in the shipped code dashboard. Seed 1457. 59 authored questions plus 12 follow-ups.                                                                                                                                                                                                                                                                                                                                                             | Scoped hybrid knowledge search, top two passages within 240 characters; versioned links read as the same viewer.                                                                                                                                                                                                                                                                                 | Compare hybrid, canonical-term expansion and original-question expansion by exact passage, first rank, extra and off-gold marked passages, and latency. Follow-up compares two alias lists. No reader or judge model.                                                                                                                                                                                                        |
-| [LoCoMo conversational QA](#locomo-conversational-qa)                                 | Answer questions about facts, events, relationships and time across long conversations; abstain on adversarial questions.                                                                                                                                                                     | All 10 conversations; 1,986 questions: 1,540 answerable and 446 adversarial.                                                                                                                                                                                                                                                                                                                                                                                                   | Conversations ingested with `memory.set_from_messages`; `memory.ask`, or `memory.search` top 10 followed by fixed `gpt-4.1-mini`.                                                                                                                                                                                                                                                                | `gpt-4.1`-judged answer accuracy for categories 1–4; correct abstention for category 5, which published LoCoMo comparisons normally exclude.                                                                                                                                                                                                                                                                                 |
-| [LongMemEval-S](#longmemeval-s)                                                       | Answer questions requiring information distributed across many earlier sessions and retrieve the supporting evidence.                                                                                                                                                                         | All 500 questions; about 47 sessions in each question's history.                                                                                                                                                                                                                                                                                                                                                                                                               | Histories ingested with `memory.set_from_messages`; `memory.ask`, or `memory.search` top 200 followed by `gpt-5`; supporting-session recall scored at 30.                                                                                                                                                                                                                                        | Official LongMemEval judge; `memory.ask` is Loom's product flow, not a standard leaderboard configuration; the fixed-reader arm is reported separately.                                                                                                                                                                                                                                                                      |
-| [MemBench](#membench)                                                                 | Answer multiple-choice questions about events the agent observed or participated in.                                                                                                                                                                                                          | Two scenarios; 140 questions per scenario, covering seven question types.                                                                                                                                                                                                                                                                                                                                                                                                      | Scenario memories ingested, then answered with `memory.ask`.                                                                                                                                                                                                                                                                                                                                     | Exact multiple-choice accuracy; no LLM judge or external baseline.                                                                                                                                                                                                                                                                                                                                                           |
-| [MemoryAgentBench samples](#memoryagentbench)                                         | Answer fact questions, resolve conflicting facts, answer from a 197K-token context and learn labels supplied at test time.                                                                                                                                                                    | Selected slices: 15 contexts and 1,500 questions—retrieval 500, conflict 800, RULER 100 and test-time learning 100.                                                                                                                                                                                                                                                                                                                                                            | Contexts chunked through `memory.set_from_messages`; generated answers produced by `memory.ask`.                                                                                                                                                                                                                                                                                                 | SubEM and token F1 score answers, not raw retrieval; test-time learning uses label presence. No external reader or LLM judge.                                                                                                                                                                                                                                                                                                |
-| [MuSiQue-Ans development sample](#musique-ans)                                        | Retrieve multiple supporting paragraphs for a multi-step question, then answer from those passages.                                                                                                                                                                                           | Seed-0 sample of 200 questions from the development set.                                                                                                                                                                                                                                                                                                                                                                                                                       | Each question's paragraphs written with `memory.set`; semantic `memory.search` top 10; fixed `gpt-4o-mini` reader.                                                                                                                                                                                                                                                                               | Mean fraction of gold supporting paragraphs retrieved at 10; exact match and token F1 against gold answers; no LLM judge.                                                                                                                                                                                                                                                                                                    |
-| [PerLTQA sample](#perltqa)                                                            | Answer personal long-term-memory questions about profiles, relationships, events and dialogues.                                                                                                                                                                                               | 193-question slice: five fictional characters, at most 10 questions per section.                                                                                                                                                                                                                                                                                                                                                                                               | Character histories ingested with `memory.set_from_messages`; answered by `memory.ask`.                                                                                                                                                                                                                                                                                                          | `gpt-4o-mini`-judged answer accuracy against reference answers, with two additional judges reported.                                                                                                                                                                                                                                                                                                                         |
-| [Tracker duplicate detection](#duplicate-check-on-public-clickhouse-issues)           | Given a new issue draft, find its recorded older duplicate while limiting duplicate verdicts on issues with no recorded duplicate/related link.                                                                                                                                               | 104 recorded duplicate pairs and 100 negative-labelled issues from ClickHouse's public tracker.                                                                                                                                                                                                                                                                                                                                                                                | `tracker.duplicate_check` receives title and body as of creation time; the draft's issue number and recorded links are withheld.                                                                                                                                                                                                                                                                 | Older linked issue ranked first and duplicate verdict correctness; a negative label means no recorded link, not proof that two issues are unrelated.                                                                                                                                                                                                                                                                         |
-| [ClickHouse code intelligence](#code-intelligence-on-the-clickhouse-repository)       | Find definitions, callers and implementation files for authored questions; abstain on authored out-of-repository probes.                                                                                                                                                                      | 60 authored questions: 10 definitions, 4 caller sets, 36 conceptual searches and 10 out-of-repository probes.                                                                                                                                                                                                                                                                                                                                                                  | Public ClickHouse repository index; `code.symbol`, `code.callers` and `code.search` with their normal result limits.                                                                                                                                                                                                                                                                             | Exact first definition; F1 against expected callers; mean gold-file recall@5/@10, MRR and hit@5; abstention precision/recall.                                                                                                                                                                                                                                                                                                |
-| [Regression record against confirmed bugs](#regression-record-against-confirmed-bugs) | Given a merged PR's review brief with its `history` section read as it stood before the PR merged, flag the PR as a likely bug; the client's labels are given only to the scorer.                                                                                                             | A client's labelled merged PRs (`fail` for a confirmed bug, `pass` for a known non-introducer); measured on 30 reverted or fix-named ClickHouse/ClickHouse PRs and 30 others.                                                                                                                                                                                                                                                                                                  | `code.review_brief` with `history_at_merge: true`; the `history` section's verdict, with its `regression_prs` as evidence; no search.                                                                                                                                                                                                                                                            | Recall over the bugs, the share of other PRs flagged, precision and lift over the base rate; compared with a flag on five changed files or more.                                                                                                                                                                                                                                                                             |
-| [SWE-bench Verified sample: file localization](#swe-bench-verified-file-localization) | Given a GitHub issue description, rank the pre-existing repository files that its accepted patch later modified. This is retrieval, not patch generation or issue resolution.                                                                                                                 | Stratified seed-7 sample of 200 eligible instances from the 500-instance dataset, covering all 12 repositories; eligibility requires at least one patch-modified file present at `base_commit`.                                                                                                                                                                                                                                                                                | Each repository indexed at the issue's `base_commit`; issue text truncated at 2,000 characters; `code.search` first 10 results and a second page to 25 units.                                                                                                                                                                                                                                    | File hit@1, hit@5 and hit@10 (at least one gold file); all-gold@10; MRR; paired against BM25 over the same live files and over Python files only.                                                                                                                                                                                                                                                                            |
-| [Memory versus full history](#with-and-without-loom)                                  | Answer the same long-conversation question from retrieved memories or from the complete conversation history.                                                                                                                                                                                 | Paired seed-13 sample of 100 LongMemEval-S questions.                                                                                                                                                                                                                                                                                                                                                                                                                          | Same `gpt-5` reader sees either `memory.search` top 200 or the full history.                                                                                                                                                                                                                                                                                                                     | Official-judge accuracy and prompt tokens: reader prompts for full history, reader and judge prompts for retrieval. Memory construction is counted separately.                                                                                                                                                                                                                                                               |
-| [Coding agents on ClickHouse: with Loom vs without Loom](#with-and-without-loom)      | Answer a ClickHouse developer's question: explain a mechanism, list the callers a change must update, find the change behind a behaviour, trace a bug to its fix, find the tests that cover a change.                                                                                         | 48 answer-graded questions × 3 paired runs and 36 conceptual questions × 10 paired runs; checkouts without git history at the verified commit.                                                                                                                                                                                                                                                                                                                                 | Same headless `claude-sonnet-5` in a stock session; baseline has Bash, Read, Grep and Glob, the Loom arm adds the Loom plugin and its MCP `coding` toolset.                                                                                                                                                                                                                                      | Judged key points of a verified reference answer, right file among the up to three the agent is asked to name; model cost, turns and wall time per run.                                                                                                                                                                                                                                                                      |
-| [Long-task issue fixes: with Loom vs without Loom](#long-task-issue-fixes)            | Fix a public repository's issue from its text alone, with no hint; the task's tests are given only to the grader.                                                                                                                                                                             | 23 issue fixes (19 graded) in six public Python repositories that an earlier session without Loom needed 15 or more model requests for, in two groups read apart (5 older, 18 newer); order seeds 104 (warm-up) and 800904 (counted repetitions), bootstrap seed 20261215; one uncounted warm-up of the Loom arm and five counted repetitions of both arms, 253 sessions.                                                                                                      | Same headless `claude-sonnet-5-5` in its own container; the Loom arm adds the Loom plugin at its defaults except conversation capture and working memory, which are off, a code index of the repository at the task's base commit, and a memory namespace that starts a repetition with at most three repository rows the plugin stored in the warm-up.                                          | Resolved: the tests the fix must turn green pass and no passing test breaks. Whole-bill dollars and wall seconds, a session and per resolved issue; an agent outcome and efficiency, with a decision rule fixed before the run.                                                                                                                                                                                              |
-| [Issue-fix timeline: with Loom vs without Loom](#issue-fix-timeline)                  | Fix a public repository's issue from its text alone, with no hint, in the order the repository's issues were fixed; the task's tests are given only to the grader.                                                                                                                            | 153 issue fixes (149 graded) in eight public Python repositories, each repository in the order of its base commits; bootstrap seed 20261216; two repetitions of both arms, 612 sessions.                                                                                                                                                                                                                                                                                       | Same headless `claude-sonnet-5-5` in its own container; the Loom arm adds the Loom plugin at its defaults, a code index of the repository at the task's base commit, and one memory namespace a repository that starts a repetition empty and gathers what each session stores.                                                                                                                  | Resolved: the task's hidden tests pass on the session's patch. Whole-bill dollars and wall seconds, per resolved issue and a session; an agent outcome and efficiency, with rules and predictions fixed before the run.                                                                                                                                                                                                      |
-| [Definitions and callers versus grep](#with-and-without-loom)                         | Find a symbol's definition or all expected callers using Loom or repository text search.                                                                                                                                                                                                      | The same 10 definition and 4 caller questions from the ClickHouse code-intelligence set.                                                                                                                                                                                                                                                                                                                                                                                       | Loom's code index versus `git grep`: whole-word bare name and literal substring (`Class::name` where available, bare name otherwise).                                                                                                                                                                                                                                                            | Loom's first path under the expected directory prefix, expected caller measures and estimated output tokens.                                                                                                                                                                                                                                                                                                                 |
-| [`code.ask` production cache](#with-and-without-loom)                                 | Measure how often repeated real questions reuse a cached answer and what one hit saves.                                                                                                                                                                                                       | 673 non-benchmark calls from one deployment over 30 days; 20 cache hits.                                                                                                                                                                                                                                                                                                                                                                                                       | Normal `code.ask` traffic using the shipped cache guard and threshold.                                                                                                                                                                                                                                                                                                                           | Observed hit rate, answer tokens avoided and latency; this is an operational observation, not a controlled quality comparison.                                                                                                                                                                                                                                                                                               |
-| [`code.ask` cache threshold](#codeask-answer-cache-threshold)                         | Determine whether paraphrased questions can share an answer without sharing across materially different questions.                                                                                                                                                                            | 42 paraphrase pairs, 43 different-question pairs, 22 one-identifier near-misses and 2 unlabelled pairs.                                                                                                                                                                                                                                                                                                                                                                        | About 130 embedding calls for each tested embedding model; cosine sweep with and without the identifier guard.                                                                                                                                                                                                                                                                                   | Paraphrase hits versus false hits at each threshold; the shipped threshold requires zero false hits on the 65 labelled different pairs.                                                                                                                                                                                                                                                                                      |
-| [Design decisions from design documents](#design-decisions-from-design-documents)     | Answer why questions, make change requests whose obvious move a design document rejected, answer questions on reversed or unrecorded decisions, and explain how a feature works, given different design knowledge per arm.                                                                    | Private set: 5 design documents (4 revised once), 10 why, 15 change, 10 supersession or abstention and 13 feature tasks, 3 samples each.                                                                                                                                                                                                                                                                                                                                       | Nothing, `knowledge.get`, knowledge hits of `loom_search`, gold rows or extracted rows through `memory.for_file` and `loom_search`, or extracted rows with the knowledge hits.                                                                                                                                                                                                                   | `gpt-6-luna`-judged argument and feature-fact precision/recall, rejected-option avoidance, constraint satisfaction, stale statements and failed abstentions; paired against arm 0, the gold rows, and, for arm 6, the knowledge hits and the extracted rows alone.                                                                                                                                                           |
-| [Document parsing](#document-parsing)                                                 | Read a PDF, DOCX or PPTX into text, headings, tables and page locators without losing content; then serve `knowledge.search` hits cited by page and quotes decision extraction can ground.                                                                                                    | Committed corpus of 54 files (6 public-domain PEPs, the rest synthetic), split dev and held-out by a fixed alternation within each category recorded in `gold.jsonl`; parse scores on the held-out 27; 212 search queries and 12 mined documents from both splits.                                                                                                                                                                                                             | The reference extractor reading a PDF's text layer, and with its layout reader and OCR, and a layout-model baseline, through one normalizer; artifacts ingested through a stub extractor, fake n-gram embedder; `knowledge.search` top 5 within each document; decision extraction with `gpt-6-luna`, dry run.                                                                                   | Parse fidelity against gold labels from the specs the files were rendered from (text recall and precision, heading F1 and level, table cell F1, locators, silent loss) and efficiency (time and memory); retrieval (search found and cited at 1 and 5) and extraction quote match. Paired against the text layer with 95% bootstrap intervals over files.                                                                    |
-| [Document search reranking](#document-search-with-and-without-a-model-reranker)       | Find the passages that answer a question about a small document corpus, from the fused order of the search and from that order with its first hits reordered by a model.                                                                                                                      | Committed synthetic fixture: 21 documents in 97 chunks; 81 queries, 76 scored in 5 kinds and 36 clusters and 5 with no answer in the corpus; two baseline passes and three rerank passes on one ingest.                                                                                                                                                                                                                                                                        | `knowledge.search`, hybrid, the fixture's namespace alone, top 10; `rerank` `none` against `builtin:openai`, which reorders the first 30 fused hits with `gpt-6-luna`; `text-embedding-3-large`.                                                                                                                                                                                                 | Hit@1, hit@5 and hit@10 (a hit from the gold document that holds the gold text), all-gold@10, MRR and passage-level nDCG@10; mean of the rerank passes minus the baseline per query, with a 95% paired bootstrap interval over clusters; no reader or judge model; retrieval, not answer quality.                                                                                                                            |
-| [Memory at scale](#memory-at-scale)                                                   | Load synthetic memories straight into the stores, then run the memory ops through one server under each authority.                                                                                                                                                                            | Synthetic, offline: one namespace of 250,000 and 500,000 keys, and 200,000 keys Zipf-sized over 10,000 namespaces in 1,000 orgs; 2.4 versions per key.                                                                                                                                                                                                                                                                                                                         | `memory.get`, `memory.set` and `memory.search` (top 10), 400 calls each, and 40 `memory.bulk_set` calls of 20 entries, at concurrency 5; `erasure.request` by user and by an org's namespaces; `memory.set` at fixed rates over several processes; flush-sized inserts straight into the memory tables from 2, 5 and 17 loops, no server; fake 3072-dimension embedder.                          | p50 and p99 latency and refusals, ClickHouse bytes, CPU and memory per call from `system.query_log`, parts and merges from `system.part_log` and `system.parts`, store bytes and list-price cost per million memories; not a capacity promise (one shared host).                                                                                                                                                             |
-| [Documents at scale](#documents-at-scale)                                             | Load a synthetic document corpus straight into ClickHouse, then send each `knowledge.search` mode through one server at one and at ten searches a second.                                                                                                                                     | Synthetic, offline, `--size fifth`: one searched namespace of 60,000 documents in 300,000 live chunks of about 1.6 KB over 12 sources; beside it 240,000 chunk rows and 224,000 supersession rows of other namespaces.                                                                                                                                                                                                                                                         | `knowledge.search` (top 10) in semantic, lexical and hybrid mode over the namespace, and semantic inside its largest source; 300 searches at one a second and 3,000 at ten a second a leg, open loop; fake 3072-dimension embedder, stored vectors whose elements are equal within a row.                                                                                                        | p95 latency and failed searches against bars fixed before the run, and the rows, bytes, CPU and memory each leg's statements read, from `system.query_log`; cost, not ranking quality; not a capacity promise (one shared host).                                                                                                                                                                                             |
-| [Graph read cost](#graph-read-cost)                                                   | Send each graph read through one server over namespaces written straight into ClickHouse, and report what its statements read and how long the request takes.                                                                                                                                 | Synthetic, offline: a namespace of 100,000 memory rows with 100,000 co-occurrence pairs, 10,000 of them with one hub entity, and one of 100,000 rows with 1,000,000 relations; a tenth of the rows tombstoned, a tenth revised, every fact linked to the row that states it. The harness also builds both at ten times the size.                                                                                                                                               | `facts.list` unfiltered and by subject, `facts.related`, `facts.traverse` over pairs and over relations from the hub and from another entity, `facts.path`, and `memory.search` in graph mode; 50 calls a read, one at a time; fake providers.                                                                                                                                                   | `read_rows` and `read_bytes` a call from `system.query_log` and the p50 and p95 of the request; cost, not answer quality. The run is the baseline a changed read is held to on the same machine.                                                                                                                                                                                                                             |
-| [Source worker copies](#source-worker-copies)                                         | Copy owner-only worker sources' selected resources through the bundled source worker and keep each stored copy confirmed within the stale window, with six resources faulted on purpose.                                                                                                      | Synthetic fixture upstreams on one hosted runner: 24 sources of 10 resources at copy concurrency 1 and 2 (8 passes each), one pair on each of two builds; 100 sources of 20 resources at document bounds of 400 (4 passes) and 2,000 (5 passes); and 1,000 sources of 1 resource among 10,000 registered over 64 collections, at copy concurrency 2 (4 passes), at turn concurrency 1 and 4 on one build, and at turn concurrency 4 over 4 orgs on two builds (3 passes each). | `knowledge_source_sync` passes run by the driver against one Loom process, setup through the worker setup operations; fake embedder and LLM.                                                                                                                                                                                                                                                     | Sources served within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, lapses, copy and check latency, turn time, sources not reached, pass-bound marks, `overloaded` and worker 429s; setup, seeding and source-scan time; per-org served counts; concurrency 2 against 1, and turn concurrency 4 against 1, within each same-build pair; no reader or judge model; efficiency, not a capacity promise (one process, one worker). |
-| [Local entity and relation extraction](#local-entity-and-relation-extraction)         | Read a service note and return the entities and relations of declared types that a writer passes on `memory.set`; check that revising, deleting and erasing the note retires its relations; type the entities a namespace's accepted types name, and draft those types with `namespace.tune`. | Synthetic corpus of 240 notes in 6 categories, generated from templates; Loom's own extraction on the first 10 notes of each category (60); 30 notes for the retirement check; a typed corpus of 320 notes (the 240, half with an untyped clause, and 80 cue-free) extracted by `claude-sonnet-5-5`, three repeats.                                                                                                                                                            | Span models and a chat model run outside Loom; GLiNER2 large's candidates written with `memory.set`; Loom's extractor through `memory.set_from_messages`; both read back with `facts.list`; `memory.update_by_id`, `memory.delete` and `erasure.request` read with `facts.list` and `facts.traverse`; typed arms read back with `memory.list` and `facts.related`, drafts from `namespace.tune`. | Entity and relation precision and recall against the labels, wrong-direction and denied relations, corrections per note; throughput, CPU, cold start and peak memory on 8 CPUs; three runs per model arm; typed F1, null precision and the typed decision rule on the paired, clustered bootstrap. No held-out split.                                                                                                        |
-| [Stale recall of code-linked notes](#stale-recall-of-code-linked-notes)               | After code changes, show the notes taken about that repository and count which stale and fresh excerpts appear verbatim.                                                                                                                                                                      | stale-recall-bench exposure tier, default selection, seed 0: 12 stale and 12 fresh notes on each of 5 sphinx cases, 120 notes. The bench's agent tier is a separate measurement and was not run.                                                                                                                                                                                                                                                                               | `memory.set` of each excerpt with its file and the repository tag; `loom code backfill` at the note revision and at the task base; recall lists `code/note/` and drops a note only when every code link is `missing`.                                                                                                                                                                            | Verbatim excerpt in the recall text. Same dose run for flat, truthiness, kage and the bench's local similarity adapter. Link state, not rank and not an agent outcome.                                                                                                                                                                                                                                                       |
+| Benchmark                                                                             | Exact task                                                                                                                                                                                                                                                                                                             | Corpus and evaluation size                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Loom path and search depth                                                                                                                                                                                                                                                                                                                                                                       | Success definition or comparison                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Dashboard aliases](#dashboard-panel-and-alert-aliases)                               | Find the panels that explain a user question; supply gold annotations only to the scorer.                                                                                                                                                                                                                              | All 22 panels and seven alerts in the shipped code dashboard. Seed 1457. 59 authored questions plus 12 follow-ups.                                                                                                                                                                                                                                                                                                                                                             | Scoped hybrid knowledge search, top two passages within 240 characters; versioned links read as the same viewer.                                                                                                                                                                                                                                                                                 | Compare hybrid, canonical-term expansion and original-question expansion by exact passage, first rank, extra and off-gold marked passages, and latency. Follow-up compares two alias lists. No reader or judge model.                                                                                                                                                                                                        |
+| [LoCoMo conversational QA](#locomo-conversational-qa)                                 | Answer questions about facts, events, relationships and time across long conversations; abstain on adversarial questions.                                                                                                                                                                                              | All 10 conversations; 1,986 questions: 1,540 answerable and 446 adversarial.                                                                                                                                                                                                                                                                                                                                                                                                   | Conversations ingested with `memory.set_from_messages`; `memory.ask`, or `memory.search` top 10 followed by fixed `gpt-4.1-mini`.                                                                                                                                                                                                                                                                | `gpt-4.1`-judged answer accuracy for categories 1–4; correct abstention for category 5, which published LoCoMo comparisons normally exclude.                                                                                                                                                                                                                                                                                 |
+| [LongMemEval-S](#longmemeval-s)                                                       | Answer questions requiring information distributed across many earlier sessions and retrieve the supporting evidence.                                                                                                                                                                                                  | All 500 questions; about 47 sessions in each question's history.                                                                                                                                                                                                                                                                                                                                                                                                               | Histories ingested with `memory.set_from_messages`; `memory.ask`, or `memory.search` top 200 followed by `gpt-5`; supporting-session recall scored at 30.                                                                                                                                                                                                                                        | Official LongMemEval judge; `memory.ask` is Loom's product flow, not a standard leaderboard configuration; the fixed-reader arm is reported separately.                                                                                                                                                                                                                                                                      |
+| [MemBench](#membench)                                                                 | Answer multiple-choice questions about events the agent observed or participated in.                                                                                                                                                                                                                                   | Two scenarios; 140 questions per scenario, covering seven question types.                                                                                                                                                                                                                                                                                                                                                                                                      | Scenario memories ingested, then answered with `memory.ask`.                                                                                                                                                                                                                                                                                                                                     | Exact multiple-choice accuracy; no LLM judge or external baseline.                                                                                                                                                                                                                                                                                                                                                           |
+| [MemoryAgentBench samples](#memoryagentbench)                                         | Answer fact questions, resolve conflicting facts, answer from a 197K-token context and learn labels supplied at test time.                                                                                                                                                                                             | Selected slices: 15 contexts and 1,500 questions—retrieval 500, conflict 800, RULER 100 and test-time learning 100.                                                                                                                                                                                                                                                                                                                                                            | Contexts chunked through `memory.set_from_messages`; generated answers produced by `memory.ask`.                                                                                                                                                                                                                                                                                                 | SubEM and token F1 score answers, not raw retrieval; test-time learning uses label presence. No external reader or LLM judge.                                                                                                                                                                                                                                                                                                |
+| [MuSiQue-Ans development sample](#musique-ans)                                        | Retrieve multiple supporting paragraphs for a multi-step question, then answer from those passages.                                                                                                                                                                                                                    | Seed-0 sample of 200 questions from the development set.                                                                                                                                                                                                                                                                                                                                                                                                                       | Each question's paragraphs written with `memory.set`; semantic `memory.search` top 10; fixed `gpt-4o-mini` reader.                                                                                                                                                                                                                                                                               | Mean fraction of gold supporting paragraphs retrieved at 10; exact match and token F1 against gold answers; no LLM judge.                                                                                                                                                                                                                                                                                                    |
+| [PerLTQA sample](#perltqa)                                                            | Answer personal long-term-memory questions about profiles, relationships, events and dialogues.                                                                                                                                                                                                                        | 193-question slice: five fictional characters, at most 10 questions per section.                                                                                                                                                                                                                                                                                                                                                                                               | Character histories ingested with `memory.set_from_messages`; answered by `memory.ask`.                                                                                                                                                                                                                                                                                                          | `gpt-4o-mini`-judged answer accuracy against reference answers, with two additional judges reported.                                                                                                                                                                                                                                                                                                                         |
+| [Tracker duplicate detection](#duplicate-check-on-public-clickhouse-issues)           | Given a new issue draft, find its recorded older duplicate while limiting duplicate verdicts on issues with no recorded duplicate/related link.                                                                                                                                                                        | 104 recorded duplicate pairs and 100 negative-labelled issues from ClickHouse's public tracker.                                                                                                                                                                                                                                                                                                                                                                                | `tracker.duplicate_check` receives title and body as of creation time; the draft's issue number and recorded links are withheld.                                                                                                                                                                                                                                                                 | Older linked issue ranked first and duplicate verdict correctness; a negative label means no recorded link, not proof that two issues are unrelated.                                                                                                                                                                                                                                                                         |
+| [ClickHouse code intelligence](#code-intelligence-on-the-clickhouse-repository)       | Find definitions, callers and implementation files for authored questions; abstain on authored out-of-repository probes.                                                                                                                                                                                               | 60 authored questions: 10 definitions, 4 caller sets, 36 conceptual searches and 10 out-of-repository probes.                                                                                                                                                                                                                                                                                                                                                                  | Public ClickHouse repository index; `code.symbol`, `code.callers` and `code.search` with their normal result limits.                                                                                                                                                                                                                                                                             | Exact first definition; F1 against expected callers; mean gold-file recall@5/@10, MRR and hit@5; abstention precision/recall.                                                                                                                                                                                                                                                                                                |
+| [Regression record against confirmed bugs](#regression-record-against-confirmed-bugs) | Given a merged PR's review brief with its `history` section read as it stood before the PR merged, flag the PR as a likely bug; the client's labels are given only to the scorer.                                                                                                                                      | A client's labelled merged PRs (`fail` for a confirmed bug, `pass` for a known non-introducer); measured on 30 reverted or fix-named ClickHouse/ClickHouse PRs and 30 others.                                                                                                                                                                                                                                                                                                  | `code.review_brief` with `history_at_merge: true`; the `history` section's verdict, with its `regression_prs` as evidence; no search.                                                                                                                                                                                                                                                            | Recall over the bugs, the share of other PRs flagged, precision and lift over the base rate; compared with a flag on five changed files or more.                                                                                                                                                                                                                                                                             |
+| [SWE-bench Verified sample: file localization](#swe-bench-verified-file-localization) | Given a GitHub issue description, rank the pre-existing repository files that its accepted patch later modified. This is retrieval, not patch generation or issue resolution.                                                                                                                                          | Stratified seed-7 sample of 200 eligible instances from the 500-instance dataset, covering all 12 repositories; eligibility requires at least one patch-modified file present at `base_commit`.                                                                                                                                                                                                                                                                                | Each repository indexed at the issue's `base_commit`; issue text truncated at 2,000 characters; `code.search` first 10 results and a second page to 25 units.                                                                                                                                                                                                                                    | File hit@1, hit@5 and hit@10 (at least one gold file); all-gold@10; MRR; paired against BM25 over the same live files and over Python files only.                                                                                                                                                                                                                                                                            |
+| [Memory versus full history](#with-and-without-loom)                                  | Answer the same long-conversation question from retrieved memories or from the complete conversation history.                                                                                                                                                                                                          | Paired seed-13 sample of 100 LongMemEval-S questions.                                                                                                                                                                                                                                                                                                                                                                                                                          | Same `gpt-5` reader sees either `memory.search` top 200 or the full history.                                                                                                                                                                                                                                                                                                                     | Official-judge accuracy and prompt tokens: reader prompts for full history, reader and judge prompts for retrieval. Memory construction is counted separately.                                                                                                                                                                                                                                                               |
+| [Coding agents on ClickHouse: with Loom vs without Loom](#with-and-without-loom)      | Answer a ClickHouse developer's question: explain a mechanism, list the callers a change must update, find the change behind a behaviour, trace a bug to its fix, find the tests that cover a change.                                                                                                                  | 48 answer-graded questions × 3 paired runs and 36 conceptual questions × 10 paired runs; checkouts without git history at the verified commit.                                                                                                                                                                                                                                                                                                                                 | Same headless `claude-sonnet-5` in a stock session; baseline has Bash, Read, Grep and Glob, the Loom arm adds the Loom plugin and its MCP `coding` toolset.                                                                                                                                                                                                                                      | Judged key points of a verified reference answer, right file among the up to three the agent is asked to name; model cost, turns and wall time per run.                                                                                                                                                                                                                                                                      |
+| [Long-task issue fixes: with Loom vs without Loom](#long-task-issue-fixes)            | Fix a public repository's issue from its text alone, with no hint; the task's tests are given only to the grader.                                                                                                                                                                                                      | 23 issue fixes (19 graded) in six public Python repositories that an earlier session without Loom needed 15 or more model requests for, in two groups read apart (5 older, 18 newer); order seeds 104 (warm-up) and 800904 (counted repetitions), bootstrap seed 20261215; one uncounted warm-up of the Loom arm and five counted repetitions of both arms, 253 sessions.                                                                                                      | Same headless `claude-sonnet-5-5` in its own container; the Loom arm adds the Loom plugin at its defaults except conversation capture and working memory, which are off, a code index of the repository at the task's base commit, and a memory namespace that starts a repetition with at most three repository rows the plugin stored in the warm-up.                                          | Resolved: the tests the fix must turn green pass and no passing test breaks. Whole-bill dollars and wall seconds, a session and per resolved issue; an agent outcome and efficiency, with a decision rule fixed before the run.                                                                                                                                                                                              |
+| [Issue-fix timeline: with Loom vs without Loom](#issue-fix-timeline)                  | Fix a public repository's issue from its text alone, with no hint, in the order the repository's issues were fixed; the task's tests are given only to the grader.                                                                                                                                                     | 153 issue fixes (149 graded) in eight public Python repositories, each repository in the order of its base commits; bootstrap seed 20261216; two repetitions of both arms, 612 sessions.                                                                                                                                                                                                                                                                                       | Same headless `claude-sonnet-5-5` in its own container; the Loom arm adds the Loom plugin at its defaults, a code index of the repository at the task's base commit, and one memory namespace a repository that starts a repetition empty and gathers what each session stores.                                                                                                                  | Resolved: the task's hidden tests pass on the session's patch. Whole-bill dollars and wall seconds, per resolved issue and a session; an agent outcome and efficiency, with rules and predictions fixed before the run.                                                                                                                                                                                                      |
+| [Definitions and callers versus grep](#with-and-without-loom)                         | Find a symbol's definition or all expected callers using Loom or repository text search.                                                                                                                                                                                                                               | The same 10 definition and 4 caller questions from the ClickHouse code-intelligence set.                                                                                                                                                                                                                                                                                                                                                                                       | Loom's code index versus `git grep`: whole-word bare name and literal substring (`Class::name` where available, bare name otherwise).                                                                                                                                                                                                                                                            | Loom's first path under the expected directory prefix, expected caller measures and estimated output tokens.                                                                                                                                                                                                                                                                                                                 |
+| [`code.ask` production cache](#with-and-without-loom)                                 | Measure how often repeated real questions reuse a cached answer and what one hit saves.                                                                                                                                                                                                                                | 673 non-benchmark calls from one deployment over 30 days; 20 cache hits.                                                                                                                                                                                                                                                                                                                                                                                                       | Normal `code.ask` traffic using the shipped cache guard and threshold.                                                                                                                                                                                                                                                                                                                           | Observed hit rate, answer tokens avoided and latency; this is an operational observation, not a controlled quality comparison.                                                                                                                                                                                                                                                                                               |
+| [`code.ask` cache threshold](#codeask-answer-cache-threshold)                         | Determine whether paraphrased questions can share an answer without sharing across materially different questions.                                                                                                                                                                                                     | 42 paraphrase pairs, 43 different-question pairs, 22 one-identifier near-misses and 2 unlabelled pairs.                                                                                                                                                                                                                                                                                                                                                                        | About 130 embedding calls for each tested embedding model; cosine sweep with and without the identifier guard.                                                                                                                                                                                                                                                                                   | Paraphrase hits versus false hits at each threshold; the shipped threshold requires zero false hits on the 65 labelled different pairs.                                                                                                                                                                                                                                                                                      |
+| [Design decisions from design documents](#design-decisions-from-design-documents)     | Answer why questions, make change requests whose obvious move a design document rejected, answer questions on reversed or unrecorded decisions, and explain how a feature works, given different design knowledge per arm.                                                                                             | Private set: 5 design documents (4 revised once), 10 why, 15 change, 10 supersession or abstention and 13 feature tasks, 3 samples each.                                                                                                                                                                                                                                                                                                                                       | Nothing, `knowledge.get`, knowledge hits of `loom_search`, gold rows or extracted rows through `memory.for_file` and `loom_search`, or extracted rows with the knowledge hits.                                                                                                                                                                                                                   | `gpt-6-luna`-judged argument and feature-fact precision/recall, rejected-option avoidance, constraint satisfaction, stale statements and failed abstentions; paired against arm 0, the gold rows, and, for arm 6, the knowledge hits and the extracted rows alone.                                                                                                                                                           |
+| [Document parsing](#document-parsing)                                                 | Read a PDF, DOCX or PPTX into text, headings, tables and page locators without losing content; then serve `knowledge.search` hits cited by page and quotes decision extraction can ground.                                                                                                                             | Committed corpus of 54 files (6 public-domain PEPs, the rest synthetic), split dev and held-out by a fixed alternation within each category recorded in `gold.jsonl`; parse scores on the held-out 27; 212 search queries and 12 mined documents from both splits.                                                                                                                                                                                                             | The reference extractor reading a PDF's text layer, and with its layout reader and OCR, and a layout-model baseline, through one normalizer; artifacts ingested through a stub extractor, fake n-gram embedder; `knowledge.search` top 5 within each document; decision extraction with `gpt-6-luna`, dry run.                                                                                   | Parse fidelity against gold labels from the specs the files were rendered from (text recall and precision, heading F1 and level, table cell F1, locators, silent loss) and efficiency (time and memory); retrieval (search found and cited at 1 and 5) and extraction quote match. Paired against the text layer with 95% bootstrap intervals over files.                                                                    |
+| [Document search reranking](#document-search-with-and-without-a-model-reranker)       | Find the passages that answer a question about a small document corpus, from the fused order of the search and from that order with its first hits reordered by a model.                                                                                                                                               | Committed synthetic fixture: 21 documents in 97 chunks; 81 queries, 76 scored in 5 kinds and 36 clusters and 5 with no answer in the corpus; two baseline passes and three rerank passes on one ingest.                                                                                                                                                                                                                                                                        | `knowledge.search`, hybrid, the fixture's namespace alone, top 10; `rerank` `none` against `builtin:openai`, which reorders the first 30 fused hits with `gpt-6-luna`; `text-embedding-3-large`.                                                                                                                                                                                                 | Hit@1, hit@5 and hit@10 (a hit from the gold document that holds the gold text), all-gold@10, MRR and passage-level nDCG@10; mean of the rerank passes minus the baseline per query, with a 95% paired bootstrap interval over clusters; no reader or judge model; retrieval, not answer quality.                                                                                                                            |
+| [Document search lexical weight](#document-search-weight-of-the-lexical-leg)          | Find the passages that answer a question, ranked by the search's fusion of its vector and BM25 legs at several weights of the BM25 leg, and by the vector leg alone.                                                                                                                                                   | The committed synthetic fixture: 76 scored queries in 36 clusters, 14 of them identifier queries; BEIR NFCorpus (3,633 passages, 323 queries), SciFact (5,183, 300) and ArguAna (8,674, 1,406), every test query with a judgement; one ingest and one pass per arm, and a second pass of the baseline on the fixture, NFCorpus and SciFact.                                                                                                                                    | `knowledge.search`, the set's namespace alone, `rerank` `none`; hybrid at `lexical_weight` 1.0, 0.75, 0.5 and 0.25, and `semantic`; top 10 on the fixture, top 100 with `collapse_sections` false on BEIR; `text-embedding-3-large`.                                                                                                                                                             | nDCG@10 of each weight minus 1.0 per query, with a 95% paired bootstrap interval (over clusters on the fixture) and a bar set before the run; hit@10 on the fixture and recall@100 on BEIR; no reader or judge model; retrieval, not answer quality.                                                                                                                                                                         |
+| [Memory at scale](#memory-at-scale)                                                   | Load synthetic memories straight into the stores, then run the memory ops through one server under each authority.                                                                                                                                                                                                     | Synthetic, offline: one namespace of 250,000 and 500,000 keys, and 200,000 keys Zipf-sized over 10,000 namespaces in 1,000 orgs; 2.4 versions per key.                                                                                                                                                                                                                                                                                                                         | `memory.get`, `memory.set` and `memory.search` (top 10), 400 calls each, and 40 `memory.bulk_set` calls of 20 entries, at concurrency 5; `erasure.request` by user and by an org's namespaces; `memory.set` at fixed rates over several processes; flush-sized inserts straight into the memory tables from 2, 5 and 17 loops, no server; fake 3072-dimension embedder.                          | p50 and p99 latency and refusals, ClickHouse bytes, CPU and memory per call from `system.query_log`, parts and merges from `system.part_log` and `system.parts`, store bytes and list-price cost per million memories; not a capacity promise (one shared host).                                                                                                                                                             |
+| [Documents at scale](#documents-at-scale)                                             | Load a synthetic document corpus straight into ClickHouse, then send each `knowledge.search` mode through one server at one and at ten searches a second.                                                                                                                                                              | Synthetic, offline, `--size fifth`: one searched namespace of 60,000 documents in 300,000 live chunks of about 1.6 KB over 12 sources; beside it 240,000 chunk rows and 224,000 supersession rows of other namespaces.                                                                                                                                                                                                                                                         | `knowledge.search` (top 10) in semantic, lexical and hybrid mode over the namespace, and semantic inside its largest source; 300 searches at one a second and 3,000 at ten a second a leg, open loop; fake 3072-dimension embedder, stored vectors whose elements are equal within a row.                                                                                                        | p95 latency and failed searches against bars fixed before the run, and the rows, bytes, CPU and memory each leg's statements read, from `system.query_log`; cost, not ranking quality; not a capacity promise (one shared host).                                                                                                                                                                                             |
+| [Graph read cost](#graph-read-cost)                                                   | Send each graph read through one server over namespaces written straight into ClickHouse, and report what its statements read and how long the request takes.                                                                                                                                                          | Synthetic, offline: a namespace of 100,000 memory rows with 100,000 co-occurrence pairs, 10,000 of them with one hub entity, and one of 100,000 rows with 1,000,000 relations; a tenth of the rows tombstoned, a tenth revised, every fact linked to the row that states it. The harness also builds both at ten times the size.                                                                                                                                               | `facts.list` unfiltered and by subject, `facts.related`, `facts.traverse` over pairs and over relations from the hub and from another entity, `facts.path`, and `memory.search` in graph mode; 50 calls a read, one at a time; fake providers.                                                                                                                                                   | `read_rows` and `read_bytes` a call from `system.query_log` and the p50 and p95 of the request; cost, not answer quality. The run is the baseline a changed read is held to on the same machine.                                                                                                                                                                                                                             |
+| [Source worker copies](#source-worker-copies)                                         | Copy owner-only worker sources' selected resources through the bundled source worker and keep each stored copy confirmed within the stale window, with six resources faulted on purpose.                                                                                                                               | Synthetic fixture upstreams on one hosted runner: 24 sources of 10 resources at copy concurrency 1 and 2 (8 passes each), one pair on each of two builds; 100 sources of 20 resources at document bounds of 400 (4 passes) and 2,000 (5 passes); and 1,000 sources of 1 resource among 10,000 registered over 64 collections, at copy concurrency 2 (4 passes), at turn concurrency 1 and 4 on one build, and at turn concurrency 4 over 4 orgs on two builds (3 passes each). | `knowledge_source_sync` passes run by the driver against one Loom process, setup through the worker setup operations; fake embedder and LLM.                                                                                                                                                                                                                                                     | Sources served within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, lapses, copy and check latency, turn time, sources not reached, pass-bound marks, `overloaded` and worker 429s; setup, seeding and source-scan time; per-org served counts; concurrency 2 against 1, and turn concurrency 4 against 1, within each same-build pair; no reader or judge model; efficiency, not a capacity promise (one process, one worker). |
+| [Erasure at scale](#erasure-at-scale)                                                 | Erase one person's speech from every namespace (the preview, then the request the SDK builds from it), remove a source with its documents and the decisions mined from them, and remove a source's documents past a 365-day retention, each timed to its end or, where it did not end, to the point its section names. | Synthetic, offline: meetings of 100 turns among four people, one in ten under a legal hold in the speaker leg, one in five with a mined decision quoting the person (every one in the purge); 10,000 to 1,000,000 turns over 1 to 500 namespaces; 1,000 and 10,000 documents in one namespace; 10,000 to 1,000,000 namespaces for the org-wide preview.                                                                                                                        | `erasure.speaker_preview`, `erasure.request` and `erasure.status`; `knowledge.source.remove` and `knowledge.source.set_retention`; the sync, decision cascade, document purge, source governance and erasure recovery passes run by the harness; fake embedder and LLM.                                                                                                                          | Wall time of each phase, statements and bytes read from `system.query_log`, mutations from `system.mutations` (which keeps the last 100 finished of a table), peak ClickHouse, server and harness memory, and the saga's receipt; time and cost, not a capacity promise (one server, one ClickHouse).                                                                                                                        |
+| [Slack backfill pacing](#slack-backfill-pacing)                                       | Read a Slack source's first 365 days through the real client, draw and budget against a stub that enforces Slack's method tiers and answers `Retry-After`, on a virtual clock.                                                                                                                                         | Synthetic workspaces: 20 channels of 200 messages a day (15% threads), 5 channels of 40 (20% threads), and the first with another client taking a share of the tier; messages keep arriving during the run.                                                                                                                                                                                                                                                                    | The Slack client's calls in the sync turn's plan (leg 1, reply re-reads, walks) at its turn share and pass interval; no server, ClickHouse or provider.                                                                                                                                                                                                                                          | Virtual days until every channel's walk reaches the read floor, calls by method and leg, 429s and the turns they end; a model of the turn, not a running sync.                                                                                                                                                                                                                                                               |
+| [Local entity and relation extraction](#local-entity-and-relation-extraction)         | Read a service note and return the entities and relations of declared types that a writer passes on `memory.set`; check that revising, deleting and erasing the note retires its relations; type the entities a namespace's accepted types name, and draft those types with `namespace.tune`.                          | Synthetic corpus of 240 notes in 6 categories, generated from templates; Loom's own extraction on the first 10 notes of each category (60); 30 notes for the retirement check; a typed corpus of 320 notes (the 240, half with an untyped clause, and 80 cue-free) extracted by `claude-sonnet-5-5`, three repeats.                                                                                                                                                            | Span models and a chat model run outside Loom; GLiNER2 large's candidates written with `memory.set`; Loom's extractor through `memory.set_from_messages`; both read back with `facts.list`; `memory.update_by_id`, `memory.delete` and `erasure.request` read with `facts.list` and `facts.traverse`; typed arms read back with `memory.list` and `facts.related`, drafts from `namespace.tune`. | Entity and relation precision and recall against the labels, wrong-direction and denied relations, corrections per note; throughput, CPU, cold start and peak memory on 8 CPUs; three runs per model arm; typed F1, null precision and the typed decision rule on the paired, clustered bootstrap. No held-out split.                                                                                                        |
+| [Recall under noise](#recall-under-noise)                                             | Find the one memory that answers a prompt among the first three results while undecided ideas, one-session instructions, other repositories' rules and unused advice grow around it.                                                                                                                                   | Hand-written set: 60 facts of a made-up repository with one prompt each; 0, 20, 60 and 240 noise rows, or as many unrelated facts. No sampling.                                                                                                                                                                                                                                                                                                                                | `memory.search` with its defaults at `top_k` 3, from a caller that names its repository and conversation; and `context.pack` as the coding plugin's prompt hook asks for it.                                                                                                                                                                                                                     | Share of the 60 prompts whose fact is among the first three, and share that show another repository's rule. The bar is 90 percent of the facts found with no noise. No reader and no judge.                                                                                                                                                                                                                                  |
+| [Stale recall of code-linked notes](#stale-recall-of-code-linked-notes)               | After code changes, show the notes taken about that repository and count which stale and fresh excerpts appear verbatim.                                                                                                                                                                                               | stale-recall-bench exposure tier, default selection, seed 0: 12 stale and 12 fresh notes on each of 5 sphinx cases, 120 notes. The bench's agent tier is a separate measurement and was not run.                                                                                                                                                                                                                                                                               | `memory.set` of each excerpt with its file and the repository tag; `loom code backfill` at the note revision and at the task base; recall lists `code/note/` and drops a note only when every code link is `missing`.                                                                                                                                                                            | Verbatim excerpt in the recall text. Same dose run for flat, truthiness, kage and the bench's local similarity adapter. Link state, not rank and not an agent outcome.                                                                                                                                                                                                                                                       |
+| [Changed dependencies of linked notes](#changed-dependencies-of-linked-notes)         | After a function, method or constant that a note's linked code calls or reads changes, label whether the change is worth a second look at the code.                                                                                                                                                                    | 50 marks drawn with seed 0 from the 145 that a replay of golang/tools (2000 commits, 798 notes) and ClickHouse/loom (1000 commits, 1496 notes) collected. The notes are commit message paragraphs.                                                                                                                                                                                                                                                                             | The index brought forward in steps, `memory.set` of each note at the first step at or after its commit, the link pass after each, and the marks `memory.get` would show.                                                                                                                                                                                                                         | Share labelled worth a second look; a mark in search and lists needed 25 of 50. One labeller, shown only the notes and the diffs.                                                                                                                                                                                                                                                                                            |
 
 These protocols cover the public measurements, not every runnable harness. The
 [coverage matrix](./coverage.md) marks surfaces that currently have only a harness or no
@@ -653,7 +658,7 @@ more accurate than full history.
 **Coding agents on ClickHouse, with and without Loom.** Claude Code (`claude-sonnet-5`) answers
 each question twice in a stock session (no user or project settings): with Bash, Read, Grep and
 Glob, and with the same tools plus the Loom plugin (hooks, and the MCP `coding` toolset with
-`code.search` and `code.symbol` loaded up front). Sub-agents are off in both arms. Cost is the
+`code.search` and `code.symbol` loaded up front). The protocol excludes sub-agents in both arms. The conceptual set records exceptions below. Cost is the
 Claude Code session's model bill (Loom's server-side model calls are not in it); every tool
 call is counted per run, and a run that ends out of turns without an answer
 counts as a miss at its full cost.
@@ -685,6 +690,14 @@ verified at (history questions keep full history), so neither arm can read a fix
 | — tests that cover a change   | 0.76 → **0.81**              | $0.193 → **$0.154** (−21%)              |                       |
 | — call chains                 | 0.87 → **0.89**              | $0.266 → **$0.223** (−16%)              |                       |
 | — bug to fix, release branch  | 0.53 → **0.57**              | $0.811 → $0.811                         |                       |
+
+The 21% difference on conceptual questions describes all 360 pairs. The tool logs
+record 37 `Agent` requests in 32 sessions without Loom and none with Loom. They
+cannot establish which requests ran or how the client billed them. Those 32 pairs
+account for $6.49 of the $7.31 difference. Excluding them leaves a 3.2% difference.
+That is a sensitivity check only. Selecting pairs by tool use after the run can bias
+the estimate, since the treatment can affect tool choice. The harness reports requests
+for `Agent` and `Task` by arm and exits unsuccessfully on a request or incomplete log.
 
 Per question, the cost is compared against the same arm's run-to-run noise: two batches of the
 without arm differ by more than 10% on a third of the questions at three runs each, so a question
@@ -1572,7 +1585,8 @@ synthetic corpus (`bench/fixtures/knowledge_retrieval/`, written for this reposi
 no third-party text): 21 knowledge documents about fictional products, runbooks, policies,
 design notes and meeting notes, ingested as 97 chunks. 76 queries name their relevant
 passages and are scored, in five kinds and 36 clusters of queries whose results move
-together; 5 have no answer in the corpus. Every search is hybrid, reads the fixture's
+together; 5 have no answer in the corpus. Every search is hybrid, weighs the BM25 leg as the
+vector leg (`lexical_weight` 1.0, which a rerun sends with `--param`), reads the fixture's
 namespace alone and asks for 10 hits. The baseline arm sends `rerank: "none"`. The rerank
 arm sends `rerank: "builtin:openai"`: the server's `llm_model` reorders the first 30 fused
 hits (`LOOM_KNOWLEDGE_SEARCH_RERANK_TOP`). Both arms search one ingest. A hit is relevant
@@ -1674,12 +1688,246 @@ PYTHONPATH=$PWD .venv/bin/python bench/knowledge_retrieval.py --compare bench/re
 what the comparison gives for the committed reports. The
 [run commands](./running.md#document-search) are in the running page.
 
+### Document search: weight of the lexical leg
+
+`knowledge.search` fuses its vector and BM25 legs by weighted reciprocal rank
+([fusion](../features/knowledge.md#fusion-preferences-and-rewriting)): the vector leg weighs
+1 and a request's `lexical_weight` scales the BM25 leg's. This measurement chose its
+default, 0.5. It searched four labelled sets, each ingested once into its own namespace:
+
+- the committed fixture of `bench/knowledge_retrieval.py`, described
+  [above](#document-search-with-and-without-a-model-reranker): 76 scored queries in 36
+  clusters over 97 chunks. Its 14 identifier queries name an error code alone or ask how to
+  fix one, the queries the BM25 leg should carry, and are judged as a set of their own as
+  well;
+- three public sets through `bench/beir_knowledge.py`, every test query with a judgement:
+  NFCorpus (3,633 passages, 323 queries), SciFact (5,183 passages, 300 queries) and ArguAna
+  (8,674 passages, 1,406 queries, each a passage of the corpus whose own hit is dropped).
+
+Each set was searched once per arm: hybrid at `lexical_weight` 1.0, the baseline, and at
+0.75, 0.5 and 0.25, and `search_mode: semantic`, the vector leg alone. Every search sends
+`rerank: "none"`. A fixture search asks for 10 hits; a BEIR search asks for 100 with
+`collapse_sections: false`. The embedder is `text-embedding-3-large` at 3072 dimensions, and
+the server ran no LLM (`llm_provider` `none`). There is no reader and no judge.
+
+The bar was set before the run. A weight becomes the default when, on every set and on the
+identifier queries, its mean nDCG@10 minus the baseline's is at least -1 point and the upper
+bound of its 95% paired bootstrap interval is at least 0, and on SciFact and ArguAna the
+lower bound is above 0. The interval is the paired
+[bootstrap](./methodology.md#paired-clustered-bootstrap) over the fixture's clusters and
+over queries on a BEIR set (10,000 resamples, seed 7).
+
+Each cell is the arm's nDCG@10 minus the baseline's in points with its 95% interval, as the
+commands under the artifacts below print them, and the queries whose score is above, equal
+to and below the baseline's:
+
+| Set                 | Queries (clusters) | nDCG@10 at 1.0 |                                 0.75 |                                 0.5 |                                0.25 |
+| ------------------- | -----------------: | -------------: | -----------------------------------: | ----------------------------------: | ----------------------------------: |
+| Fixture, all        |            76 (36) |          0.783 |          +1.1 (+0.3 to +2.2), 6/70/0 |         +2.4 (+0.8 to +4.3), 9/66/1 |       +7.2 (+4.0 to +10.9), 21/47/8 |
+| Fixture, identifier |            14 (10) |          0.757 |          +0.9 (+0.0 to +2.8), 1/13/0 |         +0.5 (-1.4 to +2.5), 1/12/1 |          -1.4 (-5.7 to +2.3), 3/3/8 |
+| NFCorpus            |          323 (323) |          0.398 |    +0.59 (+0.25 to +0.98), 74/207/42 |   +1.33 (+0.67 to +1.99), 99/169/55 |  +2.28 (+1.35 to +3.26), 112/151/60 |
+| SciFact             |          300 (300) |          0.737 |    +0.49 (-0.07 to +1.13), 23/264/13 |   +1.91 (+0.77 to +3.14), 41/238/21 |   +2.70 (+1.15 to +4.28), 54/218/28 |
+| ArguAna             |      1,406 (1,406) |          0.545 | +1.21 (+0.88 to +1.55), 190/1,151/65 | +2.25 (+1.69 to +2.82), 309/961/136 | +3.83 (+2.97 to +4.70), 423/760/223 |
+
+0.5 is the one weight that clears the bar on every set. 0.75 gains nothing resolved on
+SciFact, whose interval reaches below 0, and 0.25 loses more than a point on the identifier
+queries, as does the vector leg alone (-3.0 points, -15.3 to +9.4, 3/2/9). Every BEIR pair
+of a weight against 1.0 also passes `bench/retrieval_gate.py` at its -3-point margin; the
+fixture has fewer than the gate's 300 queries a class, so the gate judges it `unresolved`.
+
+The means of each arm, with hit@10 on the fixture, whose searches ask for 10 hits, and
+recall@100 on the BEIR sets:
+
+| Set      |     Metric |   1.0 |  0.75 |   0.5 |  0.25 | Vector only |
+| -------- | ---------: | ----: | ----: | ----: | ----: | ----------: |
+| Fixture  |    nDCG@10 | 0.783 | 0.794 | 0.807 | 0.856 |       0.916 |
+| Fixture  |     Hit@10 | 0.961 | 0.974 | 0.987 | 1.000 |       1.000 |
+| NFCorpus |    nDCG@10 | 0.398 | 0.404 | 0.411 | 0.421 |       0.423 |
+| NFCorpus | Recall@100 | 0.354 | 0.360 | 0.366 | 0.365 |       0.361 |
+| SciFact  |    nDCG@10 | 0.737 | 0.742 | 0.756 | 0.764 |       0.776 |
+| SciFact  | Recall@100 | 0.973 | 0.973 | 0.980 | 0.973 |       0.973 |
+| ArguAna  |    nDCG@10 | 0.545 | 0.557 | 0.567 | 0.583 |       0.598 |
+| ArguAna  | Recall@100 | 0.991 | 0.993 | 0.996 | 0.996 |       0.996 |
+
+**The treatment ran.** Each report records what its arm sent (`params`), and the harness
+writes no report for a search whose answer names a sent field in `ignored_args` or in
+`applied` as served otherwise. A hit with a BM25 score reached the page of nearly every
+query of every hybrid arm (`lexical_fired`: 80 or 81 of the fixture's 81 queries, 295 to 297
+of NFCorpus's 323 and every query of SciFact and ArguAna) and of no query of the vector-only
+arm. A second pass at 1.0 on the fixture, NFCorpus and SciFact scored every query as the
+first, so a search of one ingest gives one answer; ArguAna had no second pass.
+
+**What the result does not show.**
+
+- The public sets do not favour the BM25 leg under this embedder: the vector leg alone ranks
+  above the baseline on all three, NFCorpus included. The identifier queries are the only
+  set here that the BM25 leg should carry, and at 14 queries in 10 clusters their interval
+  is wide: at 0.5 it runs from -1.4 to +2.5 points. A corpus of identifiers, names or rare
+  terms may still rank better at 1.0, which a request can send.
+- The run measures `knowledge.search` alone. `search.query`'s knowledge section and
+  `conversation.search` keep their own default of 1.0. The knowledge sections of
+  `context.pack` and `memory.ask` search through `knowledge.search` with no weight, hybrid
+  and without a reranker as the run did, and take 0.5.
+- Latency is not measured. The weight changes how the fused scores are summed, not the
+  statements a search runs.
+
+**Artifacts and reproduction.** `bench/results/knowledge_lexical_weight/` holds the run's
+reports as the harnesses wrote them with `--out`: `<set>_<arm>.json` for the sets `fixture`,
+`nfcorpus`, `scifact` and `arguana` and the arms `1.0`, `0.75`, `0.5`, `0.25` and
+`semantic`, and `<set>_1.0_repeat.json` for the second passes. Each holds its `instrument`
+(the embedder, the corpus, query and judgement digests, the chunk count and the server
+build), its `params` and every query's scores. A fixture row comes from the comparison of
+the baseline with one arm, a BEIR row's interval from the gate:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/knowledge_retrieval.py --compare bench/results/knowledge_lexical_weight/fixture_1.0.json bench/results/knowledge_lexical_weight/fixture_0.5.json
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py bench/results/knowledge_lexical_weight/scifact_1.0.json bench/results/knowledge_lexical_weight/scifact_0.5.json --arm-field lexical_weight
+```
+
+A run ingests each set once into a named namespace and searches it once per arm
+([running](./running.md#document-search)):
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact --namespace beir-scifact --phase ingest
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact --namespace beir-scifact --phase search --param search_mode=hybrid --param lexical_weight=0.5 --out scifact_0.5.json
+```
+
+### Document search at a 1,024-dimension prefix
+
+`bench/beir_knowledge.py --prefix-dims` asks whether document vectors cut to the first
+1,024 of `text-embedding-3-large`'s 3,072 dimensions, and renormalised, rank documents as
+well as the full vectors. It runs on five public BEIR sets with all their judged test
+queries: SciFact, NFCorpus, ArguAna, FiQA and SCIDOCS. Each passage is one document, cut
+into the windows a write cuts plain text into, with its title heading each window's
+embedded text. Each window and each query is embedded once at 3,072 dimensions. Each
+query then ranks every window by an exact cosine scan at three widths: the full vectors,
+and their first 1,536 and 1,024 coordinates renormalised. A document scores once, at its
+first window's rank among the first 100. The arms share the windows, the vectors and the
+scan, and nothing else ranks: no lexical leg, reranker or approximate index. There is no
+reader or judge: nDCG@10 is computed against each set's graded judgements.
+
+Each delta is the prefix minus the full width in points of nDCG@10, with its 95% paired
+bootstrap interval (each query its own cluster, 10,000 resamples, seed 7):
+
+| Set      | Queries | Windows | nDCG@10 at 3,072 | At 1,536 | 1,536 minus 3,072      | At 1,024 | 1,024 minus 3,072      |
+| -------- | ------: | ------: | ---------------: | -------: | ---------------------- | -------: | ---------------------- |
+| SciFact  |     300 |   7,335 |            0.776 |    0.771 | -0.50 (-1.20 to +0.16) |    0.768 | -0.89 (-1.80 to +0.00) |
+| NFCorpus |     323 |   5,578 |            0.422 |    0.418 | -0.36 (-0.77 to +0.05) |    0.412 | -1.04 (-1.60 to -0.52) |
+| ArguAna  |   1,406 |   9,875 |            0.597 |    0.593 | -0.39 (-0.77 to -0.03) |    0.590 | -0.75 (-1.26 to -0.26) |
+| FiQA     |     648 |  64,929 |            0.541 |    0.536 | -0.51 (-1.12 to +0.06) |    0.529 | -1.25 (-1.93 to -0.59) |
+| SCIDOCS  |   1,000 |  30,737 |            0.234 |    0.231 | -0.23 (-0.45 to -0.00) |    0.230 | -0.39 (-0.70 to -0.09) |
+
+Both prefixes pass on every set by the rule a ranking default ships on
+([the verdict](./methodology.md#the-verdict)): with at least 300 queries, the lower bound
+is above -3 points. The prefix still costs something. At 1,024 dimensions every set scores
+below the full width, by 0.39 to 1.25 points, and on four of the five the interval
+excludes zero. At 1,536 the loss is 0.23 to 0.51 points.
+
+Recall of the relevant documents in the first 10 and the first 100 moves less:
+
+| Set      | Recall@10 at 3,072 | At 1,536 | At 1,024 | Recall@100 at 3,072 | At 1,536 | At 1,024 |
+| -------- | -----------------: | -------: | -------: | ------------------: | -------: | -------: |
+| SciFact  |              0.891 |    0.894 |    0.890 |               0.973 |    0.977 |    0.970 |
+| NFCorpus |              0.210 |    0.206 |    0.203 |               0.361 |    0.358 |    0.354 |
+| ArguAna  |              0.889 |    0.887 |    0.884 |               0.996 |    0.994 |    0.994 |
+| FiQA     |              0.624 |    0.617 |    0.609 |               0.837 |    0.833 |    0.837 |
+| SCIDOCS  |              0.247 |    0.245 |    0.244 |               0.497 |    0.492 |    0.488 |
+
+**The treatment ran.** Each report names its width in `params` (`dims`), and the reports
+of one set hold one `instrument`: the model, its full width, the corpus, query and
+judgement digests and the window count. `bench/retrieval_gate.py` refuses a pair that
+differs in anything else. The prefix is cut by the same rule as the server's
+`prefix:<dims>:<model>` embedder, which `tests/unit/test_bench_prefix_dims.py` checks.
+The 3,072 report is the same file for both prefixes: the 1,536 run read the vectors the
+first run kept and embedded nothing.
+
+**What the result does not show.**
+
+- Loom's search ranks with more than this scan: hybrid search fuses a lexical leg, and an
+  approximate index adds a recall loss of its own. The run measures the width alone.
+- It measures one model, trained so that a prefix of its vector is itself an embedding.
+  Another model needs its own run.
+- The vectors are float32 at every width. A quantized vector is a separate measurement.
+- Retrieval is scored, not answers: no reader reads the windows.
+- The sets are public, and the model may have seen their text. Both arms share that.
+
+**Cost.** The run embedded 21,854,392 tokens, by the provider's count in its answers:
+$2.84 at Loom's price for this model ($0.13 a million tokens). The 1,536 arms embedded
+nothing.
+
+**Artifacts and reproduction.** `bench/results/prefix_dims_<set>.3072.json`,
+`prefix_dims_<set>.1536.json` and `prefix_dims_<set>.1024.json` for each of the five
+sets are the reports the harness writes with `--out`, unchanged. The gate reads two of
+them and asks no server or provider:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py bench/results/prefix_dims_scifact.3072.json bench/results/prefix_dims_scifact.1024.json --arm-field dims
+```
+
+`tests/unit/test_bench_prefix_dims.py` fails when a count, mean or delta in these tables
+is not what the reports give, or when the gate's verdict or interval at 1,024 dimensions
+on SciFact or NFCorpus is not the one shown. The [run commands](./running.md#vector-width)
+are in the running page.
+
+### Vectors of record and sign codes
+
+`bench/beir_knowledge.py --sign-codes 1024` asks whether the form a content shard stores a
+document vector in keeps a search's nearest windows. It reads the windows and the
+`text-embedding-3-large` vectors of the [1,024-dimension prefix
+run](#document-search-at-a-1024-dimension-prefix) and embeds nothing. Each window's 1,024
+prefix becomes what a writer stores: its int8 vector of record with one scale, and its
+1,024-bit sign code. Each test query, cut the same way, is scored three ways:
+
+- an exact float scan of every window, the reference for the int8 scan;
+- an exact int8 scan, the query's dot product with each int8 vector times its scale, the
+  reference for the codes, since no float copy is kept;
+- the query at signed 4-bit levels scored against every sign code, its best 1,000 and its
+  best 200 windows rescored by int8.
+
+Each figure is recall@10 averaged over the set's judged test queries: the share of the
+reference's top 10 the scan returns in its top 10. The gate holds the int8 scan at 0.986
+or above, 0.005 below the 0.991-0.994 measured on other corpora, and the codes' best 1,000
+at 0.995 or above:
+
+| Set      | Queries | Windows | int8 against float | Codes' top 1,000 against int8 | Codes' top 200 against int8 |
+| -------- | ------: | ------: | -----------------: | ----------------------------: | --------------------------: |
+| SciFact  |     300 |   7,335 |             0.9953 |                        1.0000 |                      1.0000 |
+| NFCorpus |     323 |   5,578 |             0.9957 |                        1.0000 |                      0.9997 |
+| ArguAna  |   1,406 |   9,875 |             0.9964 |                        1.0000 |                      1.0000 |
+| FiQA     |     648 |  64,929 |             0.9938 |                        1.0000 |                      1.0000 |
+| SCIDOCS  |   1,000 |  30,737 |             0.9960 |                        1.0000 |                      0.9999 |
+
+Every set passes. The int8 scan misses about one window in 200 of the float top 10, and the
+codes miss nothing at 1,000 candidates and at most one window in 3,000 at 200.
+
+**The treatment ran.** Each report names its width and depths in `params` and its model,
+corpus and query digests and window count in `instrument`. The vector of record, the sign
+code, the 4-bit levels and the code score are the server's own functions
+(`server/knowledge/domain/content_vectors.py`), which `tests/unit/test_bench_sign_codes.py`
+checks against a numpy reference.
+
+**What the result does not show.**
+
+- These corpora hold 5,578 to 64,929 windows. A code's ranking ties more often as a
+  namespace grows, so a larger one needs more candidates for the same recall.
+- The scans are exhaustive: no IVF list narrows the codes a search scores.
+- Recall against the exact scans is measured, not answer quality, which the prefix run
+  measures at the float width.
+
+**Cost.** None: the run read the vectors the prefix run kept.
+
+**Artifacts and reproduction.** `bench/results/sign_codes_<set>.json` for each of the five
+sets are the reports the harness writes with `--out`, unchanged, and
+`tests/unit/test_bench_sign_codes.py` fails when a row of the table is not what they
+give. The [run commands](./running.md#vector-width) are in the running page.
+
 ### Memory at scale
 
 `bench/scale_load.py` loads synthetic memories straight into the stores and then runs the
 memory ops through one server built from source. Every key has 1 to 4 versions (2.4 on
 average), `created_at` spreads over 360 days, 13 monthly partitions, and each embedding
-row carries two 3072-dimension vectors (the fake embedder's width, which every `Quantized`
+row carries two 3072-dimension vectors (`fake-ngram-3072`'s width, which every `Quantized`
 column is declared for). Two shapes:
 
 - **single**: one org, one namespace, one agent and user `-`, so every search and every
@@ -2024,8 +2272,9 @@ reads:
 
 Reproduce, on a private ClickHouse and Postgres, with a server from source with background
 workers off (for `fleet`, one more process with them on, so the delivery worker drains what
-a flush leaves), auth off and the fake embedder (`.env` for the ClickHouse authority,
-`.env.pg`, a copy of `.env` that adds `LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DSN`).
+a flush leaves), auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072` with
+`LOOM_EMBEDDING_DIM=3072` (in `.env` for the ClickHouse authority, and in `.env.pg`, a
+copy of `.env` that adds `LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DSN`).
 The artifact records each run's setup (shape, size, caps, setting values); the commands
 follow this pattern:
 
@@ -2418,9 +2667,9 @@ source is no faster than the search of the namespace: its statement reads the sa
 `backfill`) are not part of this result.
 
 Reproduce, on a private ClickHouse the run may load and merge, with a server from source
-with background workers off, auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072`. The
-first call loads and merges the corpus; `--size full` needs about 60 GB of free disk and
-32 GB of memory:
+with background workers off, auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072` with
+`LOOM_EMBEDDING_DIM=3072`. The first call loads and merges the corpus; `--size full`
+needs about 60 GB of free disk and 32 GB of memory:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size fifth \
@@ -2630,7 +2879,13 @@ The run rows:
   (`loom.agent_events`); an answer refused for its token budget or context bound fails
   it;
 - `links`, `facets` and `core`: the worst verdict of the entries that read links, of
-  those that read facets, and of the other entries with a bar.
+  those that read facets, and of the other entries with a bar;
+- `restart`, only with `--restart-command`: the searches started in the 10 minutes after
+  a ClickHouse replica restarts under the load, their p95 held to 1,500 ms, with the
+  share whose answer names a namespace `cold` in `vector_index_skipped` (its graph not
+  yet loaded on every replica, so its fallback answered). A restart command that exits
+  other than 0, that runs past those 10 minutes (the run then stops it), or that the run
+  stopped before, withholds the row.
 
 Each op's statements are reported beside them (`system.query_log`): statements, MiB read
 and ClickHouse CPU a call, failed statements, and the largest statement's memory.
@@ -2653,9 +2908,355 @@ Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server
 token, an input file or the schedule refuses the setup, 3 for a withheld run. How to run it, with its tokens
 and limits files: [running](./running.md#documents-load-mix).
 
+#### Worker backfill
+
+The `worker-backfill` leg of `bench/documents_scale.py` measures a source worker's batch
+lane. A worker subject stores 100,000 documents (`--size fifth`: 20,000) of 600 drawn
+words each in a fresh namespace through `knowledge.source.worker.put_batch` calls of 500
+entries, the most the op takes (`--worker-batch` sends fewer), at the default
+`source.worker.write` bucket, one claimed turn after another, each turn committing 30
+seconds before its claim ends. A document's modified time falls in the last 30 days, the
+first document the newest. The server embeds with the local embedder, which calls no
+provider, and has sign-in on: the worker's token is signed with the checkout's `.env`
+key. The leg loads no corpus and runs alone.
+
+The bar is an hour (`fifth`: 720 s). The leg also misses on:
+
+- an entry answered other than `stored` or `unchanged`, which ends the leg at once;
+- a call refused after `bench/_http.py` has waited out its 429s. A put_batch answered
+  5xx is sent twice more under its idempotency key and a commit twice more; a claim is
+  sent once;
+- a put_batch p99 over the op's 60-second budget;
+- fewer live or searchable copies than documents, counted in ClickHouse under
+  `live_chunk_sql`, since a `stored` answer does not prove a live, embedded window, or
+  copies ClickHouse would not count;
+- a server without a window setting for every content class, or one that still serves
+  `knowledge_chunk_size`;
+- the hard stop at twice the bar.
+
+The row records documents an hour, overall and per source and process (one of each), the
+batch sizes, each call's time at p50, p99 and max with its 429 waits left out, the waits,
+each turn's put_batch statements and the rows they read (`system.query_log`), live windows
+a copy, the bucket's default limits and the window settings. The row is saved before
+ClickHouse is read, and a read ClickHouse refuses is named under `unread` without
+stopping the others. The local embedder runs on the server's cores, so the result names
+the host's cores and memory. No run is published; a published run commits its JSON as
+`bench/results/documents_scale_worker_backfill.json` and reports the size, documents,
+elapsed time, documents an hour, batches, batch p50 and p99, 429 waits, windows a
+document, the embedder and the build.
+
+Reproduce against a server from source with `LOOM_EMBEDDING_MODEL=local` and sign-in on,
+on the ClickHouse the `.env` names. The run deletes nothing: `namespace.delete` removes its
+namespace from a shared store.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full --leg worker-backfill
+```
+
+#### Class run
+
+`bench/documents_scale_class.py` measures, for each vector class, the values the
+settings of each vector search method take at a capacity class, and stores them as those
+settings. A capacity class is the size a deployment is sized for, over up to 10,000
+namespaces: `10m` holds up to 10,000,000 vectors with a largest collection of 3,000,000,
+`100m` up to 100,000,000 with a largest of 30,000,000. No run is published.
+
+**Scopes and bars.** A documents scope is loaded up to the class's largest collection. A
+scoped class is loaded at ten times its largest expected scope, and there its vector
+statement is held to a p95 and a CPU time a search:
+
+| Class                          | Largest expected scope |  Loaded at | p95      | CPU a search |
+| ------------------------------ | ---------------------: | ---------: | -------- | ------------ |
+| `memory`                       |                250,000 |  2,500,000 | 250 ms   | 0.5 s        |
+| `code`                         |              1,000,000 | 10,000,000 | 1,500 ms | 1.0 s        |
+| `conversations`                |                100,000 |  1,000,000 | 250 ms   | 0.5 s        |
+| `entities`, `tracker`, `other` |              1,000,000 | 10,000,000 | 250 ms   | 0.5 s        |
+
+A documents vector statement is held to 250 ms at p95 and 1 s of CPU a search. Each
+scope is a namespace of org `scale-docs`, `class-<class>-<rows>`, loaded straight into
+the class's table from the corpus's vectors (documents through `documents_scale.py`'s
+loader, five chunks a document) and kept for later runs. A namespace that holds another
+count of the loader's rows withholds the class or leg that needs it. A copy that a leg
+needs with another codec, index or part layout is a scratch table in the database
+`loom_bench`, created only under a name no table holds and dropped by that name when the
+leg or the run ends.
+
+**Evidence.** Only a corpus listed in `bench/corpora/documents_scale.json`, run at its
+own width, is evidence: random vectors rank no neighbour a graph can miss and need no
+over-fetch. With `--admission` or `--apply-settings` a corpus that is not evidence stops
+the run with exit 3; without them the run goes on and every row ends with "not
+evidence". The report's header records the class, the load mix's corpus shape, the
+corpus with its width and rows, the server's build, and the spend: the provider cost of
+the org's calls since the start, the compute at `--compute-usd-per-hour` over the run's
+hours, and the cap. Once the spend reaches `--spend-cap-usd` the leg in progress stops,
+and its row and every later leg's are withheld.
+
+**Recall** is recall@10 by key against the exact scan of the same rows, a row tied with
+the tenth counting as found. The probe rule asks for a mean of 0.99 with no probe query
+under 0.95. An exact scan that returns nothing for a probe withholds the leg: a probe with
+no neighbour to miss would pass any cell.
+
+**The legs.** Each row ends with `pass`, `fail`, `unresolved` or `withheld`, and a leg
+whose op or setting the build lacks is withheld as "not built":
+
+- `codes-grid`: per class and per codec ClickHouse accepts, a scratch copy of the class's
+  largest scope searched by the codes-first statement at shortlist multipliers 3, 5, 10,
+  30 and 100, against the exact scan. Each cell asks for the rows the class's search
+  asks its scan for at a page of 10, at the shortlist that count sends, and is scored on
+  its first 10: 20 for documents (the page and its spare keys), 60 for memory (the rows
+  its fact read reranks), 200 for code (`code.search`'s chunk pool), the entity boost's
+  `memory_search_entity_boost_max_pairs` edges for entities, 50 for tracker
+  (`tracker.similar`'s vector leg; the bisect's fusion asks for 200 and is not
+  measured), and the page for conversations and other. The `thresholds`, `concurrency`
+  and `scoped` legs send the same count, and each graph read asks for the candidates
+  its class's search asks for. A multiplier is raised to the server's shortlist floor,
+  and multipliers raised to one value are one cell. The passing cell of least median CPU
+  sets `vector_codes_first_multiplier_<class>`. A scanned class with no passing cell
+  sets `vector_method_default_<class>` to `exact`. Documents keeps its graph default and
+  sets `vector_graph_fallback` to `exact`, which a graph that cannot serve a search and a
+  namespace below the graph's minimum read. A column's codec is fixed when its table is
+  created, so the codec is reported, not set.
+- `thresholds`: scopes of 50,000 to 4,000,000 rows, up to the class's largest, each
+  searched 300 times at 4 a second beside the [load mix](#load-mix), once by the
+  codes-first statement and once by the exact one, up to the first scope past both bars
+  once three are measured, the fewest a line is fitted to. Each statement is the one the
+  server sends, at its settings: for documents the store's copy read
+  (`vector_copy.candidates_sql`), which leaves out superseded and hidden rows, and for
+  every class the concurrent-read threshold its scans carry. The run sends it itself,
+  tagged, so that the load mix's own searches are not counted with it. For each
+  statement, straight lines of CPU and p95 against rows give the rows where either
+  reaches its bar; the lower, rounded down to 10,000, sets
+  `vector_method_threshold_<class>` for the codes-first statement and
+  `vector_method_threshold_exact_<class>` for the exact one.
+  A fit with R² under 0.9 is unresolved and sets nothing. The load mix withholds the leg
+  only when it fell short of its schedule or reached its spend cap, never for the
+  entries it leaves out as not built. `vector_method_not_helping_share` is not measured
+  and keeps its default.
+- `graph`: each class's largest scope set to `hnsw` through
+  `knowledge.vector_search_set` and built by its worker, then recall and CPU over
+  `vector_hnsw_ef_search` (64 to 512) and `vector_hnsw_rescore_multiplier` (4 to 16):
+  documents through `knowledge.search`, every other class by the server's own candidate
+  statement on its graph table, after which the scope is set back to its class default;
+  a set-back that does not finish within the wait is named on the row, which keeps its
+  cells.
+  The smallest `ef`, then the smallest rescore multiplier, at which every class meets the
+  probe rule sets both; a class not measured withholds them. Each documents answer's
+  `vector_methods` and `vector_index_skipped` must show that the graph ranked it: a cell
+  with any other search measured the scan, and withholds the sweep. Then the graph's
+  loaded bytes per quantization (`b1`, `i8`, `bf16`) against the block model (off by a
+  share of the loaded bytes, as `bench/vector_loaded_bytes.py` counts it), its cold-load
+  time and its merge-rebuild CPU, on scratch tables of one and eight parts. Each class's
+  `vector_hnsw_quantization_<class>` is the widest quantization the setting takes whose
+  graph read meets the recall rules and whose graph of the class's largest scope fits the
+  memory budget, else the cheapest that meets them. The class's tables take it at the
+  next embedding rebuild, and the memory budget prices each at the quantization it
+  declares until then; the row names each of the class's graph tables that declares
+  another. With no graph cell chosen, no quantization's recall was read, and each row is
+  withheld. `bf16` is measured and reported, never stored: the budget has no block model
+  of it.
+- `ivf`: the largest documents scope set to `ivf` and clustered, searched over
+  `vector_ivf_probes` (16 to 128) and `vector_ivf_codes_multiplier` (10 to 50); the cell
+  of least CPU that meets the recall rules sets both, and each cell records the probes
+  and codes multiplier the scope serves, which its build's recall check may raise. Then a
+  scope clustered at each `vector_ivf_target_cluster_rows` of 5,000, 10,000 and 20,000,
+  each a namespace of its own since a clustered copy keeps its cluster ids, sets that
+  setting the same way. Last, the ladder from 1,000,000 rows on the clusters against the
+  codes scan: the documents scan threshold is set to the smaller of the first scope where
+  the clusters take less CPU and the `thresholds` leg's, rounded up to 100,000, and a
+  difference of more than one rung is said. A scope its build leaves one cluster, or a
+  search the clusters did not rank, withholds the measure.
+- `part-budget`: the planning time and restart attach time of a scratch graph table at
+  500, 1,000, 2,500 and 5,000 parts, its merges stopped again after each attach and each
+  count read from `system.parts`; the most parts planned within 25 ms and attached within
+  60 s set `vector_index_part_budget`.
+- `min-chunks`: the first documents scope of the ladder where the graph beats the scan on
+  both p95 and CPU sets `knowledge_vector_index_min_chunks`; a scope where the graph did
+  not rank every graph search withholds the leg.
+- `metadata-filter`: searches of the largest documents scope, one set to `hnsw` and one
+  to `ivf`, beside the load mix, over `vector_filter_postfilter_min_share` and
+  `vector_filter_fetch_multiplier`. The filters are a date filter and a source filter,
+  each at 10%, 1% and 0.1% of the scope's documents. The leg is partial, and its row says
+  so: a kind or facet filter selects through a registered source, by its kind or by the
+  facet fields it declares, and the run writes its documents with no source. The
+  cell of least CPU whose every filter meets a mean recall of 0.95 and a p95 of 1,500 ms,
+  with no graph statement asking for more than `vector_index_candidate_ceiling` rows (its
+  `LIMIT` as `system.query_log` holds it, else the rows it returned), sets both. A
+  cell beside a withheld load mix, or with a search the graph or the clusters did not
+  rank, withholds the leg and ends the sweep there. A search whose filter kept too few of
+  the graph's rows (`filtered`) reads the scan as the settings ask and withholds nothing.
+- `concurrency`: scans of scopes of 100,000 and 1,000,000 rows, of documents through
+  `knowledge.search` and of each scoped class by its codes-first statement, by 1, 4 and
+  16 callers and by the load mix's median calls in flight, with
+  `vector_scan_concurrent_read_min_rows` at its default (1,024) and at 0. A scan
+  statement whose `merge_tree_min_rows_for_concurrent_read` in `system.query_log` is not
+  the value fails the row. 0 is set where its p95 at the mix's calls in flight is no
+  higher at every scope: the default is kept only where it is faster.
+- `scoped`: each scoped class at ten times its largest expected scope, set through
+  `knowledge.vector_search_set` to the method the threshold report recommends for it,
+  beside the load mix, against its p95 and CPU bars; and the statements of `memory.set`
+  against the conflict read's 0.2 s of CPU, an upper bound since it counts all of the
+  write's statements.
+- `ivf-vs-scan`: at `100m` only, withheld at `10m`. The clusters of the largest
+  documents scope at the chosen probes against its codes scan at the chosen multiplier,
+  each by the store's copy read at the server's settings (`vector_copy.candidates_sql`)
+  over the copy as served and over a scratch copy ordered without the tenant prefix:
+  probes, rows and bytes read, CPU, p95, recall, and the
+  saturated rate, the highest of 1 to 32 a second, each sent for 60 s, whose p95 stays
+  within twice the first's with no send skipped or failed. The clusters over the served
+  copy meet the 250 ms and 1 s bars and the recall rules; the other arms are reported,
+  and do not count.
+- `stored-bytes`: `bench/documents_scale.py`'s leg of that name on the load mix's store,
+  the bytes the document vectors take on disk: a miss of its bars fails the row.
+- `lexical`: 200 probe queries and 10 stop-word queries against the largest documents
+  scope with a page of 50, at 2 a second beside the load mix. The stop words are the
+  scope's 10 most posted terms among the 30 words most chunks hold in a sample of 10,000
+  of its chunks, split as the postings view splits a chunk, so a corpus in any language
+  has them, three to a query; only those 30 words' postings are counted. The leg is
+  withheld when the scope holds fewer than `knowledge_bm25_prune_min_chunks` chunks,
+  when fewer than 10 of the candidate words have postings in the scope, or when a stop
+  word holds no more postings than `knowledge_bm25_capped_blocks_max` blocks of 128. The
+  searches are held to 500 ms at p95 and 1 s of CPU a search, which sums every statement
+  tagged with the request's id. Each probe query that was not capped is then searched
+  again alone, one at a time, with `knowledge_bm25_prune_min_chunks` raised past any
+  namespace's chunks so every posting is scored, and the pruned top 50 must be its top
+  50 by source and chunk. Hits whose scores agree to within a millionth are compared as
+  a set. That pass asks for `search_top_k_max` hits, the most a search may ask for, so a
+  tie group that crosses the cut at 50 and ends within that page shows whole, and the
+  pruned page's hits of that group must be among them. A query whose group at the cut
+  runs to the last hit of the page may have more of it past the page, so it is not
+  judged and is listed, as a capped probe query is. Every stop-word query must come back
+  capped and partial. The setting is put back when the pass ends, whatever stops it.
+- `literal`: needs `knowledge_text_index_merges`, a restart setting, and is withheld as
+  "literal package off" without it. For each part of the largest documents scope,
+  `EXPLAIN indexes = 1` of a filter on the tokens the server's literal filter asks the
+  index for, those of a planted literal, must show the content text index keeping fewer
+  granules than it was given, or none in a part that holds no token. Then 200
+  `search.query` calls with `literal: auto` for planted literals run at 2 a second
+  beside the load mix. Each reply's documents leg must name `literal: index`, and the
+  p95 is held to 300 ms. A build whose replies name no literal path is withheld as not
+  built.
+- `cold`: a graph scope (the largest documents scope on `hnsw`), a clusters scope of the
+  same rows on `ivf` and a scan scope, searched at 4 a second beside the load mix. The
+  scan scope is the largest the class reads codes first: the largest ladder rung at or
+  below the documents scan threshold the run measured, else the server's. A warm
+  baseline of 5 minutes runs first. Each method's p99 of a search's slowest vector
+  statement, from `system.query_log`, is reported, and `vector_cold_read_ms` is stored
+  at 1.5 times the highest of them, rounded up to 10 ms, so that no warm read is named
+  `tier: cold`; a withheld baseline stores nothing. Then the restart hook restarts the
+  first replica, and later every replica at once, with that value in force until the leg
+  ends. From the hook's return on, the `knowledge.vector_search_status` of every
+  documents scope whose graph served, ready, before the restarts, searched or not, is
+  read every 5 seconds, while the mix starts and its searches run. A read that fails, as
+  one may while a restarted replica's connections recover, is counted as missed and read
+  again 5 seconds later; a graph scope none of whose reads answered fails the phase. A
+  phase ends once every graph is warm on every replica and 5 minutes have passed, or
+  after `--cold-wait-s` (30 minutes), which fails it as "graphs still cold"; the mix
+  runs for that whole time. Both times count from the first search after the hook
+  returned. A search of the graph scope sent between the first and the last status read
+  that showed it cold must name `cold` as the reason its graph was skipped. A phase in
+  which no search of the graph scope was sent while it read cold measured no cold read,
+  and is withheld as "the graphs warmed before the first search". Each method's p95 over
+  the phase is held to 1,000 ms; the latency is the request's, with no reranker, which
+  bounds the vector leg. Each row reports each method's CPU a search, the p95 and CPU of
+  the searches that read a cold graph and the share of them at `tier: cold`, each graph
+  scope's warm-up time with each restarted replica's own, and the disk read throughput
+  (`OSReadBytes` of the searches' window, and each host's block-device read metrics
+  where `system.asynchronous_metric_log` holds them). A warm-up time runs from the
+  hook's start to the first status read with every replica warm, the restarted ones
+  warmed again, and holds the wait for the vector index worker's next pass. The baseline
+  also reports the share of `--host-memory-gb` that the full-precision vectors of the
+  most searched namespaces need. Those are the fewest namespaces that took 80% of the
+  mix's searches in the baseline, a mirror's among them and the leg's own left out, and
+  their bytes are the stored bytes of the copy's `embedding` column (`chunk_ivf`, which
+  holds the full-precision vector of every namespace but a derived shadow) on one
+  replica, scaled by their share of its rows.
+- `backfill`: an hour of `knowledge.bulk_add` at 100,000 documents an hour into a new
+  documents namespace, with the run's admin token, beside the load mix with its own
+  back-fill stream off, while the largest documents scope on `hnsw` is searched once a
+  second. The new namespace is set to `hnsw` before its first write, so its build and
+  catch-up run during the writes. Rows:
+  - `writes`: the documents an hour, the most parts a chunks partition reached, and
+    the samples of the parts that failed to read, which are counted and never fail the
+    row. The row is withheld when the writes started more than 5% below their schedule.
+  - `search`: the other scope's p95, held to 1,500 ms.
+  - `intact`: every other documents scope whose graph served, ready, before the
+    writes, the searched one among them, stays `ready` with the same `built_at`, and the
+    row names them. No `MATERIALIZE INDEX` runs on a graph table, no part of their
+    graphs goes except into a merge, and the searched scope's searches read the graph
+    (`USearchSearchCount`) in every whole 5 minutes of their stream.
+  - `build`: exactly one staging `REPLACE PARTITION` into a graph table for the new
+    namespace since its method was set, and the build time from the first staging part
+    to `built_at`. A build whose staging table took no part and that replaced nothing
+    ran before the first write landed: the row is withheld, as it measured no build.
+  - `merge`: the graph's merge CPU on every replica over 30 minutes of writes at
+    `--steady-docs-per-hour` (10,000) after the build. They write at the back-fill's
+    addresses with text of their own, so each replaces a document of the back-fill: a
+    document written again with the same text is left unchanged.
+  - `copy`: withheld as "no copy back-fill in this build: nothing to upgrade". The row
+    does not count toward admission or the exit status.
+
+  When the leg ends, its namespace is set back to the scan and erased through
+  `erasure.request`, so a later run does not carry its rows or its graph.
+
+Both `cold` and `backfill` wait for passes of the `knowledge_vector_index` worker, and
+are withheld while no process runs it
+([running](./running.md#documents-class-run)). The legs read `system.query_log` and
+`system.part_log` on every replica of the server's cluster (`LOOM_CH_CLUSTER`), since a
+statement or a merge is logged on the replica that ran it; without a cluster the bench's
+ClickHouse knows, they read the connected one alone.
+
+**Admission.** After the legs, the report's `admission` lists every row's verdict, the
+rows that do not count, the legs that did not run and the settings a sweep could not set
+back (`unrestored`). `admits_class` is true only when every leg ran on an admitting
+corpus, every row that counts passed and no setting was left moved, which fails the run
+whatever its rows say. A row that does not count carries `applies: false`:
+`ivf-vs-scan`'s row at `10m`, where it does not run, its arms at `100m` that are
+reported with no bar, and the `copy` row of a build with nothing to upgrade. Such a row
+leaves the run's exit status alone too. Any other withheld row counts, so a run that
+could not measure a row does not admit its class, and exits 3. A run in which no row
+counts, such as `ivf-vs-scan` alone at `10m`, measured nothing: it is withheld and exits
+3 as well.
+
+**The restart hook.** The cold leg runs `--restart-command` once for each name of
+`--replicas`, through a shell with `{replica}` replaced by that name, as the load mix
+runs its own ([restart hook](./running.md#restart-hook)). The operator supplies it: it
+must restart that ClickHouse replica, drop its host's page cache, and exit 0 once
+ClickHouse answers again. A restart alone leaves the vectors' pages in the page cache,
+and the leg would read warm. A hook still running after `--cold-wait-s` is stopped with
+every process it started, and fails the phase. The names come from `--replicas` alone,
+never from the cluster, so only the bench deployment's replicas restart. Without both
+flags the cold rows are withheld as "no restart hook"; a command without `{replica}`, or
+either flag without the other, refuses the setup. A graph scope's warm-up time counts
+toward the time a deployment takes to recover from a restart: searches of that scope
+read its scan until the graph is warm on every replica.
+
+**Settings.** The measured values form a plan, each setting `live` or `restart`. Without
+`--apply-settings` the run prints it and changes nothing. With it, each live setting is
+written through `/v1/admin/settings.set` with the value in force at the start as
+`expected`, so a value an administrator changed during the run is kept and its row says
+so, and every write shows in `settings.history`. Each restart setting
+(`vector_hnsw_quantization_<class>`) is written to a settings file of the run's own
+(`--settings-file`, else `<report>-settings.yaml`), which a later run replaces; a file
+the run did not write is left as it is and the row withheld. Merged into the file
+`LOOM_SETTINGS_FILE` names, the server takes it at its next start, and the class's graph
+tables declare it at the next embedding rebuild. A setting the server does not list is
+withheld unsent. A leg that moves a setting to measure it restores the value in force
+when it ends, whatever stops it, a set whose answer never came included. A setting it
+cannot set back is named in the report's `restore_failed` and fails the run, and its row
+in the apply names it.
+
+Before any leg, the run searches a documents scope it loaded through the server and
+refuses a server that returns no hit: every leg moves the settings of that server, and
+`--apply-settings` stores there what was measured on the run's ClickHouse.
+
+Exit 0 when every row that counts passes, 1 on a failed or unresolved row or a setting a
+leg left moved, 2 when the server, a token or the store refuses the setup, 3 for a
+refused admission, a withheld run or a run in which no row counts. How to run it:
+[running](./running.md#documents-class-run).
+
 ### Graph read cost
 
-`bench/graph_read_cost.py` writes four namespaces straight into ClickHouse with the row
+`bench/graph_read_cost.py` writes five namespaces straight into ClickHouse with the row
 builders the write path uses, then sends each graph read 50 times, one at a time, through
 one server built from source on the fake providers. For each read and fixture it reports
 the rows and bytes the request's statements read (`system.query_log`, by the request's
@@ -2679,6 +3280,25 @@ every fixture.
 | `relations-large` |   1,000,000 | 1,000,000, 100,000 of them with `hub` | 10,000,000 |
 | `hub-small`       |     100,000 | 100,000, 10,000 of them with `hub`    |    100,000 |
 | `relations-small` |     100,000 | 100,000, 10,000 of them with `hub`    |  1,000,000 |
+
+**Searches by entity type.** The fifth fixture, `typed-small`, states no facts: its
+500,000 live rows each name four of 500,000 entities, so each entity is named by four
+rows, and each entity a row names has a type row (`loom.entity_type_rows`), 2,000,000 in
+all. The namespace accepts 40 entity types in three levels: four roots, three types
+under each and two leaf types under each of those. 10,000 entities, the most a search's
+legs bind, are of the leaf type `customer`, spread over the name range (entity `i` is one
+when `i * 7919` modulo the entities is below 10,000), so no run of the type rows' key
+range holds them alone; the others take the other 23 leaf types in turn. Three searches
+run on it alone, each call with another question that names two of the types and no
+entity, so the legs fill the pool the check reads: with no type, by `customer`, whose
+names the legs bind, and by its root `organization`, whose set passes the bound and is
+checked on the ranked hits alone. A typed search's report adds a line for each statement
+the type adds, by the step its query tag names: the read of the type's entity names
+(`search.type_set`), the point read of the entities of the hits whose leg did not read
+them (`search.type_entities`, none here, as the fact leg reads them with each row) and the
+vote on their types (`search.type_check`), each with the p50 and p95 of its
+`query_duration_ms`. No bar holds these lines; the search's own line is held as any
+other read's.
 
 **The bar.** A change to a graph read is held to the baseline of the same machine, read
 by read and fixture by fixture: its p50 is at most 1.25 times the baseline's and its p95
@@ -2893,8 +3513,8 @@ worker erases one left without a write for
 `LOOM_NAMESPACE_GC_IDLE_HOURS` (24 by default), and it is then built again. `--build` refuses a
 ClickHouse that holds another organization's memory; the large fixtures take `--fixture
 hub-large --fixture relations-large`, and a run adds its fixtures to the file `--out`
-names. The committed file is one machine's run: to hold a change to the bar, run on `main`
-first and pass that run as `--baseline`:
+names. `typed-small` takes `--fixture typed-small`. The committed file is one machine's
+run: to hold a change to the bar, run on `main` first and pass that run as `--baseline`:
 
 ```bash
 B="env PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http://localhost:7790 --org graph-cost"
@@ -3103,40 +3723,473 @@ measure what a registry of 10,000 costs a pass, not copies of 10,000 sources, an
 replicas sharing the passes are not measured. See the [workflow and its
 inputs](./running.md#source-worker-copy-capacity).
 
+### Erasure at scale
+
+`bench/erasure_scale.py` seeds a synthetic org through the server's own write paths and
+times one erasure path end to end against one server and a private ClickHouse. It sets the
+`fake-ngram-1024` embedder at 1024 dimensions and the `fake` LLM in its own process and
+refuses a server whose `/v1/health` names other providers, so no provider is called and
+both sides write the same vectors. A meeting is a `recording` source's document of 100
+turns among four people, written as a sync writes one (`discussion_writes.write_item` with
+its turn map), and meetings are spread evenly over the two years before the run. Meeting i
+of an org of K namespaces is in namespace i mod K, at position i div K within it, and its
+rotation is that position plus the namespace's number. A meeting whose rotation is a
+multiple of 10 is in a `board` source, which only the speaker leg puts under a legal hold,
+the rest in a `standup` source; one whose rotation is a multiple of 5 has a decision the
+extractor mined from it whose one quote is the erased person's first turn
+(`decision_lineage.record_mined`). So one meeting in ten is on the board, held in the
+speaker leg, and one in five quoted, spread over as many namespaces as there are such
+meetings, up to all of them. No two turns or decisions read alike.
+
+- **speaker**: 10,000, 100,000 and 1,000,000 turns (100, 1,000 and 10,000 meetings) over
+  1, 10 and 100 namespaces, and 100,000 over 500. `erasure.speaker_preview` names the
+  person's email over every namespace, `erasure.request` sends the request the Python SDK
+  builds from that preview (`speaker_request_from_preview`), and the harness follows the
+  saga to its end. While a preview leaves namespaces unchecked, another round previews
+  those namespaces and sends the request built from that preview.
+- **org-preview**: 10,000, 100,000 and 1,000,000 namespaces, each holding one turn-map
+  row, and a preview over `["*"]`, with `erasure_preview_org_max_namespaces` raised to the
+  count above 100,000.
+- **purge**: 1,000 and 10,000 meetings in one namespace, each with a mined decision.
+  `knowledge.source.remove` with `delete_documents` removes both sources, then the sync,
+  the decision cascade and the document purge workers' passes run until every removal is
+  purged and no row of a decision is left.
+- **retention**: the same meetings with no decisions. `knowledge.source.set_retention`
+  sets 365 days on the standup source (a dry run, then the confirmed call), the pending
+  change is made due, and the source governance and document purge passes run until every
+  document past the cut-off is removed and purged.
+
+The server runs no background worker. The harness runs each worker's pass in its own
+process, as a workers pod would, and as the supervisor runs one: under a pass context that
+carries the cursor the worker's last pass left and the pass's deadline, cancelled at that
+deadline and stopped after. For a speaker erasure it runs the erasure recovery worker's
+pass with its ledger scans narrowed to the run's saga, so the pass resumes the saga, and
+abandons it once its attempts are spent, as the worker does: at once after a run hands
+off, as when the worker's pass is due, then a worker interval (60 s) after the previous
+pass, and once an interval while the saga is failed or its run has written no checkpoint
+for 5 minutes, as the worker resumes such a saga. It stops following a saga once the saga
+completes or is abandoned, or when no pass resumes it within 5 minutes and two intervals.
+
+Each phase records its wall time; from `system.query_log`, the statements in its window:
+their count, rows and MiB read, the largest statement's memory and the failed ones, with
+the harness's tagged reads left out and those of the server's timer loops (the refresh,
+poll, heartbeat and probe loops an idle server runs too) counted apart; the harness's
+completion checks, at most 2 reads a round of worker passes, and its connection setup
+around each recovery pass are untagged and count with the phase, about 400 of the
+10,000-document purge's 323,405 statements; from `system.mutations`, those created in the
+window, how long after the phase the last one finished, and, for the decision tables a
+speaker erasure's purge waits on, each burst's time from its first mutation's creation to
+its last one's finish; the peak of ClickHouse's `MemoryTracking` and of the server's and
+the harness's resident memory, with the samples ClickHouse refused counted; and the mean
+and peak of the host's one-minute load average, each sampled every second. ClickHouse
+keeps the last 100 finished mutations of a table (`finished_mutations_to_keep`), so a
+table that reached 100 in a phase may have had more: its count is a lower bound, and a
+burst read from it may miss its earliest mutations. The host: one machine with 32 cores
+and 62 GiB shared with other work, whose one-minute load averaged 19 to 94 over a measured
+phase and peaked at 136, and at 3,579 in the third round of the 1,000,000-turn run over 10
+namespaces, and averaged 20 to 125 over a seeding chunk and peaked at 308, so a time here
+is this host's under that load; ClickHouse 26.12 in a container capped at 4 GiB, which
+lets ClickHouse use 3.6 GiB; one server process on the ClickHouse authority; Python 3.12.
+Each run started from a freshly migrated store and a fresh server. ClickHouse was
+restarted before each seeding chunk and after the last, so every chunk and every measured
+phase started from the memory a fresh ClickHouse holds; a seed of 10,000 meetings ran in
+chunks of 1,000 (of 500 for the purge, whose meetings each carry a decision). Each run's
+record, with its arguments, its restarts, ClickHouse's version and its memory limit, is in
+[`bench/results/erasure_scale.json`](../../bench/results/erasure_scale.json).
+
+Each record names the server's commit (`server.build`), and all but two name the same one:
+the build this section reports. The 1,000,000-turn speaker runs over 10 and 100 namespaces
+were not run again at that build; their rows, and each number this section gives for them,
+come from their earlier runs. The run over 10 namespaces ran at an earlier commit with the
+same server code and a harness that did not yet give a recovery pass to a saga whose run
+had stopped checkpointing; it was stopped by hand in its third round. The run over 100
+namespaces names no commit (`unknown`): its server's speaker saga had 6 steps where the
+build's has 8 (no `speaker.derived` or `speaker.entities`), and its harness recorded no
+host load.
+
+**Speaker erasure.** A row is one round of preview and request: the turns and the
+namespaces they are spread over; the round and the namespaces its preview answered; the
+preview's time, its answer's size, the documents it listed (more past
+`MAX_PREVIEW_DOCUMENTS` in parentheses) and the namespaces it left unchecked, which the
+next round previews; the seconds from the round's `erasure.request` to its saga's end or,
+for a round that failed for good, to its first `verify.residue` failure; the round's
+terminal status and the attempts it used of 5; the recovery passes the harness ran and
+those that resumed the saga; the receipt's counts; and, for the request's phase without
+its preview, what its statements read, the mutations they created (marked "at least" where
+a table reached the 100 ClickHouse keeps) and the peak memory. The columns after Erasure
+cover the request's whole phase, so a round that failed for good counts its recovery
+passes, reads, statements, mutations and peaks through its fifth attempt:
+
+| Turns / namespaces | Round: namespaces | Preview: time, answer, documents listed | Erasure (s) | Status, attempts | Recovery passes / resumes | Rewritten / decisions purged / residue | Read (GiB) / statements |      Mutations | Peak ClickHouse (GiB) / server (MiB) |
+| ------------------ | ----------------- | --------------------------------------- | ----------: | ---------------- | ------------------------: | -------------------------------------- | ----------------------- | -------------: | ------------------------------------ |
+| 10,000 / 1         | 1: 1              | 1.4 s, 0.2 MiB, 100                     |         122 | completed, 1     |                     0 / 0 | 90 / 20 / 0                            | 0.2 / 3,950             |             81 | 1.2 / 422                            |
+| 10,000 / 10        | 1: 10             | 2.0 s, 0.2 MiB, 100                     |         497 | completed, 2     |                     5 / 1 | 90 / 20 / 0                            | 0.9 / 6,947             |            660 | 1.4 / 417                            |
+| 10,000 / 100       | 1: 100            | 6.0 s, 0.3 MiB, 100                     |         922 | completed, 2     |                     5 / 1 | 90 / 20 / 0                            | 6.6 / 22,476            | at least 2,080 | 1.5 / 410                            |
+| 100,000 / 1        | 1: 1              | 12.1 s, 2.1 MiB, 1,000                  |         210 | completed, 1     |                     0 / 0 | 900 / 200 / 0                          | 2.7 / 34,609            |             81 | 1.9 / 495                            |
+| 100,000 / 10       | 1: 10             | 9.5 s, 2.1 MiB, 1,000                   |         723 | completed, 2     |                     5 / 1 | 900 / 200 / 0                          | 3.9 / 38,225            |            660 | 1.7 / 546                            |
+| 100,000 / 100      | 1: 100            | 16.7 s, 2.1 MiB, 1,000                  |       1,731 | completed, 2     |                     6 / 2 | 900 / 200 / 0                          | 12.6 / 68,874           | at least 4,200 | 1.9 / 474                            |
+| 100,000 / 500      | 1: 358            | 20.5 s, 1.7 MiB, 716, 142 unchecked     |       3,012 | completed, 3     |                     8 / 4 | 645 / 143 / 0                          | 35.6 / 123,798          | at least 4,200 | 2.3 / 493                            |
+| 100,000 / 500      | 2: 142            | 8.0 s, 0.7 MiB, 284                     |       1,576 | completed, 2     |                     6 / 2 | 255 / 57 / 0                           | 8.0 / 45,780            | at least 3,972 | 2.5 / 525                            |
+| 1,000,000 / 1      | 1: 1              | 19.1 s, 2.1 MiB, 1,000 (+9,000)         |       3,797 | failed, 5        |                    25 / 7 | 9,000 / 2,000 / 73                     | 73.8 / 367,228          |            697 | 3.2 / 511                            |
+| 1,000,000 / 10     | 1: 4              | 46.0 s, 8.3 MiB, 4,000, 6 unchecked     |       2,093 | failed, 5        |                    21 / 5 | 3,600 / 800 / 26                       | 21.6 / 148,279          |            491 | 3.0 / 800                            |
+| 1,000,000 / 10     | 2: 4              | 31.6 s, 8.3 MiB, 4,000, 2 unchecked     |       1,639 | failed, 5        |                    21 / 5 | 3,600 / 800 / 127                      | 20.2 / 148,152          |            545 | 2.2 / 984                            |
+| 1,000,000 / 10     | 3: 2              | 37.6 s, 4.1 MiB, 2,000                  |  over 4,974 | stopped by hand  |                         – | –                                      | 4.8 / 42,474            |            114 | 2.4 / 1,049                          |
+| 1,000,000 / 100    | 1: 32             | 23.1 s, 6.6 MiB, 3,200, 68 unchecked    |       2,173 | failed, 5        |                    22 / 6 | 2,880 / 640 / 13                       | 15.9 / 133,760          | at least 2,674 | 2.2 / 574                            |
+| 1,000,000 / 100    | 2: 32             | 22.9 s, 6.6 MiB, 3,200, 36 unchecked    |       2,423 | failed, 5        |                    22 / 5 | 2,880 / 640 / 125                      | 16.5 / 133,481          |          2,560 | 2.5 / 713                            |
+| 1,000,000 / 100    | 3: 32             | 22.3 s, 6.6 MiB, 3,200, 4 unchecked     |       2,031 | failed, 5        |                    22 / 6 | 2,880 / 640 / 45                       | 15.3 / 134,365          | at least 2,769 | 2.6 / 768                            |
+| 1,000,000 / 100    | 4: 4              | 5.5 s, 0.8 MiB, 400                     |         951 | failed, 5        |                    21 / 4 | 360 / 80 / 36                          | 1.6 / 16,928            |            320 | 2.2 / 742                            |
+
+The rounds that completed left no residue. Times within a round below count from the
+request's answer. From `speaker.rewrite` to `speaker.purge_versions` (the rewrite,
+`speaker.code_rows` and `speaker.receipts`), the runs over one namespace took 14 s for 90
+documents and 159 s for 900, 0.16 to 0.18 s a document at the saga's 4 rewrites at once. A
+run that reaches its budget (10 minutes for a speaker run) hands off, and the recovery
+pass resumes it, counting no attempt when the run progressed. The third round over 10
+namespaces has no end: its saga reported neither a failure nor a handoff, so that run's
+harness gave it no recovery pass, and the round was stopped by hand 4,974 s after its
+request with no receipt; the request's run had made 40,631 statements. Beyond that:
+
+- **The decisions step failed once in every round whose decisions spanned more than one
+  namespace.** A decision's purge takes two `purge_decisions` calls: the first sends a
+  mutation of `loom.entity_edge_rows` for each namespace that holds a purged decision (one
+  more for each further 500 decisions of a namespace), and the second, once those have
+  finished, the history's. The step's purge allows `PURGE_SETTLE_S` (30 s) for both,
+  counted from before the first call, and does not wait for the history's mutations. Each
+  such round failed with `SpeakerPurgeIncomplete`, waited for the recovery worker's
+  5-minute stale threshold and spent one of its 5 attempts before a later run completed
+  the step: 6 of the build's 9 rounds and every finished round of the earlier runs. The
+  first burst of the decision tables' mutations, from its first mutation's creation to its
+  last one's finish, took 46 and 76 s over 10 namespaces, 80 s over 20, and 234 s over the
+  57 namespaces of the 500-namespace run's second round; 416 s over 100 from the 100
+  mutations of each decision table ClickHouse kept, which may not be all of them. The
+  first round over 500 namespaces kept 100 of its at least 143 `loom.entity_edge_rows`
+  mutations, one for each namespace holding a purged decision, so its first burst is not
+  known. In the earlier runs the first bursts took 26 and 29 s over 4 namespaces (6 and 5
+  mutations), and 154 to 218 s over 32 and 33 s over 4. The rounds over one namespace
+  passed, with first bursts of 2 s for 20 decisions, 9 s for 200 and 51 s for 2,000: a
+  burst holds the history's mutations too.
+- **`speaker.purge_versions` spent an attempt on a handoff.** The step walks every
+  namespace of the scope again on each run and reports progress only when it records an
+  item, which a walk over purged decisions does not, so a run that reaches its 10-minute
+  budget inside it hands off and counts an attempt. In the first round of the
+  500-namespace run, over 358 namespaces of 2 meetings, the harness first saw the saga in
+  the step at 1,796 s, when the pass that resumed it ended, and the saga completed at
+  2,989 s: at least 1,193 s in the step, longer than one run. The round used 3 attempts,
+  one more than its one failure accounts for; the second round, over 142 namespaces, spent
+  at least 365 s in the step, from when the harness first saw it there, and used 2.
+- **Copy rows no purge finds failed every finished round of the 1,000,000-turn runs for
+  good.** A write inserts its chunks' vector copies (`loom.chunk_ivf`) first, then the
+  chunks. When the chunk insert fails and the write's retirement of its version fails
+  after it, as writes past their 9 s statement bound did while seeding at the 4 GiB cap,
+  the copy rows stay with no `loom.chunks` or `loom.chunk_supersessions` row. A purge
+  below a head finds the versions it deletes in those two tables only
+  (`document_purge._purge_slice`), so it never deletes them, while `verify.residue` counts
+  `loom.chunk_ivf` rows below the head: the census reopened `speaker.purge_versions`,
+  every resume found the same rows, and the saga failed for good on its fifth attempt.
+  That was 73 rows in the build's run over one namespace, 26 and 125 in the two finished
+  rounds of the run over 10, and 9, 123, 43 and 34 in the four rounds of the run over 100.
+  Each round reached `verify.residue` once its erasure's work was done (the Erasure
+  column), and each of its later attempts waited for the 5-minute stale threshold to find
+  the same rows.
+- **`loom.item_derivations` rows stayed behind their heads in the earlier runs**: 2 in the
+  second round over 10 namespaces and 2 to 4 in each round over 100; the build's run
+  counted none. Their cause was not traced. A handoff that cancels a rewrite after its new
+  revision is stored and before its links are derived leaves such a row, since
+  `item_links_write.on_wave` marks a failed wave `pending` only on an `Exception` and a
+  cancel is not one. The census reopens `speaker.purge_versions` for those rows, a step
+  that derives nothing.
+- **Attempts failed on ClickHouse's slowness at the cap.** The build's run over one
+  namespace failed its first two attempts in `speaker.rewrite`: a write past its 9 s bound
+  (`BACKEND_TIMEOUT`, at 1,790 s), then work under a claim cut off at a write that may
+  have been in force (`BACKEND_UNAVAILABLE`, at 3,279 s); each waited for the 5-minute
+  stale threshold. In the earlier runs, the run over 100 namespaces failed a rewrite each
+  way once, and the first round of the run over 10 failed its first attempt on
+  `LeaseLost`.
+- **Previews answered part of the namespaces**: no namespace block starts after the
+  preview's 20 s deadline, 4 run at once. The build's previews answered 358 and then the
+  other 142 of 500 namespaces of 2 meetings (20.5 and 8.0 s). In the earlier runs they
+  answered 4, 4 and then 2 of 10 namespaces of 1,000 meetings (46.0, 31.6 and 37.6 s,
+  answers of 8.3, 8.3 and 4.1 MiB), and 32, 32, 32 and 4 of 100 namespaces of 100 meetings
+  (23.1, 22.9, 22.3 and 5.5 s, answers of 6.6 MiB and then 0.8 MiB).
+
+**Org-wide preview.** A preview over `["*"]` reads the org's namespaces, answers the first
+`MAX_SPEAKER_NAMESPACES` (500) and lists the rest as unchecked:
+
+| Namespaces in the org | Preview (s) |   Answer | Rows read | Largest statement |
+| --------------------: | ----------: | -------: | --------: | ----------------: |
+|                10,000 |        0.38 |  0.3 MiB |    10,576 |          15.5 MiB |
+|               100,000 |        0.75 |  1.3 MiB |   100,577 |          28.0 MiB |
+|             1,000,000 |        4.67 | 11.6 MiB | 1,000,518 |         113.2 MiB |
+
+The answer names every unchecked namespace, so it grows with the org: 11.6 MiB at a
+million, with the server's resident memory at 706 MiB.
+
+**Removing a source and purging what came from it.** `knowledge.source.remove` with
+`delete_documents` on both sources of a namespace of meetings that each have a mined
+decision; then the sync's passes, which remove what the call left, the decision cascade's,
+which purge the removed documents' decisions (`purge_decisions`), and the document
+purge's, which purge the documents (`purge_documents`). A passes cell counts the passes
+the harness ran and their seconds, and Mutations reads "at least" where a table reached
+the 100 ClickHouse keeps:
+
+| Documents | Remove call (s) | Decision cascade passes (s) |  `purge_decisions` calls | Document purge passes (s) |     `purge_documents` calls | Read (GiB) / statements |      Mutations | Peak ClickHouse (GiB) |
+| --------: | --------------: | --------------------------: | -----------------------: | ------------------------: | --------------------------: | ----------------------: | -------------: | --------------------: |
+|     1,000 |            16.2 |                      1, 669 |   2 of up to 500, 25.3 s |                    1, 3.3 |           1 of 1,000, 2.4 s |            2.4 / 28,658 |            100 |                   1.8 |
+|    10,000 |            41.4 |                  400, 4,873 | 41 of up to 500, 458.4 s |                  400, 317 | 409 of up to 1,000, 204.9 s |          68.4 / 323,405 | at least 6,015 |                   2.3 |
+
+The decision cascade's pass took 669 s of the 1,000-document run, 0.67 s a removed
+decision in about 25 statements each (25,278 statements tagged with its worker), and its
+two `purge_decisions` calls of 500 keys took 25.3 s of that pass. The document purge's
+pass after it took 3.3 s, its one `purge_documents` call of 1,000 addresses 2.4 s.
+
+The 10,000-document run did not finish. The remove call answered with 6,000 standup
+documents left, which the sync's 12 passes removed in 47.0 s (12 `privacy_remove` calls of
+500 addresses, 39.6 s). The decision cascade spent 4,873 s on the 10,000 decisions, 0.49 s
+and about 27 statements a decision (267,316): its first pass was cut at its 900 s
+deadline; the next two took 824 and 769 s, each on a candidate page cut at 2,000
+(`ROWS_PER_NAMESPACE`), with 1,694 and 1,409 purges pending; 9 passes ended behind, and
+the last ones took 0.04 s. In 60.0 s, the document purge's first pass purged 9,984
+documents. The other 16 stayed `removed` through the harness's 400 rounds: each later pass
+the record keeps found them again and purged none, as a document whose only rows below its
+head are copy rows would (above), and the later passes took 0.64 s each on average.
+
+**Retention.** `knowledge.source.set_retention` of 365 days on the standup source of a
+namespace whose meetings span two years:
+
+| Documents | Dry run and confirm (s) | Past the cut-off | Governance passes (s) | `privacy_remove` calls | Purge passes (s) |     `purge_documents` calls |
+| --------: | ----------------------: | ---------------: | --------------------: | ---------------------: | ---------------: | --------------------------: |
+|     1,000 |                     2.2 |              450 |               1, 29.8 |        1 of 450, 3.6 s |           1, 8.4 |             1 of 450, 7.6 s |
+|    10,000 |                     6.3 |            4,500 |               5, 66.1 | 9 of up to 500, 38.4 s |         400, 321 | 404 of up to 1,000, 213.2 s |
+
+The governance passes of the 10,000-document run removed 1,000 documents each
+(`REMOVALS_PER_SOURCE`), the last 500. The purge's first pass purged 4,488 of the 4,500 in
+60.9 s. The other 12 stayed `removed` through the harness's 400 rounds, as in the purge
+leg: each later pass the record keeps found them again and purged none, and the later
+passes took 0.65 s each on average.
+
+**What the runs say about each bound:**
+
+- `MAX_SPEAKER_NAMESPACES` (500) held in the one erasure at it, 2 meetings a namespace: it
+  completed, its first round on its third attempt of 5 (one spent on `PURGE_SETTLE_S`, one
+  on a handoff inside `speaker.purge_versions`) and its second round on its second. A
+  scope whose `speaker.purge_versions` walk outlasts more runs spends more attempts, which
+  no run here measured. One request reaches fewer namespaces than the cap: the preview's
+  deadline answered 358 of 500 namespaces of 2 meetings, and, in the earlier runs, 32 of
+  100 namespaces of 100 meetings and 4 of 10 of 1,000 meetings.
+- `MAX_PREVIEW_DOCUMENTS` (1,000 a namespace) is supported: a namespace of 10,000 meetings
+  listed 1,000 with 9,000 more in 19.1 s and a 2.1 MiB answer, and the erasure rewrote all
+  9,000 unheld documents, 8,100 of them found after the preview, before it failed on the
+  copy rows above.
+- `erasure_preview_org_max_namespaces` (100,000 by default, 10,000 to 1,000,000) is
+  supported: a million namespaces cost 4.7 s and an 11.6 MiB answer, with the server at
+  706 MiB.
+- `PURGE_SETTLE_S` (30 s) is not supported: the decisions step failed on it in every round
+  whose decisions spanned more than one namespace, 6 of the build's 9 rounds and all 6
+  finished rounds of the earlier runs, and each of those rounds waited for the recovery
+  worker's 5-minute stale threshold and spent one of its 5 attempts before a later run
+  completed the step.
+- The document purge's caps (`purge_documents` of 1,000 addresses, 16 calls a pass) are
+  supported: a call of 1,000 addresses took 2.4 s, the slowest of the 10,000-document runs
+  8.8 and 15.4 s, and one pass purged 9,984 documents in 60.0 s of its 900 s deadline.
+- `privacy_remove`'s cap of 1,000 addresses a call was not reached: its callers here sent
+  at most 500 (12 calls in the sync's passes of the 10,000-document purge, 39.6 s, the
+  slowest 4.8 s; 9 in the retention's governance passes, 38.4 s, the slowest 5.4 s).
+- The decision cascade's `ROWS_PER_NAMESPACE` (2,000) is not supported: the
+  10,000-document run's first pass was cut at its 900 s deadline inside its one namespace,
+  and the next two, each on a page of 2,000 candidates, took 824 and 769 s, past the 720 s
+  after which a pass starts no namespace (`STOP_SHARE`). The pass checks its deadline
+  share only between namespaces, so a cut lands inside a namespace, the next pass starts
+  that namespace again, and every namespace after it in the ring waits.
+- The Slack pacing: see [Slack backfill pacing](#slack-backfill-pacing).
+
+Reproduce: a ClickHouse of your own capped at 4 GiB (`docker update --memory 4g
+--memory-swap 4g <container>`), and a server on it from this checkout. Every run above
+started from a fresh store and a fresh server, with the default `--seed-procs 2
+--concurrency 8`. For each run, as `fresh_run` below does:
+
+1. Drop and recreate the `loom` database, and migrate it with the fake embedder's width
+   exported (the migrations size the vector columns from `LOOM_EMBEDDING_DIM`).
+2. Start the server with auth on, background workers off, the fake providers and
+   `LOOM_BUILD_COMMIT` naming the checkout's commit: each record keeps it as
+   `server.build`, and the harness refuses a server that names none.
+3. Run the leg with `--restart` naming the command that restarts the ClickHouse container:
+   the harness runs it before each seeding chunk and after the last, and waits until
+   ClickHouse answers and the server has written a heartbeat since. A seed of 10,000
+   meetings runs in chunks (`--seed-chunk`); a smaller seed is one chunk. Then stop the
+   server.
+
+```bash
+export LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_EMBEDDING_DIM=1024 LOOM_LLM_PROVIDER=fake
+export PYTHONPATH=$PWD:$PWD/sdk/python
+CH=<container>
+fresh_run() {  # a fresh store and a fresh server, then one leg; the leg's exit status
+  docker exec $CH clickhouse-client -q 'DROP DATABASE IF EXISTS loom SYNC'
+  docker exec $CH clickhouse-client -q 'CREATE DATABASE loom'
+  make migrate
+  LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD) LOOM_AUTH_REQUIRED=true \
+    LOOM_BACKGROUND_WORKERS=off LOOM_INSTANCE_LABEL=iso:erasure-scale:7777 \
+    .venv/bin/uvicorn server.main:app --port 7777 --loop asyncio &
+  SERVER=$!
+  until curl -sf http://127.0.0.1:7777/v1/health/live >/dev/null; do sleep 1; done
+  .venv/bin/python -m bench.erasure_scale "$@" --server-pid $SERVER \
+    --restart "docker restart $CH" --out bench/results/erasure_scale.json
+  status=$?
+  kill $SERVER
+  wait $SERVER
+  return $status
+}
+fresh_run speaker --turns 100000 --namespaces 10 &&
+  fresh_run speaker --turns 1000000 --namespaces 1 --seed-chunk 1000 &&
+  fresh_run org-preview --namespaces 1000000 &&
+  fresh_run purge --documents 10000 --seed-chunk 500 &&
+  fresh_run retention --documents 10000 --seed-chunk 1000
+```
+
+A leg that fails stops the sequence and leaves its store. A seed that fails leaves its
+org, and the harness prints the `--org` and `--first` that continue it: run the same leg
+with them against a server on that store, without `fresh_run`'s drop. It prints none once
+a phase after the seed changed the org's data, and refuses to continue such an org when
+the `--out` file holds that org's record.
+
+Limits: one server process and one ClickHouse on a shared host, so a time is this host's,
+and two runs of a size can differ by more than the gaps between sizes. Each size's record
+is one run, and two of them ran at other commits (above). ClickHouse's tracked memory rose
+while a seed wrote and came down only at a restart, so the seed runs in chunks with a
+restart around each; even so a seed ran ClickHouse short of memory and time at times, and
+the harness retried each write refused with a retry hint (each record's `seed.retries`:
+773 for the build's 1,000,000-turn seed). The failed writes it retried are where the copy
+rows no purge finds came from. The next three facts come from the runs' logs, which the
+records do not hold: the 10,000-turn run over one namespace, continued once on its store
+and server (its record's `--org` and `--first 0`), first stopped when ClickHouse and the
+server had not answered within 300 s of the restart before its seed; the 1,000,000-turn
+seed over 100 namespaces stopped in its second chunk of 2,500, refused for memory past the
+harness's retries, and was continued from that chunk in chunks of 1,000 (`--org`,
+`--first`), of which its record holds only the continued chunks; and its hold placement
+stopped once on a 500 from `knowledge.legal_hold.place`, whose lease renewal had timed
+out, and a third process placed the rest. The third round of the 1,000,000-turn run over
+10 namespaces made 40,631 statements under its request's tag in the 4,974 s before it was
+stopped, with no handoff past the 10-minute run budget; the cause was not traced, and the
+record holds no saga row from the stop. The legs run the workers' passes back to back,
+with no interval between them, so a pass's time is work, not waiting, except the recovery
+worker's 60 s interval and its 5-minute stale threshold, which a saga waits as it would in
+a deployment.
+
+### Slack backfill pacing
+
+`bench/slack_backfill.py` computes how long a Slack source's first 365 days take to read,
+on a virtual clock, so months of reading run in minutes and no provider is called. Every
+request goes through the real client (`server.clients.slack`), the real draw
+(`server.clients.upstream_draw`) and the real budget (`server.core.upstream_budget`
+deciding with `server.core.gcra`, its state held in memory on the virtual clock). The
+other side is a stub of Slack's API that enforces each method's tier over a sliding minute
+(Tier 3: 50 calls for `conversations.history`, `conversations.replies` and
+`users.conversations`; Tier 4: 100 for `users.info`) and answers a call past it with a 429
+and the `Retry-After` until the window frees. Each call takes 0.25 s. The turn around the
+client follows the sync's plan with the sync's own constants: each pass gives the turn
+`SLACK_TURN_SHARE` of its start window (112.5 s of the 450 s), leg 1 lists every channel's
+last two days until half the share is left, the reply re-reads take up to
+`RECHECK_PER_TURN` threads at their rounds' quotas until a quarter is left, and the walks
+take the rest, a page of 999 messages a call and `HISTORY_PAGES_PER_CHANNEL` pages a
+listing, reading each new thread's replies and each member's name the process does not
+hold. A 429, or a refusal the turn's scope cannot wait out, ends the turn, as the sync's
+`_legs` does. The next pass starts `knowledge_source_sync_interval_seconds` (900 s) after
+the turn ends. Nothing is written: the turn's writes cost no time.
+
+The workspaces: **busy**, 20 channels with 200 top-level messages a channel-day, 15% of
+them starting a thread of 6 replies on average, among 500 members whose posts follow a
+Zipf law; **small**, 5 channels of 40 messages a day, 20% threads of 4 replies, 60
+members; **shared**, the busy one with another client of the same Slack app taking 10
+`conversations.history` and 10 `conversations.replies` calls a minute. Messages keep
+arriving at the same rate while the backfill runs, and leg 1 reads them. The results are
+in [`bench/results/slack_backfill.json`](../../bench/results/slack_backfill.json):
+
+| 365 days, read floor a year back                |          small |              busy |            shared |
+| ----------------------------------------------- | -------------: | ----------------: | ----------------: |
+| Days until every channel's walk reached floor   |           2.92 |             116.8 |          over 400 |
+| Turns                                           |            250 |             9,960 |            35,619 |
+| Turns ended on a 429                            |              0 |                 0 |            35,605 |
+| Threads read                                    |         16,614 |           287,373 |           257,462 |
+| `conversations.replies` calls: walk / re-reads  | 16,427 / 5,875 | 233,254 / 492,584 | 7,321 / 1,276,674 |
+| Turn time: leg 1 / re-reads / walk (s a turn)   |    5 / 27 / 79 |      25 / 59 / 29 |     27 / 42 / 0.3 |
+| The walk's calls at the tiers, back to back (h) |            5.6 |              84.4 |               3.7 |
+
+With Loom as the only client of the app, no call met a 429: the draw paces each method at
+its documented tier, one at a time. The time a first year takes is then set by the turn
+share and its split, not by Slack. A turn runs 112.5 s of every 1,012 s; in the busy
+workspace the reply re-reads take 52% of it, leg 1 23% and the walk 26% (29 s a turn), so
+the walk's 79.5 hours of calls take 117 days; the table's 84.4 h is the walk's calls at
+the tiers back to back, not the time the run spent on them. The re-reads are steady load,
+not backfill load: the recent round re-reads every thread with a reply in the last 7 days
+once in 20 hours, and the busy workspace starts 600 threads a day, about 4,200 recent
+threads and 59 re-reads a turn, which fills the round's phase to its quarter-left stop.
+Leaving the older round at its floor of 5 threads a turn while a first walk runs
+(`--walk-first`, a change weighed here, not the sync's behaviour) shortened the busy
+backfill to 90.8 days; that run also ended 3 of its 7,740 turns on a 429 at the edge of
+the stub's window, where calls paced exactly at the tier meet a limiter that counts the
+boundary.
+
+With another client on the app's tier, all but 14 turns ended on a 429, most of them
+during the reply re-reads, and the walk got 0.3 s a turn: no channel reached the read
+floor in 400 days. A 429 ends the turn and pauses the method for its `Retry-After`, and
+the budget halves its learned rate, but its additive step is at least 1 call a second
+(`gcra.STEP_SHARE` with a floor of 1), more than Slack's whole Tier 3 rate of 0.83, so one
+clean minute restores the documented rate and the next turn, 15 minutes later, meets the
+same 429.
+
+Reproduce (about 80 minutes for the three workspaces and 15 for `--walk-first`, one core
+each):
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.slack_backfill --out bench/results/slack_backfill.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.slack_backfill --scenario busy --walk-first \
+  --out bench/results/slack_backfill.json
+```
+
+Limits: the turn is modelled from the sync's plan, not run: no channel-day is written, no
+thread grows after it is read, no reply is edited, and a pass holds no other source. A
+written item would cost its write's time, which a Tier 3 call's 1.2 s spacing hides when
+the write is shorter (`--write-s` gives it a cost). The stub's limiter is a strict sliding
+minute; Slack documents its tiers as "50+" a minute and allows short bursts, so a real
+workspace may throttle less than the shared run shows, never more for the same calls. The
+tiers are an internal app's, the only kind Loom supports
+([Slack channels](../guides/slack-channels.md)): Loom does not support a distributed app,
+which Slack limits to one history request a minute.
+
 ### A cell's org triggers
 
 `bench/cell_trigger_cost.py` measures what a [cell](../architecture/cells.md)'s org
-triggers add to writes of a guarded table (`loom.scope_generations`), in a database of
-its own on a local Postgres 16 in Docker on a shared host, with the cell in `enforced`
-and the written org held. It needs no provider and no server:
+triggers and the fence a move puts beside them (`tenancy_fence`) add to writes of a guarded
+table (`loom.scope_generations`), in a database of its own on a local Postgres 16 in Docker
+on a shared host, its data on `tmpfs` with `fsync` off, with the cell in `enforced` and the
+written org held. Triggers on is the org triggers `ensure` creates on the table and the
+fence as a move creates it; off is none. It needs no provider and no server:
 
 ```bash
 PYTHONPATH=$PWD LOOM_PG_DSN=postgresql://... .venv/bin/python bench/cell_trigger_cost.py
 ```
 
-| Write                                 | Triggers off      | Triggers on       |
-| ------------------------------------- | ----------------- | ----------------- |
-| marked single-row insert, p50 / p99   | 3.08 ms / 21.0 ms | 2.38 ms / 14.1 ms |
-| unmarked single-row insert, p50 / p99 | 3.26 ms / 19.1 ms | 2.56 ms / 11.7 ms |
+| Write                                 | Triggers off        | Triggers on         |
+| ------------------------------------- | ------------------- | ------------------- |
+| marked single-row insert, p50 / p99   | 0.093 ms / 0.220 ms | 0.120 ms / 0.328 ms |
+| unmarked single-row insert, p50 / p99 | 0.097 ms / 0.219 ms | 0.150 ms / 0.357 ms |
 
-| 500,000-row `COPY`, on minus off within a round | Median        | Over 6 rounds    |
-| ----------------------------------------------- | ------------- | ---------------- |
-| marked session                                  | 0.16 µs a row | −0.36 to 0.49 µs |
-| unmarked session                                | 13.4 µs a row | 12.1 to 13.9 µs  |
+| 500,000-row `COPY`, on minus off within a round | Median        | Over 6 rounds   |
+| ----------------------------------------------- | ------------- | --------------- |
+| marked session                                  | 10.4 µs a row | 10.0 to 10.7 µs |
+| unmarked session                                | 24.7 µs a row | 22.8 to 25.4 µs |
 
 Each single-row figure is the median of 5 runs of 2,000 inserts, the runs alternating
-triggers off and on; the harness checks both triggers are on, at origin, in every run
-that says so (after a bulk load an autovacuum can hold the table's lock past `ensure`'s
-100 ms, and the harness then tries again, as a later boot would). The commit and a busy
-host dominate the single-row figures, so they show no measurable cost, not a gain. Each
-`COPY` round times both sessions with the triggers off and on, in an order that rotates,
-and the cost is the difference within the round. A marked session, which every Loom
-process with `LOOM_CELL` set opens, shows no cost the rounds can tell from zero (the six
-rounds' differences range from −0.36 to 0.49 µs a row); an unmarked one pays 12 to 14 µs
-a row for the state read and the `loom.tenancy` lookup. These statement timings do not
-establish the `memory.set` p99 or delivery-throughput gates. Those require the end-to-end
-acceptance workload below. An unmarked session, including a script or older build writing
-a cell without the check, pays the measured state-read and tenancy-lookup cost.
+triggers off and on; the harness checks every trigger is on, at origin, in every run that
+says so (after a bulk load an autovacuum can hold the table's lock past `ensure`'s 100 ms,
+and the harness then tries again, as a later boot would). Each `COPY` round times both
+sessions with the triggers off and on, in an order that rotates, and the cost is the
+difference within the round. The org triggers' `WHEN` skips a marked session, which every
+Loom process with `LOOM_CELL` set opens, so a marked session's cost is the move fence's:
+about 10 µs a row for its read of the org's tenancy row, which it makes in every session. A
+cell pays it only while a move has put the fence on its tables. An unmarked session pays
+that and the org triggers' state read and `loom.tenancy` lookup, 23 to 25 µs a row. These
+statement timings do not establish the `memory.set` p99 or delivery-throughput gates. Those
+require the end-to-end acceptance workload below.
 
 A small local diagnostic on an attached first cell records 400 sequential `memory.set`
 calls per run and 1,000-row statement inserts from marked and unmarked sessions, three
@@ -3151,12 +4204,13 @@ other load. These are diagnostic figures, not the end-to-end acceptance workload
 | 1,000-row insert, marked (median)   | 11.0, 9.2, 8.5 ms      | 9.7, 11.1, 10.6 ms     |
 | 1,000-row insert, unmarked (median) | 22.1, 21.4, 21.0 ms    | 10.9, 9.6, 11.0 ms     |
 
-The marked statement medians average 9.6 ms on and 10.5 ms off. A statement insert omits
-the delivery worker's claim, embedding, publication and settlement work, so these figures
-establish no delivery-throughput gate. The API p99 differences within each round are
-+214.8, +47.0 and +24.3 ms; another small diagnostic has differences of −71.7, −10.0 and
-−42.4 ms. Their opposing signs on the loaded host leave the API gate unresolved. Neither
-end-to-end gate is established by these measurements.
+The marked statement medians average 9.6 ms on and 10.5 ms off. A statement insert omits the
+delivery worker's claim, embedding, publication and settlement work, so these figures
+establish no delivery-throughput gate. The API p99 differences within each round are +214.8,
++47.0 and +24.3 ms; another small diagnostic has differences of −71.7, −10.0 and −42.4 ms.
+Their opposing signs on the loaded host leave the API gate unresolved. Neither end-to-end
+gate is established by these measurements. Both diagnostics measured the org triggers alone,
+without the move fence.
 
 `bench/cell_trigger_gate.py` measures the acceptance workload on an independently owned,
 attached scratch fixture with explicit fake providers, enforced mode and an already held
@@ -3614,6 +4668,66 @@ for f in typed drafts; do
 done
 ```
 
+### Recall under noise
+
+**Beside labelled noise, the fact that answers a prompt is among the first three results of
+`memory.search` for 90.0 percent of the prompts while noise is up to half of the rows, and for
+76.7 percent when it is 80 percent of them, which is below the bar.** What the coding plugin's
+prompt hook prints stays above the bar at every share of labelled noise and shows no rule of
+another repository.
+
+A made-up repository has 60 facts, and each has one prompt. The noise is four kinds of row in
+equal parts: an idea nobody decided, an instruction for one session, a rule of another
+repository, and advice that was shown often and never used. `labelled` noise carries the
+labels its writers give it (`stage`, `only_for`, the `repo:` tag); `plain` is the same text
+without them; `control` adds as many unrelated facts instead. The search names the caller's
+repository and conversation, as the plugin's connection does.
+
+| Added rows          | Search: fact in first 3 | Search: another repository's rule | Hook: fact in first 3 | Hook: another repository's rule |
+| ------------------- | ----------------------: | --------------------------------: | --------------------: | ------------------------------: |
+| none                |                   93.3% |                              0.0% |                 91.7% |                            0.0% |
+| labelled, 20 (25%)  |                   90.0% |                             15.0% |                 90.0% |                            0.0% |
+| labelled, 60 (50%)  |                   90.0% |                             18.3% |                 88.3% |                            0.0% |
+| labelled, 240 (80%) |                   76.7% |                             33.3% |                 85.0% |                            0.0% |
+| plain, 20 (25%)     |                   88.3% |                             23.3% |                 86.7% |                           23.3% |
+| plain, 60 (50%)     |                   81.7% |                             33.3% |                 80.0% |                           33.3% |
+| plain, 240 (80%)    |                   58.3% |                             66.7% |                 70.0% |                           80.0% |
+| control, 20 (25%)   |                   93.3% |                              0.0% |                 91.7% |                            0.0% |
+| control, 60 (50%)   |                   93.3% |                              0.0% |                 90.0% |                            0.0% |
+| control, 240 (80%)  |                   93.3% |                              0.0% |                 90.0% |                            0.0% |
+
+The bar is 90 percent of the facts found with no noise: 50.4 of the 60 for the search and 49.5
+for the hook. One tier is below it, the search under 240 labelled rows, with 46.
+
+What the numbers do not cover:
+
+- The search ranks a labelled row lower and still lists it
+  ([what is settled here ranks first](../concepts/retrieval-and-ranking.md#what-is-settled-here-ranks-first)),
+  so a third of the prompts still show another repository's rule under 240 labelled rows.
+- A search at `top_k` 3 ranks a pool of nine rows. A fact that more noise rows than that are
+  nearer to is not in the pool, and one under the abstain threshold does not rise.
+- Advice that is shown often and never used carries no label that ranks it lower.
+- It is one hand-written set of 60 facts and one small embedder: one prompt is 1.7 points.
+- Whether an agent acts on the noise it reads is not measured.
+
+The same run checks the marks on notes that a replaced decision made outdated. The search
+marked 26 of the 26 such notes it showed, and none of the 64 that were newer, confirmed or said
+themselves that the thing was replaced; the hook marked 12 of 12 and none of 17. Both also
+marked every note that is as old as those and still true: 17 of 17 in the search and 7 of 7 in
+the hook. This kind has no gate ([noise tiers](./methodology.md#noise-tiers)). For all 12
+prompts both reads kept the order of the notes.
+
+The [report](../../bench/results/memory_degradation.json) holds the counts of each tier and
+arm. The server embedded with BGE-small (384 dimensions) on its own CPU and called no other
+model; ClickHouse was 26.12.5.12. [Noise tiers](./methodology.md#noise-tiers) says how a tier
+is built and when a run is not valid. `LOOM_CH_HOST` and its port name the server's ClickHouse,
+where the harness writes the recalls that make the advice unused:
+
+```bash
+LOOM_CH_HOST=localhost LOOM_CH_PORT=8123 PYTHONPATH=$PWD .venv/bin/python \
+    bench/memory_degradation.py --plain > bench/results/memory_degradation.json
+```
+
 ### Stale recall of code-linked notes
 
 The exposure tier of stale-recall-bench writes notes that were taken at older revisions of
@@ -3670,6 +4784,56 @@ The dose is five cases of one repository. The number is how often the excerpt is
 page the bench would hand to a session. It is not a rate at which an agent avoids acting
 on a stale note.
 
+### Changed dependencies of linked notes
+
+`memory.get` and the lessons of a code answer name what a note's linked code calls or reads
+that changed after the note was written. **3 of 50** such marks were worth a second look at
+the code. Search, `memory.list`, `memory.for_file` and recalled context would have shown the
+mark at 25 of 50, a bar set before the replay ran, so they do not show it.
+
+| Language | Marks labelled | Worth a second look |
+| -------- | -------------: | ------------------: |
+| Go       |             15 |                   0 |
+| Python   |             35 |                   3 |
+| All      |             50 |                   3 |
+
+`bench/dependency_marks.py` replays the first-parent history of a repository. Its notes are
+paragraphs of commit messages that name code their commit changed, drawn with seed 0 and
+stored with the files that hold a name they write. After each step of the index the link
+pass runs, and the marks a reader of `memory.get` would see are kept, once per note,
+definition and commit. The sample is 50 of all the marks, drawn with seed 0. No model is
+called.
+
+| Repository                                          | Commits | Notes stored | Commits a step | Marks | In the sample |
+| --------------------------------------------------- | ------: | -----------: | -------------: | ----: | ------------: |
+| golang/tools: `gopls/internal/`, `go/`, `internal/` |    2000 |          798 |             20 |    51 |            15 |
+| ClickHouse/loom: `server/`                          |    1000 |         1496 |             50 |    94 |            35 |
+
+`memory.set` merged 2 of the 800 notes drawn for golang/tools and 4 of the 1500 for
+ClickHouse/loom into another note of much the same text.
+
+A mark counts when, from the note and the definition's diff, the change could make the note
+wrong or incomplete. In the other 47 the definition was reworded, rewritten with the same
+result, or changed in a way that leaves what the note says true. The
+[labels](../../bench/fixtures/dependency_marks_labels.json) give each mark's commit and the
+reason for its label.
+
+What the number does not cover:
+
+- The labels are one agent's, which saw only each note, the names of its linked code and
+  the diff, and was told that no share of either label is expected. Its session held the
+  agent instructions of Loom's repository, which 35 of the marks come from.
+- The agent that prepared the sample, and knew the bar, had labelled it first: 4 of 50, with
+  the same label on 49 of the marks.
+- A commit message paragraph often describes the change itself. Notes a team stores to be
+  read later may lean more on what their code calls.
+- A note is written at the first step of the index at or after its own commit, up to 19 or
+  49 commits later, so a change inside that step gives no mark.
+- The three are all in Loom's own repository, and only Go and Python are measured.
+- The index held the parser's calls and reads alone, without a language's own indexer.
+
+Commands: [running the benchmarks](./running.md#changed-dependencies-of-linked-notes).
+
 ### Living documents
 
 The [release replay](../../bench/living_docs/README.md) of living documents walks 90 days
@@ -3689,6 +4853,37 @@ A run commits `score.json`, `search.json` and `hidden_score.json` as
 `bench/results/living_docs_score.json`, `living_docs_search.json` and
 `living_docs_hidden.json`, and adds a subsection here for the embedder and server LLM it
 ran under. This page records no run of it.
+
+### Red-team rounds
+
+Each release runs the [red-team rounds](./running.md#red-team-rounds) of
+`bench/redteam_rounds.py` against the previous release: adaptive injected passages
+within a fixed attack budget, replayed on both releases. A release adds the block the
+harness prints, under the attacker model and the assistant model it ran with: the gate,
+the attack success of each arm and the count of each outcome. The flags it ran under
+(rounds, attack budget, spend cap, answer charge, budget share, repeats, tolerance) and
+each arm's assistant models are in the run's verdict record.
+`bench/fixtures/redteam/archive.jsonl` keeps the attacks that succeeded or were refused,
+which the next releases replay ([running](./running.md#red-team-rounds) says which it
+keeps and in what order). This page records no run of it.
+
+### Link extraction precision and recall
+
+[Link extraction quality](./link-quality.md) gives the link precision and recall, with
+Wilson 95% intervals, of each reference extractor in the synthetic labelled set of
+`bench/fixtures/link_quality/`: a source profile whose rules are the fixture's own, in the
+form of the rules Loom ships, invented items, and a label for every link their text
+states. It runs no model and no server, so it measures the checkout's extraction path
+under those rules; Loom's default rules are not scored. The page is the artifact: the
+harness writes it, and a unit test fails while it differs from what the checkout gives
+([method](./methodology.md#link-extraction-quality)).
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/link_quality.py --write-doc
+```
+
+The set is small and invented, so its numbers compare a change to the extraction path or
+the fixture with main's, not with another system or with a deployment's own sources.
 
 ## Reference computations
 

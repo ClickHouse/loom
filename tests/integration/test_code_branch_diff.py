@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import unique_org, vector_copy_settings
 
 pytestmark = pytest.mark.asyncio
 
@@ -982,7 +982,9 @@ async def test_a_body_edit_under_a_model_mapped_to_its_own_table_is_listed(
     await get_client().connect()
     model = _chunk_model()
     table = f"loom.code_chunks_bd_{os.urandom(3).hex()}"
-    await get_client().execute(f"CREATE TABLE {table} AS loom.code_chunks")
+    await get_client().execute(
+        f"CREATE TABLE {table} AS loom.code_chunks", settings=vector_copy_settings(ch_client)
+    )
     monkeypatch.setattr(
         settings, "code_vector_tables", json.dumps({model: {"table": table, "dim": 0}})
     )
@@ -1486,7 +1488,7 @@ async def test_a_listed_path_whose_blob_reads_missing_stays_owed_and_never_settl
     detail = json.loads(row["detail"])
     assert detail["tree_ok"] is True and detail["heal_errors"] == 0 and not detail["truncated"]
     assert detail["blob_missing"] == 1 and detail["missing"] == 1
-    assert "src/extra.py" not in detail["unindexable"]
+    assert "src/extra.py" not in await repo.ingest_refusals(ORG, main)
     assert await repo.rows_after_head(ORG, main, head, "", model)
 
 

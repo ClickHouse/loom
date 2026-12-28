@@ -1,15 +1,16 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { adminEverywhere, hasAdminClaim } from "./role";
-import type { NamespaceRole } from "./namespaceRole";
+import { hasAdminClaim } from "./role";
+import type { HeldRole } from "./namespaceRole";
 
 /**
  * "The dashboard never issues a request the token cannot make; when the
  * role is unknown it does not poll."
  *
- * Every background read the dashboard fires on mount or on a timer goes
- * through `canCall` first. It answers from what the client already holds —
- * the whoami claims and the caller's role on the current namespace
- * (`roleOnNamespace`) — and never from a probe request.
+ * The Sidebar's badge polls and probes go through `canCall` first, and a page's reads
+ * through `canCallPage` (callReason.ts), which answers the same for an op of this table
+ * or of the one that loads with the pages. Each answers from what the client already
+ * holds — the caller's role on the current namespace, which `roleOnNamespace` reads from
+ * the whoami claims and list_mine's rows — and never from a probe request.
  *
  * Each entry is a registry op (`server/operations/*.py`, `required_role`).
  * The transport refuses it with AUTH_INSUFFICIENT unless the principal
@@ -36,81 +37,49 @@ export interface OpGate {
 // costs bytes on every page load.
 const VIEWER = { min: "viewer" } as const satisfies OpGate;
 const WRITER = { min: "writer" } as const satisfies OpGate;
-const ADMIN = { min: "admin" } as const satisfies OpGate;
 
 export const OP_MIN_ROLE = {
-  // Gated at a call site: Sidebar badge polls, Recent / MemoryInspector conflict chips.
-  // This table loads at boot: an op only `callReason` or `needsLine` is asked about goes in
-  // callReason.ts's `PAGE_OP_MIN_ROLE`, which loads with the pages.
-  "conflicts.list": VIEWER,
+  // Gated at a call site the shell holds: the Sidebar's badge polls and probes.
+  // This table loads at boot: an op only a page asks about (`canCallPage`, `callReason`,
+  // `needsLine`, `canCallOn`) goes in callReason.ts's `PAGE_OP_MIN_ROLE`, which loads with
+  // the pages.
   "cost.budget_status": VIEWER,
   "agents.connected": VIEWER,
-  "audit.list": VIEWER,
-  // Holds and erasures' list of holds, and the hold facts a badge's tooltip reads.
-  "knowledge.legal_hold.list": ADMIN,
-  // Setup's "Never save" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
-  // not list the blacklist for every visitor — that is one AUTH_INSUFFICIENT per page
-  // load from a viewer token with no memory namespace. The blacklist ops are
-  // namespace-scoped (`server/memory/api/ops_blacklist.py`: list VIEWER, add and sweep
-  // WRITER, remove ADMIN); the panel reads only when the role is known; its add form shows
-  // for every role, disabled below writer, and each control says what it needs.
-  // Setup's `memory.list` total for the checklist is gated the same way.
-  "blacklist.list": VIEWER,
-  "blacklist.add": WRITER,
-  "blacklist.remove": ADMIN,
-  "memory.auto_retirements": VIEWER,
-  "memory.list": VIEWER,
   // The sidebar's probe of watched edges; Health's namespace section and the Memories page's
   // Out of date chip read it on open for a role that reaches it.
   "memory.health": VIEWER,
-  // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,
-  // and every verb on a document source, its retention included; the Library's Sources section (`canCall`) and its
-  // writes (`needsLine`).
-  "knowledge.add": WRITER,
-  "knowledge.delete": WRITER,
-  "knowledge.source.add": WRITER,
-  "knowledge.source.check": WRITER,
-  "knowledge.source.rotate": ADMIN,
-  "knowledge.source.remove": WRITER,
-  "knowledge.source.sync_now": WRITER,
-  "knowledge.source.set_retention": ADMIN,
-  "knowledge.source.set_rules": ADMIN,
-  // The card's Markdown files as documents (`canCallOn`): the switch and its Save.
-  "code.repo.set_documents": ADMIN,
-  // The card's Check documents (`canCallOn`), and the Library's Checks and the Assistant
-  // page's documents card (`callReason`).
-  "knowledge.inspect": VIEWER,
-  // The Library's gaps tile lists other people's questions.
-  "knowledge.gaps.list": ADMIN,
   // A writer decides the session memories it wrote in a namespace that is its own; an
   // administrator decides the rest, and acceptance needs a human one.
   "memory.proposal_decide": WRITER,
-  // A skill's page offers Publish and Send back on a draft to this role.
-  "skill.decide": ADMIN,
-  // The Library's draft review and the queue's Document drafts tab offer the decision to a
-  // role that publishes drafts.
-  "knowledge.draft_decide": WRITER,
-  // The assistant's draft of a namespace guide opens the guide editor.
-  "namespace.guide_set": WRITER,
-  // The header bell polls `task.counts` only for a known role.
-  "task.counts": VIEWER,
 } as const satisfies Record<string, OpGate>;
 
 export type GatedOp = keyof typeof OP_MIN_ROLE;
 
-export const RANK: Record<MinRole, number> = { viewer: 1, writer: 2, admin: 3 };
+// `none`: the server answered that the token holds no role there (`HeldRole`), below viewer.
+export const RANK: Record<HeldRole, number> = { none: 0, viewer: 1, writer: 2, admin: 3 };
+
+/** Whether `role` is one an op can ask for: `RANK`'s keys but `none`, which no op asks. */
+export function isMinRole(role: string): role is MinRole {
+  return role === "viewer" || role === "writer" || role === "admin";
+}
+
+/** Whether a known `role` reaches `min`, the role an op, a control or a request asks for.
+ *  No role read (`null`) reaches nothing, and neither does the role the server answered as
+ *  none. */
+export function allows(min: MinRole, role: HeldRole | null): boolean {
+  return role !== null && RANK[role] >= RANK[min];
+}
 
 /**
  * True when the client can show that the current principal is allowed to
- * call `op` on the current namespace. An admin claim that reaches every
- * namespace (`adminEverywhere`; or auth off) is enough for anything; otherwise
- * `role` must be known and reach the op's minimum. `null` — list_mine not loaded, failed, or holding no row for the
- * namespace — is "unknown", and unknown never sends a request.
+ * call `op`: a known `role` on the op's namespace that reaches the op's minimum. The role
+ * read is the one place a claim becomes a role: `roleOnNamespace` reads admin for an admin
+ * claim that reaches the namespace (or auth off), with list_mine's rows or without. With
+ * no role read (`null`: no namespace, list_mine not loaded, failed, or holding no row for
+ * the namespace, under no such claim) the caller is "unknown", which never sends a request.
  */
-export function canCall(op: GatedOp, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
-  if (adminEverywhere(whoami)) return true;
-  if (role === null) return false;
-  return RANK[role] >= RANK[OP_MIN_ROLE[op].min];
+export function canCall(op: GatedOp, role: HeldRole | null): boolean {
+  return allows(OP_MIN_ROLE[op].min, role);
 }
 
 /**

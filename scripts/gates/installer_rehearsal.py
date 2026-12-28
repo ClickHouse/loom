@@ -554,7 +554,9 @@ class Rehearsal:
         status = health(port)
         check(status["status"] == "ok", f"{distro}: health answered {status}")
         key = f"rehearsal/{distro}"
-        request(port, "memory.set", {"memory_key": key, "value": f"Installed on {distro}"})
+        # Waits for the vector the search below reads.
+        fact = {"memory_key": key, "value": f"Installed on {distro}", "wait_for_verdict": True}
+        request(port, "memory.set", fact)
         hits = request(port, "memory.search", {"query": f"Installed on {distro}"})["results"]
         check(any(hit["memory_key"] == key for hit in hits), f"{distro}: search missed {key}")
         secret = read_env(home)["LOOM_JWT_SECRET"]

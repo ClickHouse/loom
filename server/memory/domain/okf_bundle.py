@@ -41,7 +41,8 @@ symmetric) so the bundle has a graph an OKF validator can walk. Concepts
 that link to nothing remain orphans, which the CLI reports rather than
 hides. The `loom:` block also carries the row's provenance tier
 (`source_class`), `sensitivity`, `superseded_by` and `valid_to` so a round
-trip cannot launder an inference into a first-hand fact.
+trip cannot launder an inference into a first-hand fact, and `pinned` and
+`files` so a copy keeps its pin and its place in `memory.for_file`.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
@@ -57,7 +59,10 @@ import yaml  # stubs: types-PyYAML (dev extra)
 
 from server.core.hashing import sha256_value
 from server.knowledge.domain.section_split import frontmatter_block
+from server.memory.domain.edge_relations import canonical_edge
+from server.memory.domain.files import normalize_files
 from server.memory.domain.sensitivity import LEVELS, is_high
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 OKF_VERSION = "0.2"
 RESERVED_FILES = frozenset({"index.md", "log.md", "AGENTS.md", "README.md"})
@@ -111,6 +116,9 @@ RELATED_HEADING = "# Related Concepts"
 # `bench_related` are telemetry. They stay in ClickHouse and out of the bundle.
 EXCLUDED_EDGE_RELATIONS = frozenset({"precedes", "recalled_for_review", "bench_related"})
 SUPERSEDES = "supersedes"
+# What the explanation of every link an import writes starts with, before the path of the
+# concept that carries it: a link without it is one the import did not write.
+IMPORT_LINK_MARK = "okf bundle: "
 # The provenance classes a bundle may declare on import: the
 # ones that say "not first-hand". A bundle claiming `asserted`, `extracted`
 # or `observed` is ignored — the server decides those.
@@ -262,7 +270,7 @@ def memory_to_concept(
     `entry` keys read: memory_key, memory_type, value, tags, agent, created_at,
     updated_at, status, expires_at, valid_at, confidence, content_sha256,
     memory_id, namespace, entities, source_resource_id, source_trace,
-    verified_by, verified_at, verification. Missing keys fall back.
+    verified_by, verified_at, verification, pinned, files. Missing keys fall back.
     """
     memory_key = str(entry["memory_key"])
     memory_type = str(entry.get("memory_type") or "").strip() or "semantic"
@@ -332,6 +340,15 @@ def memory_to_concept(
     loom_extra["superseded_by"] = str(entry.get("superseded_by") or "")
     if entry.get("valid_to"):
         loom_extra["valid_to"] = _iso(entry["valid_to"])
+    # A retired row's pin guards nothing, and an import would write that row live.
+    if (
+        entry.get("pinned")
+        and not entry.get("tombstoned_at")
+        and loom_extra["status"] in SERVED_STATUSES
+    ):
+        loom_extra["pinned"] = True
+    if entry.get("files"):
+        loom_extra["files"] = [str(f) for f in entry["files"]]
     # Empty identity fields say nothing and churn diffs; drop them.
     loom_extra = {k: v for k, v in loom_extra.items() if v not in ("", None, [])}
 
@@ -600,6 +617,11 @@ def concept_to_memory(
         payload["entities"] = [str(e) for e in loom["entities"]]
     if loom.get("valid_at"):
         payload["valid_at"] = str(loom["valid_at"]).rstrip("Z")
+    if loom.get("pinned") is True:
+        payload["pinned"] = True
+    files = loom.get("files")
+    if isinstance(files, list) and all(isinstance(f, str) for f in files):
+        payload["files"] = normalize_files(files)
     return payload
 
 
@@ -718,6 +740,37 @@ def resolve_relates_to(
                 }
             )
     return links, unresolved
+
+
+def links_left_behind(
+    own: Iterable[Mapping[str, Any]],
+    wanted: Collection[tuple[str, str, str]],
+    ends: Collection[str],
+) -> tuple[list[tuple[str, str, str]], int]:
+    """The links a pruning import retracts, each `(from_key, to_key, relation)` as
+    memory.link stores it, and how many it keeps. `own` are the caller's live rows of the
+    target's links (`from_key`, `to_key`, `relation`, `explanation`). A link an import
+    wrote (its explanation starts with IMPORT_LINK_MARK) that is not among the bundle's
+    `wanted` edges has left the bundle. It is retracted when both its keys are among
+    `ends`, the keys the bundle holds and those of the rows the run pruned, and kept
+    otherwise: every import writes the same mark, and the imports of one subject are one
+    author, so the mark alone does not say which bundle a link belongs to."""
+    gone: set[tuple[str, str, str]] = set()
+    kept: set[tuple[str, str, str]] = set()
+    for row in own:
+        if not str(row.get("explanation") or "").startswith(IMPORT_LINK_MARK):
+            continue
+        stored = canonical_edge(
+            str(row.get("from_key") or ""),
+            str(row.get("to_key") or ""),
+            str(row.get("relation") or ""),
+        )
+        edge = (stored.from_key, stored.to_key, stored.relation)
+        if edge in wanted:
+            continue
+        ours = edge[0] in ends and edge[1] in ends
+        (gone if ours else kept).add(edge)
+    return sorted(gone), len(kept)
 
 
 def concept_paths_by_key(concepts: list[Concept]) -> dict[str, str]:
@@ -892,13 +945,20 @@ def plan_bundle(
     edges: list[dict[str, Any]] | None = None,
     build_commit: str = "",
     complete: bool = False,
+    links_complete: bool = False,
 ) -> dict[str, str]:
     """Return {relative_path: file_text} for a complete OKF v0.2 bundle.
-    `edges` are the namespace's live `operator_edges` rows.
+    `entries` are the rows the export writes: those it read, less the `high`
+    rows it holds home and, under `loom export --own`, the rows an import
+    wrote. `edges` are the live `operator_edges` rows it read, less, under
+    `--own`, those an import wrote; one is written only when both its keys
+    are among `entries`.
     The root `index.md` frontmatter carries the generation pointer:
     `corpus_digest`, `concepts`, `exported_at` (a date), when known the
-    `build_commit` that rendered it, and `complete: true` when `entries` is
-    every row of the namespace (prune trusts nothing else)."""
+    `build_commit` that rendered it, `complete: true` when the export read
+    every row of the namespace (prune trusts nothing else), and
+    `links_complete: true` when it also read every typed link of it (the
+    import retracts a link on nothing else)."""
     concepts = plan_concepts(entries, edges)
     by_id = {c.id: c for c in concepts}
     links = related_links(concepts)
@@ -924,6 +984,10 @@ def plan_bundle(
         pointer["build_commit"] = build_commit
     if complete:
         pointer["complete"] = True
+        # A typed link is written only between two rows of the bundle, so only an
+        # export that read every row knows which links belong in it.
+        if links_complete:
+            pointer["links_complete"] = True
     root_fm = (
         yaml.safe_dump(
             {"okf_version": OKF_VERSION, "loom": pointer},

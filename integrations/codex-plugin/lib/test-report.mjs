@@ -19,7 +19,7 @@ import { hookClient } from "./hook-client.mjs";
 import {
   agentMode,
   envSwitch,
-  gitToplevel,
+  hookCheckout,
   pathUnder,
   planeEnabled,
   promptContextOn,
@@ -120,7 +120,7 @@ export function startReport(payload, { env = process.env, platform = process.pla
     if (readSessionState("test-report", sessionId).refused) return false;
     const cwd = payload.cwd || process.cwd();
     const file = reportPath(sessionId);
-    if (!wantsReport({ root: gitToplevel(cwd) || cwd, env, platform, file })) return false;
+    if (!wantsReport({ root: hookCheckout(payload).root() || cwd, env, platform, file })) return false;
     writePrivateFile(file, "");
     if (!appendEnvLine(env.CLAUDE_ENV_FILE, envLine(file))) return false;
     const st = fs.statSync(file);

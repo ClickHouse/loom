@@ -215,3 +215,197 @@ def test_a_provider_key_left_installed_is_gone_before_the_next_test(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
     )
     result.assert_outcomes(passed=2)
+
+
+_PASS_TESTS = """
+import pytest
+
+from server.core import org_registry
+from server.workers import pass_context
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _a_pass_bound_for_the_module():
+    # Bound before the guard's own setup for each test, so only the guard's unbinding keeps
+    # it from the tests; checked here at the end, so a guard that does not put it back after
+    # a test errors.
+    ctx = pass_context.begin("m")
+    yield
+    assert pass_context.current() is ctx and org_registry._pass.get()[0] == "m"
+    pass_context.clear()
+
+
+def test_a_pass_left_bound():
+    pass_context.begin("w")
+
+
+def test_a_registry_pass_left_bound():
+    org_registry.begin_pass("r")
+
+
+def test_the_next_test_starts_with_no_pass_bound():
+    assert pass_context.current() is None and org_registry._pass.get() is None
+"""
+
+
+def test_a_pass_left_bound_fails_the_test(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest(
+        "from tests.unit.conftest import _pass_context_left_as_found  # noqa: F401\n"
+    )
+    pytester.makepyfile(test_inner=_PASS_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    result.assert_outcomes(passed=3, errors=2)
+    result.stdout.fnmatch_lines(
+        [
+            "*test left a pass of 'w' in pass_context and a pass of 'w' in org_registry bound*",
+            "*test left a pass of 'r' in org_registry bound*",
+        ]
+    )
+
+
+_SHAPE_TESTS = """
+import pytest
+
+from server.observability.budget_shape import (
+    budget_shape_var,
+    current_budget_shape,
+    note_budget_shape,
+)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _a_shape_noted_for_the_module():
+    # Noted before the guard's own setup for each test, so only the guard's clearing keeps
+    # it from the tests; checked at the end, so a guard that does not put it back errors.
+    token = budget_shape_var.set("m")
+    yield
+    assert current_budget_shape() == "m"
+    budget_shape_var.reset(token)
+
+
+def test_a_shape_left_noted():
+    note_budget_shape("decision")
+
+
+def test_the_next_test_starts_with_no_shape():
+    assert current_budget_shape() == ""
+"""
+
+
+def test_a_budget_shape_left_noted_fails_the_test(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest(
+        "from tests.unit.conftest import _budget_shape_left_as_found  # noqa: F401\n"
+    )
+    pytester.makepyfile(test_inner=_SHAPE_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    result.assert_outcomes(passed=2, errors=1)
+    result.stdout.fnmatch_lines(["*test left the budget shape 'decision' noted*"])
+
+
+_HINT_TESTS = """
+import pytest
+
+from server.observability.ledger import _hint_code_var, current_hint_code, set_hint_context
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _a_code_published_for_the_module():
+    # Published before the guard's own setup for each test, so only the guard's clearing
+    # keeps it from the tests; checked at the end, so a guard that does not put it back
+    # errors.
+    token = _hint_code_var.set("m")
+    yield
+    assert current_hint_code() == "m"
+    _hint_code_var.reset(token)
+
+
+def test_a_code_left_published():
+    set_hint_context("x")
+
+
+def test_the_next_test_starts_with_no_code():
+    assert current_hint_code() == ""
+"""
+
+
+def test_a_hint_code_left_published_fails_the_test(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest(
+        "from tests.unit.conftest import _hint_code_left_as_found  # noqa: F401\n"
+    )
+    pytester.makepyfile(test_inner=_HINT_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    result.assert_outcomes(passed=2, errors=1)
+    result.stdout.fnmatch_lines(["*test left the mentor hint code 'x' published*"])
+
+
+_WIRING_TESTS = """
+import pytest
+
+from server import wiring
+from server.core import ch, pg, pg_mirrors
+
+HELD = "loom.held_mirror"
+
+
+async def _held_rows(_conn, keys):
+    return []
+
+
+async def _held_guard(sql, table, extra):
+    return extra
+
+
+def _held_only():
+    return pg_mirrors.tables() == [HELD] and ch._STATEMENT_GUARDS == [_held_guard]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _wiring_held_for_the_module():
+    # Registered before the guard's own setup for each test, so a guard that empties the
+    # registry rather than putting back what was there drops them; checked at the end.
+    pg_mirrors.register(pg_mirrors.Mirror(HELD, ("subject",), _held_rows))
+    ch.add_statement_guard(_held_guard)
+    yield
+    assert _held_only()
+    pg_mirrors.unregister(HELD)
+    ch._STATEMENT_GUARDS.remove(_held_guard)
+
+
+def test_a_command_wired_in_postgres_mode(monkeypatch):
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    wiring.wire()
+    assert "loom.namespaces" in pg_mirrors.tables() and pg_mirrors.guard in ch._STATEMENT_GUARDS
+
+
+def test_the_next_test_finds_the_wiring_as_it_was():
+    assert _held_only()
+"""
+
+
+def test_postgres_mode_wiring_is_put_back_before_the_next_test(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest(
+        "from tests.unit.conftest import _postgres_wiring_left_as_found  # noqa: F401\n"
+    )
+    pytester.makepyfile(test_inner=_WIRING_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    result.assert_outcomes(passed=2)

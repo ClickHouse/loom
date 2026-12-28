@@ -110,9 +110,9 @@ class AgentEvent:
     # The LLM columns above are what the server spent; this
     # is what the agent has to read.
     response_tokens: int = 0
-    # The traffic class the request ran under — production |
-    # interactive | bench — resolved from the token claim, the namespace row
-    # or the request's hint.
+    # The traffic class the request ran under (production, interactive, bench or
+    # background), from the token claim, the namespace row or the request's hint;
+    # '' on a worker row, which is no request.
     traffic_class: str = ""
     # The verified token subject that made the call
     # (`sa:<client>-<hash>` for a service account, the login subject for a
@@ -134,7 +134,8 @@ class AgentEvent:
     # (`ledger.turn_identity`); '' when it declared none or a malformed one.
     prompt_id: str = ""
     tool_call_id: str = ""
-    # The bot the call ran as and the principal its answer reached; '' when unrecorded.
+    # The bot behind the call, by its name, and the principal its answer reached; ''
+    # when unrecorded.
     bot: str = ""
     audience: str = ""
     # Model calls with no price for the call's kind (`cost_accumulator.is_priced_for`).

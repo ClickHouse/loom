@@ -1,13 +1,14 @@
-"""Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom why`,
-`loom catch-up` or `loom pr decisions` command runs in, read with `git` itself, the
-comparison of a marked repository section with the checkout's copy, and the rule a
-repository reference, read from git or typed, is read by.
+"""Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom lookup`,
+`loom why`, `loom call`, `loom catch-up` or `loom pr decisions` command runs in, read with
+`git` itself, the comparison of a marked repository section with the checkout's copy, and
+the rule a repository reference, read from git or typed, is read by.
 
 Each read answers None or '' where git is missing, slow, or the directory is not a
 checkout: a command then acts as it would outside one."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -21,7 +22,8 @@ from loom._section_split import hashed_sections, text_sha256
 GIT_TIMEOUT_S = 1.0  # one read of local refs or config; a hung git never holds a command
 LIST_TIMEOUT_S = 30.0  # a listing of a large checkout's files or changes, or a walk of its history
 # One walk of the history near HEAD (the remote branches holding it, a merge base) or a
-# diff of one file: a command that reads where its lines are waits no longer.
+# diff of the files an answer names: a command that reads where its lines are waits no
+# longer.
 NEAR_TIMEOUT_S = 5.0
 # A larger file is not read, so its sections are not compared.
 LOCAL_FILE_MAX_BYTES = 1024 * 1024
@@ -43,6 +45,14 @@ USER = re.compile(r"[^/?#]*@")
 # or `#`, which ends at the next `@`. A `[` that opens the authority starts a host in
 # brackets, read whole with the `:` it holds; anywhere else it is a character of the run.
 NO_PORT = re.compile(r"(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@")
+# What git reads the host of a remote by: a `/` ends it and square brackets hold it.
+# git percent-decodes a URL once first, so each is matched written or percent-encoded.
+HOST_MARK = re.compile(r"[/\[\]]|%(?:2[fF]|5[bBdD])")
+# The login the reduction drops from a URL after the user info the reader cuts
+# (`_identity_parts`), in two groups, each the empty text where the URL holds none: a
+# run with no `/` up to an `@`, then, after the slashes that follow, the text up to the
+# last `@` before the next `/`.
+DROPPED_LOGIN = re.compile(r"((?:[^@/]+@)?)/*((?:[^/]*@)?)")
 # A host in brackets, after what a login that holds an `@` leaves before it: read whole,
 # with the `:` it holds.
 BRACKETED = re.compile(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]")
@@ -135,30 +145,68 @@ def without_user_info(reference: str) -> str:
     scheme = SCHEME.match(value)
     if scheme is None:
         return value
+    return value[: scheme.end()] + value[_user_info_end(value, scheme) :]
+
+
+def _user_info_end(value: str, scheme: re.Match[str]) -> int:
+    """Where the user info of the URL `value` ends, as `without_user_info` cuts it: the
+    end of `scheme` for a URL that holds none."""
     at = scheme.end()
     # Each cut starts where the last one ended: the value is never rebuilt.
     while cut := USER.match(value, at) or NO_PORT.match(value, at):
         at = cut.end()
-    return value[: scheme.end()] + value[at:]
+    return at
+
+
+def host_in_login(remote: str) -> bool:
+    """Whether the text before the host of the git remote `remote` holds a `/` or a
+    square bracket, written or percent-encoded (`HOST_MARK`). In a URL whose scheme,
+    after its remote-helper prefixes, is not `http` or `https` in any letter case, that
+    text is the user info `without_user_info` cuts and the login the reduction drops
+    after it (`DROPPED_LOGIN`); in a value with no scheme, the text up to the last `@`
+    that stands before its first `/`. The server holds the same rule (`host_in_login`
+    in server/code/domain/index/remote.py)."""
+    value = _invisible.strip(remote or "").strip()
+    scheme = SCHEME.match(value)
+    if scheme is None:
+        return HOST_MARK.search(value.partition("/")[0].rpartition("@")[0]) is not None
+    if scheme.group()[:-3].rpartition("::")[2].lower() in {"http", "https"}:
+        return False
+    end = _user_info_end(value, scheme)
+    dropped = DROPPED_LOGIN.match(value, end)
+    assert dropped is not None  # every part of `DROPPED_LOGIN` may be empty
+    # Each text ends with its `@`, so joined they hold no mark that none of them holds.
+    before = value[scheme.end() : end] + dropped.group(1) + dropped.group(2)
+    return HOST_MARK.search(before) is not None
+
+
+def checkout_reference(remote: str) -> str:
+    """The remote of a checkout as a repository reference: '' for one `host_in_login`
+    holds for, which names no repository where a command reads it as the remote of a
+    checkout, else as `without_user_info` reads it."""
+    return "" if host_in_login(remote) else without_user_info(remote)
 
 
 def origin_repo(cwd: str | None = None) -> str:
-    """The URL of the checkout's `origin` remote as `without_user_info` reads it; ''
-    outside a checkout or without that remote. A command sends and prints what
-    `repo_sent` gives for it, or the host and path or the `owner_name` a lookup asks
-    by."""
-    return without_user_info(git(["config", "--get", "remote.origin.url"], cwd) or "")
+    """The URL of the checkout's `origin` remote as `checkout_reference` reads it; ''
+    outside a checkout, without that remote, or for an origin whose text before its host
+    holds a `/` or a square bracket, written or percent-encoded, which names no
+    repository. A command sends and prints what `repo_sent` gives for it, or the host
+    and path or the `owner_name` a lookup asks by."""
+    return checkout_reference(git(["config", "--get", "remote.origin.url"], cwd) or "")
 
 
 def push_remote(root: str, branch: str) -> str:
     """The remote `branch` is pushed to, as `canonical_remote` gives its push URL: the one
     git resolves for a push (`branch.<name>.pushRemote`, `remote.pushDefault`, then the
     `branch.<name>.remote` that `git push -u` sets), a remote's name or a URL; '' when git
-    names none, or that remote names no repository."""
+    names none, or that remote names no repository: one with no repository identity, or
+    one whose text before its host holds a `/` or a square bracket
+    (`checkout_reference`)."""
     name = git(["for-each-ref", "--format=%(push:remotename)", f"refs/heads/{branch}"], root)
     url = git(["remote", "get-url", "--push", "--", name], root) if name else None
     # A name no remote holds is a URL, as `gh pr checkout` sets for a fork's PR
-    return canonical_remote(url or name or "")
+    return canonical_remote(checkout_reference(url or name or ""))
 
 
 def trunk_ref(root: str | None = None) -> str:
@@ -316,6 +364,13 @@ def canonical_remote(url: str) -> str:
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
+def repo_id(reference: str) -> str:
+    """The id in the `repo:<id>` tag of the repository `reference` names, as the server derives
+    it: 10 hex of the sha256 of its `canonical_remote`; '' where that is ''."""
+    hosted = canonical_remote(reference)
+    return hashlib.sha256(hosted.encode()).hexdigest()[:10] if hosted else ""
+
+
 def host_and_path(reference: str) -> str:
     """The host and path of a remote URL or a host/owner/name reference: every part of
     its reduction (`_identity_parts`) joined; '' for one that names no host, owner and
@@ -356,6 +411,27 @@ def find(cwd: str | None = None) -> Checkout | None:
     return Checkout(root, host_and_path(origin), head, branch, origin)
 
 
+def work_line() -> tuple[str, str]:
+    """The repository id and branch of the checkout the command runs in; both '' outside a
+    checkout, on a detached HEAD or a default branch, and for a remote that names no
+    repository. The branch is as the coding plugins name it, so that they recall there what is
+    saved for it (`currentBranch` in integrations/claude-code-plugin/lib/line-of-work.mjs): a
+    default branch is the one `upstream/HEAD` or `origin/HEAD` names, else `main` or `master`.
+    The repository is the `upstream` remote's, which a fork shares with its upstream, else
+    `origin`'s. The plugins also take it from `LOOM_REPO_REMOTE` and from the repository Loom
+    matched a fork to, which are not read here."""
+    checkout = find()
+    if checkout is None or checkout.branch in {"", "HEAD"}:
+        return "", ""
+    heads = ["refs/remotes/upstream/HEAD", "refs/remotes/origin/HEAD"]
+    named = git(["for-each-ref", "--format=%(symref:lstrip=3)", *heads], checkout.root) or ""
+    if checkout.branch.lower() in (named.lower().split() or ["main", "master"]):
+        return "", ""
+    upstream = git(["config", "--get", "remote.upstream.url"], checkout.root)
+    repo = repo_id(checkout_reference(upstream) if upstream else checkout.origin)
+    return (repo, checkout.branch) if repo else ("", "")
+
+
 def relative_path(checkout: Checkout, path: str, *, cwd: str | None = None) -> str:
     """`path`, given from `cwd` (the current directory for None) or absolute, as a path
     from the checkout's root with `/` between its parts; ValueError for one outside the
@@ -387,6 +463,19 @@ def differs(checkout: Checkout, rel: str, commit: str) -> bool:
         return False
     done = run_git(["diff", "--quiet", commit, "--", rel], checkout.root, NEAR_TIMEOUT_S)
     return done is not None and done[0] == 1
+
+
+def differing(checkout: Checkout, paths: Sequence[str], commit: str) -> list[str]:
+    """Those of `paths`, in their order, whose file in the checkout differs from its copy in
+    `commit`, each path read as written, from one git read however many they are; a file git
+    does not track is not among them. [] when git cannot tell, or `commit` is not 7 to 40 hex
+    characters."""
+    if not paths or not COMMIT.fullmatch(commit):
+        return []
+    # a path is no pattern, and one that starts with ':' no pathspec magic
+    args = ["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", commit]
+    changed = set(_paths(git([*args, "--", *paths], checkout.root, NEAR_TIMEOUT_S)) or ())
+    return [p for p in paths if p in changed]
 
 
 def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool:

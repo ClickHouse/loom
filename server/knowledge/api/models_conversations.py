@@ -8,21 +8,30 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.naming import named
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.erasure.api.erasure import ErasureStatus
 from server.knowledge.domain.conversations import ConversationRole
 from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
+from server.memory.api.models_common import HIGH_TEXT
+from server.memory.api.models_labels import PerItemApplied, PerItemOutcomeField, PerItemRow
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # A date with no time: `until` reads it as the whole day.
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# not a setting: the wire bound of conversation.search's top_k
+CONVERSATION_TOP_K_MAX = 200
+# not a setting: the wire bound of conversation.get's `ref`, which a sketch's turns meet
+# so each can be read again
+CONVERSATION_REF_MAX_LENGTH = 600
 
 
 class ConversationCreateInput(BaseModel):
@@ -36,8 +45,9 @@ class ConversationCreateInput(BaseModel):
     # The caller's id for the thread; re-creating the same id replaces its title,
     # metadata and `run_id`.
     thread_id: str
-    # Display title shown in thread lists; empty = untitled.
-    title: str = ""
+    # Display title shown in thread lists; empty = untitled. One that reads as high is
+    # listed empty, and the ledger row keeps only its length.
+    title: Annotated[str, HIGH_TEXT] = ""
     # Free-form JSON stored on the thread row and returned by `conversation.get`; NaN, an
     # infinity, a lone surrogate or a value deeper than 1024 levels is refused (422).
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -52,7 +62,7 @@ class ConversationCreateOutput(BaseModel):
     created_at: datetime
 
 
-class ConversationAppendInput(BaseModel):
+class ConversationAppendInput(PerItemOutcomeField):
     org: str
     namespace: str
     agent: str
@@ -62,8 +72,9 @@ class ConversationAppendInput(BaseModel):
     # Who spoke: `user`, `assistant`, `system` or `tool`.
     role: ConversationRole
     # The message text, stored verbatim; a user or assistant turn is also embedded for
-    # `conversation.search`, unless its text reads as high.
-    content: str
+    # `conversation.search`, unless its text reads as high. Such a text is listed empty,
+    # and the ledger row keeps only its length.
+    content: Annotated[str, HIGH_TEXT]
     # The model's reasoning for this turn, stored beside `content`; empty = none.
     reasoning: str = ""
     user_id: str = "-"
@@ -98,27 +109,34 @@ class ConversationImportInput(ConversationAppendInput):
         return value
 
 
-class ConversationAppendOutput(BaseModel):
+class ConversationAppendOutput(PerItemRow, PerItemApplied):
     # The message id: the one sent, or the content hash the server derived.
     msg_id: str
     # Server time of this call; the message's timestamp when it was written.
     ts: datetime
-    # False when recording is off, a new import is older than the namespace's retention,
-    # or the turn was deleted, before this call or while it ran.
+    # False when recording is off, a new import is older than its namespace's retention or,
+    # for a turn drawn from per-item reads, than the org's default, the turn was deleted
+    # before this call or, for an import, while it ran, or too many copies of turns the
+    # caller cannot read hold its msg_id.
     stored: bool = True
     # "" (written), "duplicate" (this msg_id already landed and is live; stored=True),
     # "logging_disabled" or "deleted" (stored=False).
     reason: Literal["", "duplicate", "logging_disabled", "deleted"] = ""
-    # True when the turn holds a search vector after this call (written now, or already
-    # there on a duplicate); false when it is not stored or has none.
+    # True when the turn's msg_id holds a search vector after this call (an import's written
+    # now, or one already there), which for a turn drawn from per-item reads may be another
+    # reader's, leaving search to find this turn by its words; false when it is not stored
+    # or has none yet.
     indexed: bool = False
-    # "embed_failed": no vector under the current embedder (the embed raised or did not
-    # finish; a re-sent conversation.import within retention embeds it); "high_sensitivity"
-    # or "role" (system or tool turn): never embedded; "" otherwise.
-    not_indexed: Literal["", "embed_failed", "high_sensitivity", "role"] = ""
+    # "pending": an appended turn's vector is built after this answer, and conversation
+    # search finds the turn by meaning once it lands (a turn left without one is embedded by
+    # a worker); "embed_failed": no vector under the current embedder (the embed raised, the
+    # org's model calls are switched off, the turn holds another model's vector, or the
+    # worker no longer reaches it; a re-sent conversation.import within retention embeds
+    # it); "high_sensitivity" or "role" (system or tool turn): never embedded; "" otherwise.
+    not_indexed: Literal["", "pending", "embed_failed", "high_sensitivity", "role"] = ""
 
 
-class ConversationSaveMessageInput(BaseModel):
+class ConversationSaveMessageInput(PerItemOutcomeField):
     """Save one chat message a user picked for search, whether or not the
     namespace records transcripts.
 
@@ -140,25 +158,28 @@ class ConversationSaveMessageInput(BaseModel):
     message_id: str = Field(min_length=1, max_length=256)
     # Only selectable user and assistant messages are embedded.
     role: Literal["user", "assistant"]
-    # The message text; ignored when the transcript already holds the message.
-    content: str = Field(min_length=1, max_length=120_000)
+    # The message text; ignored when the transcript already holds the message. One that
+    # reads as high is refused, and the ledger row keeps only its length.
+    content: Annotated[str, HIGH_TEXT] = Field(min_length=1, max_length=120_000)
     # The owner is a hard filter on the paired search operation.
     user_id: str = Field(min_length=1, max_length=256)
 
 
-class ConversationSaveMessageOutput(BaseModel):
+class ConversationSaveMessageOutput(PerItemRow, PerItemApplied):
     conversation_id: str
     message_id: str
-    # True when the turn is saved and has a vector the saved search ranks: a new
-    # write, a re-save (finishing what an interrupted save left behind), and a
-    # transcript turn that is now flagged saved. False with a `reason` otherwise,
-    # never for a disabled logging switch.
+    # True when the turn is saved and its msg_id holds a vector (for a turn drawn from
+    # per-item reads, possibly another reader's, which tells nothing of that turn): a new
+    # write, a re-save (finishing what an interrupted save left behind), and a transcript
+    # turn now flagged saved. False with a `reason` otherwise, never for a disabled logging
+    # switch.
     indexed: bool
     # "duplicate": already saved, nothing changed. "owner_mismatch": the stored
-    # turn belongs to another user. "deleted": the stored turn was tombstoned.
-    # "unsupported_role": the stored turn is a system or tool turn, which is not
-    # embedded. "embed_failed": the turn is saved but its embed failed; saving it
-    # again retries the embed. "high_sensitivity": the turn's text reads as high
+    # turn belongs to another user. "deleted": the stored turn was tombstoned, or removed
+    # while the save ran, or too many copies of turns the caller cannot read hold its
+    # message id. "unsupported_role": the stored turn is a system or tool turn,
+    # which is not embedded. "embed_failed": the turn is saved but its embed failed; saving
+    # it again retries the embed. "high_sensitivity": the turn's text reads as high
     # (a credential, card number, SSN or stated PIN), which is never embedded, so it is
     # not indexed.
     reason: Literal[
@@ -230,10 +251,10 @@ class _ConversationEntry(BaseModel):
     by: str = ""
     role: ConversationRole
     content: str
-    reasoning: str
+    reasoning: Annotated[str, CONTENT]
     user_id: str
     run_id: str
-    metadata: dict[str, Any]
+    metadata: Annotated[dict[str, Any], CONTENT]
     tokens: int
     ts: datetime
 
@@ -248,8 +269,9 @@ class ConversationUpdateInput(BaseModel):
     agent: str
     # The thread to update; an unknown thread returns `updated=False`.
     thread_id: str
-    # Handler raises 400 if all three are absent (no-op signals a caller bug).
-    title: str | None = None
+    # Handler raises 400 if all three are absent (no-op signals a caller bug). One that
+    # reads as high is listed empty, and the ledger row keeps only its length.
+    title: Annotated[str | None, HIGH_TEXT] = None
     # New metadata JSON, replacing the old object whole and refused (422) as in
     # `conversation.create`; None leaves it unchanged.
     metadata: dict[str, Any] | None = None
@@ -376,7 +398,7 @@ class ConversationUndoImportOutput(BaseModel):
     more: bool = False
 
 
-class ConversationGetInput(ReplyChars):
+class ConversationGetInput(ReplyResume, PerItemInput, AudienceInput):
     """Fetch one thread by id, or the turns around a search hit's `ref`.
 
     A thread read returns the thread's metadata and, on request, its messages. A `ref` read
@@ -396,15 +418,21 @@ class ConversationGetInput(ReplyChars):
     # The thread to fetch; pass it or `ref`.
     thread_id: str | None = None
     # A turn of a search hit (`session:<id>#<n>`): reads `window` turns on each side of it.
-    ref: str | None = Field(default=None, min_length=10, max_length=600)
+    ref: str | None = Field(default=None, min_length=10, max_length=CONVERSATION_REF_MAX_LENGTH)
     # Turns read on each side of the `ref` turn (0-20).
     window: int = Field(default=3, ge=0, le=20)
-    # Characters of each turn a `ref` read returns (40-8000); a longer turn is cut and
-    # marked `truncated`.
+    mode: Literal["default", "sketch"] = Field(
+        default="default",
+        description=(
+            "Use sketch to sample the thread page or ref window without a model call "
+            "or default for the usual read."
+        ),
+    )
+    # Characters of text (40-8000) across a sketch, or per turn in a default `ref` read.
     max_chars: int = Field(default=2000, ge=40, le=8000)
     # Default off: keeps the metadata lookup to two point reads. Flip on to replay.
     include_messages: bool = False
-    # At most this many messages when `include_messages` is set (1-1000).
+    # At most this many messages for replay or the page sampled by sketch (1-1000).
     limit: int = Field(default=100, ge=1, le=1000)
     # Messages to skip from the end `order` counts from.
     offset: int = Field(default=0, ge=0)
@@ -451,11 +479,11 @@ class _SessionTurn(BaseModel):
     by: str = ""
     # The turn's text, at most `max_chars` characters.
     content: str
-    # The turn was longer than `max_chars` and `content` is cut.
+    # The turn was longer than its share of the budget and `content` is cut.
     truncated: bool = False
 
 
-class ConversationGetOutput(BaseModel):
+class ConversationGetOutput(AudienceEcho):
     # False when the thread has neither a thread row nor any live message; on a `ref`
     # read, when the ref's turn cannot be read.
     found: bool
@@ -465,7 +493,7 @@ class ConversationGetOutput(BaseModel):
     title: str = ""
     # Thread metadata JSON; `{}` when none was set, apart from the titler's
     # `title_refused` mark.
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     run_id: str = "-"
     user_id: str = "-"
     # The thread's owner (the agent of its thread row); for a thread built by appends
@@ -489,16 +517,19 @@ class ConversationGetOutput(BaseModel):
     source: Literal["conversation", "evidence", ""] = ""
     # On a `ref` read: the namespace the session was read in; empty on a thread read.
     namespace: str = ""
-    # On a `ref` read: the ref's turn and its live neighbours within `window`, in order. A
-    # neighbour the caller may not read or whose text reads as high is left out, and the
-    # others keep their numbers.
+    # A sketch returns its sampled turns here. A default `ref` read returns the ref's turn
+    # and its live neighbours within `window`, in order. A neighbour the caller may not read
+    # or whose text reads as high is left out, and the others keep their numbers.
     turns: list[_SessionTurn] = Field(default_factory=list)
     # Whether the caller may delete this session with `conversation.delete`: an admin of
     # the namespace, or every row of the session is the caller's. The delete checks again.
     deletable: bool = False
+    # Private, on a `ref` read: the namespace records conversations, so every reader of the
+    # namespace may read the turns; elsewhere only the session's writers may.
+    _recorded: bool = False
 
 
-class ConversationListInput(ReplyChars):
+class ConversationListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # "*" or "-" reads every agent's turns in the thread (a turn two agents both logged
@@ -513,7 +544,7 @@ class ConversationListInput(ReplyChars):
     cursor: str | None = None  # opaque (ts, msg_id)
 
 
-class ConversationListOutput(BaseModel):
+class ConversationListOutput(AudienceEcho):
     # The page of messages in chronological order.
     rows: list[_ConversationEntry]
     # Pass as `cursor` for the next page; None when this is the last page. Read with "*",
@@ -522,7 +553,7 @@ class ConversationListOutput(BaseModel):
     next_cursor: str | None = None
 
 
-class ConversationSearchInput(ReplyChars):
+class ConversationSearchInput(ReplyChars, PerItemInput, AudienceInput):
     """Find past-session user and assistant turns by words, phrase or meaning.
 
     Turns come from the recorded conversations and from the turns kept for memory
@@ -568,12 +599,16 @@ class ConversationSearchInput(ReplyChars):
     # users from one namespace set it so a search cannot cross their user boundary.
     user_id: str | None = None
     # At most this many hits (1-200).
-    top_k: int = Field(default=20, ge=1, le=200)
+    top_k: int = Field(default=20, ge=1, le=CONVERSATION_TOP_K_MAX)
     # "all_mine" also reads the caller's own namespaces, up to
     # `memory_search_fanout_max_namespaces`.
     namespace_scope: Literal["this", "all_mine"] = "all_mine"
     # Weight of the words ranking in hybrid fusion (0-1); the meaning ranking weighs 1.
     lexical_weight: float = Field(default=1.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
+    # A page an earlier answer's `cut.next` names: the turns a reply budget left out of it,
+    # each read again by its ref under the caller's access now, with no search. Empty runs a
+    # search. An unknown or expired page answers no hits.
+    page: str = Field(default="", max_length=120)
 
     @field_validator("phrase")
     @classmethod
@@ -606,7 +641,7 @@ class ConversationSearchInput(ReplyChars):
     def _something_to_search(self) -> ConversationSearchInput:
         has_query = bool(self.query.strip())
         windowed = self.since is not None or self.until is not None
-        if not (has_query or self.phrase or windowed or self.thread_id):
+        if not (has_query or self.phrase or windowed or self.thread_id or self.page.strip()):
             raise ValueError(
                 "conversation.search needs a query, a phrase, a since/until window or a thread_id"
             )
@@ -635,7 +670,7 @@ class _ConversationHit(BaseModel):
     # the writer's name, `<person>(token)` for a token that acts as its maker, or `unknown`.
     by: str = ""
     # Characters of the turn (`conversation_search_excerpt_chars`) centred on the first match.
-    content_excerpt: str
+    content_excerpt: Annotated[str, CONTENT]
     # Set only when the hit is not in the addressed namespace.
     namespace: str = ""
     source: Literal["conversation", "evidence"] = "conversation"
@@ -644,9 +679,12 @@ class _ConversationHit(BaseModel):
     # Whether the caller may delete this hit's session with `conversation.delete`: an admin
     # of its namespace, or every row of the session is the caller's. The delete checks again.
     deletable: bool = False
+    # Private: the hit's namespace records conversations, so every reader of the namespace
+    # may read the turn; elsewhere only the session's writers may (`session_reach`).
+    _recorded: bool = False
 
 
-class ConversationSearchOutput(BaseModel):
+class ConversationSearchOutput(AudienceEcho):
     # Matching turns, best first (newest first under order "recent"); a meaning-only hit
     # clears the similarity floor.
     hits: list[_ConversationHit]
@@ -659,9 +697,11 @@ class ConversationSearchOutput(BaseModel):
     lexical_truncated: bool = False
     # One sentence saying why `hits` is empty; empty when there are hits.
     empty_note: str = ""
+    # Where a reply budget's cut of a page continues in its parked list (`parked.park`).
+    _parked_page: tuple[str, list[int], int | None] | None = PrivateAttr(default=None)
 
 
-class ConversationSearchSavedMessagesInput(ReplyChars):
+class ConversationSearchSavedMessagesInput(ReplyResume, PerItemInput, AudienceInput):
     """Hybrid search over only the messages one user saved with
     conversation.save_message, not the whole transcript.
 
@@ -691,15 +731,15 @@ class _SavedMessageHit(ProjectedRow):
     role: Literal["user", "assistant"]
     # A window of the message: its opening, or the text around the first matched term
     # in a keyword hit; empty in the saved list when it reads as high.
-    content_excerpt: str
+    content_excerpt: Annotated[str, CONTENT]
     ts: datetime
 
 
-class ConversationSearchSavedMessagesOutput(BaseModel):
+class ConversationSearchSavedMessagesOutput(AudienceEcho):
     hits: list[_SavedMessageHit]
 
 
-class ConversationListSavedMessagesInput(ReplyChars):
+class ConversationListSavedMessagesInput(ReplyResume, PerItemInput, AudienceInput):
     """Page through the messages a user saved, newest first, with no query: the
     first view of a "Saved" panel before anything is typed."""
 
@@ -719,7 +759,7 @@ class ConversationListSavedMessagesInput(ReplyChars):
     fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
-class ConversationSavedStatusInput(ReplyChars):
+class ConversationSavedStatusInput(ReplyResume):
     """Which of a conversation's messages a user has saved, in one call: a chat
     client draws every message's saved state when it opens the conversation."""
 
@@ -738,7 +778,7 @@ class ConversationSavedStatusOutput(BaseModel):
     saved: list[str]
 
 
-class ConversationListSavedMessagesOutput(BaseModel):
+class ConversationListSavedMessagesOutput(AudienceEcho):
     # The page, most recently saved first.
     rows: list[_SavedMessageHit]
     # Pass as `cursor` for the next page; None when this is the last page.
@@ -747,7 +787,7 @@ class ConversationListSavedMessagesOutput(BaseModel):
 
 # conversation.threads — recent thread list (grouped over loom.conversations),
 # for the Conversations page's no-query "what threads exist" entry point.
-class ConversationThreadsInput(ReplyChars):
+class ConversationThreadsInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "*"  # "*" or "-" lists every agent's threads
@@ -771,12 +811,12 @@ class ConversationThreadSummary(ProjectedRow):
     last_seen: datetime
     last_role: str
     # The last turn's first 240 characters; empty when it reads as high.
-    last_content_excerpt: str
+    last_content_excerpt: Annotated[str, CONTENT]
     # Empty when untitled or when the title reads as high.
     title: str = ""
 
 
-class ConversationThreadsOutput(BaseModel):
+class ConversationThreadsOutput(AudienceEcho):
     # Threads, most recently active first, each with its count and last message excerpt.
     threads: list[ConversationThreadSummary]
 
@@ -816,11 +856,15 @@ class ConversationCompactOutput(BaseModel):
     messages_summarized: int
     # Id of the synthetic `system` summary message; empty when not compacted.
     summary_msg_id: str = ""
-    # Prompt tokens the summarizer LLM call used; 0 when no call was made.
+    # Prompt tokens the model that answered the summarizer LLM call was billed, a re-sent
+    # request included (a fallback model's alone when one answered); 0 when no call was
+    # made.
     tokens_in: int = 0
-    # Completion tokens of the summary; 0 when no call was made.
+    # Completion tokens the model that answered the summarizer LLM call was billed, hidden
+    # reasoning and a re-sent request included (a fallback model's alone when one answered);
+    # 0 when no call was made.
     tokens_out: int = 0
-    # Why compacted=False: nothing-to-compact, below-min-to-compact, already-compacted,
-    # summarizer-empty, embed-failed (retry once the embedder answers),
+    # Why not compacted: nothing-to-compact, below-min-to-compact, already-compacted,
+    # llm-disabled, summarizer-empty, embed-failed (retry once the embedder answers),
     # summary-high-sensitivity (do not retry: the same window gets the same summary).
     reason: str = ""

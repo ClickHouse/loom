@@ -6,8 +6,11 @@ own row of it, which that author's re-link or tombstone replaces, so a second au
 edge stands beside the first and a tombstone retracts its author's row alone. An edge
 `(from_key, to_key, relation)` is live while any of its author rows is, and every read
 here answers an edge once, as the row `collapse` picks out of its author rows. A
-namespace's live edges are one keyed range read, keyset-paged on the edge. The
-`memory.export_evidence kind=edges` handler reads through here. The writers
+namespace's live edges are one keyed range read, keyset-paged on the edge, of every
+author's rows or of one author's own. The
+`memory.export_evidence kind=edges` handler reads through here, and `memory.backlinks`
+reads a key's live links in and out, newest first, keyset-paged on each link's newest write
+(`key_links`). The writers
 (`memory.link`, the digest chain, trajectory notes) insert in their own modules.
 
 The table is partitioned by the month of `created_at`; a `FINAL` read merges an author's
@@ -80,13 +83,19 @@ async def list_live(
     *,
     limit: int,
     after: tuple[str, str, str] | None = None,
+    author: str | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` live edges of the namespace ordered by `(from_key, to_key, relation)`,
-    starting strictly after that cursor, each once with its newest live row's fields."""
+    starting strictly after that cursor, each once with its newest live row's fields. With
+    an `author` ('' is the author of a write with no token), only the edges that author's
+    row holds live, each with that row's fields."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
     where = ["org = {org:String}", "namespace = {ns:String}", "tombstoned_at IS NULL"]
+    if author is not None:
+        where.append("author = {author:String}")
+        params["author"] = author
     if after is not None:
         where.append(
             "(from_key, to_key, relation) > ({c_from:String}, {c_to:String}, {c_rel:String})"
@@ -98,6 +107,51 @@ async def list_live(
         FROM loom.operator_edges FINAL
         WHERE {" AND ".join(where)}
         {_EACH_EDGE_ONCE}
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+
+
+# The column a key's links are read at, and the column of the key at their other end.
+_KEY_LINK_ENDS: Final = {"in": ("to_key", "from_key"), "out": ("from_key", "to_key")}
+
+
+async def key_links(
+    org: str,
+    namespace: str,
+    key: str,
+    *,
+    direction: Literal["in", "out"],
+    limit: int,
+    after: tuple[str, str, str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` live links into `key` (`in`) or out of it (`out`): the key at the
+    other end (`memory_key`) and the relation, each once at its newest live author row's
+    write (`created_at`, as text), newest first, a tie by `memory_key` then `relation`,
+    descending, starting strictly after that `(created_at, memory_key, relation)` cursor.
+    The links into a key are found through the `to_key` bloom, those out of it on the sort
+    key."""
+    end, other = _KEY_LINK_ENDS[direction]
+    params: dict[str, Any] = {"org": org, "ns": namespace, "key": key, "lim": int(limit)}
+    having = ""
+    if after is not None:
+        # Past the cursor on the aggregate, so a link's newest write places it.
+        having = (
+            "HAVING (created_at, memory_key, relation) "
+            "< ({c_at:String}, {c_key:String}, {c_rel:String})"
+        )
+        params["c_at"], params["c_key"], params["c_rel"] = after
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT {other} AS memory_key, relation, toString(max(created_at)) AS created_at
+        FROM loom.operator_edges FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {end} = {{key:String}}
+          AND tombstoned_at IS NULL
+        GROUP BY {other}, relation
+        {having}
+        ORDER BY created_at DESC, memory_key DESC, relation DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,

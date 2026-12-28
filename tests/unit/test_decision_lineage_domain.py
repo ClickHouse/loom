@@ -52,7 +52,7 @@ from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
     ],
 )
 def test_origin_and_item_type(md: dict[str, Any], origin: str, item_type: str) -> None:
-    assert (lineage.origin_of(md), lineage.item_type_of(md)) == (origin, item_type)
+    assert (lineage.origin_of(md, widened=False), lineage.item_type_of(md)) == (origin, item_type)
 
 
 @pytest.mark.parametrize(
@@ -66,7 +66,7 @@ def test_origin_and_item_type(md: dict[str, Any], origin: str, item_type: str) -
     ],
 )
 def test_the_origin_is_the_discussion_kind_else_document(md: dict[str, Any]) -> None:
-    assert lineage.origin_of(md) == (discussion_kind(md) or "document")
+    assert lineage.origin_of(md, widened=False) == (discussion_kind(md) or "document")
 
 
 def test_the_origin_delegates_to_the_one_discussion_test() -> None:
@@ -283,7 +283,7 @@ def test_pr_citation_round_trip() -> None:
 
 def test_pr_metadata_reads_origin_document() -> None:
     md = {"source_kind": "pr", "source_item_type": "pr_description"}
-    assert lineage.origin_of(md) == "document"
+    assert lineage.origin_of(md, widened=True) == "document"
     assert lineage.item_type_of(md) == "pr_description"
 
 
@@ -301,6 +301,7 @@ def test_a_principals_delete_is_a_tombstone_of_the_live_edges_row_by_no_cascade(
     edge = _Edge("m1")
     assert lineage.deleted_by_principal(edge, "m1", True, "")
     assert lineage.deleted_by_principal(edge, "m1", True, "memory.delete_version:4")
+    assert lineage.deleted_by_principal(edge, "m1", True, "memory.withdraw_version:4")
     assert not lineage.deleted_by_principal(edge, "m1", False, "")  # standing
     assert not lineage.deleted_by_principal(edge, "m2", True, "")  # another row's tombstone
     assert not lineage.deleted_by_principal(edge, "m1", True, "decision_cascade:deleted")

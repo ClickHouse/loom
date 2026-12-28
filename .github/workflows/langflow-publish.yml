@@ -96,7 +96,7 @@ jobs:
                   assert metadata["Name"] == project["name"]
                   assert metadata["Version"] == project["version"]
                   assert set(metadata["Requires-Python"].split(",")) == set(project["requires-python"].split(","))
-                  assert set(metadata.get_all("Requires-Dist")) == {"lfx==1.13.3", "clickhouse-loom<2,>=1.2.0"}
+                  assert set(metadata.get_all("Requires-Dist")) == {"lfx<1.15,>=1.13.3", "clickhouse-loom<2,>=1.2.0"}
           check_sdist(only(temporary / "lfx-dist", "*.tar.gz"), source)
           PY
           cd "$RUNNER_TEMP/lfx-dist"
@@ -162,14 +162,14 @@ jobs:
               "lfx_loom/extension.json": (source / "extension.json").read_bytes(),
               "lfx_loom/components/loom/loom_component.py": component,
           }
-          assert metadata.version("lfx") == "1.13.3"
           sdk = metadata.version("clickhouse-loom")
           if os.environ["SDK_REQUIREMENT"] == "clickhouse-loom==1.2.0":
               assert sdk == "1.2.0"
           installed = checks["check_installed"](expected, Path(sys.prefix).resolve())
           component_id = checks["check_discovery"](installed, component)
           print(json.dumps({"extension": installed.version, "clickhouse-loom": sdk,
-                            "component": component_id, "scope": "installed discovery; no tool calls or live flow"}))
+                            "lfx": metadata.version("lfx"), "component": component_id,
+                            "scope": "installed discovery; no tool calls or live flow"}))
           PY
 
   publish:

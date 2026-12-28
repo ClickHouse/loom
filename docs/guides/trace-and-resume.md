@@ -148,8 +148,9 @@ Clear the checkpoint once your scheduler has recorded the job as finished.
 ## Over MCP
 
 `working_memory.set` is listed (`loom_working_memory_set`) on the `coding`, `atomic` and
-`all` toolsets, and runs through `loom_op` on every other toolset except `readonly` and
-`assistant`. A coding-agent plugin's connection on `coding` does not list it
+`all` toolsets. A `core` connection calls it through `loom_op`. The `assistant` and
+`recall` toolsets serve neither checkpoint operation. A coding-agent plugin's
+connection on `coding` does not list it
 ([endpoint](../reference/mcp.md#endpoint)) and runs it through `loom_op` too. `working_memory.get` is not listed on any toolset, including `all`; call it
 through `loom_op` with `{"op": "working_memory.get", "arguments": {...}}`. An agent:
 
@@ -172,8 +173,8 @@ state to its plane.
 ## Trace what the run did
 
 - `run.begin` / `run.complete` record the run itself: its goal, status, the memories it
-  relied on (`memories_used`) and a reflection. `run.get` returns the run with the keys it
-  recalled, the memories it wrote, its turns and cost ([runs](../features/runs.md)).
+  used (`memories_used`) and a reflection. `run.get` returns the run with the keys it
+  was served, the memories it wrote, its turns and cost ([runs](../features/runs.md)).
 - Memories the run wrote carry its `run_id`; `memory.search(run_id=...)` narrows to them.
 - `conversation.create` and `conversation.append` take a `run_id`, so the run's transcript
   is bound to it ([conversations and sessions](../features/conversations-and-sessions.md)).

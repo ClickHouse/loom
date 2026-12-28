@@ -36,7 +36,6 @@ from server.code.store import repo_groups as store
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, PreconditionFailedError
 from server.core.repo_base import _default_client
-from server.observability.audit import digest
 from server.settings import settings
 from tests.integration._resources import unique_org
 
@@ -478,7 +477,7 @@ async def test_an_edit_round_trip_over_http_is_audited(
             "created": True,
             "deleted": False,
             "version": version,
-            "description": digest("pay"),
+            "description": {"chars": len("pay")},
         }
     ]
     (deleted,) = await _audit_subjects(org, "code.repo_group.delete")

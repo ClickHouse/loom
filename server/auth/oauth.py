@@ -15,15 +15,13 @@ model are in docs/architecture/security.md ("OIDC and OAuth").
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import html
 import json
 import logging
 import re
 import secrets
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -35,12 +33,16 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from server.auth import (
     agents,
     attempts,
+    bot_flags,
     claims,
+    client_metadata,
+    dpop,
     machines,
     org_connections,
     org_host,
     scim,
     scim_people,
+    sign_in_client,
     sso_links,
 )
 from server.auth.attempts import Attempts, Busy, address_key, admit, client_address, slot
@@ -58,15 +60,25 @@ from server.auth.oauth_store import (
     SessionRetired,
     token_id,
 )
-from server.core import admission, pg, shielded, write_deadline
+from server.auth.route_models import OAuthErrorBody, TokenExchangeAnswer
+from server.core import admission, instances, pg, shielded
 from server.core.errors import (
     BackendUnavailableError,
     GrantBusyError,
+    LoomServerError,
     OrgNotFoundError,
     OrgSuspendedError,
 )
+from server.core.hashing import sha256_b64url
 from server.core.listed_names import quoted_name
-from server.core.secrets_at_rest import open_sealed, seal, unseal
+from server.core.secrets_at_rest import (
+    SealingUnavailable,
+    open_sealed,
+    require_sealable,
+    seal,
+    seal_handle,
+    unseal_or_lost,
+)
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import audit
 from server.settings import Settings, settings
@@ -84,7 +96,9 @@ connect_router = APIRouter()
 class OAuthError(Exception):
     """An OAuth error answer: `{"error": …, "error_description": …}` at the top
     of the body (RFC 6749 §5.2, RFC 8628 §3.5), which OAuth clients read to
-    tell "keep polling" from "stop"."""
+    tell "keep polling" from "stop". `extra` adds fields beside them, only strings the
+    server built, never a client's value: a refusal's `reason`, and with
+    `delegation_required` its `consent_link` (`OAuthErrorBody`)."""
 
     def __init__(
         self,
@@ -93,12 +107,16 @@ class OAuthError(Exception):
         *,
         description: str = "",
         headers: dict[str, str] | None = None,
+        extra: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(error)
+        if extra and {"error", "error_description"} & extra.keys():
+            raise ValueError("extra never replaces error or error_description")
         self.error = error
         self.status_code = status_code
         self.description = description
         self.headers = headers or {}
+        self.extra = dict(extra or {})
 
 
 # On every token and device sign-in answer of a build that keeps sessions: a
@@ -108,32 +126,33 @@ SESSIONS_HEADER = "Loom-Sessions"
 
 
 def oauth_error_response(request: Request, exc: Exception) -> JSONResponse:
+    """The OAuth error body, checked against its pinned model (`OAuthErrorBody`)."""
     assert isinstance(exc, OAuthError)
-    body = {"error": exc.error}
+    body = {"error": exc.error, **exc.extra}
     if exc.description:
         body["error_description"] = exc.description
     headers = {"Cache-Control": "no-store", SESSIONS_HEADER: "1", **exc.headers}
-    return JSONResponse(body, status_code=exc.status_code, headers=headers)
+    return JSONResponse(OAuthErrorBody.answered(body), status_code=exc.status_code, headers=headers)
 
 
 _CODE_TTL = 60  # auth code: short-lived, single-use
 # 30d refresh token; each refresh issues a new one.
 _REFRESH_TTL = 30 * 86400  # not a setting: a refresh reads the issue time back as exp minus this
+# schemas/migrations/478_oauth_state_consent.sql: a public client gets and refreshes a
+# refresh token only while every live process runs it. An older one finds no such token, so
+# its logout and its replay check would leave the session refreshing.
+PUBLIC_REFRESH_MIGRATION = 478
 store: OAuthStore = ClickHouseStore()
 
 
 # --------------------------------------------------------------------------
 # Pure helpers (unit-tested)
 # --------------------------------------------------------------------------
-def _b64url(b: bytes) -> str:
-    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
-
-
 def verify_pkce_s256(verifier: str, challenge: str) -> bool:
     """S256: challenge == base64url(sha256(verifier)), no padding."""
     if not verifier or not challenge:
         return False
-    expected = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+    expected = sha256_b64url(verifier.encode("ascii"))
     return secrets.compare_digest(expected, challenge)
 
 
@@ -186,20 +205,22 @@ async def form_body(request: Request) -> dict[str, str]:
 
 def authorization_server_metadata(issuer: str) -> dict[str, Any]:
     """Authorization-server metadata — what the client needs to drive the flow.
-    The authorize and registration endpoints exist only with MCP connect on."""
+    The authorize and registration endpoints exist only with MCP connect on; the
+    `authorization_code` grant also with delegation on, whose bots redeem a code; and the
+    DPoP proof algorithms only with `auth_sender_constrained_tokens` on, whether or not
+    every replica binds yet (`dpop.binding_open`): until then a proof gets a bearer token,
+    which RFC 9449 lets a server answer, and this public page reads no store."""
     from server.auth.device import DEVICE_GRANT
 
+    grants = [DEVICE_GRANT, "refresh_token", "client_credentials", machines.TOKEN_EXCHANGE]
+    if settings.oauth_enabled or settings.auth_delegation_enabled:
+        grants.insert(0, "authorization_code")
     meta: dict[str, Any] = {
         "issuer": issuer,
         "token_endpoint": f"{issuer}/oauth/token",
         "device_authorization_endpoint": f"{issuer}/oauth/device_authorization",
         "revocation_endpoint": f"{issuer}/oauth/revoke",
-        "grant_types_supported": [
-            DEVICE_GRANT,
-            "refresh_token",
-            "client_credentials",
-            machines.TOKEN_EXCHANGE,
-        ],
+        "grant_types_supported": grants,
         "response_types_supported": [],  # required by RFC 8414; "code" with MCP connect
         "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
         "token_endpoint_auth_signing_alg_values_supported": sorted(machines.KEY_ALGORITHMS),
@@ -211,10 +232,11 @@ def authorization_server_metadata(issuer: str) -> dict[str, Any]:
             "authorization_endpoint": f"{issuer}/oauth/authorize",
             "registration_endpoint": f"{issuer}/oauth/register",
             "response_types_supported": ["code"],
-            "grant_types_supported": ["authorization_code", *meta["grant_types_supported"]],
             "code_challenge_methods_supported": ["S256"],
             "authorization_response_iss_parameter_supported": True,
         }
+    if settings.auth_sender_constrained_tokens == "on":
+        meta["dpop_signing_alg_values_supported"] = list(dpop.ALGORITHMS)
     return meta
 
 
@@ -307,18 +329,36 @@ async def prm_metadata(request: Request) -> JSONResponse:
     return JSONResponse(protected_resource_metadata(issuer(request), resource))
 
 
-_MAX_REDIRECT_URIS = 10
+# The bounds of a client's redirect URIs and name, registered dynamically or named by its
+# client ID metadata document (`client_metadata`).
+MAX_REDIRECT_URIS = 10
+CLIENT_NAME_MAX = 120  # not a setting: the length a client's name is cut to for display
 _MAX_URI_CHARS = 2048
 # Schemes a browser would execute or read locally instead of handing a code
 # to a client.
 _BAD_SCHEMES = frozenset({"javascript", "data", "file", "vbscript", "blob", "about"})
-_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
-def _destination(redirect_uri: str) -> str:
+def shown_client_name(name: str) -> str:
+    """A client's own name as a consent page shows it: printable characters only, cut to
+    `CLIENT_NAME_MAX`."""
+    return "".join(c for c in name if c.isprintable())[:CLIENT_NAME_MAX]
+
+
+def destination(redirect_uri: str) -> str:
     """Where an authorization goes, as a consent page names it: the host, or
     the app scheme of a native client."""
     return urlsplit(redirect_uri).netloc or redirect_uri.split(":", 1)[0]
+
+
+def with_query(redirect_uri: str, params: dict[str, str], state: str) -> str:
+    """`redirect_uri` with `params` and the client's `state`, when it sent one, added to
+    its query."""
+    if state:
+        params = {**params, "state": state}
+    sep = "&" if "?" in redirect_uri else "?"
+    return f"{redirect_uri}{sep}{urlencode(params)}"
 
 
 def back_to_client(
@@ -327,11 +367,8 @@ def back_to_client(
     """Send the browser back to the MCP client with `params`, its state and `iss`: the
     issuer this host's discovery names, on a code and on an error alike (RFC 9207), so a
     client talking to several servers can tell which one answered."""
-    if state:
-        params = {**params, "state": state}
-    query = urlencode({**params, "iss": iss})
-    sep = "&" if "?" in redirect_uri else "?"
-    return RedirectResponse(url=f"{redirect_uri}{sep}{query}", status_code=302)
+    url = with_query(redirect_uri, {**params, "iss": iss}, state)
+    return RedirectResponse(url=url, status_code=302)
 
 
 def valid_redirect_uri(uri: str) -> bool:
@@ -348,7 +385,7 @@ def valid_redirect_uri(uri: str) -> bool:
     if scheme == "https":
         return bool(parts.hostname)
     if scheme == "http":
-        return (parts.hostname or "") in _LOOPBACK
+        return (parts.hostname or "") in LOOPBACK_HOSTS
     return True
 
 
@@ -387,7 +424,7 @@ async def register(request: Request) -> JSONResponse:
     redirect_uris = body.get("redirect_uris") if isinstance(body, dict) else None
     if (
         not isinstance(redirect_uris, list)
-        or not 0 < len(redirect_uris) <= _MAX_REDIRECT_URIS
+        or not 0 < len(redirect_uris) <= MAX_REDIRECT_URIS
         or not all(isinstance(u, str) and valid_redirect_uri(u) for u in redirect_uris)
     ):
         raise OAuthError(
@@ -404,8 +441,8 @@ async def register(request: Request) -> JSONResponse:
         )
     client_id = "loom-" + secrets.token_urlsafe(16)
     uris = list(redirect_uris)
-    name = "".join(c for c in str(body.get("client_name") or "MCP client") if c.isprintable())
-    await store.save_client(client_id, uris, name[:120] or "MCP client")
+    name = shown_client_name(str(body.get("client_name") or "MCP client"))
+    await store.save_client(client_id, uris, name or "MCP client")
     return JSONResponse(
         {
             "client_id": client_id,
@@ -422,17 +459,58 @@ async def register(request: Request) -> JSONResponse:
 # Authorization endpoint
 # --------------------------------------------------------------------------
 async def _validate_authorize_params(
-    client_id: str, redirect_uri: str, code_challenge: str, code_challenge_method: str
+    client_id: str,
+    redirect_uri: str,
+    code_challenge: str,
+    code_challenge_method: str,
+    *,
+    iss: str,
 ) -> dict[str, Any]:
-    client: dict[str, Any] | None = await store.get_client(client_id)
-    if client is None:
-        raise OAuthError("invalid_client")
-    if redirect_uri not in client["redirect_uris"]:
-        raise OAuthError("invalid_redirect_uri")
+    """The client an authorization names, for `redirect_uri`, with a PKCE S256 challenge: one
+    that registered dynamically, or a public client named by its client ID URL
+    (`_public_client`). `iss`: the issuer this host's discovery names."""
+    if client_metadata.is_url_client(client_id):
+        client = await _public_client(client_id, redirect_uri, iss=iss)
+    else:
+        found: dict[str, Any] | None = await store.get_client(client_id)
+        if found is None:
+            raise OAuthError("invalid_client")
+        if redirect_uri not in found["redirect_uris"]:
+            raise OAuthError("invalid_redirect_uri")
+        client = found
     if code_challenge_method != "S256" or not code_challenge:
         # PKCE S256 is mandatory — no plaintext / no missing challenge.
         raise OAuthError("invalid_request", description="S256 PKCE required")
     return client
+
+
+async def _public_client(client_id: str, redirect_uri: str, *, iss: str) -> dict[str, Any]:
+    """The public client whose client ID URL is `client_id`, as its metadata document names
+    it, for an authorization that sends the person back to `redirect_uri`: delegation
+    admitted (`_delegation_admitted`), an active registration of the URL in some org, since
+    no document is fetched for a URL none registers, the document resolved
+    (`client_metadata.resolve`, its refusal answered `invalid_client` with the reason), and
+    `redirect_uri` one it names, or a loopback one that differs only by its port. The bot
+    is picked from the person's own org once they sign in (`delegation_page`), never
+    here."""
+    await _delegation_admitted()
+    try:
+        registered = await machines.client_id_url_registered(client_id)
+    except LoomServerError as e:
+        raise _unavailable() from e
+    if not registered:
+        raise OAuthError("invalid_client")
+    try:
+        document = await client_metadata.resolve(client_id, issuer=iss)
+    except client_metadata.ClientMetadataRefused as e:
+        raise OAuthError("invalid_client", description=e.message) from None
+    if not client_metadata.redirect_allowed(document, redirect_uri):
+        raise OAuthError("invalid_redirect_uri")
+    return {
+        "client_id": client_id,
+        "redirect_uris": list(document.redirect_uris),
+        "client_name": document.client_name or urlsplit(client_id).hostname or client_id,
+    }
 
 
 @connect_router.get("/oauth/authorize", response_class=HTMLResponse)
@@ -450,7 +528,7 @@ async def authorize_form(
     if response_type != "code":
         raise OAuthError("unsupported_response_type")
     client = await _validate_authorize_params(
-        client_id, redirect_uri, code_challenge, code_challenge_method
+        client_id, redirect_uri, code_challenge, code_challenge_method, iss=issuer(request)
     )
     # Delegate the human sign-in to an external IdP when configured; loom still
     # mints the token after the callback maps the verified email to an account.
@@ -468,7 +546,7 @@ async def authorize_form(
     client_name = html.escape(client["client_name"])
     # Dynamic registration lets anyone name a client anything, so the page
     # also says where the authorization goes — the part a phisher cannot fake.
-    destination = html.escape(_destination(redirect_uri))
+    sent_to = html.escape(destination(redirect_uri))
     # Carry the OAuth params through the consent POST as hidden fields.
     hidden = "".join(
         f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}">'
@@ -486,7 +564,7 @@ async def authorize_form(
         "Connect Loom",
         f"""<h2>Connect <b>{client_name}</b> to Loom</h2>
 <p>Sign in to authorize this client to access your memories.
-After you sign in, Loom sends the authorization to <b>{destination}</b>.</p>
+After you sign in, Loom sends the authorization to <b>{sent_to}</b>.</p>
 <form method="post" action="/oauth/authorize">{hidden}{org_field()}
 <input name="identifier" placeholder="email or namespace"
        autocomplete="username" required>
@@ -516,10 +594,13 @@ async def authorize_submit(request: Request) -> Response:
     code_challenge = f.get("code_challenge", "")
     code_challenge_method = f.get("code_challenge_method", "S256")
     state = f.get("state", "")
-    await _validate_authorize_params(client_id, redirect_uri, code_challenge, code_challenge_method)
+    await _validate_authorize_params(
+        client_id, redirect_uri, code_challenge, code_challenge_method, iss=issuer(request)
+    )
     from server.auth.login import (
         LoginThrottled,
         password_org,
+        refuse_unadmitted_org,
         resolve_user_credentials,
         sso_only_refusal,
     )
@@ -542,6 +623,20 @@ async def authorize_submit(request: Request) -> Response:
     if resolved is None:
         # Bounce back to the form with an error (don't leak which field).
         raise OAuthError("access_denied", 401)
+    try:
+        await refuse_unadmitted_org(resolved[1])
+    except (OrgSuspendedError, OrgNotFoundError) as e:
+        raise OAuthError("access_denied", 403, description=e.message) from None
+    if client_metadata.is_url_client(client_id):
+        # A public client reads as the person: they approve what it reads before any code.
+        pending = {
+            "kind": "mcp",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "code_challenge": code_challenge,
+            "mcp_state": state,
+        }
+        return await _connect_consent(pending, resolved, "")
     return await _redirect_with_code(
         {"client_id": client_id, "redirect_uri": redirect_uri, "code_challenge": code_challenge},
         resolved,
@@ -628,7 +723,7 @@ _failed_callbacks_by_address = Attempts("oidc.failed_callback", 30, 900)
 
 
 def seal_pending(record: dict[str, Any]) -> str:
-    return seal(_PENDING_PURPOSE, json.dumps(record))
+    return seal_handle(_PENDING_PURPOSE, json.dumps(record))
 
 
 def _pending_from(request: Request, state: str) -> dict[str, Any] | None:
@@ -697,7 +792,7 @@ async def start_oidc_login(
         redirect_uri=callback,
         state=oidc_state,
         nonce=nonce,
-        code_challenge=_b64url(hashlib.sha256(verifier.encode("ascii")).digest()),
+        code_challenge=sha256_b64url(verifier.encode("ascii")),
         offline=refreshes(kind, data),
         provider=connection.provider() if connection else oidc.env(),
         prompt=prompt,
@@ -717,11 +812,14 @@ async def start_oidc_login(
 
 def refreshes(kind: str, data: dict[str, str]) -> bool:
     """Whether a sign-in of `kind` keeps an IdP refresh token: a dashboard's, an owner
-    claim's and an alias proof's never refresh; a hand-off's round trip asks as its org
+    claim's, an alias proof's, a delegation approval's and a public client's `mcp` sign-in
+    (its `client_id` a client ID URL) never refresh; a hand-off's round trip asks as its org
     host's sign-in does."""
     if kind == "org_host":
         return data.get("offline") == "1"
-    return kind not in ("dashboard", "org_claim", "alias_confirm")
+    if kind == "mcp" and client_metadata.is_url_client(data.get("client_id", "")):
+        return False
+    return kind not in ("dashboard", "org_claim", "alias_confirm", "delegation")
 
 
 _refused_logged_at: dict[str, float] = {}
@@ -853,6 +951,10 @@ def restart_url(pending: dict[str, Any]) -> str:
         from server.auth import alias_proof
 
         return alias_proof.PLACE  # where the person presses Confirm again
+    if pending["kind"] == "delegation":  # the bot's link, opened again
+        from server.auth import consent
+
+        return f"{consent.PAGE_PATH}?" + urlencode({"state": pending["link"]})
     if pending["kind"] == "org_host":  # the org host's cookie still holds its binder
         keys = ("org", "b", "offline", *(("p",) if pending.get("p") else ()))
         return "/oauth/platform?" + urlencode({k: pending[k] for k in keys})
@@ -1021,10 +1123,16 @@ async def _finish_oidc_login(request: Request) -> Response:
     connection = None
     if org_connections.Via.from_pending(pending).connection_id:
         # Changed, disabled or gone since the start: its code is exchanged nowhere.
-        connection = await _pending_connection(pending)
+        connection = await pending_connection(pending)
         if connection is None:
             return expired_sign_in()
     provider = connection.provider() if connection else oidc.env()
+    if refreshes(kind, pending):
+        try:
+            # The IdP's refresh token would have nowhere to be kept: its code stays unspent.
+            require_sealable()
+        except SealingUnavailable:
+            return sign_in_unavailable(restart_url(pending))
     _exchanging.add(state)
     try:
         tokens, id_claims = await _exchange_at_idp(request, code, pending, address, provider)
@@ -1046,6 +1154,22 @@ async def _finish_oidc_login(request: Request) -> Response:
     if not first:
         await oidc.revoke(upstream, provider=provider)
         return expired_sign_in()
+    return await _hand_off_vouched(pending, address, id_claims, upstream, connection)
+
+
+async def _hand_off_vouched(
+    pending: dict[str, Any],
+    address: str,
+    id_claims: dict[str, Any],
+    upstream: str,
+    connection: org_connections.Connection | None,
+) -> Response:
+    """The answer to a round trip the IdP vouched for, from the flow its `kind` started: an
+    org claim, an alias confirmation, a sign-in handed to its org's host, a platform
+    sign-in routed elsewhere, else the sign-in to the verified email's account."""
+    from server.auth import oidc, platform_signin
+
+    kind = pending["kind"]
     email = oidc.verified_email(id_claims)
     if kind == "org_claim":
         from server.auth import org_claims
@@ -1074,6 +1198,13 @@ async def finish_sign_in(
     """Sign the verified `email` in to its account, or answer why not."""
     from server.auth import oidc
 
+    if pending["kind"] == "delegation":
+        from server.auth import delegation_page
+
+        # The consent link's checks, its org's cell among them, before any account is read.
+        if (refused := await delegation_page.link_refusal(pending)) is not None:
+            await revoke_at(pending, upstream)  # the approval keeps no IdP token
+            return refused
     resolved = await _account_for(email, pending, upstream, connection) if email else None
     if isinstance(resolved, Response):
         return resolved
@@ -1116,9 +1247,11 @@ def _note_vouched(
 
 
 class _Denied(NamedTuple):
-    """A verified email that signs in to no account, and why."""
+    """A verified email that signs in to no account: the audit reason, and the page's text
+    when it is not that reason with the usual advice."""
 
     reason: str
+    shown: str = ""
 
 
 async def no_account(
@@ -1133,18 +1266,16 @@ async def no_account(
     and a device sign-in it was for is denied."""
     from server.auth import device, oidc
 
-    if isinstance(resolved, _Denied):
-        reason = resolved.reason
-    else:
-        reason = "no loom account for this email" if email else "verified email required"
-    await signin_denied(str(id_claims.get("email") or ""), reason)
+    if resolved is None:
+        resolved = _Denied("no loom account for this email" if email else "verified email required")
+    await signin_denied(str(id_claims.get("email") or ""), resolved.reason)
     await oidc.revoke(upstream, provider=provider)
     if pending["kind"] == "device":
         await device.deny(pending.get("user_code", ""))
-    return denied_page(f"{reason}; ask your Loom operator for access")
+    return denied_page(resolved.shown or f"{resolved.reason}; ask your Loom operator for access")
 
 
-async def _pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
+async def pending_connection(pending: dict[str, Any]) -> org_connections.Connection | None:
     """The org connection a sign-in in flight started at, while it serves at the version
     it had then; None once it changed, was disabled or is gone."""
     via = org_connections.Via.from_pending(pending)
@@ -1204,7 +1335,8 @@ async def _account_for(
     (link a password account, or try again later), why it signs in to none,
     or None: no account. Through an org's own `connection`, only that org's accounts; on an
     org host, or under `oidc_jit_org_mode=personal`, only those of the org the sign-in names
-    (`_platform_org`)."""
+    (`_platform_org`). JIT writes nothing in an org a call is refused in, and the person is
+    told why."""
     from server.auth.jit import finish_unfinished_account, jit_provision_for_email
     from server.auth.login import SignInUnavailable, resolve_identity_for_email
 
@@ -1233,6 +1365,8 @@ async def _account_for(
         return await jit_provision_for_email(
             email, connection=connection, platform_org=within, hd=str(pending.get("hd", ""))
         )
+    except (OrgSuspendedError, OrgNotFoundError) as e:
+        return _Denied(*_org_refusal(e))
     except SignInUnavailable as e:
         log.warning("oidc callback: the account could not be read: %s", e)
         await revoke_at(pending, upstream)
@@ -1296,28 +1430,59 @@ async def _signed_in_as(
         return await _dashboard_signed_in(
             identity, pending, verified_email=email, upstream=upstream
         )
+    if pending["kind"] == "delegation":
+        from server.auth import delegation_page
+
+        await revoke_at(pending, upstream)  # the approval keeps no IdP token
+        return await delegation_page.consent_page(pending, identity, email)
     return await _connect_consent(pending, identity, upstream, verified_email=email)
 
 
 async def _refused_sign_in(
     subject: str, pending: dict[str, Any], upstream: str, *, org: str = "", verified_email: str = ""
 ) -> Response | None:
-    """A person refused by provisioning, a retryable read failure, or None to carry on."""
+    """A person refused by provisioning or by a login handle no token carries
+    (`login.handle_refusal`), an org a call is refused in (`login.refuse_unadmitted_org`),
+    a retryable read failure, or None to carry on."""
     from server.auth import device
     from server.auth.login import SignInUnavailable
 
     try:
-        deactivated = await scim.refuses_subject(subject, org=org, verified_email=verified_email)
-    except SignInUnavailable:
+        why, shown = await _sign_in_refusal(subject, org, verified_email)
+    except (SignInUnavailable, BackendUnavailableError):
         await revoke_at(pending, upstream)
         return sign_in_unavailable(restart_url(pending))
-    if not deactivated:
+    if not why:
         return None
-    await signin_denied(subject, _SIGN_IN_REFUSED)
+    await signin_denied(subject, why)
     await revoke_at(pending, upstream)
     if pending["kind"] == "device":
         await device.deny(pending["user_code"])
-    return denied_page(f"{_SIGN_IN_REFUSED}; ask your Loom operator for access")
+    return denied_page(shown)
+
+
+async def _sign_in_refusal(subject: str, org: str, verified_email: str) -> tuple[str, str]:
+    """Why `subject` signs in to nothing, for the audit row and for the page; ('', '')
+    when they may sign in. An org is checked only when the sign-in names one."""
+    from server.auth.login import handle_refusal, refuse_unadmitted_org
+
+    if refused := handle_refusal(subject):
+        return "reserved login handle", refused
+    if org:
+        try:
+            await refuse_unadmitted_org(org)
+        except (OrgSuspendedError, OrgNotFoundError) as e:
+            return _org_refusal(e)
+    if await scim.refuses_subject(subject, org=org, verified_email=verified_email):
+        return _SIGN_IN_REFUSED, f"{_SIGN_IN_REFUSED}; ask your Loom operator for access"
+    return "", ""
+
+
+def _org_refusal(e: OrgSuspendedError | OrgNotFoundError) -> tuple[str, str]:
+    """The audit reason and the page's text for a sign-in to an org a call is refused in,
+    whether the org check or JIT refused it."""
+    why = "org not active" if isinstance(e, OrgSuspendedError) else "org not registered"
+    return why, e.message
 
 
 def _link_cookie(ticket: str) -> str:
@@ -1344,7 +1509,7 @@ async def _offer_link(
                 "upstream_refresh": seal(UPSTREAM_PURPOSE, upstream),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await revoke_at(pending, upstream)
         return sign_in_unavailable(restart_url(pending))
     response = _link_page(ticket, email, orgs)
@@ -1408,6 +1573,9 @@ async def link_account(request: Request) -> Response:
         or not secrets.compare_digest(binding, held.get("binding", ""))
     ):
         return expired_sign_in()
+    upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, held["upstream_refresh"])
+    if lost:  # nothing can ask the IdP about this sign-in again: it starts over
+        return expired_sign_in()
     email, sign_in = held["email"], held["sign_in"]
     orgs = held.get("orgs", [])
     proven = None
@@ -1427,7 +1595,6 @@ async def link_account(request: Request) -> Response:
             return _link_page(ticket, email, orgs, "That is not the account's password.", 401)
     if await store.take_pending(token_id(ticket)) is None:
         return expired_sign_in()  # the form sent twice: the other one carries on
-    upstream = unseal(UPSTREAM_PURPOSE, held["upstream_refresh"])
     # Before any link or account is written: the page may have been open since before
     # a deactivation, and what it wrote would be reachable but never revoked.
     if refused := await _refused_sign_in(
@@ -1461,7 +1628,7 @@ async def _link_proven(
 
     subject, org, namespaces, _ = proven
     via = org_connections.Via.from_pending(sign_in)
-    if via.connection_id and await _pending_connection(sign_in) is None:
+    if via.connection_id and await pending_connection(sign_in) is None:
         # Changed since the callback: nothing is linked through it.
         await revoke_at(sign_in, upstream)
         return expired_sign_in()
@@ -1502,14 +1669,15 @@ async def _declined_password_account(
     the operator, who frees the address by releasing that account. One in
     another org shares nothing with the JIT org, and the person goes on to an
     account of their own. Through an org's own connection the JIT org is that org, and on
-    an org host or under `oidc_jit_org_mode=personal` the org the sign-in names."""
+    an org host or under `oidc_jit_org_mode=personal` the org the sign-in names. A JIT org
+    a call is refused in is denied as at the callback (`_account_for`)."""
     from server.auth import device
     from server.auth.jit import jit_provision_for_email
     from server.auth.login import SignInUnavailable
 
     connection = None
     if org_connections.Via.from_pending(sign_in).connection_id:
-        connection = await _pending_connection(sign_in)
+        connection = await pending_connection(sign_in)
         if connection is None:  # changed since the callback: nothing is made through it
             await revoke_at(sign_in, upstream)
             return expired_sign_in()
@@ -1525,14 +1693,19 @@ async def _declined_password_account(
         subject={"namespaces": [a["namespace"] for a in declined]},
     )
     if any(a["org"] == (connection_org or within or settings.oidc_jit_org) for a in declined):
-        reason, advice = "another account uses this email", "ask your Loom operator to release it"
+        reason = "another account uses this email"
+        shown = f"{reason}; ask your Loom operator to release it"
         identity = None
     else:
-        reason, advice = "no loom account for this email", "ask your Loom operator for access"
+        reason = "no loom account for this email"
+        shown = f"{reason}; ask your Loom operator for access"
         try:
             identity = await jit_provision_for_email(
                 email, connection=connection, platform_org=within, hd=str(sign_in.get("hd", ""))
             )
+        except (OrgSuspendedError, OrgNotFoundError) as e:
+            reason, shown = _org_refusal(e)
+            identity = None
         except SignInUnavailable:
             await revoke_at(sign_in, upstream)
             return sign_in_unavailable(restart_url(sign_in))
@@ -1541,7 +1714,7 @@ async def _declined_password_account(
         await revoke_at(sign_in, upstream)
         if sign_in["kind"] == "device":
             await device.deny(sign_in["user_code"])
-        return denied_page(f"{reason}; {advice}")
+        return denied_page(shown)
     return await _signed_in_as(sign_in, identity, upstream, email)
 
 
@@ -1553,11 +1726,17 @@ async def _connect_consent(
 ) -> Response:
     """Under OIDC the IdP may sign the user in without a single click, so the
     MCP client gets its code only after the user approves here, on a page that
-    names the client and where the authorization goes."""
+    names the client and where the authorization goes. A public client's page, after
+    either sign-in, shows what it would read as the person (`delegation_page`)."""
     if refused := await _refused_sign_in(
         identity[0], pending, upstream_refresh, org=identity[1], verified_email=verified_email
     ):
         return refused
+    if client_metadata.is_url_client(pending["client_id"]):
+        from server.auth import delegation_page
+
+        await revoke_at(pending, upstream_refresh)  # its approval keeps no IdP token
+        return await delegation_page.public_client_page(pending, identity, verified_email)
     client = await store.get_client(pending["client_id"])
     if client is None:
         raise OAuthError("invalid_client")
@@ -1578,17 +1757,17 @@ async def _connect_consent(
                 "sign_in": org_connections.Via.from_pending(pending).pending_fields(),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await revoke_at(pending, upstream_refresh)
         return sign_in_unavailable(restart_url(pending))
     subject, org = identity[0], identity[1]
-    destination = _destination(pending["redirect_uri"])
+    sent_to = destination(pending["redirect_uri"])
     return html_page(
         "Connect Loom",
         f"""<h2>Connect <b>{html.escape(client["client_name"])}</b> to Loom?</h2>
 <p>Signed in as <b>{html.escape(subject)}</b> ({html.escape(org)}).</p>
 <p>Approving lets this client read and write your memories. Loom sends the
-authorization to <b>{html.escape(destination)}</b>.</p>
+authorization to <b>{html.escape(sent_to)}</b>.</p>
 <form method="post" action="/oauth/authorize/approve">
 <input type="hidden" name="ticket" value="{ticket}">
 <button type="submit" name="decision" value="approve">Approve</button>
@@ -1621,19 +1800,26 @@ async def connect_approve(request: Request) -> Response:
 
 
 async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
+    from server.auth import delegation_page
+
     ticket = token_id(f.get("ticket", ""))
     expired = html_page("Connect Loom", "<h2>This approval has expired</h2>", 400)
     pending = await store.pending(ticket)
+    if pending is not None and pending.get("kind") == delegation_page.PUBLIC_CLIENT:
+        decision = f.get("decision", "")
+        return await delegation_page.decide_public_client(ticket, pending, decision, iss=iss)
     if pending is None or pending.get("kind") != "connect":
         return expired
     subject, org, namespaces, roles = pending["identity"]
     approved = f.get("decision") == "approve"
     sign_in = pending.get("sign_in", {})
     via = org_connections.Via.from_pending(sign_in)
-    if approved and via.connection_id and await _pending_connection(sign_in) is None:
-        # Changed since the callback: nothing is minted through it.
+    upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, pending["upstream_refresh"])
+    if approved and (lost or (via.connection_id and await pending_connection(sign_in) is None)):
+        # The sign-in's IdP token does not open, or its connection changed since the
+        # callback: nothing is minted.
         if await store.take_pending(ticket) is not None:
-            await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
+            await revoke_at(sign_in, upstream)
         return expired
     client = {
         "client_id": pending["client_id"],
@@ -1647,7 +1833,7 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
         answer = await _redirect_with_code(
             client,
             (subject, org, namespaces, roles),
-            upstream_refresh=unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]),
+            upstream_refresh=upstream,
             state=pending["mcp_state"],
             since=pending["since"],
             iss=iss,
@@ -1669,7 +1855,7 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     )
     if answer is not None:
         return answer
-    await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
+    await revoke_at(sign_in, upstream)
     return back_to_client(
         client["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"], iss=iss
     )
@@ -1713,6 +1899,8 @@ async def _dashboard_signed_in(
         session_id=family,
         first_party=True,
         issued_at=issued_at,
+        sign_in_client=sign_in_client.DASHBOARD,
+        credential_kind="person",
     )
     await audit.emit(
         "auth.sso_signin",
@@ -1740,6 +1928,15 @@ def _ended_session_error() -> OAuthError:
     return _invalid_grant("this session has ended; sign in again")
 
 
+def _refuse_lost_upstream(grant: Grant | Device) -> None:
+    """Refuse a spent credential whose stored IdP refresh token does not open
+    (`upstream_lost`): the IdP vouched for its session and nothing can ask it again,
+    whatever the sign-in mode is. Called before any await, so no failure puts the grant
+    back with no token where one was held."""
+    if grant.get("upstream_lost"):
+        raise _invalid_grant("sign in again")
+
+
 class OrgSuspendedGrantError(OAuthError):
     """A grant of a suspended org mints nothing. Not invalid_grant: a refresh is refused
     before its token is spent, so the session refreshes again once the org is active, as
@@ -1749,14 +1946,13 @@ class OrgSuspendedGrantError(OAuthError):
         super().__init__("access_denied", 403, description=f"org {quoted_name(org)} is suspended")
 
 
-async def _refuse_unadmitted_org(org: str) -> None:
-    """Refuse a grant in an org the registry does not admit: `OrgSuspendedGrantError`, or
-    invalid_grant for one missing where it is required."""
-    from server.auth import tenancy
+async def _refuse_unadmitted_grant(org: str) -> None:
+    """Refuse a grant in an org the registry does not admit (`login.refuse_unadmitted_org`):
+    `OrgSuspendedGrantError`, or invalid_grant for one missing where it is required."""
+    from server.auth.login import refuse_unadmitted_org
 
-    write_deadline.start()  # before the check that admits the org
     try:
-        await tenancy.check_registry(org)
+        await refuse_unadmitted_org(org)
     except OrgSuspendedError:
         raise OrgSuspendedGrantError(org) from None
     except OrgNotFoundError:
@@ -1773,13 +1969,16 @@ async def issue_tokens(
     issued) gets nothing; that is read from ClickHouse, not this process's
     snapshot, and a failed read raises so the caller puts the credential back.
     `generation` is the refresh token's place in its session's rotations. An org the
-    registry does not admit gets nothing (`_refuse_unadmitted_org`): these grants mint with
-    no call the gate checks."""
+    registry does not admit gets nothing (`_refuse_unadmitted_grant`): these grants mint with
+    no call the gate checks. A subject no token carries (`login.handle_refusal`) gets
+    nothing either, from a grant an older build saved for it too."""
     from server.auth.device import DEVICE_CLIENT_ID
-    from server.auth.login import roles_at_issue
+    from server.auth.login import handle_refusal, roles_at_issue
     from server.auth.revocation import subjects_revoked
 
-    await _refuse_unadmitted_org(grant["org"])
+    if refused := handle_refusal(grant["subject"]):
+        raise _invalid_grant(refused)
+    await _refuse_unadmitted_grant(grant["org"])
     if await scim.refuses_subject(
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
@@ -1808,6 +2007,7 @@ async def issue_tokens(
         # A third-party MCP client's session mints nothing that outlives it.
         first_party=client_id == DEVICE_CLIENT_ID,
         issued_at=issued_at,
+        credential_kind="person",
     )
     body = {
         "access_token": access,
@@ -1843,7 +2043,7 @@ async def issue_tokens(
     return body
 
 
-def _setting_cap(field: str) -> int:
+def setting_cap(field: str) -> int:
     """A setting's upper bound (its `le=`), whatever a deployment sets it to."""
     metadata = Settings.model_fields[field].metadata
     return int(next(m.le for m in metadata if hasattr(m, "le")))
@@ -1863,8 +2063,8 @@ def _session_row_s() -> int:
     minted, at the setting caps so no setting changed during a roll shortens it."""
     from server.auth.revocation import CLOCK_SKEW_S
 
-    access_ttl = _setting_cap("oauth_access_token_ttl_seconds")
-    leeway = _setting_cap("jwt_leeway_seconds")
+    access_ttl = setting_cap("oauth_access_token_ttl_seconds")
+    leeway = setting_cap("jwt_leeway_seconds")
     # CLOCK_SKEW_S: between the replicas that mint and verify.
     return access_ttl + leeway + CLOCK_SKEW_S + _late_issue_s()
 
@@ -1911,7 +2111,8 @@ async def end_session(grant: Grant | Device, reason: str) -> FamilyEnd | None:
 
     When the revocation cannot be written, a `revocation_owed` row stands in
     for it: the revocation snapshot every process loads counts the family as
-    revoked. Raises only when neither landed. Returns how the key ended: None
+    revoked. Raises only when neither is confirmed written: a write whose
+    commit answer was lost may be in force. Returns how the key ended: None
     when Keeper could not end it."""
     family = grant["family"]
     assert family, "a grant with no family (a pending device grant) names no session"
@@ -2024,7 +2225,7 @@ async def end_replayed_session(e: CodeReplayed, what: str) -> OAuthError:
         return _ended_session_error()
     try:
         end = await end_session(e.grant, f"{what} replayed")
-    except Exception:  # nothing durable landed: the presenter is told to retry
+    except Exception:  # neither row is confirmed written: the presenter is told to retry
         log.exception("oauth: ending a replayed %s's session failed", what)
         return _unavailable()
     # A logout or a replay ended it before: no new theft.
@@ -2045,13 +2246,13 @@ async def _refuse_ended_session(e: SessionEnded) -> OAuthError:
 async def _record_ended_session(e: SessionEnded, reason: str) -> bool:
     """While the ended session's tokens may verify, write its revocation row if it
     is missing and revoke the IdP token the credential holds; past that the key
-    answers alone. False when the row could not be written: the presenter retries."""
+    answers alone. False when the row is not confirmed written: the presenter retries."""
     if _outlived_its_tokens(e.ended_at):
         return True
     if not await _revocation_stored(e.grant["family"]):
         try:
             await end_session(e.grant, reason)
-        except Exception:  # nothing durable landed
+        except Exception:  # neither row is confirmed written
             log.exception("oauth: writing ended session %s's revocation failed", e.grant["family"])
             return False
     await _revoke_upstream(e.grant)
@@ -2060,6 +2261,8 @@ async def _record_ended_session(e: SessionEnded, reason: str) -> bool:
 
 async def _authorization_code_grant(f: dict[str, str]) -> dict[str, Any]:
     client_id = f.get("client_id", "")
+    if client_metadata.is_url_client(client_id):
+        return await _public_client_code_grant(f)
     code, verifier = f.get("code", ""), f.get("code_verifier", "")
 
     def presented_right(g: Grant) -> bool:
@@ -2089,7 +2292,9 @@ async def issue_first_tokens(
     """The first tokens of a code's or a device grant's session, within
     _REFRESH_DEADLINE_S (the issue-in-flight term of _late_issue_s). After
     Loom's own failure or a cancellation, `put_back_credential` returns the
-    spent credential, so the client's retry is no replay."""
+    spent credential, so the client's retry is no replay. A credential whose IdP
+    token does not open is refused and stays spent (`_refuse_lost_upstream`)."""
+    _refuse_lost_upstream(grant)
     try:
         async with asyncio.timeout(_REFRESH_DEADLINE_S):
             return await issue_tokens(grant, client_id, since=since)
@@ -2224,12 +2429,27 @@ async def _admit_refresh(rid: str, g: Grant) -> None:
     refused unspent, with no IdP call and nothing to put back, and held in
     `_suspended_refresh` when the org is suspended, the one state the held check answers.
     An org the registry lacks is refused after the spend (`_refresh_session`), so its token
-    is retired and its IdP token revoked."""
-    from server.auth import tenancy
+    is retired and its IdP token revoked. A grant holding an IdP token is refused unspent
+    while no value can be sealed: the IdP rotates that token, and neither the next grant nor
+    a put-back could keep its successor. A public client's is refused unspent while
+    delegation is turned off or not every replica checks delegation tokens
+    (`_delegation_admitted`), and while not every replica finds its grant, as during a
+    rollback (`PUBLIC_REFRESH_MIGRATION`): a logout or a replay there would end nothing."""
+    from server.auth.login import refuse_unadmitted_org
 
-    write_deadline.start()  # before the check that admits the org
     try:
-        await tenancy.check_registry(g["org"])
+        if g.get("kind") == "delegation":
+            await _delegation_admitted()
+            if not await instances.fleet_at_cached(PUBLIC_REFRESH_MIGRATION):
+                raise OAuthError(
+                    "temporarily_unavailable",
+                    503,
+                    description="a public client refreshes once every replica can end its session",
+                    headers={"Retry-After": "30"},
+                )
+        await refuse_unadmitted_org(g["org"])
+        if g["upstream_refresh"]:
+            require_sealable()
     except OrgSuspendedError as e:
         if e.extra["state"] == "suspended":
             _suspended_refresh.put(rid, (g["org"], g["client_id"]), ttl_s=g["exp"] - time.time())
@@ -2289,7 +2509,11 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
 
 
 async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
-    """The refresh grant's checks and new tokens, once the old token is spent."""
+    """The refresh grant's checks and new tokens, once the old token is spent. A public
+    client's grant reads as a person under their consent (`_refresh_delegation`)."""
+    if grant.get("kind") == "delegation":
+        return await _refresh_delegation(grant)
+    _refuse_lost_upstream(grant)  # first: a failure below puts the grant back
     from server.auth.login import refreshed_roles
 
     # exp is always saved as mint time + _REFRESH_TTL.
@@ -2304,7 +2528,7 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
     # Again before the IdP call: an org suspended since the spend rotates no IdP token, and
     # an org the registry lacks, which `admit` let through, is refused here.
-    await _refuse_unadmitted_org(grant["org"])
+    await _refuse_unadmitted_grant(grant["org"])
     from server.auth import oidc
 
     id_token = access_token = ""
@@ -2322,8 +2546,9 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         grant["upstream_refresh"], id_token, access_token = await _ask_identity_provider(
             grant, refresh_token, oidc.env()
         )
-    elif grant["upstream_refresh"]:
-        # Signed in through SSO, now off: nothing vouches for the user any more.
+    elif grant["upstream_refresh"] or grant.get("verified_email"):
+        # Signed in through SSO, which is off: nothing vouches for the user. The verified
+        # email marks such a session where its grant holds no IdP token.
         raise _invalid_grant("single sign-on is off here; sign in again")
     # The grant is a sign-in snapshot; each refresh re-checks the account
     # is still active and re-derives its roles, so neither a released
@@ -2347,6 +2572,47 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         since=issued_at,
         generation=grant.get("generation", 0) + 1,
     )
+
+
+async def _refresh_delegation(grant: Grant) -> dict[str, Any]:
+    """A public client's next tokens, once its old refresh token is spent: no key and no
+    prompt, the token and its client id alone. Refused when a logout or a replay ended its
+    session on another replica, or its org is not admitted; `consent.refresh_public`
+    checks the consent the token was issued under and mints the access token, and the next
+    refresh token rotates in the same session. A store that cannot be read raises past
+    here, and `_refresh_token_grant` puts the token back. Never `issue_tokens`: that
+    mints the person's own token, with no bot and no bound."""
+    from server.auth import consent
+
+    since = int(time.time())  # before anything is read: see _machine_tokens
+    if await store.revocation_stored(grant["family"]):
+        raise _invalid_grant()
+    await _refuse_unadmitted_grant(grant["org"])
+    try:
+        body = await consent.refresh_public(
+            grant["org"],
+            grant["subject"],
+            client_id=grant["client_id"],
+            consent_id=grant.get("consent_id", ""),
+            issued_at=int(grant["exp"]) - _REFRESH_TTL,  # exp is always mint time + TTL
+            since=since,
+            session=grant["family"],
+        )
+    except machines.Refused as e:
+        raise _refused(e) from None
+    generation = grant.get("generation", 0) + 1
+    refresh = secrets.token_urlsafe(32)
+    # Swapped from the token this refresh spent (`held`), as a session's rotation is.
+    await store.save_refresh(
+        refresh, {**grant, "exp": since + _REFRESH_TTL, "generation": generation}
+    )
+    log.debug(
+        "oauth: public client %s refreshed in %s (generation %d)",
+        grant["client_id"],
+        grant["org"],
+        generation,
+    )
+    return {**body, "refresh_token": refresh}
 
 
 async def _session_connection(grant: Grant) -> org_connections.Connection:
@@ -2410,20 +2676,27 @@ async def _still_in_group(
 
 def _refused(e: machines.Refused) -> OAuthError:
     status = {"invalid_client": 401, "temporarily_unavailable": 503}.get(e.error, 400)
-    return OAuthError(e.error, status, description=e.description)
+    headers = {"Retry-After": str(e.retry_after_s)} if e.retry_after_s else None
+    return OAuthError(e.error, status, description=e.description, headers=headers, extra=e.extra)
 
 
-async def _client_credentials_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
-    """Exchange a bot's key proof for a token within its lifetime limit."""
+def _client_assertion(f: dict[str, str]) -> str:
+    """The form's `private_key_jwt` client assertion; invalid_client without one."""
     assertion = f.get("client_assertion", "")
     if f.get("client_assertion_type") != machines.ASSERTION_TYPE or not assertion:
         raise OAuthError(
             "invalid_client", 401, description="send a private_key_jwt client assertion"
         )
-    since = int(time.time())  # before the bot is read: see _machine_tokens
+    return assertion
+
+
+async def _verified_assertion(
+    assertion: str, client_id: str, audiences: list[str]
+) -> machines.Machine:
+    """The bot a key's client assertion proves, made for one of `audiences`, its `jti`
+    spent once; invalid_client otherwise."""
     try:
-        asked = machines.asked_lifetime(f.get("expires_in"))  # before its assertion is spent
-        m, proof = await machines.verify_assertion(assertion, f.get("client_id", ""), audiences)
+        m, proof = await machines.verify_assertion(assertion, client_id, audiences)
     except machines.Refused as e:
         raise _refused(e) from None
     if not await store.use_once(
@@ -2432,12 +2705,206 @@ async def _client_credentials_grant(f: dict[str, str], audiences: list[str]) -> 
         raise OAuthError(
             "invalid_client", 401, description="this client assertion was used already"
         )
+    return m
+
+
+async def _client_credentials_grant(
+    f: dict[str, str], audiences: list[str], *, jkt: str = ""
+) -> dict[str, Any]:
+    """Exchange a bot's key proof for a token within its lifetime limit, bound to the DPoP
+    key `jkt` when one is given. A public client, named by its client ID URL, holds no key
+    to prove."""
+    if client_metadata.is_url_client(f.get("client_id", "")):
+        raise OAuthError(
+            "invalid_client",
+            401,
+            description="a public client holds no key; use the authorization code flow",
+        )
+    assertion = _client_assertion(f)
+    since = int(time.time())  # before the bot is read: see _machine_tokens
+    try:
+        asked = machines.asked_lifetime(f.get("expires_in"))  # before its assertion is spent
+    except machines.Refused as e:
+        raise _refused(e) from None
+    m = await _verified_assertion(assertion, f.get("client_id", ""), audiences)
     ttl = machines.token_lifetime(m, asked)
-    return await _machine_tokens(m, since, since + ttl, {"by": "key"})
+    return await _machine_tokens(m, since, since + ttl, {"by": "key"}, jkt=jkt)
 
 
-async def _token_exchange_grant(f: dict[str, str]) -> dict[str, Any]:
-    """Exchange a workload token without outliving its proof or the bot's limit."""
+async def _delegation_admitted() -> None:
+    """Refuse a delegation grant before anything is read or spent: 503 with a 30-second
+    retry until every live process checks delegation tokens, and `unauthorized_client`
+    while delegation is turned off. Neither is counted in `loom.auth.delegation`: no key
+    is proved yet, so any caller could raise the count."""
+    from server.auth import consent
+
+    if not await instances.fleet_at_cached(consent.DELEGATION_MIGRATION):
+        raise OAuthError(
+            "temporarily_unavailable",
+            503,
+            description="delegation tokens wait until every replica can check them",
+            headers={"Retry-After": "30"},
+        )
+    if not settings.auth_delegation_enabled:
+        raise OAuthError(
+            "unauthorized_client", description="delegation is turned off in this deployment"
+        )
+
+
+def _aud_principal(f: dict[str, str]) -> str | None:
+    """The audience a delegation grant asks its token to be bound to (`aud_principal`),
+    None for none. RFC 8693's `audience` names a target service, never a principal, and
+    is not read."""
+    return f.get("aud_principal", "").strip() or None
+
+
+async def _delegation_code_grant(
+    f: dict[str, str], audiences: list[str], *, jkt: str = ""
+) -> dict[str, Any]:
+    """A consented bot redeems the code a person's approval sent it, proving its key, for
+    an access token that reads as the person and a refresh grant (`consent.redeem_code`):
+    the token is bound to `jkt` when given, and to the consented audience its optional
+    `aud_principal` names."""
+    from server.auth import consent
+
+    assertion = _client_assertion(f)
+    since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
+    await _delegation_admitted()
+    m = await _verified_assertion(assertion, f.get("client_id", ""), audiences)
+    try:
+        return await consent.redeem_code(
+            m,
+            code=f.get("code", ""),
+            redirect_uri=f.get("redirect_uri", ""),
+            code_verifier=f.get("code_verifier", ""),
+            since=since,
+            jkt=jkt,
+            audience=_aud_principal(f),
+        )
+    except machines.Refused as e:
+        raise _refused(e) from None
+    except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
+        raise _unavailable() from None
+
+
+async def _public_client_code_grant(f: dict[str, str]) -> dict[str, Any]:
+    """A public client redeems the code a person's approval sent it, with its PKCE verifier
+    and no key, for an access token that reads as the person (`consent.redeem_public_code`)
+    and the first refresh token of a session of its own, which rotates at each refresh
+    (`_refresh_delegation`) and names the consent, so another consent never continues it.
+    The code answers the access token alone, and the client authorizes again for the next,
+    until every live process runs `PUBLIC_REFRESH_MIGRATION`, and when the refresh grant,
+    saved once the code is spent, cannot be saved."""
+    from server.auth import consent
+
+    since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
+    await _delegation_admitted()
+    client_id = f.get("client_id", "")
+    family = new_jti() if await instances.fleet_at_cached(PUBLIC_REFRESH_MIGRATION) else ""
+    try:
+        body, approved = await consent.redeem_public_code(
+            client_id=client_id,
+            code=f.get("code", ""),
+            redirect_uri=f.get("redirect_uri", ""),
+            code_verifier=f.get("code_verifier", ""),
+            since=since,
+            session=family,
+        )
+    except machines.Refused as e:
+        raise _refused(e) from None
+    except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
+        raise _unavailable() from None
+    if not family:
+        return body
+    refresh = secrets.token_urlsafe(32)
+    grant: Grant = {
+        "client_id": client_id,
+        "redirect_uri": "",
+        "code_challenge": "",
+        "subject": approved.person,
+        "org": approved.org,
+        "namespaces": [],
+        "roles": [],
+        "exp": since + _REFRESH_TTL,  # what a refresh reads its issue time back from
+        "family": family,
+        "generation": 0,
+        "upstream_refresh": "",
+        "kind": "delegation",
+        "consent_id": approved.consent_id,
+    }
+    try:
+        await store.save_refresh(refresh, grant)
+    except Exception as e:  # noqa: BLE001 — the spent code's access token is still answered
+        log.warning("oauth: saving a public client's first refresh token failed: %r", e)
+        return body
+    return {**body, "refresh_token": refresh}
+
+
+async def _delegation_exchange_grant(
+    f: dict[str, str], audiences: list[str], *, jkt: str = ""
+) -> dict[str, Any]:
+    """A consented bot exchanges, with a proof of its key as `actor_token`, its refresh
+    grant (`subject_token` a refresh_token, `consent.exchange`) or a person assertion
+    naming a member of a group an org admin consented for (`subject_token` a jwt,
+    `consent.exchange_for_member`) for an access token that reads as the person, bound to
+    `jkt` when given and to the consented audience its optional `aud_principal` names (a
+    group consent binds none). The optional `consent_code_challenge`, `consent_return_url`
+    and `consent_client_state` let a `delegation_required` refusal carry a consent link."""
+    from server.auth import consent
+
+    subject_type = f.get("subject_token_type")
+    if (
+        f.get("actor_token_type") != machines.JWT_TOKEN_TYPE
+        or subject_type not in (machines.REFRESH_TOKEN_TYPE, machines.JWT_TOKEN_TYPE)
+        or not f.get("subject_token")
+    ):
+        raise OAuthError(
+            "invalid_request",
+            description="send the bot's client assertion as actor_token (a jwt), and as "
+            "subject_token its refresh grant (a refresh_token) or a person assertion (a jwt)",
+        )
+    member = subject_type == machines.JWT_TOKEN_TYPE
+    since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
+    await _delegation_admitted()
+    # Before either assertion is spent, so the bot resends both while they are fresh.
+    if member and not await instances.fleet_at_cached(consent.ADMIN_CONSENT_MIGRATION):
+        raise OAuthError(
+            "temporarily_unavailable",
+            503,
+            description="group-consent tokens wait until every replica can check them",
+            headers={"Retry-After": "30"},
+        )
+    m = await _verified_assertion(f["actor_token"], f.get("client_id", ""), audiences)
+    try:
+        params = consent.link_params(f, m)
+    except machines.Refused as e:
+        raise _refused(e) from None
+    # Counted against the bot's exchange limit once its key is proved, as a workload's is.
+    await _admit_exchange(m["name"], "")
+    try:
+        audience = _aud_principal(f)
+        if member:
+            return await consent.exchange_for_member(
+                m,
+                f["subject_token"],
+                audiences=audiences,
+                since=since,
+                params=params,
+                jkt=jkt,
+                audience=audience,
+            )
+        return await consent.exchange(
+            m, f["subject_token"], since=since, params=params, jkt=jkt, audience=audience
+        )
+    except machines.Refused as e:
+        raise _refused(e) from None
+    except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
+        raise _unavailable() from None
+
+
+async def _token_exchange_grant(f: dict[str, str], *, jkt: str = "") -> dict[str, Any]:
+    """Exchange a workload token without outliving its proof or the bot's limit, bound to
+    the DPoP key `jkt` when one is given."""
     token = f.get("subject_token", "")
     if f.get("subject_token_type") not in machines.SUBJECT_TOKEN_TYPES or not token:
         raise OAuthError("invalid_request", description="send the workload's OIDC token as a jwt")
@@ -2464,10 +2931,9 @@ async def _token_exchange_grant(f: dict[str, str]) -> dict[str, Any]:
     # The token never outlives the proof, nor its lifetime from `since`: its
     # issue time, which revocation is judged by.
     ends = min(int(proof["exp"]), since + machines.token_lifetime(m, asked))
-    issued = await _machine_tokens(
-        m, since, ends, {"by": "workload", "workload_sub": str(proof["sub"])}, agent, own
-    )
-    return {**issued, "issued_token_type": "urn:ietf:params:oauth:token-type:access_token"}
+    how = {"by": "workload", "workload_sub": str(proof["sub"])}
+    issued = await _machine_tokens(m, since, ends, how, agent, own, jkt=jkt)
+    return {**issued, "issued_token_type": machines.ACCESS_TOKEN_TYPE}
 
 
 # Seconds both exchange limits count over (LOOM_WORKLOAD_EXCHANGES_PER_*).
@@ -2520,9 +2986,12 @@ async def _machine_tokens(
     how: dict[str, str],
     agent: str = "",
     own: str = "",
+    *,
+    jkt: str = "",
 ) -> dict[str, Any]:
     """The token for bot `m`, or for its `agent` on the agent's `own`
-    namespace, good until `ends` (epoch seconds). `since` was taken before `m`
+    namespace, good until `ends` (epoch seconds), bound to the DPoP key `jkt` when one
+    is given (`token_type: DPoP`). `since` was taken before `m`
     was read, so a disable the read missed has a later cutoff, and revokes
     this token. An agent's token names the trust as its parent: disabling the
     trust ends every agent's. It also names what the agent was granted
@@ -2570,6 +3039,12 @@ async def _machine_tokens(
         issued_at=since,
         parent_subjects=[trust] if agent else None,
         parent_iats=[since] if agent else None,
+        # The bot's token flags (`BotFlags.in_token`), on an agent's token too; none on an
+        # unflagged bot's.
+        bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
+        cnf_jkt=jkt,
+        # An agent of a workload trust, or the bot itself.
+        credential_kind="workload" if agent else "registered_bot",
     )
     await audit.emit(
         "auth.machine_token",
@@ -2581,9 +3056,11 @@ async def _machine_tokens(
             **how,
             "ttl_s": ends - since,
             **({"platform_admin": True} if admin else {}),
+            **({"bound": True} if jkt else {}),
         },
     )
-    return {"access_token": token, "token_type": "Bearer", "expires_in": ends - now}
+    token_type = "DPoP" if jkt else "Bearer"
+    return {"access_token": token, "token_type": token_type, "expires_in": ends - now}
 
 
 @router.post("/oauth/token")
@@ -2596,16 +3073,42 @@ async def token(request: Request) -> JSONResponse:
     f = await form_body(request)
     grant_type = f.get("grant_type", "")
     iss = issuer(request)
-    grants = {
-        "authorization_code": _authorization_code_grant,
+    # What a bot's key assertion is made for, so one made for another endpoint is refused.
+    audiences = [f"{iss}/oauth/token", iss]
+    # A bot proving its key redeems a person's delegation code.
+    bot_code = bool(f.get("client_assertion") or f.get("client_assertion_type"))
+    # Only the grants a bot proves its key or workload for are bound; a person's sign-in
+    # stays a bearer session. The proof is checked before any grant spends its assertion.
+    binds = grant_type in ("client_credentials", machines.TOKEN_EXCHANGE) or (
+        grant_type == "authorization_code" and bot_code
+    )
+    try:
+        jkt = await dpop.token_endpoint_key(request) if binds else ""
+    except dpop.ProofError as e:
+        raise OAuthError(
+            "invalid_dpop_proof", description=f"the DPoP proof was refused: {e}"
+        ) from None
+    grants: dict[str, Callable[[dict[str, str]], Coroutine[Any, Any, dict[str, Any]]]] = {
+        "authorization_code": lambda f: (
+            _delegation_code_grant(f, audiences, jkt=jkt)
+            if bot_code
+            else _authorization_code_grant(f)
+        ),
         "refresh_token": _refresh_token_grant,
         device.DEVICE_GRANT: device.device_code_grant,
-        "client_credentials": lambda f: _client_credentials_grant(f, [f"{iss}/oauth/token", iss]),
-        machines.TOKEN_EXCHANGE: _token_exchange_grant,
+        "client_credentials": lambda f: _client_credentials_grant(f, audiences, jkt=jkt),
+        # With an actor token, a consented bot exchanges its refresh grant.
+        machines.TOKEN_EXCHANGE: lambda f: (
+            _delegation_exchange_grant(f, audiences, jkt=jkt)
+            if f.get("actor_token")
+            else _token_exchange_grant(f, jkt=jkt)
+        ),
     }
     if grant_type not in grants:
         raise OAuthError("unsupported_grant_type")
     body = await grants[grant_type](f)  # Keeper not answering is _busy_response's
+    if grant_type == machines.TOKEN_EXCHANGE:  # the pinned answer (`route_contracts`)
+        body = TokenExchangeAnswer.answered(body)
     return JSONResponse(body, headers={"Cache-Control": "no-store", SESSIONS_HEADER: "1"})
 
 
@@ -2685,7 +3188,7 @@ async def _log_out_spent(grant: Grant | Device, reason: str) -> None:
 async def _end_for_logout(grant: Grant | Device, reason: str) -> FamilyEnd | None:
     try:
         return await end_session(grant, reason)
-    except Exception as e:  # nothing durable landed: the client must not think it did
+    except Exception as e:  # neither row is confirmed written: the client is told to retry
         log.exception("oauth: logout could not end session %s", grant["family"])
         raise _unavailable() from e
 
@@ -2740,7 +3243,7 @@ def _busy_response(request: Request, exc: Exception) -> JSONResponse:
 def attach(app: Any) -> None:
     """Mount sign-in wherever there is something to sign in to, and MCP
     connect (dynamic client registration, an opt-in surface) only when enabled."""
-    from server.auth import alias_proof, device, oidc, platform_signin
+    from server.auth import alias_proof, delegation_page, device, oidc, platform_signin
 
     if settings.auth_actually_required() or settings.oauth_enabled:
         oidc.validate_config()  # fail fast if provider=oidc but IdP config missing
@@ -2749,6 +3252,7 @@ def attach(app: Any) -> None:
         app.include_router(router)
         app.include_router(platform_signin.router)
         app.include_router(alias_proof.router)
+        app.include_router(delegation_page.router)
         app.include_router(device.router)
     if settings.oauth_enabled:
         app.include_router(connect_router)

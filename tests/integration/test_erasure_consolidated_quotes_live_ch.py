@@ -148,7 +148,7 @@ async def test_the_answers_that_quoted_a_consolidated_row_leave_with_its_source(
         unmerged += "AND memory_key = 'topic-rebuilt' AND has(tags, 'src:user_diet')"
         first = ch_client.query(unmerged, parameters={"org": org}).result_rows[0][0]
         before = await erasure_census.residue_census(
-            org, "user_id", "alice", ch=ch, spellings=["alice"]
+            org, "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
         )
         last = ch_client.query(unmerged, parameters={"org": org}).result_rows[0][0]
         assert before["loom.memory"] - 2 in {first, last}
@@ -160,7 +160,7 @@ async def test_the_answers_that_quoted_a_consolidated_row_leave_with_its_source(
             await _run(name, step, org, ch)
         # counted while the user's keys still name the rows: the census reads none
         mid = await erasure_census.residue_census(
-            org, "user_id", "alice", ch=ch, spellings=["alice"]
+            org, "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
         )
         assert {t: mid[t] for t in caches} == dict.fromkeys(caches, 0)
         # an answer cached after the cache steps that quotes a summary they retired
@@ -181,7 +181,7 @@ async def test_the_answers_that_quoted_a_consolidated_row_leave_with_its_source(
         await _run(*_STEPS[-1], org, ch)
         assert not crash or stopped == ["loom.memory"]
         after = await erasure_census.residue_census(
-            org, "user_id", "alice", ch=ch, spellings=["alice"]
+            org, "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
         )
     assert after["loom.memory"] == 0
 
@@ -245,7 +245,7 @@ async def test_a_user_erasure_deletes_the_event_refs_of_her_memories_and_their_s
         for name, step in steps:
             await _run(name, step, org, ch)
         after = await erasure_census.residue_census(
-            org, "user_id", "alice", ch=ch, spellings=["alice"]
+            org, "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
         )
     assert after["loom.memory_event_refs"] == 0
     assert _column(ch_client, org, refs) == ["bob-diet", "topic-bob"]

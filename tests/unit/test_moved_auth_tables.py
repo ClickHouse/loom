@@ -43,6 +43,21 @@ SERVER = ROOT / "server"
 KINDS = ("copy", "org_deletion", "ch_only", "classification")
 
 MOVED: dict[str, dict[str, str]] = {
+    "audit_keys": {
+        # _READ_SQL, every process's read of the table.
+        "server/core/audit_keys.py:<module>": "pg:server.core.pg_audit_keys.rows",
+        "server/core/audit_keys.py:_ch_ensure": "pg:server.core.audit_keys._pg_ensure",
+        "server/core/audit_keys.py:_drop_older": "pg:server.core.pg_audit_keys.blank",
+        "server/core/audit_keys.py:rotate": "pg:server.core.pg_audit_keys.rotate",
+        # `loom secrets reseal`: `reseal_postgres` reseals the Postgres rows.
+        "server/core/audit_keys.py:reseal": "ch_only",
+        "server/cli/secrets.py:_reseal_registry": "ch_only",
+        "server/core/audit_keys.py:copy_step": "copy",
+        "server/core/sealed_columns.py:<module>": "classification",
+        "server/core/backup_groups.py:<module>": "classification",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
     "auth_attempts": {
         "server/auth/attempts.py:<module>": "ch_only",
         "server/auth/attempts.py:_tallies": "pg:server.auth.pg_attempts.counts",
@@ -64,6 +79,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/claims.py:_keeper_keys": "copy",
         "server/auth/claims.py:_forget": "copy",
         "server/cli/secrets.py:in_flight": "pg:server.cli.secrets._pg_in_flight",
+        "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -76,9 +92,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/keyring.py:listing": "pg:server.auth.pg_keyring.listing",
         "server/auth/keyring.py:_copy_page": "copy",
         "server/auth/keyring.py:_delete_rows": "copy",
-        # SEALED's entry, which reseal_all skips under Postgres.
-        "server/cli/secrets.py:<module>": "ch_only",
-        "server/cli/secrets.py:_check_previous": "pg:server.auth.pg_keyring.root_record",
+        # The registry's entries: `reseal_all` skips the ClickHouse one under Postgres, where
+        # `reseal_postgres` and `credentials.list` read the Postgres one.
+        "server/core/sealed_columns.py:<module>": "classification",
+        "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
         # keyring_not_loaded's ClickHouse wording.
@@ -94,11 +111,17 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/service_accounts.py:agent_signup_tokens": (
             "pg:server.auth.pg_service_accounts.agent_signup_tokens"
         ),
+        "server/auth/service_accounts.py:_subjects_like": (
+            "pg:server.auth.pg_service_accounts.subjects_like"
+        ),
         "server/auth/service_accounts.py:_creator_row": (
             "pg:server.auth.pg_service_accounts.creator_row"
         ),
         "server/auth/service_accounts.py:inheriting_tokens_of": (
             "pg:server.auth.pg_service_accounts.inheriting_tokens"
+        ),
+        "server/auth/service_accounts.py:personal_tokens_of": (
+            "pg:server.auth.pg_service_accounts.personal_tokens"
         ),
         "server/auth/service_accounts.py:hand_down_lineage": (
             "pg:server.auth.pg_service_accounts.made_below"
@@ -117,6 +140,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/instance_export.py:_identity_sections": (
             "pg:server.auth.pg_service_accounts.export_rows"
         ),
+        # `_NAMED`, the sets whose members a restore's event names: it reads no row.
+        "server/cli/journal_widening.py:<module>": "classification",
+        "server/core/backup_groups.py:<module>": "classification",
+        "server/core/governance_replay.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
         # The token leg of the count of what a user erasure leaves (`_TOKENS_MADE`).
@@ -150,13 +177,19 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/machines.py:<module>": "ch_only",
         "server/auth/machines.py:_stored": "pg:server.auth.pg_machines.get",
         "server/auth/machines.py:listed": "pg:server.auth.pg_machines.listed",
+        "server/auth/machines.py:declared_labels": "pg:server.auth.pg_machines.declared_labels",
         "server/auth/machines.py:naming": "pg:server.auth.pg_machines.naming",
         "server/auth/machines.py:save": "pg:server.auth.pg_machines.save",
         "server/auth/machines.py:_save": "pg:server.auth.pg_machines.save",
         "server/core/governance_fields.py:<module>": "classification",
         "server/core/governance_journal.py:<module>": "classification",
         "server/auth/machines.py:verify_any_workload": "pg:server.auth.pg_machines.of_issuer",
+        "server/auth/machines.py:by_client_id_url": "pg:server.auth.pg_machines.by_client_id_url",
+        "server/auth/machines.py:client_id_url_registered": (
+            "pg:server.auth.pg_machines.client_id_url_registered"
+        ),
         "server/auth/machines.py:_copy_page": "copy",
+        "server/auth/machines.py:orgs_of": "pg:server.auth.pg_machines.orgs_of",
         # The admin listing's bot orgs, read from the registry under Postgres.
         "server/auth/revocation.py:_ch_active": "pg:server.auth.pg_machines.orgs_of",
         "server/auth/revocation.py:named_orgs": "pg:server.auth.pg_machines.orgs_of",
@@ -165,10 +198,16 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/instance_export.py:_identity_sections": (
             "pg:server.auth.pg_machines.export_rows"
         ),
+        # `_VALUES`, the sets whose members a restore's report counts: it reads no row.
+        "server/cli/journal_widening.py:<module>": "classification",
+        "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
         # _AGENT_TRUSTS_SQL; under Postgres the auth retention worker reads the trusts.
         "server/observability/otel_probes.py:<module>": "pg:server.auth.pg_machines.agent_trusts",
+        # _REGISTERED_WRITERS, which `_registered_bots` runs under ClickHouse alone; under
+        # Postgres it runs _REGISTERED_WRITERS_PG on the registry.
+        "server/cli/doctor_rollback.py:<module>": "pg:server.cli.doctor_rollback._registered_bots",
     },
     "namespace_invites": {
         # TABLE, which only the ClickHouse statements and the copy load.
@@ -180,6 +219,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/identity/store/invites.py:open_on": "pg:server.identity.store.pg_invites.open_on",
         "server/identity/store/invites.py:made_by": "pg:server.identity.store.pg_invites.made_by",
         "server/identity/store/invites.py:_copy_page": "copy",
+        "server/core/backup_groups.py:<module>": "classification",
+        "server/core/governance_replay.py:<module>": "classification",
+        "server/core/label_scope.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -227,8 +269,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/revocation.py:_copy_page": "copy",
         "server/core/governance_fields.py:<module>": "classification",
         "server/core/governance_journal.py:<module>": "classification",
-        # REVOKED, which `revoked_among` reads under ClickHouse-only.
+        # REVOKED, which `revoked_among` and `org_revoked` read under ClickHouse-only.
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_revocation.outright_among",
+        "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
         # _REGISTERED_USERS_SQL; under Postgres the count is split.
@@ -266,9 +309,11 @@ MOVED: dict[str, dict[str, str]] = {
         ),
         # `_SOURCES`'s sessions, read by `_pg_page` under Postgres.
         "server/cli/cell_scim.py:<module>": "pg:server.auth.pg_oauth_store.live_sessions",
-        # SEALED's entry, skipped under Postgres, where `_lapsing_grants` reads when the
-        # last of them lapses.
+        # STORED's entry, skipped under Postgres, where `_pg_grants` reads the grants
+        # (`pg_oauth_store.sealed_grants`); `credentials.list` lists no session's refresh
+        # token.
         "server/cli/secrets.py:<module>": "ch_only",
+        "server/core/sealed_columns.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -278,7 +323,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/scim.py:find": "pg:server.auth.pg_scim.find",
         "server/auth/scim.py:page": "pg:server.auth.pg_scim.page",
         "server/auth/scim.py:any_deactivated": "pg:server.auth.pg_scim.any_deactivated",
+        "server/auth/scim.py:inactive": "pg:server.auth.pg_scim.inactive",
         "server/auth/scim.py:deleted_subjects": "pg:server.auth.pg_scim.deleted_subjects",
+        "server/auth/scim.py:addresses_held": "pg:server.auth.pg_scim.addresses_held",
         "server/auth/scim.py:_row": "pg:server.auth.pg_scim.get",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim.py:_write": "pg:server.auth.pg_scim.upsert",
@@ -291,6 +338,9 @@ MOVED: dict[str, dict[str, str]] = {
         ),
         # _DEACTIVATED, which `_deactivated` reads under ClickHouse-only.
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_scim.deactivated_among",
+        # `_NAMED`, the sets whose members a restore's event names: it reads no row.
+        "server/cli/journal_widening.py:<module>": "classification",
+        "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -305,8 +355,14 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_fields.py:_rules": "classification",
         "server/core/governance_fields.py:classify": "classification",
         "server/core/governance_fields.py:record_place": "classification",
+        # Whether an override holds a recorded change, judged on the row its caller read.
+        "server/core/governance_fields.py:_holds_field": "classification",
         "server/core/runtime_overrides.py:load": "pg:server.core.pg_overrides.rows",
         "server/core/runtime_overrides.py:copy_step": "copy",
+        "server/core/backup_groups.py:<module>": "classification",
+        # A replay plans an override from its record and the restored row: it reads no row.
+        "server/core/governance_replay.py:_field_updates": "classification",
+        "server/core/governance_replay.py:plan": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -318,12 +374,13 @@ MOVED: dict[str, dict[str, str]] = {
         "server/insights/store/provider_configuration.py:write_configuration": (
             "pg:server.insights.store.pg_provider_configuration.write"
         ),
-        # The copy's source, which the migration fence admits the files on before it copies.
+        # The copy's source, read until the copy has passed (`boot.held_configurations`):
+        # the migration fence, the early embedder check and `loom doctor` read it.
         "server/insights/store/provider_configuration.py:clickhouse_configurations": "copy",
         "server/insights/store/provider_configuration.py:copy_step": "copy",
-        # SEALED's entries, which `reseal_all` skips under Postgres, where PG_SEALED's are
-        # resealed by `reseal_postgres`.
-        "server/cli/secrets.py:<module>": "ch_only",
+        # The registry's entries: `reseal_all` skips STORED's under Postgres, where
+        # `reseal_postgres` reseals STORED_PG's and `credentials.list` reads them.
+        "server/core/sealed_columns.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -335,6 +392,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/memory/app/extraction_queue.py:drop_waiting": (
             "pg:server.core.pg_model_calls.long_off"
         ),
+        # The export's left-behind leg (`_LEFT_BEHIND`): under Postgres `_left_behind`
+        # leaves it out and counts the table there (`_PG_LEFT_BEHIND`).
+        "server/cli/instance_export.py:<module>": "pg:server.cli.instance_export._pg_counts",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -349,7 +409,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/sso_links.py:copy_step": "copy",
         "server/core/governance_fields.py:<module>": "classification",
         "server/auth/login.py:resolve_identity_for_email": "pg:server.auth.pg_sso_links.reaching",
-        "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
+        # The readers' ClickHouse-only statements (`_READER_SQL`, `_READERS_SQL`), and their
+        # Postgres forms (`reader_rows`, `reader_rows_many`), which `resolve_reader` and
+        # `resolve_readers` send instead.
+        "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
         "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
         "server/auth/scim_people.py:_Decision.linked_since": (
@@ -362,6 +425,8 @@ MOVED: dict[str, dict[str, str]] = {
         # VERIFIED_EMAIL_SQL, which only the ClickHouse statements read; the Postgres ones
         # read pg_grants.VERIFIED_EMAIL.
         "server/core/grant_sql.py:<module>": "ch_only",
+        "server/core/backup_groups.py:<module>": "classification",
+        "server/core/governance_replay.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
         # STATE_TABLES' leg, left out under Postgres (`ledger_reads.pg_answered_tables`).
@@ -375,11 +440,23 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/alias_rows.py:own": "pg:server.auth.pg_alias_rows.own",
         "server/auth/alias_rows.py:_held_in_clickhouse": "pg:server.auth.pg_alias_rows.held",
         "server/auth/alias_rows.py:write": "pg:server.auth.pg_alias_rows.upsert",
+        "server/auth/alias_rows.py:directory_aliases": (
+            "pg:server.auth.pg_alias_rows.directory_page"
+        ),
+        "server/auth/alias_rows.py:remove_unchanged": "pg:server.auth.pg_alias_rows.upsert",
         "server/auth/alias_rows.py:copy_step": "copy",
         # The tie's statement with the alias rows, and its Postgres form beside it.
         "server/auth/aliases.py:_rows_in_clickhouse": "pg:server.auth.aliases._rows_in_postgres",
         "server/auth/aliases.py:_rows_in_postgres": "pg:server.auth.aliases._rows_in_postgres",
-        "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
+        # The ties of several keys and addresses at once, and their Postgres form beside them.
+        "server/auth/aliases.py:_ties_in_clickhouse": "pg:server.auth.aliases._ties_in_postgres",
+        "server/auth/aliases.py:_ties_in_postgres": "pg:server.auth.aliases._ties_in_postgres",
+        "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
+        # A person's spellings under ClickHouse-only (`_SPELLINGS`, sent in
+        # `_PERSON_GRANTS`), and its Postgres form, which `_read_in_postgres` sends instead.
+        "server/core/grant_cache.py:<module>": "pg:server.core.grant_cache._read_in_postgres",
+        "server/core/grant_cache.py:_pg_read_sql": "pg:server.core.grant_cache._pg_read_sql",
+        "server/core/label_scope.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
         # A user erasure's delete, of the copy's frozen rows too under Postgres.
@@ -419,6 +496,8 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/retention_backfill.py:_org_items": (
             "pg:server.core.pg_org_retention.page"
         ),
+        # The export's left-behind leg, as for org_model_calls.
+        "server/cli/instance_export.py:<module>": "pg:server.cli.instance_export._pg_counts",
         # Beside the head's row, in its statement (`pg_registry.ORG_DAYS`).
         "server/identity/app/namespace.py:_registry_row": "pg:server.core.pg_registry.row",
         "server/knowledge/store/conversations.py:session_reach_rows": (
@@ -427,6 +506,7 @@ MOVED: dict[str, dict[str, str]] = {
         # Past-time's directory leg, which the Postgres mode does not read.
         "server/memory/store/past_time.py:<module>": "ch_only",
         "server/core/governance_fields.py:<module>": "classification",
+        "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -448,6 +528,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/identity/store/namespace_census.py:<module>": (
             "pg:server.erasure.store.steps_pg.pg_holds_namespace"
         ),
+        "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -456,9 +537,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/instances.py:beat": "pg:server.core.pg_instances.upsert",
         # `read_live`'s KeeperMap read: under Postgres it reads `pg_instances.live`.
         "server/core/instances.py:_read_live_keeper": "ch_only",
-        "server/core/instances.py:read_below": "pg:server.core.pg_instances.below",
+        "server/core/instances.py:read_below_both": "pg:server.core.pg_instances.below",
         "server/core/instances.py:_prune": "pg:server.core.pg_instances.prune",
         "server/core/instances.py:copy_step": "copy",
+        "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },

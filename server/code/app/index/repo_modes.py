@@ -3,7 +3,7 @@
 The host operator and the containers (uid 999) can share that directory through a
 group the operator names (`code_repos_shared_gid`): a mirror or checkout directory that
 belongs to that group is 2770, so either side can fetch into and check out what the
-other made, and a lock file is 0660 when the directory that holds it belongs to the
+other made, and a lock file is 0640 when the directory that holds it belongs to the
 group and new files inherit it. Any other directory stays the owner's alone
 (0700). Inside them git's files give
 the group what they give the owner (its objects stay read-only). Every other user is
@@ -25,7 +25,7 @@ REPO_UMASK = 0o007
 SHARED_DIR_MODE = 0o2770
 PRIVATE_DIR_MODE = 0o700
 # A lock file beside a mirror in the shared group, and outside it.
-SHARED_LOCK_MODE = 0o660
+SHARED_LOCK_MODE = 0o640
 PRIVATE_LOCK_MODE = 0o600
 
 
@@ -71,6 +71,17 @@ def prepare_lock_file(path: str) -> int:
     """Create the containing directory and choose the new lock file's mode."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     return lock_file_mode(path)
+
+
+def open_lock_file(path: str | Path, mode: int) -> int:
+    """Open a lock for writing where the filesystem requires it and the owner allows it."""
+    try:
+        return os.open(path, os.O_RDWR | os.O_CREAT, mode)
+    except PermissionError:
+        if mode != SHARED_LOCK_MODE:
+            raise
+    # Another member of the group owns the lock. A local flock needs only read access.
+    return os.open(path, os.O_RDONLY | os.O_NONBLOCK)
 
 
 def set_repo_dir_mode(path: str) -> int:

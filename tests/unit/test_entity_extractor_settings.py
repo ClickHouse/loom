@@ -3,8 +3,10 @@ changed value reaches the next pass, and the defaults are the sizes the extracto
 module constants (40 rows a pass, 20 values a call, one call at a time). A pass starts no
 group in the second half of its deadline (`entity_extract_max_pass_seconds`, by default four
 intervals as before), cuts the calls still running at three quarters of it and writes what
-the finished ones extracted, and a call cut short still records its spend. CH-free: the
-reads, the write and the model are fakes, as in test_entity_extract_batched."""
+the finished ones extracted, and a call cut short still records its spend. The rows that
+LOOM_LLM_PROVIDER=none, applied during a pass, leaves unanswered wait for a later pass as
+deferred, not failed. CH-free: the reads, the write and the model are fakes, as in
+test_entity_extract_batched."""
 
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ from server.memory.workers import entity_extractor as ee
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
 from server.workers import registry
+from server.workers.cost_event import SpendPart
 from tests.unit.test_entity_extract_batched import _Model, _model, _postgres, _row, _value
 from tests.unit.test_entity_extract_batched import wired as wired
 
@@ -98,12 +101,12 @@ async def test_a_pass_has_the_set_number_of_calls_in_flight(
     )
     events: list[tuple[str, int]] = []
 
-    def emit(**kw: Any) -> None:
+    def emit(parts_of: Any, *, whole: SpendPart, **kw: Any) -> None:
         acc = cost_accumulator.current()
         assert acc is not None
-        events.append((kw["namespace"], acc.drain().llm_calls))
+        events.append((whole.namespace, acc.drain().llm_calls))
 
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", emit)
+    monkeypatch.setattr(ee, "emit_split_cost_events", emit)
     model = _SlowModel()
     _model(monkeypatch, model)
     result = await ee.run_pass()
@@ -175,6 +178,74 @@ async def test_a_pass_starts_no_call_in_the_second_half_of_its_deadline(
     assert {it["memory_key"] for it in wired["applied"]} == {f"k{i}" for i in range(10)}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "when", ["in the first call", "in a call leaving values out", "at the switch read"]
+)
+async def test_rows_that_none_reaches_mid_pass_are_deferred_not_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    wired: dict[str, Any],
+    settings_override: Callable[..., None],
+    when: str,
+) -> None:
+    """LOOM_LLM_PROVIDER=none applied while a pass runs: inside the first group's call, before
+    it answers, so the call finishes with its client and only later groups see `none`; there
+    too, with the values its answer left out going alone; or as the first group reads the
+    model-call switch. Every row no call answered waits for a later pass, counted as
+    deferred, with no failure, and no later group reads the switch; the client refuses under
+    none, as the real factory does."""
+    from server.core.errors import LLMDisabledError
+
+    wired["rows"] = [_row(i, namespace=f"ns{i // 10}") for i in range(30)]
+    settings_override(entity_extract_pass_rows=30, entity_extract_call_rows=10)
+
+    def switch_to_none() -> None:
+        settings_override(llm_provider="none", llm_model="")
+
+    class _AppliesNone(_Model):
+        async def complete(self, system: str, user: str, **kw: Any) -> Any:
+            if when != "at the switch read":
+                switch_to_none()
+            return await super().complete(system, user, **kw)
+
+    # The answer to the first call leaves out its first five values.
+    left_out = {str(i) for i in range(1, 6)} if when == "in a call leaving values out" else set()
+    model = _AppliesNone(
+        answer=lambda reply: json.dumps({k: v for k, v in reply.items() if k not in left_out})
+    )
+
+    def client() -> _Model:
+        if settings.llm_disabled():
+            raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+        return model
+
+    monkeypatch.setattr("server.llm.client.get_llm_client", client)
+    reads: list[str] = []
+
+    async def switched_off(org: str) -> bool:
+        # Only the first group may read the switch: an unread one would end the pass.
+        reads.append(org)
+        if len(reads) > 1:
+            raise customer.SwitchUnread("the model-call switch could not be read")
+        if when == "at the switch read":
+            switch_to_none()
+        return False
+
+    monkeypatch.setattr(customer, "switched_off", switched_off)
+    result = await ee.run_pass()
+    answered = {
+        "in the first call": 10,
+        "in a call leaving values out": 5,
+        "at the switch read": 0,
+    }[when]
+    assert len(model.calls) == (0 if when == "at the switch read" else 1)
+    assert result.deferred == 30 - answered and not result.failures
+    assert len(wired["applied"]) == answered and len(reads) == 1
+    assert {it["memory_key"] for it in wired["applied"]} == {
+        f"k{i}" for i in range(10 - answered, 10)
+    }
+
+
 class _Stalls(_Model):
     """`_Model`, each call charged $1; a call whose values `hangs` picks never answers."""
 
@@ -215,12 +286,12 @@ async def test_a_pass_cuts_its_calls_before_its_deadline_and_writes_the_finished
     )
     spend: list[float] = []
 
-    def emit(**kw: Any) -> None:
+    def emit(parts_of: Any, *, whole: SpendPart, **kw: Any) -> None:
         acc = cost_accumulator.current()
         assert acc is not None
         spend.append(acc.drain().cost_usd)
 
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", emit)
+    monkeypatch.setattr(ee, "emit_split_cost_events", emit)
     model = _model(monkeypatch, _Stalls(lambda values: _value(0) not in values))
     async with asyncio.timeout(1.0):  # the supervisor's deadline (`_bounded_pass`)
         result = await ee.run_pass()
@@ -264,12 +335,12 @@ async def test_a_cancelled_call_still_records_its_spend(
     wired["rows"] = [_row(i) for i in range(2)]
     spend: list[tuple[str, float]] = []
 
-    def emit(**kw: Any) -> None:
+    def emit(parts_of: Any, *, whole: SpendPart, **kw: Any) -> None:
         acc = cost_accumulator.current()
         assert acc is not None
-        spend.append((kw["namespace"], acc.drain().cost_usd))
+        spend.append((whole.namespace, acc.drain().cost_usd))
 
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", emit)
+    monkeypatch.setattr(ee, "emit_split_cost_events", emit)
     billed = asyncio.Event()
 
     class _Hangs(_Model):

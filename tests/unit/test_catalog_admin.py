@@ -5,6 +5,7 @@ write that keeps what it does not change."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import date
 from typing import Any
@@ -13,9 +14,13 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import machines
+from server.auth.context import current_auth, fanout_memo
 from server.code.api.models_repos import CodeRepoSetDocumentsInput
+from server.core import pg
+from server.core.ch import sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     BadConfigError,
     NotFoundError,
     OverloadedError,
@@ -24,12 +29,16 @@ from server.core.errors import (
 from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 from server.knowledge.app import catalog_admin
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.catalog_card import CardFields
+from server.knowledge.domain.catalog_card import CardFields, CardType, card_uri
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.catalog import CARD_DEFAULTS
 from server.memory.app.provenance import writer_actor
+from server.observability import degradations
+from server.observability.budget_shape import current_budget_shape
 from tests.unit.card_world import NS, ORG, CardWorld, src, update
 from tests.unit.card_world import world as world  # the fixture
+from tests.unit.pg_lock_fake import Opens
+from tests.unit.pg_lock_fake import idle_locks as idle_locks  # the fixture
 
 # The card table's own statements run, not the unit default's drop.
 pytestmark = pytest.mark.source_controls
@@ -68,6 +77,34 @@ def test_the_card_fields_are_every_entrys_fields_and_fields_of_the_update() -> N
     assert set(catalog_admin.REPO_CARD_FIELDS) <= set(union)
 
 
+@pytest.mark.parametrize(
+    ("changed", "refreshes"),
+    [
+        ({"description": "Holds the chat"}, 1),
+        ({"item_descriptions": {"channel:a": "Escalations."}}, 1),
+        ({"tags": ["team:support"]}, 0),  # no line holds a tag
+        ({"authority": "primary"}, 0),
+        ({"mode_choices": '{"documents":{"days":28,"name":"rolling","ttl_s":null}}'}, 1),
+        ({"lag_bounds": '{"content":600}'}, 1),
+        ({"description": "Holds the chat", "terms_override": '{"copies":"forbidden"}'}, 1),
+        ({"archived_on": date(2026, 1, 1)}, 0),
+    ],
+)
+def test_a_change_of_what_a_line_holds_refreshes_the_index_once(
+    changed: dict[str, Any], refreshes: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mode choice leaves the card's index line on its old mode and tier
+    until the index lane's revisit, when a write that changes the card's text and its
+    contract starts two refreshes of the namespace, or when a change no line holds, a
+    tag's or the authority's, starts one."""
+    from server.knowledge.app import catalog_section
+
+    started: list[tuple[str, str]] = []
+    monkeypatch.setattr(catalog_section, "start_refresh", lambda *place: started.append(place))
+    catalog_admin._after(src(), CARD_DEFAULTS, CARD_DEFAULTS | changed)
+    assert started == [(ORG, NS)] * refreshes
+
+
 def test_the_fields_sent_leave_out_none() -> None:
     sent = catalog_admin.card_fields_sent(update(description="", tags=None, authority="primary"))
     assert sent == {"description": "", "authority": "primary"}
@@ -86,6 +123,31 @@ async def test_a_card_write_waits_for_the_fleet_and_fails_closed(world: CardWorl
     with pytest.raises(OverloadedError):
         await catalog_admin.update_card(world.sources["team-chat"], update(description="x"))
     assert world.written() == []
+
+
+@pytest.mark.parametrize(
+    ("item_tags", "gate"),
+    [
+        ({"team:T1": ["topic:billing"]}, domain.LINEAR_LIFECYCLE_MIGRATION),
+        ({"team:T1": []}, catalog_admin.CATALOG_CARDS_MIGRATION),
+        ({"channel:C1": ["topic:billing"]}, catalog_admin.CATALOG_CARDS_MIGRATION),
+    ],
+)
+async def test_a_tracker_team_s_item_tags_wait_for_every_replica_to_key_copies_by_team(
+    world: CardWorld, item_tags: dict[str, list[str]], gate: int
+) -> None:
+    """Fails when a card write or an add gives a team's item tags before every replica
+    keys a tracker copy by its team: an older one would stamp the copies without them under
+    the card's digest, and a newer one would never retag them."""
+    world.fleet_ready = False
+    with pytest.raises(OverloadedError) as e:
+        await catalog_admin.update_card(world.sources["team-chat"], update(item_tags=item_tags))
+    assert e.value.extra["reason"] == "rollout_incomplete"
+    with pytest.raises(OverloadedError):
+        await catalog_admin.check_add_card(
+            ORG, NS, "tracker", "linear", {"item_tags": item_tags}, dry_run=False
+        )
+    assert world.fleet_asked == [gate, gate] and world.written() == []
 
 
 # ---- origins ----
@@ -325,12 +387,14 @@ async def test_the_cards_of_sources_answer_a_blank_card_for_another_ids_row(
     world.store(NS, "team-chat", "s_old", description="An earlier source's card")
     world.store(NS, "help", "s_2", item_descriptions={"channel:C1": "Handoffs"})
     asked = _Asked(admin=True)
-    cards = await catalog_admin.cards_of(
-        [src(), src(name="help", source_id="s_2")],
-        op="knowledge.source.inspect",
-        admin=asked,
-        items=True,
-    )
+    cards = (
+        await catalog_admin.cards_of(
+            [src(), src(name="help", source_id="s_2")],
+            op="knowledge.source.inspect",
+            admin=asked,
+            items=True,
+        )
+    ).summaries
     assert cards["team-chat"].description is None
     assert cards["team-chat"].card_lint is None and cards["team-chat"].item_descriptions is None
     assert cards["help"].item_descriptions == {"channel:C1": "Handoffs"}
@@ -357,9 +421,9 @@ async def test_the_item_maps_are_read_only_where_an_admin_is_shown_them(
 ) -> None:
     world.store(NS, "team-chat", "s_old", description="An earlier source's card")
     asked = _Asked(admin=admin)
-    cards = await catalog_admin.cards_of(
-        [src()], op="knowledge.source.list", admin=asked, items=items
-    )
+    cards = (
+        await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=asked, items=items)
+    ).summaries
     assert cards["team-chat"].description is None and cards["team-chat"].tags == []
     assert asked.calls == 1
     columns = _read_columns(world)
@@ -369,9 +433,11 @@ async def test_the_item_maps_are_read_only_where_an_admin_is_shown_them(
 
 async def test_a_reader_is_shown_no_item_or_finding(world: CardWorld) -> None:
     world.store(NS, "team-chat", "s_1", item_descriptions={"channel:C1": "Handoffs"})
-    cards = await catalog_admin.cards_of(
-        [src()], op="knowledge.source.inspect", admin=_Asked(admin=False), items=True
-    )
+    cards = (
+        await catalog_admin.cards_of(
+            [src()], op="knowledge.source.inspect", admin=_Asked(admin=False), items=True
+        )
+    ).summaries
     assert cards["team-chat"].item_descriptions is None
     assert cards["team-chat"].card_lint is None
 
@@ -380,13 +446,15 @@ async def test_item_maps_for_all_show_a_reader_the_items_and_no_finding(
     world: CardWorld,
 ) -> None:
     world.store(NS, "team-chat", "s_1", item_descriptions={"channel:C1": "Handoffs"})
-    cards = await catalog_admin.cards_of(
-        [src()],
-        op="knowledge.catalog",
-        admin=_Asked(admin=False),
-        items=True,
-        item_maps_for_all=True,
-    )
+    cards = (
+        await catalog_admin.cards_of(
+            [src()],
+            op="knowledge.catalog",
+            admin=_Asked(admin=False),
+            items=True,
+            item_maps_for_all=True,
+        )
+    ).summaries
     assert cards["team-chat"].item_descriptions == {"channel:C1": "Handoffs"}
     assert cards["team-chat"].card_lint is None
     assert [c for c in _read_columns(world) if c in catalog_store.ITEM_MAPS] == [
@@ -405,7 +473,7 @@ async def test_the_cards_degrade_when_they_cannot_be_read(monkeypatch: pytest.Mo
         catalog_admin.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
     )
     shown = await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=_Asked(True))
-    assert shown == {}
+    assert shown == catalog_admin.Cards()
     assert noted == [("knowledge.source.list", "cards_unread")]
 
 
@@ -435,9 +503,11 @@ async def test_tags_pending_reads_the_state_beside_the_copies(
 
     monkeypatch.setattr(catalog_store, "read_owner_states", states)
     mirrored = src(name="help", source_id="s_2", access=domain.MIRRORED_ACCESS, mirror="vault")
-    cards = await catalog_admin.cards_of(
-        [src(), mirrored], op="knowledge.source.list", admin=_Asked(True)
-    )
+    cards = (
+        await catalog_admin.cards_of(
+            [src(), mirrored], op="knowledge.source.list", admin=_Asked(True)
+        )
+    ).summaries
     assert cards["team-chat"].tags_pending is pending
     assert cards["help"].tags_pending is None
     assert asked == [[(ORG, NS, "catalog_tags:s_1")]]
@@ -455,7 +525,9 @@ async def test_an_unread_tags_state_answers_none_and_is_noted(
         catalog_admin.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
     )
     world.store(NS, "team-chat", "s_1", description="Handoffs")
-    cards = await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=_Asked(True))
+    cards = (
+        await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=_Asked(True))
+    ).summaries
     assert cards["team-chat"].description == "Handoffs"
     assert cards["team-chat"].tags_pending is None
     assert noted == [("knowledge.source.list", "tags_pending_unread")]
@@ -583,6 +655,22 @@ async def test_a_move_takes_both_leases_in_name_order_and_needs_a_card(world: Ca
     assert world.leases == ["archive", NS]
     await catalog_admin.move_card(ORG, "repo:r1", NS, NS)
     assert world.leases == ["archive", NS]  # a move within one namespace does nothing
+
+
+async def test_a_move_under_postgres_locks_both_namespaces_on_one_session(
+    world: CardWorld, idle_locks: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the move takes a sources lease, and its lock session, per namespace: with
+    one short session in the process, the second waits out the first's place."""
+    monkeypatch.setattr(pg.settings, "pg_dedicated_max_sessions", 1)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    opens = Opens(monkeypatch)
+    world.store(NS, "repo:r1", "", description="Holds the design notes")
+    await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
+    (conn,) = opens.opened
+    locks = [args for sql, args in conn.statements if "advisory_lock(" in sql]
+    assert locks == [(ORG, "archive"), (ORG, NS)]
+    assert len(world.written()) == 2
 
 
 async def test_a_move_sent_again_after_it_ended_keeps_the_moved_card(world: CardWorld) -> None:
@@ -737,6 +825,439 @@ def test_a_caught_example_is_left_out_and_named_to_an_admin() -> None:
     ]
 
 
+# ---- an example's expected call and property ----
+
+
+async def test_arguments_an_op_refuses_are_refused_by_field_and_write_nothing(
+    world: CardWorld, probes: list[str]
+) -> None:
+    """Fails when an expected call the probe could never run is stored, one its op's
+    model takes and its handler refuses before any read too, when the refusal does not
+    name the example's field, or when its message quotes what was sent."""
+    secret = "zz-not-in-the-message"
+    for arguments, problem in [
+        ({}, "source_uri or items is required"),
+        (
+            {"source_uri": secret, "items": [{"source_uri": "docs/a.md"}]},
+            "send source_uri on a single-document call",
+        ),
+        ({"source_uri": "docs/a.md", "fields": [secret]}, "fields names a field"),
+        (
+            {"source_uri": secret, "fresh": True, "revision": 2},
+            "`fresh` reads the source now; send it without `known_as_of` or `revision`",
+        ),
+        ({"top_k": secret}, "does not take the key 'top_k'"),
+    ]:
+        call = {"op": "knowledge.get", "arguments": arguments}
+        sent = update(examples=[{"query": "q"}, {"query": "refunds", "expected_call": call}])
+        with pytest.raises(BadConfigError) as e:
+            await catalog_admin.update_card(world.sources["team-chat"], sent)
+        field = "examples[1].expected_call.arguments"
+        assert e.value.extra == {"reason": "example_call_arguments", "field": field}
+        assert e.value.message.startswith(f"{field} do not fit knowledge.get: ")
+        assert e.value.message.count("knowledge.get") == 1  # the op is named once
+        assert problem in e.value.message and secret not in e.value.message
+    assert world.written() == [] and probes == []
+
+
+@pytest.mark.parametrize(
+    ("bound", "arguments", "problem"),
+    [
+        (
+            {"knowledge_fetch_max_items": 2},
+            {},
+            "items: 3 sent, at most 2 (setting knowledge_fetch_max_items).",
+        ),
+        (
+            {"knowledge_fetch_fresh_max_items": 2},
+            {"fresh": True},
+            "fresh: 3 sent, at most 2 (setting knowledge_fetch_fresh_max_items).",
+        ),
+    ],
+)
+async def test_more_documents_than_a_call_reads_are_refused_at_the_card_write(
+    world: CardWorld,
+    probes: list[str],
+    settings_override: Any,
+    bound: dict[str, int],
+    arguments: dict[str, Any],
+    problem: str,
+) -> None:
+    """Fails when a card stores a `knowledge.get` call over more documents than the
+    handler reads in one call, which every probe would then see refused."""
+    settings_override(**bound)
+    items = [{"source_uri": f"docs/{n}.md"} for n in "abc"]
+    call = {"op": "knowledge.get", "arguments": {"items": items, **arguments}}
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    assert (
+        e.value.message
+        == f"examples[0].expected_call.arguments do not fit knowledge.get: {problem}"
+    )
+    assert world.written() == [] and probes == []
+
+
+@pytest.mark.parametrize(
+    ("arguments", "problem"),
+    [
+        ({"lines": {"start": 5, "end": 2}}, "lines.end must be at least lines.start"),
+        (
+            {"include_turns": True, "revision": 2},
+            "include_turns reads the document as it is now; "
+            "send it without known_as_of or revision",
+        ),
+        (
+            {"lines": {"start": 1, "end": 2}, "chars": {"start": 0, "end": 10}},
+            "send chars or lines, not both",
+        ),
+        ({"turns_cursor": "zz-not-in-the-message"}, "turns_cursor needs include_turns: true"),
+        (
+            {"machine_authored": "exclude", "revision": 2},
+            "knowledge.get leaves out what bots and agents wrote of the document as it is "
+            "now: send machine_authored=exclude without revision or known_as_of",
+        ),
+    ],
+)
+@pytest.mark.parametrize("address", ["docs/a.md", card_uri(NS, "team-chat")])
+async def test_a_read_of_one_document_the_handler_refuses_is_refused_at_the_card_write(
+    world: CardWorld, probes: list[str], arguments: dict[str, Any], problem: str, address: str
+) -> None:
+    """Fails when a card stores a `knowledge.get` call of one document whose turns,
+    `lines`, `chars` or `machine_authored` the handler refuses: a document's read before
+    it reads, a card's answer once it reads the card."""
+    call = {"op": "knowledge.get", "arguments": {"source_uri": address, **arguments}}
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    field = "examples[0].expected_call.arguments"
+    assert e.value.extra == {"reason": "example_call_arguments", "field": field}
+    assert e.value.message == f"{field} do not fit knowledge.get: {problem}"
+    assert world.written() == [] and probes == []
+
+
+@dataclasses.dataclass
+class _Shown:
+    """Each look-up of whether a card is shown (`catalog.card_shown`), with what it ran
+    under, the error each one raises when set, and whether a card it does not show is
+    one whose reach it could not verify."""
+
+    lookups: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    fails: Exception | None = None
+    unverified: bool = False
+
+
+@pytest.fixture
+def shown(world: CardWorld, monkeypatch: pytest.MonkeyPatch) -> _Shown:
+    """`catalog.card_shown` showing the card `team-chat` of NS alone. Each look-up is
+    recorded with its address, the principal it read as, the leases held then,
+    whether it read sequentially and the fan-outs it found resolved. The card it shows
+    notes a part of it left unread, as a card read may; with `unverified`, a card it does
+    not show notes a reach it could not verify, as a composite card's look-up does
+    (`authz.readable_among`)."""
+    from server.knowledge.app import catalog
+
+    state = _Shown()
+
+    async def card_shown(
+        org: str, namespace: str, card: str, card_type: CardType = "source"
+    ) -> bool:
+        state.lookups.append(
+            {
+                "address": card_uri(namespace, card, card_type),
+                "reader": current_auth(),
+                "held": list(world.held),
+                "sequential": sequential_reads_active(),
+                "fanouts": fanout_memo.get(),
+            }
+        )
+        found = (org, namespace, card, card_type) == (ORG, NS, "team-chat", "source")
+        if found:
+            degradations.partial("catalog", "cards_unread", "a part of the card")
+        elif state.unverified:
+            degradations.partial("identity", "composite_reach_unverified")
+        if state.fails is not None:
+            raise state.fails
+        return found
+
+    monkeypatch.setattr(catalog, "card_shown", card_shown)
+    return state
+
+
+def _as_writer() -> dict[Any, Any]:
+    """A request's own note list and the fan-outs its principal resolved, bound in the
+    test's task, whose context is its own."""
+    degradations.begin()
+    fanouts: dict[Any, Any] = {}
+    fanout_memo.set(fanouts)
+    return fanouts
+
+
+def _writer_back(fanouts: dict[Any, Any]) -> None:
+    """The writer's principal and fan-outs are bound again, and no note of the probe
+    viewer's read is in the write's answer."""
+    writer = current_auth()
+    assert writer is not None and writer.subject == "sa:admin"
+    assert fanout_memo.get() is fanouts
+    assert degradations.current() == []
+
+
+_CARD_ADDRESS = card_uri(NS, "team-chat")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"source_uri": _CARD_ADDRESS, "revision": 2},
+        {"source_uri": _CARD_ADDRESS, "known_as_of": "2025-01-01T00:00:00Z"},
+        {"source_uri": _CARD_ADDRESS, "include_turns": True},
+        {"source_uri": _CARD_ADDRESS, "include_superseded": True},
+        {"source_uri": _CARD_ADDRESS, "draft": "mine"},
+        {"source_uri": _CARD_ADDRESS, "draft_id": "0" * 36},
+        {
+            "items": [{"source_uri": "docs/a.md"}, {"source_uri": _CARD_ADDRESS}],
+            "include_superseded": True,
+        },
+        {"items": [{"source_uri": _CARD_ADDRESS, "namespace": NS}], "include_superseded": True},
+    ],
+)
+async def test_a_field_a_card_refuses_on_a_shown_cards_address_is_refused_at_the_card_write(
+    world: CardWorld, probes: list[str], shown: _Shown, arguments: dict[str, Any]
+) -> None:
+    """Fails when a card stores a `knowledge.get` call of the address of a card the probe's
+    reader is shown beside a field a card refuses, which every probe's read refuses once
+    it reads the card (`catalog_fetch.check`); when the write looks the card up as anyone
+    but that reader, with a fan-out the writer resolved, outside the sources lease or
+    without sequential reads; or when the writer's principal and fan-outs are not back
+    afterwards, or the look-up's notes reach the write's answer."""
+    from server.knowledge.app import catalog_fetch, catalog_probe
+
+    fanouts = _as_writer()
+    call = {"op": "knowledge.get", "arguments": arguments}
+    sent = update(examples=[{"query": "q"}, {"query": "the card", "expected_call": call}])
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(world.sources["team-chat"], sent)
+    field = "examples[1].expected_call.arguments"
+    assert e.value.extra == {"reason": "example_call_arguments", "field": field}
+    assert e.value.message == (
+        f"{field} do not fit knowledge.get: {catalog_fetch.CARD_FIELDS_REFUSED}"
+    )
+    assert world.written() == [] and probes == []
+    (lookup,) = shown.lookups
+    assert lookup["address"] == _CARD_ADDRESS and lookup["held"] == [NS] and world.held == []
+    assert lookup["sequential"] and lookup["fanouts"] is None
+    reader = lookup["reader"]
+    probe_reader = catalog_probe.viewer(world.sources["team-chat"])
+    assert reader == dataclasses.replace(probe_reader, issued_at=reader.issued_at)
+    _writer_back(fanouts)
+
+
+async def test_a_card_look_up_that_fails_fails_the_write_and_is_not_the_calls_fault(
+    world: CardWorld, probes: list[str], shown: _Shown
+) -> None:
+    """Fails when a look-up of the card that could not run is answered as the example's
+    refusal, or lets the example be stored; or when the writer's principal and fan-outs
+    are not back afterwards, or the look-up's notes reach the write's answer."""
+    fanouts = _as_writer()
+    shown.fails = OverloadedError("the card could not be read", retry_after_s=1)
+    call = {"op": "knowledge.get", "arguments": {"source_uri": _CARD_ADDRESS, "revision": 2}}
+    with pytest.raises(OverloadedError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    assert e.value is shown.fails
+    assert world.written() == [] and probes == []
+    assert len(shown.lookups) == 1
+    _writer_back(fanouts)
+
+
+async def test_a_card_look_up_that_could_not_verify_its_reach_fails_the_write_to_retry(
+    world: CardWorld, probes: list[str], shown: _Shown
+) -> None:
+    """Fails when a look-up that answered no card shown while it could not verify the
+    reach of the card's namespace, as a composite card's may, lets the example be stored,
+    though the call may name a card its reader is shown; or when the writer's principal
+    and fan-outs are not back afterwards, or the look-up's notes reach the write's answer."""
+    from server.knowledge.app import catalog_probe
+
+    fanouts = _as_writer()
+    shown.unverified = True
+    address = card_uri(NS, "weekly", "composite")
+    call = {"op": "knowledge.get", "arguments": {"source_uri": address, "revision": 2}}
+    with pytest.raises(BackendUnavailableError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    said = {k: e.value.extra.get(k) for k in ("reason", "retry_after_s", "retryable")}
+    assert said == {
+        "reason": catalog_probe.CARD_SHOWN_UNVERIFIED,
+        "retry_after_s": 5,
+        "retryable": True,
+    }
+    assert world.written() == [] and probes == []
+    assert [lookup["address"] for lookup in shown.lookups] == [address]
+    _writer_back(fanouts)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "looked_up"),
+    [
+        # No card of the name is shown: the address reads a document, which takes them.
+        ({"source_uri": card_uri(NS, "absent"), "revision": 2}, [card_uri(NS, "absent")]),
+        # The probe's reader reads another namespace only through a grant.
+        (
+            {
+                "items": [
+                    {"source_uri": card_uri("elsewhere", "team-chat"), "namespace": "elsewhere"}
+                ],
+                "include_superseded": True,
+            },
+            [],
+        ),
+        # No field a card refuses: the card is not looked up.
+        ({"source_uri": _CARD_ADDRESS, "chars": {"start": 0, "end": 40}}, []),
+    ],
+)
+async def test_a_call_no_shown_card_refuses_is_stored(
+    world: CardWorld,
+    probes: list[str],
+    shown: _Shown,
+    arguments: dict[str, Any],
+    looked_up: list[str],
+) -> None:
+    """Fails when the card write refuses a `knowledge.get` call that no card the probe's
+    reader is shown refuses: one whose address names no such card, which reads as a
+    document's and takes those fields, or one that sends none of them."""
+    call = {"op": "knowledge.get", "arguments": arguments}
+    await catalog_admin.update_card(
+        world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+    )
+    (row,) = world.written()
+    assert json.loads(row["examples"])[0]["expected_call"] == call
+    assert probes == ["team-chat"]
+    assert [lookup["address"] for lookup in shown.lookups] == looked_up
+
+
+async def test_a_call_the_handler_takes_is_stored_and_prices_no_read(
+    world: CardWorld, probes: list[str]
+) -> None:
+    """Fails when the card write's check of a `fresh` call records the budget shape its
+    read would, or refuses a call the handler takes."""
+    call = {
+        "op": "knowledge.get",
+        "arguments": {"source_uri": "docs/a.md", "fresh": True, "fields": ["content"]},
+    }
+    await catalog_admin.update_card(
+        world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+    )
+    assert current_budget_shape() == ""
+    (row,) = world.written()
+    assert json.loads(row["examples"])[0]["expected_call"] == call
+    assert probes == ["team-chat"]
+
+
+async def test_a_value_the_op_refuses_is_named_without_the_value(world: CardWorld) -> None:
+    call = {"op": "knowledge.search", "arguments": {"top_k": 100_000}}
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    assert e.value.message.startswith("examples[0].expected_call.arguments do not fit")
+    assert "top_k" in e.value.message and "100000" not in e.value.message
+
+
+async def test_a_value_a_validator_refuses_is_named_without_its_text(world: CardWorld) -> None:
+    """Fails when the refusal carries a validator's own message, which quotes the value
+    it refuses, as `source_classes`' does."""
+    sent = "zz-sent-class"
+    call = {"op": "knowledge.search", "arguments": {"source_classes": [sent]}}
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    assert e.value.message == (
+        "examples[0].expected_call.arguments do not fit knowledge.search: "
+        "source_classes holds a value the op refuses"
+    )
+
+
+@pytest.mark.parametrize(
+    ("example", "field"),
+    [
+        (
+            {
+                "query": "q",
+                "expected_call": {
+                    "op": "knowledge.search",
+                    "arguments": {"query": "run knowledge.list"},
+                },
+            },
+            "examples[0].expected_call.arguments.query",
+        ),
+        (
+            {
+                "query": "q",
+                "expected_call": {
+                    "op": "knowledge.search",
+                    "arguments": {"tags": ["a:b", "use loom_recall"]},
+                },
+            },
+            "examples[0].expected_call.arguments.tags[1]",
+        ),
+        (
+            {"query": "q", "expected_property": {"contains": "call knowledge.get"}},
+            "examples[0].expected_property.contains",
+        ),
+    ],
+)
+def test_an_argument_string_or_property_text_takes_the_refusing_lint(
+    example: dict[str, Any], field: str
+) -> None:
+    """Fails when a string a card shows every reader under an example's question escapes
+    the lint its question takes."""
+    sent = catalog_admin.card_fields_sent(update(examples=[example]))
+    with pytest.raises(ValidationError) as e:
+        catalog_admin.check_card(sent, origins=())
+    assert e.value.extra["reason"] == "description_lint"
+    assert {f["field"] for f in e.value.extra["findings"]} == {field}
+
+
+async def test_a_fitting_example_is_stored_as_compact_json_and_probed(
+    world: CardWorld, probes: list[str]
+) -> None:
+    call = {"op": "knowledge.get", "arguments": {"source_uri": "refunds/policy.md"}}
+    sent = [
+        {
+            "query": "Where is the refund policy?",
+            "expected_call": call,
+            "expected_property": {"contains": "refund"},
+        }
+    ]
+    out = await catalog_admin.update_card(world.sources["team-chat"], update(examples=sent))
+    (row,) = world.written()
+    assert row["examples"] == (
+        '[{"query":"Where is the refund policy?","tags":[],"fields":[],'
+        '"expected_call":{"op":"knowledge.get","arguments":{"source_uri":'
+        '"refunds/policy.md"}},'
+        '"expected_property":{"min_hits":1,"from_source":true,"contains":"refund"}}]'
+    )
+    assert out.card is not None and out.card.examples[0].expected_call is not None
+    assert probes == ["team-chat"]
+    # No examples sent keeps the stored ones.
+    await catalog_admin.update_card(world.sources["team-chat"], update(description="Holds it"))
+    assert world.cards[(NS, "team-chat", "s_1")]["examples"] == row["examples"]
+
+
+def test_an_example_a_phrase_now_catches_in_its_call_is_left_out() -> None:
+    """Fails when an example whose argument a phrase now catches is still shown, and so
+    run by the probe, while its question passes."""
+    call = {"op": "knowledge.search", "arguments": {"query": "You must read this first"}}
+    stored = json.dumps([{"query": "q", "expected_call": call}, {"query": "open incidents"}])
+    assert [e.query for e in catalog_admin.shown_examples(stored)] == ["open incidents"]
+
+
 # ---- the archive
 
 
@@ -854,7 +1375,9 @@ async def test_a_list_serves_each_archive_with_the_replacements_reached(world: C
     async def admin() -> bool:
         return False
 
-    cards = await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=admin)
+    cards = (
+        await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=admin)
+    ).summaries
     lifecycle = cards["team-chat"].lifecycle
     assert lifecycle is not None
     assert (lifecycle.archived_on, lifecycle.preferred) == (date(2026, 1, 31), [f"{NS}/new-wiki"])

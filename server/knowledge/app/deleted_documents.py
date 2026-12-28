@@ -54,6 +54,7 @@ from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
 from server.memory.domain import lineage
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
@@ -185,10 +186,10 @@ async def _past_retention(
     org: str, ns: str, rows: Sequence[Mapping[str, Any]], active: Mapping[str, KnowledgeSource]
 ) -> dict[str, int]:
     """address -> the retention in days its source's next pass would delete a restored
-    copy under (the test governance applies to a head, here on the row's own metadata);
-    absent when none would. The row's source is its first source name, when active. One
-    controls read for the page's sources; an unreadable row or a failed read answers
-    none."""
+    copy under (the test governance applies to a head, here on the metadata keys the row
+    selects that date and type it); absent when none would. The row's source is its first
+    source name, when active. One controls read for the page's sources; an unreadable row
+    or a failed read answers none."""
     first = {r["source_uri"]: names[0] for r in rows if (names := _sources(r))}
     names = sorted({n for n in first.values() if n in active})
     if not names:
@@ -215,6 +216,8 @@ async def _past_retention(
         if (c := controls.get(name)) is None or (cutoff := c.cutoff(now)) is None:
             continue
         meta = {
+            "source_kind": r.get("source_kind") or None,
+            "source_created_at": r.get("source_created_at") or None,
             "source_modified_at": r.get("source_modified_at") or None,
             "source_item_type": r.get("source_item_type") or None,
             "ingested_format": r.get("ingested_format") or None,
@@ -264,6 +267,7 @@ def _entry(
         namespace=r["namespace"],
         source_uri=uri,
         title=r["title"] or "",
+        source_class=fenced_class(r["source_class"]),
         description=r["description"] or "",
         tags=list(r["tags"]),
         ingested_at=r["ingested_at"],

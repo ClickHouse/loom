@@ -16,6 +16,7 @@ Report whether a skill folder passes the package rules (not whether its text is 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the folder is checked for. |
@@ -23,9 +24,11 @@ Report whether a skill folder passes the package rules (not whether its text is 
 | `from_memories` | `list[SkillMemoryRef]` | *(computed)* | The memories to build a draft from, each read as the caller reads it, at most 50; empty (the default) checks `files`. |
 | `name` | `str` | `''` | With `from_memories`: the `name` of the draft's frontmatter. |
 | `description` | `str` | `''` | With `from_memories`: the `description` of the draft's frontmatter. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `ok` | `bool` | Whether the package rules pass (`refusals` is empty), never whether the text is safe to follow. |
 | `refusals` | `list[SkillNote]` | Every rule the package breaks. |
 | `findings` | `list[SkillNote]` | What a reviewer may want to read; a finding refuses nothing. |
@@ -47,6 +50,7 @@ Publish or reject a revision of a namespace's skill, or archive the skill.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The skill's name, as `skill.list` answers it. |
@@ -55,9 +59,11 @@ Publish or reject a revision of a namespace's skill, or archive the skill.
 | `approved_sha256` | `str` | `''` | To publish: the `content_sha256` of the revision as the caller read it. |
 | `note` | `str` | `''` | Why: required to reject, optional to archive, not taken to publish; at most 500 characters. |
 | `dry_run` | `bool` | `False` | True to judge the decision and write nothing: the answer is what it would leave, and a refusal is the one it would get. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `namespace` | `str` | The namespace that holds the skill. |
 | `name` | `str` | The skill's name. |
 | `decision` | `Literal['publish', 'reject', 'archive']` | The decision asked. |
@@ -97,15 +103,18 @@ Copy another namespace's published skill into this namespace as its next draft.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the fork is saved to. |
 | `from_namespace` | `str` | required | The namespace that holds the original; it must differ from `namespace`. |
 | `name` | `str` | required | The skill's name in `from_namespace`; the fork keeps it. |
 | `expected_revision` | `int` | `0` | The latest revision of this namespace's skill of that name the caller saw; 0 (the default) when it holds none. |
 | `note` | `str` | `''` | What the fork is for, at most 500 characters; empty by default. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `bool` | True when this call stored a new revision. |
 | `conflict` | `bool` | True when the skill moved past `expected_revision` and the fork would store a revision, also over files equal to a latest revision that records no original: nothing was stored, and `current` names that revision. |
 | `namespace` | `str` | The namespace that holds the skill. |
@@ -131,7 +140,11 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The skill's name, as `skill.list` answers it. |
@@ -140,11 +153,14 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `path` | `str` | `''` | Answer in `files` only this file, with its text; a path the skill does not hold answers no file, and empty (the default) lists every file. |
 | `revision` | `int` | `0` | The revision of a namespace's skill to read; 0 (the default) reads the published one. |
 | `history` | `bool` | `False` | Fill `history` with every act recorded on a namespace's skill; default false. |
+| `include_reviews` | `bool` | `False` | A writer can request the approvals of this revision without requesting its history. |
 | `known_as_of` | `datetime \| None` | `None` | A record time: read the revision of a namespace's skill that was published at that time. |
 | `include_evidence` | `bool` | `False` | Answer `evidence`, `evidence_count` and `evidence_withheld` for the answered revision of a namespace's skill; default false reads none. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | Whether the skill exists and the caller may read it; when false, every other field is empty, except `coverage`, `since` and `superseded_at` on a read with `known_as_of`. |
 | `namespace` | `str` | The namespace that holds the skill; empty for a built-in. |
 | `name` | `str` | The frontmatter's `name`. |
@@ -178,6 +194,9 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `evidence` | `list[SkillEvidenceEntry]` | With `include_evidence`: the entries in namespaces the caller may read, in the stored order, each as `{position, kind, namespace, id, available}`. |
 | `evidence_withheld` | `bool` | With `include_evidence`: true when an entry was left out of `evidence` because the caller may not read its namespace. |
 | `history` | `list[SkillHistoryEntry]` | With `history`, every act recorded on the skill, oldest first, each decision with its note; empty for a caller who may not write to the namespace. |
+| `approvals` | `list[SkillApproval]` | With include_reviews, the approvals of this revision alone for a writer. |
+| `can_approve` | `bool` | Whether this caller can approve another person's draft. |
+| `can_publish_approved` | `bool` | Whether this author can publish the revision an administrator approved. |
 | `recorded_at` | `datetime \| None` | With `known_as_of`: when the answered revision became the published one. |
 | `since` | `Literal['', 'current', 'changed', 'deleted']` | With `known_as_of`: `current` when the revision published then is the published one now, `changed` when it is not, and `deleted` with `found=false` when it was deleted since and its text is gone. |
 | `superseded_at` | `datetime \| None` | With `known_as_of`: when the revision published then stopped being served; None while it is the published one. |
@@ -191,7 +210,11 @@ List skills: the ones the caller's namespaces hold, then the ones built into the
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | Which namespaces: `this` reads the addressed namespace alone, `all_mine` (the default) also the caller's other namespaces, up to the search fan-out's cap. |
@@ -202,14 +225,37 @@ List skills: the ones the caller's namespaces hold, then the ones built into the
 | `limit` | `int` | `50` | Skills per page; default 50. |
 | `cursor` | `str` | `''` | The `next_cursor` of the previous page; empty (the default) for the first page. |
 | `count_only` | `bool` | `False` | Answer `total` and no rows; default false. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `skills` | `list[SkillRow]` | The page's skills: a namespace's first (the addressed namespace, then the others in the fan-out's order, each by name), the built-in ones last; empty with `count_only`. |
 | `total` | `int` | How many skills the caller may see match `kind`, `state`, `open_draft_only` and `query`, over every page. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and with `count_only`. |
 | `coverage` | `Coverage \| None` | What the list read: one `skills` leg, partly searched with the readable namespaces the fan-out's cap left unread, and one sentence. |
 | `namespaces_not_listed` | `list[str]` | The namespaces read here whose published skills no context pack lists to the caller: the caller may read them and has not taken them up. |
+
+## `skill.review`
+
+Approve another person's draft or publish your draft after an administrator approved it.
+
+`POST /v1/skill.review` · not served over MCP · role `writer` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required | The skill name in the namespace that owns the draft. |
+| `revision` | `int` | required | The open draft's revision number from `skill.get`. |
+| `approved_sha256` | `str` | required | The `content_sha256` returned by `skill.get` for the files you reviewed. |
+| `action` | `Literal['approve', 'publish']` | required | Use `approve` to record a review or `publish` to serve your approved draft. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `revision` | `int` | The revision reviewed. |
+| `admin_approved` | `bool` | Whether an administrator approved this revision. |
+| `published` | `bool` | Whether readers can now use this revision. |
 
 ## `skill.save`
 
@@ -219,6 +265,7 @@ Save a skill folder as the next draft revision of the namespace's skill.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `files` | `list[SkillFile]` | required | Every file of the folder: `SKILL.md` at the root and the text files beside it. |
@@ -227,9 +274,11 @@ Save a skill folder as the next draft revision of the namespace's skill.
 | `source` | `SkillSource` | *(computed)* | Where the files come from, each value at most 512 characters. |
 | `source_class` | `str \| None` | `None` | `derived`, `external` or `imported` to say the text is not the writer's own; None (the default) records `asserted`. |
 | `evidence` | `list[SkillEvidence]` | *(computed)* | The runs and memories this revision was built from, as ids: at most 50. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `bool` | True when this call stored a new revision. |
 | `conflict` | `bool` | True when the skill moved past `expected_revision` and the files differ from its latest revision: nothing was stored, and `current` names that revision. |
 | `namespace` | `str` | The namespace that holds the skill. |
@@ -255,6 +304,9 @@ Report which revisions of a namespace's skills were fetched, and which skills ar
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | `''` | The skill to report; empty (the default) reports every skill of the namespace the caller can list. |

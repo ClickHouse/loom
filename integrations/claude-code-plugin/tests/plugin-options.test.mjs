@@ -14,11 +14,13 @@ import {
   captureReviewEnv,
   helperEnvHidden,
   endpointModeNotice,
+  endpointPerItemNotice,
   useHooksServer,
   hooksServerUrl,
   installContext,
   installMode,
   installNative,
+  installNoRecallAgents,
   installPointers,
   installRecall,
   installServerUrl,
@@ -454,6 +456,7 @@ test("saved install options keep the endpoint mode and prompt pointers independe
   try {
     assert.equal(installPointers(state), undefined);
     assert.equal(installRecall(state), "", "no session saved an install");
+    assert.equal(installNoRecallAgents(state), "");
     assert.equal(installNative(state), "");
     saveInstall(env, state);
     assert.equal(installPointers(state), "auto");
@@ -470,17 +473,23 @@ test("saved install options keep the endpoint mode and prompt pointers independe
         ...enabled,
         LOOM_PROMPT_PACK: "off",
         CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always",
+        CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS: "code-reviewer, Verifier",
         CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY: "both",
       },
       state,
     );
     assert.equal(installPointers(state), "off");
     assert.equal(installRecall(state), "always");
+    assert.equal(installNoRecallAgents(state), "code-reviewer, Verifier", "as written");
     assert.equal(installNative(state), "both");
     assert.equal(installMode({}, state), "code");
 
-    saveInstall({ ...enabled, LOOM_PROMPT_RECALL: "on", LOOM_NATIVE_MEMORY: "both" }, state);
+    saveInstall(
+      { ...enabled, LOOM_PROMPT_RECALL: "on", LOOM_NO_RECALL_AGENTS: "all", LOOM_NATIVE_MEMORY: "both" },
+      state,
+    );
     assert.equal(installRecall(state), "");
+    assert.equal(installNoRecallAgents(state), "");
     assert.equal(installNative(state), "", "the option, not the variable");
     assert.throws(() => saveInstall({ ...enabled, CLAUDE_PLUGIN_OPTION_SERVER_URL: "not an endpoint" }, state), {
       name: "EndpointError",
@@ -803,6 +812,31 @@ test("the manifest declares capture review's option, off, with the switches that
   );
 });
 
+test("the manifest declares the vocabulary option beside prompt_context, naming the sends it still makes", () => {
+  const m = JSON.parse(fs.readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
+  const keys = Object.keys(m.userConfig);
+  assert.equal(keys.indexOf("vocabulary"), keys.indexOf("prompt_context") + 1);
+  const option = m.userConfig.vocabulary;
+  assert.deepEqual([option.type, option.title, option.default], ["boolean", "Team vocabulary", true]);
+  const sends =
+    "Sent to Loom to match terms (the first 2,000 characters, secrets removed): with prompt_recall off, each " +
+    "subagent's task; and, when this session's term list is too large to hold locally or its start could not read " +
+    "it, each prompt whose memory recall did not match its terms, which under the default first is every prompt " +
+    "after the first.";
+  assert.ok(
+    option.description.replaceAll("`", "").endsWith(`Prompts are matched to terms on this machine. ${sends}`),
+    option.description,
+  );
+  assert.match(option.description, /LOOM_VOCABULARY=off does the same for one session/);
+  assert.match(m.userConfig.prompt_context.description, /no memory recall and no team vocabulary/);
+  // The README's row discloses the same sends.
+  const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const row = readme.split("\n").find((line) => /^\| `vocabulary` +\| `LOOM_VOCABULARY` +\|/.test(line));
+  assert.ok(row?.replaceAll("`", "").includes(sends), row);
+  // And that a term matched on this machine is in no list of the dashboard.
+  assert.match(row, /A term matched on this machine is not reported to Loom/);
+});
+
 test("captureReviewEnv: the shell's option, else the one the last session saved", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-review-env-"));
   try {
@@ -847,6 +881,50 @@ test("the primer says when LOOM_MODE does not change a Claude Code install's pla
       CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test",
       LOOM_MODE: "code",
     }),
+    "",
+  );
+});
+
+test("the primer says when the MCP endpoint asks other per-item content than automatic_per_item", () => {
+  const at = (query, env = {}, config = {}) =>
+    endpointPerItemNotice(
+      {
+        CLAUDE_PLUGIN_ROOT: "/plugin",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: `https://loom.test/mcp?toolset=coding&schema_profile=plugin${query}`,
+        ...env,
+      },
+      config,
+    );
+  // A URL that names none asks own, the default.
+  assert.equal(at(""), "");
+  assert.equal(at("&include_per_item=false", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_PER_ITEM: "false" }), "");
+  // The words the server reads as a value agree with it.
+  assert.equal(at("&include_per_item=Off", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_PER_ITEM: "false" }), "");
+  assert.equal(at("&include_per_item=1", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_PER_ITEM: "true" }), "");
+  assert.equal(
+    at("", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_PER_ITEM: "false" }),
+    "Loom: automatic_per_item is false, but this install's MCP endpoint asks own; set include_per_item=false in server_url so the MCP connection asks the same.",
+  );
+  assert.match(
+    at("&include_per_item=true", {}, { automatic_per_item: "own" }),
+    /is own, but .* asks true; set include_per_item=own in server_url/,
+  );
+  // A value the server takes as none of its three is named, also beside the default.
+  assert.equal(
+    at("&include_per_item=all"),
+    "Loom: this install's MCP endpoint names an include_per_item that is not own, false or true (on, yes or 1 for true; off, no or 0 for false); set include_per_item=own in server_url, as automatic_per_item asks.",
+  );
+  // Not the plugin's entry, or an invalid endpoint: nothing.
+  assert.equal(endpointPerItemNotice({ LOOM_AUTOMATIC_PER_ITEM: "false" }, {}), "");
+  assert.equal(
+    endpointPerItemNotice(
+      {
+        CLAUDE_PLUGIN_ROOT: "/plugin",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: "https://loom.test",
+        LOOM_AUTOMATIC_PER_ITEM: "false",
+      },
+      {},
+    ),
     "",
   );
 });

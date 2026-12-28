@@ -20,7 +20,9 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.background import create_deferred_task
+from server.core.ch import shared_work
 from server.core.hashing import hash_text
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_narrowed
@@ -83,7 +85,9 @@ def launch_contradicted(input: Any) -> asyncio.Future[ContradictedMap]:
         return _done(cached)
     task = _LOADING.get(key)
     if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
-        task = create_deferred_task(_load(*key), name="memory.user_contradicted.load")
+        # Every search of the namespace joins this load, so it counts on no search's slots.
+        with shared_work():
+            task = create_deferred_task(_load(*key), name="memory.user_contradicted.load")
         _LOADING[key] = task
         task.add_done_callback(functools.partial(_loaded, key))
     return task
@@ -161,15 +165,15 @@ def apply_user_contradicted(
 async def mark_rows(
     input: Any, rows: list[dict[str, Any]], contradicted: asyncio.Future[ContradictedMap]
 ) -> None:
-    """Mark the selected rows of `memory.for_file` of the request's namespace (the dicts
-    holding the stored `content_sha256` and `version`), waiting at most
-    `FOR_FILE_MARK_WAIT_S` for a load still in flight."""
+    """Mark the selected rows of `memory.for_file` of the request's namespace or its
+    derived shadow (the dicts holding the stored `content_sha256` and `version`), waiting at
+    most `FOR_FILE_MARK_WAIT_S` for a load still in flight."""
     by_key = await await_contradicted(contradicted, FOR_FILE_MARK_WAIT_S)
     if not by_key:
         return
     viewer = session_owner()
     for row in rows:
-        if str(row.get("namespace") or input.namespace) != input.namespace:
+        if label_scope.present(str(row.get("namespace") or input.namespace)) != input.namespace:
             continue
         row["contradicted_by_user"] = contradicted_date(
             str(row["memory_key"]),

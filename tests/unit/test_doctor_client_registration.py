@@ -178,13 +178,16 @@ def test_an_origin_with_a_path_of_two_parts_or_no_scheme_keeps_its_slug(tmp_path
         "/srv/git/acme/api.git",
         "C:\\Users\\ci\\acme\\api",
         "https://git.example",
+        "ssh://ci%2Fteam@git.example/acme/api.git",
+        "[2001:db8::1]@git.example:acme/api.git",
     ],
 )
 def test_an_origin_that_names_no_repository_is_not_sent_or_printed(
     tmp_path: Path, url: str
 ) -> None:
     """Fails when the doctor, in a checkout whose origin has no repository identity (a
-    path on the machine, or an `@`, a `?`, a `#` or a `\\` in a part of its reduction)
+    path on the machine, or an `@`, a `?`, a `#` or a `\\` in a part of its reduction),
+    holds a `/` or a square bracket in the text before its host,
     or names a host alone, reads a slug from it, asks `code.repos` with a credential of
     the machine, or prints a `client:code-access` line other than the fixed one, which
     holds no part of the origin."""

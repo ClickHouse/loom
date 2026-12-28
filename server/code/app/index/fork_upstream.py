@@ -37,7 +37,7 @@ MAX_CACHE = 4096
 # [A-Za-z0-9._-] and never "." or "..". A candidate that is not exactly this
 # never reaches the authenticated request, so a caller cannot steer the URL
 # (`../..`, `a/b?x=`) with the server's token.
-_SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38})/(?!\.{1,2}$)[a-z0-9._-]{1,100}$")
+_SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38})/(?!\.{1,2}\Z)[a-z0-9._-]{1,100}")
 
 # slug -> upstream slugs
 _cache: TtlCache[str, tuple[str, ...]] = TtlCache(
@@ -51,7 +51,7 @@ _failed: TtlCache[str, str] = TtlCache(
 
 
 def valid_slug(slug: str) -> bool:
-    return bool(_SLUG.match(slug or ""))
+    return bool(_SLUG.fullmatch(slug or ""))
 
 
 Fetch = Callable[[str], Awaitable[list[str]]]

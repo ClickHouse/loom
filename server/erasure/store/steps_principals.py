@@ -19,11 +19,13 @@ after a Postgres restore reads.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from server.core import pg, pg_registry
-from server.core.ch import query_tag
+from server.core.ch import decision_settings, query_step_tag, query_tag, sequential_reads
+from server.core.ch_params import chunks, chunks_multi, pair_widths
 from server.core.repo_base import _CHClient, _default_client
 
 # Newer than the row it replaces whatever the server's clock says: the writers
@@ -265,3 +267,130 @@ async def _mutate(
         final=False,
         ch=ch,
     )
+
+
+CONSENTS = "loom.delegation_consents"
+# The consent step's name, after its erasure's tag (`query_step_tag`), which keeps the
+# operation and the request id first for `insights.store.usage_measures`.
+CONSENTS_TAG = "erasure.delegation_consents"
+# The versions of each consent in `ids` below the newest version an erasure read of it,
+# which `newest` holds in the order of `ids`.
+_BELOW_NEWEST = (
+    "consent_id IN {ids:Array(String)} AND version < "
+    "arrayElement({newest:Array(UInt64)}, indexOf({ids:Array(String)}, consent_id))"
+)
+
+
+@dataclass(frozen=True)
+class MatchedConsent:
+    """A consent with a version an erasure's scope matches, as its newest version reads."""
+
+    bot_id: str
+    person_id: str
+    consent_id: str
+    version: int  # the newest
+    # The newest is not revoked, and a token minted under it may still be live.
+    unended: bool
+    named: bool  # the newest is in the scope too
+
+
+def _consent_scope(where: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """`where` over a list of namespaces when `params` binds one (`ns_list_predicate`)."""
+    from server.erasure.store.mutations import ns_list_predicate
+
+    if isinstance(params.get("ns"), (list, tuple)):
+        return ns_list_predicate(where), {**params, "ns": [str(n) for n in params["ns"]]}
+    return where, params
+
+
+async def matched_consents(
+    org: str,
+    where: str,
+    params: dict[str, Any],
+    *,
+    unended: str,
+    ch: _CHClient | None = None,
+) -> list[MatchedConsent]:
+    """Every consent of `org` with a version `where` matches, as its newest version reads:
+    a step ends the consent when that version is in the scope, and otherwise deletes only
+    the older versions that are. `unended` is the condition of a consent not yet ended,
+    which the auth plane owns (`consent.UNENDED`). Read with sequential consistency: a
+    consent approved a moment ago must not be deleted unrevoked."""
+    ch = ch or _default_client()
+    where, params = _consent_scope(where, params)
+    with query_step_tag(CONSENTS_TAG), sequential_reads():
+        rows = await ch.query_all(
+            f"SELECT bot_id, person_id, consent_id, version, ({unended}) AS unended,"
+            f" ({where}) AS named "
+            f"FROM {CONSENTS} FINAL WHERE org = {{org:String}} AND consent_id IN "
+            f"(SELECT consent_id FROM {CONSENTS} WHERE org = {{org:String}} AND {where})",
+            {"org": org, **params},
+            settings=decision_settings(),
+        )
+    return [
+        MatchedConsent(
+            str(r["bot_id"]),
+            str(r["person_id"]),
+            str(r["consent_id"]),
+            int(r["version"]),
+            bool(r["unended"]),
+            bool(r["named"]),
+        )
+        for r in rows
+    ]
+
+
+async def delete_consents(
+    org: str, consent_ids: Collection[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the consents `consent_ids` of `org`, after their count. A scope
+    can match thousands, so each statement takes a page of ids one parameter carries."""
+    n = 0
+    for page in chunks(sorted(consent_ids)):
+        n += await _delete_consent_rows(
+            "consent_id IN {ids:Array(String)}", {"org": org, "ids": page}, ch
+        )
+    return n
+
+
+async def delete_older_versions(
+    org: str,
+    where: str,
+    params: dict[str, Any],
+    newest: Mapping[str, int],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """The versions `where` matches of each consent of `org` in `newest`, below the newest
+    version given for it, after their count: that version is out of the scope and stays
+    the consent, and so does any version written since. A page of consents per statement,
+    as for `delete_consents`."""
+    n = 0
+    for page in chunks_multi(sorted(newest.items()), widths=pair_widths):
+        n += await _delete_consent_rows(
+            f"{where} AND {_BELOW_NEWEST}",
+            {
+                **params,
+                "org": org,
+                "ids": [cid for cid, _ in page],
+                "newest": [v for _, v in page],
+            },
+            ch,
+        )
+    return n
+
+
+async def _delete_consent_rows(match: str, params: dict[str, Any], ch: _CHClient | None) -> int:
+    from server.erasure.store.mutations import count_then_mutate
+
+    where = "org = {org:String} AND " + match
+    with query_step_tag(CONSENTS_TAG):
+        return await count_then_mutate(
+            CONSENTS,
+            count_where=where,
+            mutation="DELETE",
+            mutation_where=where,
+            params=params,
+            final=False,
+            ch=ch,
+        )

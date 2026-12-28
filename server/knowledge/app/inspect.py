@@ -13,8 +13,7 @@ documents (`inspect_living`), and the document check's findings on anchors, link
 built-from sources, near-duplicate sections and size budgets, each naming its documents
 and sections (`document_checks`; `finding` pages one of them). Nothing parses a stored
 document (`check_texts` parses the texts it is sent and answers nothing else), nothing
-calls an extractor, and nothing is written but what `knowledge.get`'s read repairs under
-the Postgres authority (below).
+calls an extractor, and nothing is written.
 
 Documents are the namespace's under any read scope, as every `knowledge.*` read serves
 them, and so are the job rows, which knowledge.ingest_status serves to any of the
@@ -29,17 +28,17 @@ its own section too).
 Under the Postgres authority the document rows ClickHouse holds can trail the heads
 Postgres commits: `skipped` counts the namespace's commits ClickHouse does not have yet
 (owed and parked), and a listed document is kept only while `knowledge.get` serves it at
-the version read (that read drops a head an older build purged, as `knowledge.get`
-does). Either makes `listed_complete` false. The job rows can trail Postgres's jobs too:
-`skipped` counts the compared jobs ClickHouse holds older or not at all
-(`ingestions.projection`).
+the version read (that read leaves out a head whose row ClickHouse lacks, as
+`knowledge.get` does). Either makes `listed_complete` false. The job rows can trail
+Postgres's jobs too: `skipped` counts the compared jobs ClickHouse holds older or not at
+all (`ingestions.projection`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import nullcontext
 from datetime import date, datetime
 from typing import Any, cast
@@ -50,6 +49,7 @@ from server.core.diagnostics import private_work
 from server.core.document_formats import serves_documents
 from server.core.errors import BACKEND_NOT_NOW, ValidationError
 from server.core.past_time import bound_time
+from server.core.read_envelope import current_budget
 from server.embedding import get_embedder
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput
 from server.identity.app.namespace_audit import handle_namespace_audit
@@ -92,6 +92,7 @@ from server.knowledge.app import (
     document_checks,
     document_rules,
     extractors,
+    field_masking,
     ingest_jobs,
     inspect_living,
     links_read,
@@ -108,6 +109,7 @@ from server.knowledge.domain.check_rules import Key
 from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.mark_notes import ReaderVerdict
+from server.knowledge.domain.text_owner import as_noted
 from server.knowledge.store import chunk_terms as chunk_terms_store
 from server.knowledge.store import document_drafts, document_parses, pg_documents, pg_jobs
 from server.knowledge.store import documents as documents_repo
@@ -116,6 +118,7 @@ from server.knowledge.store import past_time as past_store
 from server.memory.app import decision_lineage
 from server.memory.app.query import document_decision_tally
 from server.memory.app.search import pg_validation
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 from server.settings import settings
 
@@ -670,15 +673,14 @@ class _Inspect:
         if self._review_rules is not None:
             self._review_rules.cancel()  # a no-op once read
 
-    async def hides(self, source_uri: str) -> bool:
-        """Whether the inspection names no document at the address: a copy of an
-        assigned source nobody verified within the bound. Its totals count what is
-        stored, so they count such a copy."""
-        return (await self.withheld()).hides(self.inp.namespace, source_uri)
-
-    async def named(self, uris: list[str]) -> list[str]:
-        """`uris` in order, without the addresses `hides` leaves out."""
-        return [uri for uri in uris if not await self.hides(uri)]
+    async def named(self, uris: Sequence[str]) -> list[str]:
+        """`uris` in order, without the addresses the inspection names no document at: a
+        copy of an assigned source nobody verified within the bound, or a document of a
+        native source withheld past its deletion bound, judged once for the list
+        (`copy_freshness.kept`). Its totals count what is stored, so they count such a
+        document."""
+        i = self.inp
+        return await copy_freshness.kept(await self.withheld(), i.org, i.namespace, uris)
 
     async def guarded[T](self, section: str, read: Callable[[], Awaitable[T]], default: T) -> T:
         """One section's read; a failure lands in `skipped` and the default stands. A
@@ -712,9 +714,8 @@ class _Inspect:
             self.documents_whole = False
             self.skipped.append(
                 f"{DOCUMENTS_PROJECTION}: {owed + parked} document commit(s) whose "
-                f"publication to ClickHouse has not finished, {parked} of them parked after "
-                "LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals; the document sections may miss "
-                "them or still count older versions"
+                f"publication to ClickHouse has not finished, {parked} of them parked; the "
+                "document sections may miss them or still count older versions"
             )
 
     async def unprojected_jobs(self) -> None:
@@ -979,7 +980,7 @@ class _Inspect:
                 i.namespace,
                 codes=codes,
                 sample_limit=i.sample_limit,
-                hides=self.hides,
+                named=self.named,
                 mark_namespaces=self.mark_namespaces,
                 source_uri=i.source_uri,
                 after=after,
@@ -1042,16 +1043,14 @@ class _Inspect:
             if int(health["open_jobs"]):
                 out.oldest_open_queued_at = health["oldest_open_queued_at"]
             for code in store.INGEST_CHECKS:
+                samples = [(str(u), str(j)) for u, j in health[f"{code}_samples"]]
+                shown = set(await self.named([u for u, _ in samples]))
                 findings.append(
                     self._finding(
                         code,
                         int(health[code]),
                         out.sources,
-                        [
-                            (str(u), str(j))
-                            for u, j in health[f"{code}_samples"]
-                            if not await self.hides(str(u))
-                        ],
+                        [(u, j) for u, j in samples if u in shown],
                         int(health[f"{code}_without_document"]),
                     )
                 )
@@ -1067,8 +1066,9 @@ class _Inspect:
                 ),
                 None,
             )
+            shown = set(await self.named([str(r["source_uri"]) for r in rows or []]))
             out.without_document_listed = [
-                _source_jobs(r) for r in rows or [] if not await self.hides(str(r["source_uri"]))
+                _source_jobs(r) for r in rows or [] if str(r["source_uri"]) in shown
             ]
         return out, findings
 
@@ -1133,7 +1133,8 @@ class _Inspect:
         i = self.inp
         if not i.sample_limit:
             return []
-        # The statement leaves the withheld copies out, so they take no place of the page.
+        # The statement leaves the withheld documents out, so they take no place of the
+        # page.
         held = await self.withheld()
         rows = await self.guarded(
             "listed",
@@ -1179,6 +1180,7 @@ class _Inspect:
             doc = InspectDocument(
                 source_uri=uri,
                 title=str(r["title"]),
+                source_class=fenced_class(str(r["source_class"])),
                 format=str(r["doc_format"]),
                 source_scheme=str(r["source_scheme"]),
                 version=int(r["version"]),
@@ -1307,10 +1309,10 @@ class _Inspect:
 
     async def one(self) -> list[InspectDocument]:
         """The one document the request names, live or deleted, with its revisions, its
-        mark history and its anchors and marks; none for a withheld copy, which is not
-        read."""
+        mark history and its anchors and marks; none for a withheld document, which is
+        not read."""
         i = self.inp
-        if await self.hides(i.source_uri):
+        if not await self.named([i.source_uri]):
             return []
         rows = await self.guarded(
             "listed", lambda: store.one_document(i.org, i.namespace, i.source_uri), None
@@ -1321,6 +1323,7 @@ class _Inspect:
         doc = InspectDocument(
             source_uri=str(r["source_uri"]),
             title=str(r["title"]),
+            source_class=fenced_class(str(r["source_class"])),
             format=str(r["doc_format"]),
             source_scheme=str(r["source_scheme"]),
             version=int(r["version"]),
@@ -1364,7 +1367,9 @@ class _Inspect:
                 actor=document_rules.review_actor(),
             )
         mode = mark_notes.write_mode(owner, verdict)
-        outs = marks_read.mark_outs(served, owner=owner, mode=mode)
+        # Over MCP the notes name a copied path by its field, which the reply fences.
+        noted = as_noted(owner, doc.source_class, fenced=current_budget().fences_copied_text)
+        outs = marks_read.mark_outs(served, owner=noted, mode=mode)
         outs.sort(key=lambda m: (m.since, m.mark_id), reverse=True)
         doc.stale_history = outs[: marks_read.HISTORY_MAX]
         doc.stale_history_more = len(outs) > marks_read.HISTORY_MAX
@@ -1380,8 +1385,8 @@ class _Inspect:
         i = self.inp
         uris = [str(r["source_uri"]) for r in rows]
         # knowledge.get's own read, whole documents included (at most `sample_limit`): its
-        # newer-of rule, with the head an older build purged, is what a reader is served,
-        # and a version-only copy of that rule could drift from it.
+        # newer-of rule, which leaves out a head whose row ClickHouse lacks, is what a
+        # reader is served, and a version-only copy of that rule could drift from it.
         try:
             got = await documents_repo.get_many_by_uris(i.org, i.namespace, uris)
         except _PG_NOT_NOW as e:
@@ -1717,6 +1722,8 @@ def _check_combination(input: KnowledgeInspectInput) -> Key | None:
 
 async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
     after = _check_combination(input)
+    # Its titles, samples and findings quote many items, none of them masked.
+    await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.inspect")
     if input.decisions_of:
         return await _effects_inspect(input)
     if input.check_texts:
@@ -1740,6 +1747,9 @@ async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeIns
                 InspectDocument(
                     source_uri=title.source_uri,
                     title=title.title,
+                    # A source's copy is text from outside Loom, and the title read
+                    # carries no class.
+                    source_class="imported",
                     format=title.format,
                     source_scheme=title.source_scheme,
                     version=title.version,

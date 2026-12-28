@@ -68,8 +68,7 @@ def test_the_coding_session_prompt_ends_with_a_schema_the_parser_reads() -> None
     anchor = prompt[prompt.index("The example's fact in this schema:") :]
     (fact,) = _parse_fact_list(anchor[: anchor.index("\n\n")])
     assert fact.memory_key == "request_init_parse_header_none"
-    assert [(s, o) for s, _, o in fact.relations] == [("request.__init__", "parse_header")]
-    assert fact.relation_phrases == ["indexes_result_of"]
+    assert fact.relations == [("request.__init__", "indexes_result_of", "parse_header")]
     assert fact.source_message_indices == [0]
     assert len(fact.entities) == 4 and fact.tags == ["code", "pitfall"]
     # The schema is the last section, so a sweep's prompt takes it without the rules.
@@ -440,6 +439,7 @@ def test_a_claim_that_also_says_where_a_definition_is_may_be_durable(text: str) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_coding_capture_fact_is_not_stored_as_a_constraint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -577,6 +577,7 @@ def test_fact_row_types_and_tags_a_fact_as_the_write_does(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_proposed_fact_moves_only_its_tags_and_type_on_the_written_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

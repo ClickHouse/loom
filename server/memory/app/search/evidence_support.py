@@ -6,6 +6,7 @@ from typing import Any
 
 from server.core.ch import get_client
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.domain.search_types import hit_row
 from server.memory.store.reads import count_belief_support
 
 
@@ -13,7 +14,8 @@ async def _evidence_support_count(input: MemorySearchInput, hits: list[Any]) -> 
     """The live belief sources of `hits`; a caller names the count it could not read."""
     if not hits:
         return 0
-    keys = [(hit.namespace or input.namespace, hit.memory_key) for hit in hits]
+    # Each row's sources are kept beside it: a labelled row's in its derived shadow.
+    keys = [(hit_row(hit, input.namespace)[0], hit.memory_key) for hit in hits]
     from server.observability.otel import traced
 
     with traced("ch.query.memory_belief_sources", op="evidence_support", keys=len(hits)):

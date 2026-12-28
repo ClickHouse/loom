@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 # The events-only dimensions (memory_key, user_id, model, traffic_class,
-# instance_label, build_commit, bot, source, idp_group), the cache columns and
+# instance_label, build_commit, bot, source, idp_group, removal), the cache columns and
 # `response_tokens` exist only on the direct scan; a roll-up row reads them as None / 0.
 _SCAN_DIMS = (
     "memory_key",
@@ -67,6 +67,7 @@ _SCAN_DIMS = (
     "bot",
     "source",
     "idp_group",
+    "removal",
 )
 # Ordinary clock skew; a turn dated further ahead counts in turns_dated_ahead.
 _AHEAD_SLACK = timedelta(seconds=5)
@@ -138,6 +139,8 @@ def _summary_row(
         latency_p99_ms=float(lat_q[2]) if lat_q else 0.0,
         cache_hits=int(r.get("cache_hits") or 0) if scan else 0,
         cache_saved_usd=float(r.get("cache_saved_usd") or 0.0) if scan else 0.0,
+        cache_read_tokens=int(r.get("cache_read_tokens") or 0) if scan else 0,
+        cache_write_tokens=int(r.get("cache_write_tokens") or 0) if scan else 0,
         response_tokens=int(r.get("response_tokens") or 0) if scan else None,
         unpriced_ops=int(r["unpriced_ops"]),
         storage_bytes=r.get("storage_bytes"),
@@ -715,6 +718,9 @@ async def handle_cost_record_turns(input: CostRecordTurnsInput) -> CostRecordTur
                 turn_at,  # aware UTC: the driver reads a naive one as local
                 t.prompt_id,
                 reasoning,
+                input.plugin_version,
+                input.recall_mode,
+                input.recall_arm,
             ]
         )
     try:

@@ -1,0 +1,469 @@
+{
+  "description": "What loom_recall gives the model for a memory.search answer, in every Loom SDK that has the tool: `answer` is the server's reply, `max_result_chars` the tool's limit and `result` the JSON text the model reads, compared as JSON. The Python, TypeScript and Rust suites read this file.",
+  "vectors": [
+    {
+      "name": "an answer of a server that predates the fields",
+      "max_result_chars": 8000,
+      "answer": {
+        "abstain": false,
+        "results": [
+          {
+            "namespace": "acme",
+            "memory_key": "port",
+            "content_excerpt": "The text of port",
+            "similarity": 0.9,
+            "code_state": "fresh"
+          },
+          {
+            "namespace": "acme",
+            "memory_key": "queue",
+            "content_excerpt": "The text of queue",
+            "similarity": 0.5
+          }
+        ]
+      },
+      "result": {
+        "abstain": false,
+        "memories": [
+          {
+            "namespace": "acme",
+            "memory_key": "port",
+            "content": "The text of port",
+            "similarity": 0.9,
+            "code_state": "fresh"
+          },
+          {
+            "namespace": "acme",
+            "memory_key": "queue",
+            "content": "The text of queue",
+            "similarity": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty fields are left out",
+      "max_result_chars": 8000,
+      "answer": {
+        "abstain": false,
+        "searched": "",
+        "private_results": [],
+        "results": [
+          {
+            "namespace": "acme",
+            "memory_key": "port",
+            "content_excerpt": "The text of port",
+            "similarity": 0.9,
+            "code_changed_since": "",
+            "upstream_changed": null,
+            "names_replaced": [],
+            "contradicted_by_user": "",
+            "protected": false,
+            "fact_scope_label": "",
+            "fact_branch": "",
+            "fact_scope_ended": false,
+            "private": false
+          }
+        ]
+      },
+      "result": {
+        "abstain": false,
+        "memories": [
+          {
+            "namespace": "acme",
+            "memory_key": "port",
+            "content": "The text of port",
+            "similarity": 0.9
+          }
+        ]
+      }
+    },
+    {
+      "name": "each field that says how far a memory holds is kept when set",
+      "max_result_chars": 8000,
+      "answer": {
+        "abstain": false,
+        "results": [
+          {
+            "namespace": "acme",
+            "memory_key": "retries",
+            "content_excerpt": "The text of retries",
+            "similarity": 0.9,
+            "code_state": "changed",
+            "code_changed_since": "4be1c22d0e",
+            "upstream_changed": true,
+            "names_replaced": [
+              {
+                "name": "the retry queue",
+                "text": "names the retry queue, which a decision replaced"
+              }
+            ],
+            "contradicted_by_user": "2026-11-20",
+            "protected": true,
+            "fact_scope_label": "(branch feat/oauth merged)",
+            "fact_branch": "feat/oauth",
+            "fact_scope_ended": true,
+            "fact_scope": "branch",
+            "author": "dana",
+            "private_to": "acme",
+            "names_replaced_more": 2,
+            "upstream_change": {
+              "key": "queue",
+              "change": "updated",
+              "at": "2026-11-20T00:00:00Z"
+            }
+          }
+        ]
+      },
+      "result": {
+        "abstain": false,
+        "memories": [
+          {
+            "namespace": "acme",
+            "memory_key": "retries",
+            "content": "The text of retries",
+            "similarity": 0.9,
+            "code_state": "changed",
+            "code_changed_since": "4be1c22d0e",
+            "upstream_changed": true,
+            "names_replaced": [
+              {
+                "name": "the retry queue",
+                "text": "names the retry queue, which a decision replaced"
+              }
+            ],
+            "contradicted_by_user": "2026-11-20",
+            "protected": true,
+            "fact_scope_label": "(branch feat/oauth merged)",
+            "fact_branch": "feat/oauth",
+            "fact_scope_ended": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "private notes take their place by similarity, a tie and a note without one behind the team's",
+      "max_result_chars": 8000,
+      "answer": {
+        "abstain": false,
+        "results": [
+          {
+            "namespace": "acme",
+            "memory_key": "first",
+            "content_excerpt": "The text of first",
+            "similarity": 0.9
+          },
+          {
+            "namespace": "acme",
+            "memory_key": "tied",
+            "content_excerpt": "The text of tied",
+            "similarity": 0.6
+          },
+          {
+            "namespace": "acme",
+            "memory_key": "last",
+            "content_excerpt": "The text of last",
+            "similarity": 0.3
+          }
+        ],
+        "private_results": [
+          {
+            "namespace": "personal/dana",
+            "memory_key": "above",
+            "content_excerpt": "The text of above",
+            "similarity": 0.95,
+            "private": true,
+            "private_to": "acme",
+            "author": "dana",
+            "fact_scope_label": "(private)"
+          },
+          {
+            "namespace": "personal/dana",
+            "memory_key": "tie",
+            "content_excerpt": "The text of tie",
+            "similarity": 0.6,
+            "private": true,
+            "fact_scope_label": "(private)"
+          },
+          {
+            "namespace": "personal/dana",
+            "memory_key": "unscored",
+            "content_excerpt": "The text of unscored"
+          }
+        ]
+      },
+      "result": {
+        "abstain": false,
+        "memories": [
+          {
+            "namespace": "personal/dana",
+            "memory_key": "above",
+            "content": "The text of above",
+            "similarity": 0.95,
+            "private": true,
+            "fact_scope_label": "(private)"
+          },
+          {
+            "namespace": "acme",
+            "memory_key": "first",
+            "content": "The text of first",
+            "similarity": 0.9
+          },
+          {
+            "namespace": "acme",
+            "memory_key": "tied",
+            "content": "The text of tied",
+            "similarity": 0.6
+          },
+          {
+            "namespace": "personal/dana",
+            "memory_key": "tie",
+            "content": "The text of tie",
+            "similarity": 0.6,
+            "private": true,
+            "fact_scope_label": "(private)"
+          },
+          {
+            "namespace": "acme",
+            "memory_key": "last",
+            "content": "The text of last",
+            "similarity": 0.3
+          },
+          {
+            "namespace": "personal/dana",
+            "memory_key": "unscored",
+            "content": "The text of unscored",
+            "similarity": 0.0,
+            "private": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "a private note the answer already lists is not repeated, one under a team memory's key is kept",
+      "max_result_chars": 8000,
+      "answer": {
+        "abstain": false,
+        "results": [
+          {
+            "namespace": "acme",
+            "memory_key": "port",
+            "content_excerpt": "The text of port",
+            "similarity": 0.9
+          },
+          {
+            "namespace": "personal/dana",
+            "memory_key": "mine",
+            "content_excerpt": "The text of mine",
+            "similarity": 0.5,
+            "private": true
+          }
+        ],
+        "private_results": [
+          {
+            "namespace": "personal/dana",
+            "memory_key": "mine",
+            "content_excerpt": "The text of mine",
+            "similarity": 0.5,
+            "private": true
+          },
+          {
+            "namespace": "personal/dana",
+            "memory_key": "port",
+            "content_excerpt": "The text of port",
+            "similarity": 0.4,
+            "private": true
+          }
+        ]
+      },
+      "result": {
+        "abstain": false,
+        "memories": [
+          {
+            "namespace": "acme",
+            "memory_key": "port",
+            "content": "The text of port",
+            "similarity": 0.9
+          },
+          {
+            "namespace": "personal/dana",
+            "memory_key": "mine",
+            "content": "The text of mine",
+            "similarity": 0.5,
+            "private": true
+          },
+          {
+            "namespace": "personal/dana",
+            "memory_key": "port",
+            "content": "The text of port",
+            "similarity": 0.4,
+            "private": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "a governed definition stays before a private note",
+      "max_result_chars": 8000,
+      "answer": {
+        "abstain": false,
+        "results": [
+          {
+            "namespace": "acme",
+            "memory_key": "definition/retry",
+            "content_excerpt": "The text of definition/retry",
+            "similarity": 0.1,
+            "governed": true
+          },
+          {
+            "namespace": "acme",
+            "memory_key": "retries",
+            "content_excerpt": "The text of retries",
+            "similarity": 0.4
+          }
+        ],
+        "private_results": [
+          {
+            "namespace": "personal/dana",
+            "memory_key": "mine",
+            "content_excerpt": "The text of mine",
+            "similarity": 0.5,
+            "private": true
+          }
+        ]
+      },
+      "result": {
+        "abstain": false,
+        "memories": [
+          {
+            "namespace": "acme",
+            "memory_key": "definition/retry",
+            "content": "The text of definition/retry",
+            "similarity": 0.1,
+            "governed": true
+          },
+          {
+            "namespace": "personal/dana",
+            "memory_key": "mine",
+            "content": "The text of mine",
+            "similarity": 0.5,
+            "private": true
+          },
+          {
+            "namespace": "acme",
+            "memory_key": "retries",
+            "content": "The text of retries",
+            "similarity": 0.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "no hit says where the search looked",
+      "max_result_chars": 8000,
+      "answer": {
+        "abstain": true,
+        "abstain_code": "no_match",
+        "results": [],
+        "searched": "Nothing found. Searched: acme and your private notes, nothing else."
+      },
+      "result": {
+        "abstain": true,
+        "abstain_code": "no_match",
+        "memories": [],
+        "searched": "Nothing found. Searched: acme and your private notes, nothing else."
+      }
+    },
+    {
+      "name": "a small limit drops the lowest-ranked memories, private notes too, and counts them",
+      "max_result_chars": 300,
+      "answer": {
+        "abstain": false,
+        "results": [
+          {
+            "namespace": "acme",
+            "memory_key": "first",
+            "content_excerpt": "The text of first",
+            "similarity": 0.9
+          },
+          {
+            "namespace": "acme",
+            "memory_key": "last",
+            "content_excerpt": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "similarity": 0.2
+          }
+        ],
+        "private_results": [
+          {
+            "namespace": "personal/dana",
+            "memory_key": "mine",
+            "content_excerpt": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+            "similarity": 0.5,
+            "private": true
+          }
+        ]
+      },
+      "result": {
+        "abstain": false,
+        "memories": [
+          {
+            "namespace": "acme",
+            "memory_key": "first",
+            "content": "The text of first",
+            "similarity": 0.9
+          }
+        ],
+        "omitted": 2
+      }
+    },
+    {
+      "name": "a private note that fits is kept and the team's lower one is dropped",
+      "max_result_chars": 300,
+      "answer": {
+        "abstain": false,
+        "results": [
+          {
+            "namespace": "acme",
+            "memory_key": "first",
+            "content_excerpt": "The text of first",
+            "similarity": 0.9
+          },
+          {
+            "namespace": "acme",
+            "memory_key": "last",
+            "content_excerpt": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "similarity": 0.2
+          }
+        ],
+        "private_results": [
+          {
+            "namespace": "personal/dana",
+            "memory_key": "mine",
+            "content_excerpt": "The text of mine",
+            "similarity": 0.5,
+            "private": true
+          }
+        ]
+      },
+      "result": {
+        "abstain": false,
+        "memories": [
+          {
+            "namespace": "acme",
+            "memory_key": "first",
+            "content": "The text of first",
+            "similarity": 0.9
+          },
+          {
+            "namespace": "personal/dana",
+            "memory_key": "mine",
+            "content": "The text of mine",
+            "similarity": 0.5,
+            "private": true
+          }
+        ],
+        "omitted": 1
+      }
+    }
+  ]
+}

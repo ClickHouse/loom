@@ -1,11 +1,13 @@
-"""The anchor worker's gate, its pass detail and a repository's check state.
+"""The anchor worker's gate, its pass detail, a repository's check state and the org a focus
+item's key names.
 
 A defect these fail on: a pass that follows a head before the repository documents of
 the same fetch are written (a fixed section marked), a gate held past 600 seconds, a
 pass detail rewritten when only its time changed, read wrong from another build's JSON,
 a corrupt one that fails the read of every other repository's, a failed or skipped
-pass that keeps the other outcome's reason, and a check state that says `checked` for a
-repository no pass has caught up or whose last passes failed."""
+pass that keeps the other outcome's reason, a check state that says `checked` for a
+repository no pass has caught up or whose last passes failed, and a focus item taken for
+an org its key does not name."""
 
 from __future__ import annotations
 
@@ -159,3 +161,25 @@ def test_a_repository_trailing_its_index_for_half_an_hour_reads_behind() -> None
 def test_a_repository_with_nothing_anchored_reads_checked_at_its_head() -> None:
     got = _state(anchored=False, checked="", documents_on=False)
     assert (got.state, got.checked_commit, got.documents_off) == ("checked", "h2", True)
+
+
+@pytest.mark.parametrize(
+    ("org", "key", "kind"),
+    [
+        ("a", "focus/a/d/0f", "d"),
+        ("a/b", "focus/a/b/d/0f", "d"),
+        ("a", "focus/a/c/0f", "c"),
+        # another org's item: its key holds more between the prefix and the last two parts
+        ("a", "focus/a/b/d/0f", None),
+        ("a", "focus/a/c/n/0f", None),
+        ("a/b", "focus/a/d/0f", None),
+        # no item's key
+        ("a", "focus/a/0f", None),
+        ("a", "reconcile/a", None),
+    ],
+)
+def test_a_focus_item_is_of_the_org_its_key_names_from_the_right(
+    org: str, key: str, kind: str | None
+) -> None:
+    """Fails when a focus item is taken for an org other than the one its key names."""
+    assert anchor_check.focus_kind(org, key) == kind

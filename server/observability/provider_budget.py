@@ -36,6 +36,12 @@ class Budget:
     def cost_usd(self) -> float:
         return self.unreserved + sum(max(sent.reserved, sent.actual) for sent in self.sends)
 
+    @property
+    def estimated_usd(self) -> float:
+        """What the sends that reported no usage are booked at: their reservations, the
+        estimates `report_unknown` books."""
+        return sum(sent.reserved for sent in self.sends if not sent.reported)
+
     def refuse(self) -> None:
         self.refused = True
         raise AssistantUpstreamError(

@@ -27,14 +27,14 @@ import {
   DECLINE,
   DECLINE_HINT,
   DECLINE_REASON,
-  DONE_BY_ERASURE,
+  doneByErasure,
   NO_SPEAKER_ERASURE,
   NO_VERIFIED_EMAIL,
   olderErasuresUnread,
   PICK_ERASURE,
   removalNoun,
   SEND_DECLINE,
-  START_SPEAKER_PREVIEW,
+  startPersonPreview,
   TAKEN_BY_ERASURE,
   takenUntilRemoved,
   WRITING,
@@ -45,7 +45,7 @@ import { useOpReason } from "../../lib/useOpReason";
 // The exclusion dialog, with its rules client, loads when an admin presses its action.
 const ExcludeDialog = lazy(() => import("../../flows/ExcludeDialog").then((m) => ({ default: m.ExcludeDialog })));
 
-/** The newest speaker erasures Done by a speaker erasure… offers. */
+/** The newest speaker erasures Done by an erasure of their words and items… offers. */
 const ERASURES_OFFERED = 10;
 /** Erasures read per page while looking for them, and the pages one search reads at most. */
 const ERASURE_PAGE = 100;
@@ -226,7 +226,7 @@ export function RemovalActions({
       <div className="flex flex-wrap gap-2">
         <Unavailable reason={previewReason ?? updateReason ?? lockedReason}>
           <Button type="secondary" htmlType="button" onClick={startPreview}>
-            {START_SPEAKER_PREVIEW}
+            {startPersonPreview(namespace)}
           </Button>
         </Unavailable>
         {doc?.source && (
@@ -257,7 +257,7 @@ export function RemovalActions({
             aria-expanded={form === "erasure"}
             onClick={() => void openErasures()}
           >
-            {DONE_BY_ERASURE}
+            {doneByErasure(namespace)}
           </Button>
         </Unavailable>
       </div>

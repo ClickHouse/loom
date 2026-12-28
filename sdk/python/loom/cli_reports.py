@@ -1,6 +1,6 @@
 """`loom reports`: list a namespace's reports on memories and documents, read one, file
-one, ask to remove a meeting, a thread or your words in it, and take, release, resolve,
-dismiss or reopen one.
+one, ask to remove a meeting, a thread, a page or your words in it, and take, release,
+resolve, dismiss or reopen one.
 
   loom reports list --namespace team
   loom reports list --namespace team --state open --state taken --mine
@@ -26,8 +26,9 @@ dismiss or reopen one.
   loom reports resolve <report_id> --namespace team --removal rule_added --removal-ref r_12
 
 A report says that a memory or a document is incorrect or outdated, or that knowledge
-is missing; a removal request asks to remove a meeting transcript, a chat thread or a
-decision from one, or the requester's words in it. Neither edits what it is about: an
+is missing; a removal request asks to remove a meeting transcript, a chat, issue, change
+request or email thread, a page that names who wrote its blocks, or a decision from a
+meeting or thread, or the requester's words in it. Neither edits what it is about: an
 admin of the namespace settles it.
 
 `list`, `show` and `request-removal` need the viewer role: an admin of the namespace
@@ -68,9 +69,10 @@ Loom has removed the item, or the erasure finished, the request stays taken and 
 command says so. `dismiss` on a removal request declines it: the requester reads the
 reason.
 
-`request-removal` asks the namespace's admins to remove a meeting transcript or a chat
-thread (`--document`, its address or a Slack or Drive link to it) or a decision from one
-(`--memory-id`): the item (`--remove item`) or your words in it (`--remove my_words`).
+`request-removal` asks the namespace's admins to remove a meeting transcript, a thread or
+a page (`--document`, its address or a Slack or Drive link to it) or a decision from a
+meeting or thread (`--memory-id`): the item (`--remove item`) or your words in it
+(`--remove my_words`).
 The request reaches them with your name and email; `show` says what they did. Asking
 again answers the same request; a declined one opens again. `--note @file` reads the
 note from a file and `--note @-` from standard input.
@@ -107,6 +109,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import shlex
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -157,7 +160,7 @@ _ACTION_HELP = {
 }
 _WITHHELD_DOCUMENT = "a document not named to you"
 _NOT_FOUND = "no report you can read has this id"
-_NO_ITEM = "no meeting, thread or decision you can read has this address or id"
+_NO_ITEM = "no meeting, thread, page or decision you can read has this address or id"
 # The line a removal request resolved with a removal answered `taken` with.
 _TAKEN_UNTIL = {
     "speaker_erasure": "the erasure resolves it when it finishes",
@@ -292,20 +295,20 @@ def _request_removal_parser(actions: Any) -> None:
     p = _subcommand(
         actions,
         "request-removal",
-        "ask the namespace's admins to remove a meeting, a thread or your words in it",
+        "ask the namespace's admins to remove a meeting, a thread, a page or your words in it",
     )
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument(
         "--document",
         metavar="ADDRESS_OR_LINK",
-        help="the transcript's or thread's address, or a Slack or Drive link to it",
+        help="the transcript's, thread's or page's address, or a Slack or Drive link to it",
     )
     target.add_argument("--memory-id", metavar="ID", help="a decision from a meeting or thread")
     p.add_argument(
         "--remove",
         required=True,
         choices=REMOVE_WHAT,
-        help="item: the meeting or thread itself; my_words: your words in it",
+        help="item: the meeting, thread or page itself; my_words: your words in it",
     )
     p.add_argument(
         "--note",
@@ -318,7 +321,7 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "reports",
         help="list a namespace's reports on memories and documents, read, file and settle one,"
-        " and ask to remove a meeting or thread",
+        " and ask to remove a meeting, thread or page",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -367,14 +370,22 @@ def _target(row: Mapping[str, Any], joiner: str) -> str:
     return f"{_line(row['target_kind'])} {_line(row.get('target_key'))}{joiner}{version}"
 
 
+def _agent_word(agent: object) -> str:
+    """The shell spelling keeps an empty writer distinct from the writer named '-'."""
+    return shlex.quote(_line(agent))
+
+
 def _identity(row: Mapping[str, Any]) -> list[str]:
-    """The memory row a report is about: its agent, then its user and its session when
-    the row is stored under one; nothing for a row with no agent."""
-    if not row.get("target_agent"):
+    """A readable memory has both scope fields even when its writer is unnamed."""
+    if row.get("target_kind") != "memory" or row.get("target_readable") is False:
         return []
     named = [("user", row.get("target_user_id")), ("session", row.get("target_session_id"))]
+    if row.get("target_agent") is None or (
+        row["target_agent"] == "" and not all(value for _, value in named)
+    ):
+        return []
     return [
-        _line(row["target_agent"]),
+        _agent_word(row["target_agent"]),
         *(f"{label} {_line(value)}" for label, value in named if value not in (None, "", "-")),
     ]
 
@@ -480,17 +491,32 @@ def _search(search: Mapping[str, Any]) -> str:
     return ", ".join(cells)
 
 
-def _discussion(report: Mapping[str, Any]) -> str:
-    """What a removal request's item is: a Slack address names a thread, any other
-    address a meeting; a decision whose document is not named to the caller says both."""
+# Ends the requester's line once a person erasure resolved the request, whether or not a
+# legal hold kept anything: the dashboard's `HOLD_COPIES_CLAUSE` in reportWords.ts, in the
+# same bytes (tests/unit/test_cli_reports.py).
+HOLD_COPIES_CLAUSE = (
+    "Copies a legal hold keeps in the namespaces this erasure covered are removed when the"
+    " hold is released."
+)
+
+
+# A removal request's item by what the server says its document is (`removal_item`):
+# a chat, issue, change request or email thread is a thread.
+_REMOVAL_ITEMS = {"meeting": "the meeting", "chat": "the thread", "page": "the page"}
+
+
+def _removal_item(report: Mapping[str, Any]) -> str:
+    """What a removal request's item is: as the server says of its document; else a Slack
+    address, or the Slack document a decision cites, names a thread, and any other item
+    may be a meeting or a thread."""
+    if named := _REMOVAL_ITEMS.get(str(report.get("removal_item") or "")):
+        return named
     address = (
         report.get("target_key")
         if report.get("target_kind") == "document"
         else report.get("cited_document")
     )
-    if not address:
-        return "the meeting or thread"
-    return "the thread" if str(address).startswith("slack://") else "the meeting"
+    return "the thread" if str(address or "").startswith("slack://") else "the meeting or thread"
 
 
 def _removal_action(report: Mapping[str, Any]) -> str:
@@ -506,7 +532,9 @@ def _removal_action(report: Mapping[str, Any]) -> str:
     if kind == "excluded":
         return "Done: out of search and agents (excluded, restorable)" if done else ""
     if kind == "speaker_erasure":
-        return f"Done: removed by erasure {ref}" if done else f"Being removed by erasure {ref}"
+        if done:
+            return f"Done: removed by erasure {ref}. {HOLD_COPIES_CLAUSE}"
+        return f"Being removed by erasure {ref}"
     if kind == "rule_added":
         return f"Done: rule added {ref}" if done else f"Being removed (rule {ref})"
     return "Done: deleted for good" if done else "Being removed (deleted for good)"
@@ -517,7 +545,7 @@ def _removal(report: Mapping[str, Any]) -> list[str]:
     requester's email and the decision's document, which only admins are served."""
     if report.get("kind") != "remove":
         return []
-    asked = "my words" if report.get("remove_what") == "my_words" else _discussion(report)
+    asked = "my words" if report.get("remove_what") == "my_words" else _removal_item(report)
     lines = [_field("asks to remove", asked)]
     action = _removal_action(report)
     if action:

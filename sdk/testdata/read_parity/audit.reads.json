@@ -1,0 +1,13 @@
+{
+  "op": "audit.reads",
+  "request": {
+    "org": "acme",
+    "namespace": "team",
+    "limit": 2
+  },
+  "refusal": {
+    "status": 403,
+    "code": "AUTH_INSUFFICIENT",
+    "why": "Reading a namespace's read receipts needs its admin, and every leg of the test reads with a viewer token of the namespace."
+  }
+}

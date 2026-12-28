@@ -5,16 +5,18 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from server.identity.domain import relations
+from server.identity.domain import relations, type_tree
 from server.identity.domain.relations import (
     AttributeDef,
     Normalised,
     Refusal,
     RelationDef,
+    RelationIndex,
     check_attributes,
     check_definition,
     fold,
@@ -22,6 +24,7 @@ from server.identity.domain.relations import (
     index,
     normalise,
     settle_authority,
+    unknown_text,
 )
 
 SEED = index([])
@@ -30,7 +33,9 @@ SEED = index([])
 def _check(
     rel: RelationDef, others: relations.RelationIndex = SEED, *, most: int | None = 16
 ) -> Refusal | None:
-    return check_definition(rel, others, attributes_max=most)
+    return check_definition(
+        rel, relations.spelled_by(others.relations.values()), attributes_max=most
+    )
 
 
 @pytest.mark.parametrize(
@@ -141,6 +146,24 @@ def test_an_alias_another_relation_spells_is_refused_naming_it() -> None:
     assert _check(RelationDef("fixed_by", inverse="fixes_up")) == Refusal(
         "relation_alias_conflict", "name", "fixed_by", "fixes"
     )
+
+
+def test_a_clash_names_the_first_own_spelling_then_its_first_holder_by_name() -> None:
+    others = index(
+        [
+            RelationDef("z_rel", inverse="z_rel_by", aliases=("alpha",)),
+            RelationDef("b_rel", inverse="b_rel_by", aliases=("beta",)),
+            RelationDef("a_rel", inverse="a_rel_by", aliases=("beta",)),
+        ]
+    )
+    # alpha comes first among the new relation's spellings, whoever holds beta
+    both = RelationDef("new_rel", inverse="new_rel_by", aliases=("alpha", "beta"))
+    assert _check(both, others) == Refusal(
+        "relation_alias_conflict", "aliases[0]", "alpha", "z_rel"
+    )
+    # of the relations that spell beta, a_rel comes first by name
+    beta = RelationDef("new_rel", inverse="new_rel_by", aliases=("beta",))
+    assert _check(beta, others) == Refusal("relation_alias_conflict", "aliases[0]", "beta", "a_rel")
 
 
 def test_an_override_of_a_seed_relation_does_not_conflict_with_the_seed_entry() -> None:
@@ -340,6 +363,42 @@ def test_an_entry_this_build_cannot_read_refuses_its_name_and_the_seeds_spelling
     assert ix.spellings["blocked_by"] == ("blocks", True)
 
 
+_RULE = '{"path":[{"direction":"out","optional":false,"relation":"fixes"}],"project":""}'
+
+
+def test_a_stored_row_reads_its_derived_rule() -> None:
+    assert from_row(_row("affects", derived_json=_RULE)) == RelationDef("affects", derived=_RULE)
+    assert from_row(_row("affects")) == RelationDef("affects")
+
+
+def test_a_derived_rule_claims_its_name_and_is_served_as_stored() -> None:
+    ix = index([RelationDef("affects", derived=_RULE), RelationDef("blocks", derived=_RULE)])
+    assert ix.spellings["affects"] == ("affects", False)
+    # A seed name taken by a rule keeps none of the seed's fields or spellings.
+    assert ix.relations["blocks"] == RelationDef("blocks", derived=_RULE)
+    assert "blocked_by" not in ix.spellings
+    # The names no links read reads a row under, built once with the index.
+    assert ix.derived_names == ("affects", "blocks") and index(()).derived_names == ()
+
+
+def test_a_derived_rule_and_a_relation_may_not_share_a_spelling() -> None:
+    assert _check(RelationDef("related_to", derived=_RULE)) == Refusal(
+        "relation_alias_conflict", "name", "related_to", "references"
+    )
+    ruled = index([RelationDef("affects", derived=_RULE)])
+    assert _check(RelationDef("closes", aliases=("affects",)), ruled) == Refusal(
+        "relation_alias_conflict", "aliases[0]", "affects", "affects"
+    )
+    assert _check(RelationDef("affects", derived=_RULE), ruled) is None
+
+
+def test_a_link_under_a_derived_rule_is_refused() -> None:
+    ix = index([RelationDef("affects", derived=_RULE)])
+    assert normalise(ix, "Affects", "item", "item", "a", "b") == Refusal(
+        "derived_relation", "relation", "affects"
+    )
+
+
 def test_a_namespace_without_relation_verbs_shares_the_seed_index() -> None:
     assert index([]) is SEED and index([RelationDef("closes")]) is not SEED
     assert set(SEED.relations) == {d.name for d in relations.seed()}
@@ -387,6 +446,51 @@ def test_an_end_outside_the_relations_types_is_refused() -> None:
     ) == Refusal("endpoint_type", "to", "entity:error_code")
     n = normalise(SEED, "mentions", "item:page", "entity:person", "p/1", "entity:person/ada")
     assert isinstance(n, Normalised) and n.relation == "mentions"
+
+
+def test_an_entity_end_fits_a_list_naming_a_type_above_it() -> None:
+    below = {"service": frozenset({"microservice"})}
+    assert relations.allowed("entity:microservice", ("entity:service",), below)
+    assert not relations.allowed("entity:service", ("entity:microservice",), below)
+    assert not relations.allowed("entity:microservice", ("entity:service",))
+    # an item list naming a kind spelled as an entity type admits no entity end
+    assert not relations.allowed("entity:microservice", ("item:service",), below)
+    ix = replace(
+        index(
+            [
+                RelationDef(
+                    "runs_on",
+                    direction=("entity:service", "entity:host"),
+                    from_types=("entity:service",),
+                    to_types=("entity:host",),
+                )
+            ]
+        ),
+        subtypes=below,
+    )
+    stated = normalise(ix, "runs_on", "entity:host", "entity:microservice", "h", "m")
+    assert isinstance(stated, Normalised)
+    assert (stated.from_address, stated.to_address, stated.swapped) == ("m", "h", True)
+    assert normalise(ix, "runs_on", "entity:person", "entity:host", "p", "h") == Refusal(
+        "endpoint_type", "from", "entity:person"
+    )
+
+
+def test_an_end_of_the_listed_type_passes_only_as_listed_whether_or_not_it_has_a_subtype() -> None:
+    # `entity:sales_orders` and the alias `entity:deal` fold to Sales Order's keys, yet only
+    # the listed token passes for Sales Order itself, before and after it gets a subtype; a
+    # subtype passes under any spelling that finds it.
+    sales = type_tree.TypeEntry("Sales Order", "accepted", ("deal",))
+    rush = type_tree.TypeEntry("Rush Order", "accepted", parent="Sales Order")
+    listed = ("entity:sales_order",)
+    flat = type_tree.endpoint_subtypes(type_tree.build([sales]))
+    tree = type_tree.endpoint_subtypes(type_tree.build([sales, rush]))
+    for below in (flat, tree):
+        assert relations.allowed("entity:sales_order", listed, below)
+        assert not relations.allowed("entity:sales_orders", listed, below)
+        assert not relations.allowed("entity:deal", listed, below)
+    assert relations.allowed("entity:rush_orders", listed, tree)
+    assert not relations.allowed("entity:rush_orders", listed, flat)
 
 
 def test_an_item_of_unknown_kind_passes_an_item_kind_list_but_not_an_entity_one() -> None:
@@ -493,3 +597,206 @@ def test_the_authority_settles_by_ceiling_class_policy_and_basis(
         settle_authority(rel, policy_matched=policy_matched, basis=basis, ceiling=ceiling)
         == settled
     )  # type: ignore[arg-type]
+
+
+def test_unknown_text_names_the_registered_relations() -> None:
+    def text(names: list[str]) -> str:
+        defs = {n: RelationDef(n) for n in names}
+        defs["gone"] = RelationDef("gone", status="tombstoned")
+        return unknown_text("shuts", RelationIndex(defs, {}))
+
+    assert text(["closes", "blocks", "after"]) == (
+        "relation shuts is not registered here. Registered: after, blocks, closes "
+        "(namespace.list_ontology)."
+    )
+    many = text([f"r{i:02d}" for i in range(20)])
+    assert many.endswith("r13, r14, r15 and 4 more (namespace.list_ontology).")
+    assert "r16" not in many and "gone" not in many
+    assert text([]).endswith("Registered: none (namespace.list_ontology).")
+    # A writer is not offered a decision relation, which it is refused; a read, which
+    # reads them, is.
+    reserved = [d.name for d in relations.seed() if d.reserved]
+    written = unknown_text("shuts", SEED, writable=True)
+    assert "fixes" in written and not any(n in written for n in reserved)
+    read = unknown_text("shuts", SEED)
+    assert all(n in read for n in ("decided_in", "fixes", "restates"))
+
+
+# --- the decision relations -------------------------------------------------------------
+
+_D = "decision:eng/decision%3Aab12"
+
+
+@pytest.mark.parametrize(
+    ("spelling", "start", "end", "relation"),
+    [
+        ("decided_in", ("item", "kb://docs/a.md"), ("item:decision", _D), "decided_in"),
+        ("supersedes", ("item:decision", f"{_D}/2"), ("item:decision", f"{_D}/1"), "supersedes"),
+        ("restates", ("item:decision", _D), ("item:decision", "decision:ops/k"), "restates"),
+        ("Revised by", ("item:decision", "decision:ops/k"), ("item:decision", _D), "revises"),
+    ],
+)
+def test_a_decision_relation_is_written_only_by_decision_lineage(
+    spelling: str, start: tuple[str, str], end: tuple[str, str], relation: str
+) -> None:
+    (from_end, from_address), (to_end, to_address) = start, end
+    assert normalise(SEED, spelling, from_end, to_end, from_address, to_address) == Refusal(
+        "relation_reserved", "relation", relation
+    )
+    n = normalise(SEED, spelling, from_end, to_end, from_address, to_address, lineage=True)
+    assert isinstance(n, Normalised) and n.relation == relation and n.definition.reserved
+
+
+def test_decided_from_a_decision_to_an_item_is_stored_as_decided_in() -> None:
+    n = normalise(SEED, "decided_from", "item:decision", "item", _D, "kb://a.md", lineage=True)
+    assert isinstance(n, Normalised)
+    assert (n.relation, n.from_address, n.to_address, n.swapped) == (
+        "decided_in",
+        "kb://a.md",
+        _D,
+        True,
+    )
+    assert relations.reserved_text("supersedes") == (
+        "relation supersedes is written only by Loom, from decision lineage; use another "
+        "relation, registered under a name of your own"
+    )
+
+
+def test_a_namespace_entry_may_not_give_a_decision_relation_relation_fields() -> None:
+    reserved = Refusal("relation_reserved", "name", "revises")
+    assert _check(RelationDef("revises", inverse="revised_by")) == reserved
+    assert _check(RelationDef("revises", derived=_RULE)) == reserved
+    assert _check(RelationDef("revises", status="pending", aliases=("changes",))) == reserved
+    # A memory verb of the name passes: judged as sent, never with the seed's fields.
+    assert _check(RelationDef("supersedes", description="A newer memory replaces it.")) is None
+    # Another relation may not take a decision relation's spelling.
+    assert _check(RelationDef("replaces", aliases=("superseded_by",))) == Refusal(
+        "relation_alias_conflict", "aliases[0]", "superseded_by", "supersedes"
+    )
+
+
+def test_a_namespace_row_of_a_decision_relation_can_be_retired_or_cleared_not_restored() -> None:
+    stored = RelationDef(
+        "supersedes", inverse="superseded_by", to_types=("item",), status="tombstoned"
+    )
+    assert _check(stored) is None  # a Retire carries the stored fields
+    assert _check(RelationDef("supersedes")) is None  # every relation field cleared
+    assert _check(replace(stored, status="accepted")) == Refusal(
+        "relation_reserved", "name", "supersedes"
+    )
+
+
+def test_a_namespace_relation_named_as_a_decision_relations_inverse_can_be_retired() -> None:
+    """Fails when a relation an earlier build stored under an inverse the seed now holds
+    can be neither edited away nor retired: the retire is its way out."""
+    stored = RelationDef("revised_by", inverse="amended_by", status="tombstoned")
+    assert relations.spells_reserved("Revised by") and not relations.is_reserved("revised_by")
+    assert _check(stored) is None
+    assert _check(replace(stored, status="accepted")) == Refusal(
+        "relation_alias_conflict", "name", "revised_by", "revises"
+    )
+
+
+def test_a_relation_listing_a_decision_relations_spelling_can_be_retired_not_kept_live() -> None:
+    """Fails when a relation an earlier build stored with a decision relation's inverse as
+    its own inverse or an alias cannot be retired with its stored fields, as Structure's
+    Retire sends it, or when an edit that keeps the spelling passes."""
+    stored = RelationDef("amends", inverse="revised_by")
+    assert _check(replace(stored, status="tombstoned")) is None
+    assert _check(stored) == Refusal("relation_alias_conflict", "inverse", "revised_by", "revises")
+    assert _check(replace(stored, inverse="amended_by")) is None
+    # A retire is still refused a spelling another namespace relation holds.
+    others = index([RelationDef("changes", inverse="changed_by")])
+    retired = RelationDef("amends", aliases=("changed_by",), status="tombstoned")
+    assert _check(retired, others) == Refusal(
+        "relation_alias_conflict", "aliases[0]", "changed_by", "changes"
+    )
+
+
+@pytest.mark.parametrize(
+    ("rel", "shadowed"),
+    [
+        (RelationDef("supersedes", inverse="replaced_by"), True),
+        (RelationDef("revised_by", to_types=("item",)), True),
+        (RelationDef("amends", inverse="revised_by"), True),
+        (RelationDef("amends", aliases=("Superseded by",)), True),
+        (RelationDef("supersedes", derived=_RULE), True),
+        (RelationDef("supersedes", description="A memory verb."), False),
+        (RelationDef("restated_by"), False),
+        (RelationDef("amends", inverse="amended_by"), False),
+    ],
+)
+def test_a_relation_is_shadowed_when_it_shares_a_decision_relations_spelling(
+    rel: RelationDef, shadowed: bool
+) -> None:
+    assert relations.shadowed(rel) is shadowed
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [RelationDef("supersedes", inverse="replaced_by", to_types=("item",))],
+        [RelationDef("supersedes")],
+        [RelationDef("supersedes", inverse="replaced_by", status="tombstoned")],
+        [],
+    ],
+    ids=["relation_fields", "empty", "tombstoned", "unreadable"],
+)
+def test_the_index_keeps_the_seed_decision_relation_over_any_namespace_row(
+    rows: list[RelationDef],
+) -> None:
+    ix = index(rows, unreadable=() if rows else ("supersedes",))
+    assert ix.relations["supersedes"] == relations.seed_entry("supersedes")
+    assert ix.spellings["supersedes"] == ("supersedes", False)
+    assert ix.spellings["superseded_by"] == ("supersedes", True)
+    assert "replaced_by" not in ix.spellings
+
+
+def test_a_namespace_relation_named_as_a_decision_relation_is_left_out_with_its_spellings(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a relation an earlier build stored under a decision relation's inverse
+    keeps its inverse or aliases: a writer naming one would store rows under the decision
+    relation's spelling."""
+    rows = [
+        RelationDef("revised_by", inverse="amended_by", aliases=("amends",)),
+        RelationDef("revises", inverse="x"),
+        RelationDef("superseded_by"),
+    ]
+    with caplog.at_level(logging.WARNING):
+        ix = index(rows, unreadable=("restated_by",))
+    assert "revised_by" not in ix.relations and "superseded_by" not in ix.relations
+    assert ix.spellings["revised_by"] == ("revises", True)
+    assert ix.spellings["superseded_by"] == ("supersedes", True)
+    assert ix.spellings["restated_by"] == ("restates", True)
+    assert not {"amends", "amended_by", "x"} & ix.spellings.keys()
+    assert normalise(ix, "amends", "item", "item", "kb://a.md", "kb://b.md") == Refusal(
+        "relation_unknown", "relation", "amends"
+    )
+    assert [r.message for r in caplog.records] == [
+        "relation revised_by spells a decision relation; the link registry ignores the "
+        "namespace row",
+    ]
+
+
+def test_a_decision_relations_spelling_wins_over_a_namespace_inverse_or_alias(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a namespace relation that lists a decision relation's spelling keeps
+    it, as a spelling or as the inverse a link to it reads under, or when the override is
+    logged as two claims that refuse links under it."""
+    rows = [
+        RelationDef("amends", inverse="revised_by", aliases=("changes",)),
+        RelationDef("replaces", aliases=("revised_by",)),
+    ]
+    with caplog.at_level(logging.WARNING):
+        ix = index(rows)
+    assert ix.spellings["revised_by"] == ("revises", True)
+    assert ix.spellings["amends"] == ix.spellings["changes"] == ("amends", False)
+    assert ix.spellings["replaces"] == ("replaces", False)
+    assert (ix.relations["amends"].inverse, ix.relations["amends"].aliases) == ("", ("changes",))
+    assert ix.inverse_of("amends") == "" and ix.relations["replaces"].aliases == ()
+    assert [r.message for r in caplog.records] == [
+        "relation amends lists a decision relation's spelling as its inverse or an alias; "
+        "links under that spelling read the decision relation",
+    ]

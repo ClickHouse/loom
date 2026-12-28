@@ -32,7 +32,9 @@ Point reads and writes use the configured writer agent and `session_id="-"`, so
 a point fact keeps its identity across Hermes sessions. A revision can pass
 `if_match_sha256` copied from `loom_read` to refuse an overwrite when the value
 changed. Stored text is marked `source_class="derived"`, with confidence 0.5;
-the server derives the actor from the token.
+the server derives the actor from the token. A write the server refuses because the
+token read nothing in Loom and the write declares nothing (422 `derivation_required`)
+goes once more with `labels: []`, which declares the fact as from outside Loom.
 
 ## Development setup
 

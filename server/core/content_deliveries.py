@@ -1,6 +1,6 @@
 """loom.content_deliveries — the ClickHouse sends of memory content that no memory delivery
-publishes (evidence, chunks, user corrections, search documents and their retirements),
-under the Postgres authority, while they may still land.
+publishes (evidence, chunks, user corrections, change requests, search documents and their
+retirements), under the Postgres authority, while they may still land.
 
 A send commits one row per (org, namespace) of its rows before its checked transaction
 (`open_rows`, one autocommitted statement), and that transaction, which holds the refusal
@@ -30,7 +30,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import election_fence, pg, pg_lease, rmt_carry
+from server.core import election_fence, org_registry, pg, pg_lease, rmt_carry
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.shielded import finish_cleanup
@@ -68,7 +68,8 @@ _STILL_THERE = (
 # Past the insert bound ($1) after its lease, from the sweep's cursor ($2).
 _EXPIRED = (
     "lease_until < now() - make_interval(secs => $1::float8) "
-    "AND lease_until >= coalesce($2::timestamptz, '-infinity')"
+    "AND lease_until >= coalesce($2::timestamptz, '-infinity') "
+    f"AND {org_registry.pg_unfenced_sql('content_deliveries.org')}"
 )
 
 

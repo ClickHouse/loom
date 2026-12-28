@@ -81,3 +81,15 @@ async def test_callee_read_is_a_statement_the_by_from_projection_can_serve() -> 
     assert set(cols) <= set(PROJECTION_KEY)
     assert "LIMIT {per_match:UInt32} BY from_symbol_id" in n
     assert params["ids"] == ["s1", "s2"]
+
+
+@pytest.mark.asyncio
+async def test_flow_sites_are_bounded_and_absent_from_other_reads() -> None:
+    ch = _StubCH()
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    for sites in (False, True):
+        await repo.edges_for_symbols(
+            "o", "n", ["a"], direction="callees", with_revision=True, with_sites=sites
+        )
+    assert "site_ranges" not in ch.calls[0][0]
+    assert "argMax(arraySlice(site_ranges, 1, 33), version)" in ch.calls[1][0]

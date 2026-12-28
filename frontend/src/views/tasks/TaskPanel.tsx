@@ -53,7 +53,7 @@ import { ListTime } from "../../components/ui/ListTime";
 import { KindTag, PanelSection as Section, PriorityBadge, StatusPill, copyTaskId } from "./TaskBits";
 import { QuestionPanel } from "./QuestionPanel";
 import { MenuTrigger } from "../../components/ui/Menu";
-import { keepOpenOnToasts } from "../../components/Toast";
+import { keepOpenOnToasts } from "../../components/ui/Modal";
 
 /**
  * The detail panel: what it is, what to do, then the document. Header — status, priority,
@@ -187,8 +187,9 @@ interface ActionButton {
  *  posted, the accounts that should act and the way to the Stewardship tab that lists the
  *  items. Every number is one the brief holds. `namespace` is the one the page is on: a
  *  reminder about it links in the app, one about another links to the address the server
- *  wrote when that is absolute. Sources with withheld copies are one sentence under the
- *  counts, with the way to the Sources section of Documents on the reminder's namespace. */
+ *  wrote when that is absolute. A flag the brief sets is one sentence under the counts.
+ *  Sources with withheld copies are one more, with the way to the Sources section of
+ *  Documents on the reminder's namespace. */
 function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
   const navigate = useStore((s) => s.navigate);
   const said = reminderBrief(task.brief);
@@ -205,49 +206,57 @@ function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
           </>
         }
       >
-        {said.counts.length > 0 ? (
-          <dl className="tq-kv">
-            {said.counts.map((c) => (
-              <div key={c.label} className="contents">
-                <dt>{c.label}</dt>
-                <dd className="tabular-nums">{fmtInt(c.n)}</dd>
-              </div>
-            ))}
-          </dl>
-        ) : (
-          !said.sources && <p className="m-0 text-text-muted">The reminder names no count.</p>
-        )}
-        {said.sources && (
-          <p className={`m-0 text-text-muted ${said.counts.length > 0 ? "mt-1.5" : ""}`}>
-            {/* The words of the Sources toggle in Documents (`withheldSourcesWords`). */}
-            {said.sources.withheld === 1
-              ? "1 source has withheld copies"
-              : `${fmtInt(said.sources.withheld)} sources have withheld copies`}
-            {said.sources.deleteAt && (
-              <>
-                ; the first deletion is due <ListTime time={said.sources.deleteAt} />
-              </>
-            )}
-            .{" "}
-            {said.namespace === namespace ? (
-              <Link
-                component="button"
-                type="button"
-                size="sm"
-                onClick={() => navigate("knowledge", { query: { sources: "open" } })}
-              >
-                Open Sources
-              </Link>
-            ) : (
-              said.namespace && (
-                // A page load of Documents on that namespace.
-                <Link href={loadHref("knowledge", { sources: "open" }, said.namespace)} size="sm">
-                  Open Sources of {said.namespace}
+        <div className="flex flex-col gap-1.5">
+          {said.counts.length > 0 ? (
+            <dl className="tq-kv">
+              {said.counts.map((c) => (
+                <div key={c.label} className="contents">
+                  <dt>{c.label}</dt>
+                  <dd className="tabular-nums">{fmtInt(c.n)}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            !said.sources &&
+            said.flags.length === 0 && <p className="m-0 text-text-muted">The reminder names no count.</p>
+          )}
+          {said.flags.map((flag) => (
+            <p key={flag} className="m-0 text-text-muted">
+              {flag}
+            </p>
+          ))}
+          {said.sources && (
+            <p className="m-0 text-text-muted">
+              {/* The words of the Sources toggle in Documents (`withheldSourcesWords`). */}
+              {said.sources.withheld === 1
+                ? "1 source has withheld copies"
+                : `${fmtInt(said.sources.withheld)} sources have withheld copies`}
+              {said.sources.deleteAt && (
+                <>
+                  ; the first deletion is due <ListTime time={said.sources.deleteAt} />
+                </>
+              )}
+              .{" "}
+              {said.namespace === namespace ? (
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  onClick={() => navigate("knowledge", { query: { sources: "open" } })}
+                >
+                  Open Sources
                 </Link>
-              )
-            )}
-          </p>
-        )}
+              ) : (
+                said.namespace && (
+                  // A page load of Documents on that namespace.
+                  <Link href={loadHref("knowledge", { sources: "open" }, said.namespace)} size="sm">
+                    Open Sources of {said.namespace}
+                  </Link>
+                )
+              )}
+            </p>
+          )}
+        </div>
       </Section>
       {said.accounts.length > 0 && (
         <Section title="Should act">
@@ -270,11 +279,11 @@ function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
               size="sm"
               onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
             >
-              Open Stewardship
+              Open Owners & review dates
             </Link>
           ) : URL_RE.test(said.url) ? (
             <ExternalLink href={said.url} size="sm">
-              Open Stewardship of {said.namespace}
+              Open Owners & review dates of {said.namespace}
             </ExternalLink>
           ) : (
             <p className="m-0 text-text-muted">The items are in {said.namespace}.</p>

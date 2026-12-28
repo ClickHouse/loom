@@ -4,10 +4,11 @@ after the row was written or last confirmed (`server.memory.domain.upstream`).""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.content_tag import CONTENT
 from server.memory.domain.record_kinds import SetAsideReason
 
 Relation = Literal["depends_on", "derived_from"]
@@ -43,9 +44,7 @@ class KeepCallArguments(BaseModel):
 
 
 class KeepCall(BaseModel):
-    """A ready memory.link call that keeps the served row resting on its upstream.
-
-    Send `op` and `arguments` as `loom_op` takes them, unchanged."""
+    """The memory.link operation and arguments a writer can use to reaffirm an upstream edge."""
 
     op: Literal["memory.link"] = "memory.link"
     arguments: KeepCallArguments
@@ -62,7 +61,7 @@ class UpstreamCause(BaseModel):
     # Why it was set aside, for kind set_aside: priority, constraint, scope, premise or other.
     reason: SetAsideReason | None = None
     # The note it was set aside with; '' for none.
-    note: str = ""
+    note: Annotated[str, CONTENT] = ""
 
 
 class UpstreamChange(BaseModel):

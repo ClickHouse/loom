@@ -3,8 +3,9 @@ database of the test's own (LOOM_PG_DSN) with the test ClickHouse (LOOM_CH_*), i
 statements under the mirrors' guard: a change is written to Postgres, namespace.get and the
 session reach answer it at once, the cell-wide retention passes right after it bind the
 head's rows (an org owing its registry delivery patched beside them, with no landing to
-wait for), the upgrade's copy takes ClickHouse's rows but those of an org deleting, and no
-path sends a ClickHouse statement naming the table."""
+wait for), the upgrade's copy takes ClickHouse's rows but those of an org deleting, no
+path sends a ClickHouse statement naming the table, and a sign-up's org probe finds an org
+whose one row is its retention while naming no ClickHouse table a boot step copied."""
 
 from __future__ import annotations
 
@@ -17,12 +18,13 @@ import asyncpg
 import pytest
 
 from server import boot
-from server.core import ch, mode_steps, pg, pg_mirrors, pg_registry
+from server.core import ch, ch_names, mode_steps, pg, pg_mirrors, pg_registry
 from server.core.ch import CHClient, query_tag
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import retention_backfill, retention_recalc, retention_restamp
 from server.identity.api.models_org_retention import OrgRetentionInput, OrgSetRetentionInput
 from server.identity.app import namespace, org_retention
+from server.identity.app.directory import IdentityDirectory
 from server.knowledge.store import conversations
 from server.settings import settings
 from server.storage import retention_overrides, retention_state
@@ -80,13 +82,18 @@ async def _statements(client: CHClient, tag: str) -> list[dict[str, Any]]:
     await client.execute("SYSTEM FLUSH LOGS query_log")
     return await client.query_all(
         "SELECT query, tables FROM system.query_log "
-        "WHERE event_date >= yesterday() AND type = 'QueryFinish' AND log_comment = {tag:String}",
+        "WHERE event_date >= yesterday() AND type = 'QueryFinish'"
+        " AND splitByChar(' ', log_comment)[1] = {tag:String}",
         params={"tag": tag},
     )
 
 
-async def _set(org: str, days: int) -> None:
-    await org_retention.handle_org_set_retention(OrgSetRetentionInput(org=org, retention_days=days))
+async def _set(org: str, days: int) -> bool | None:
+    """Set the org's default retention; the answer's `changed`."""
+    out = await org_retention.handle_org_set_retention(
+        OrgSetRetentionInput(org=org, retention_days=days)
+    )
+    return out.changed
 
 
 async def test_a_change_is_read_at_once_by_the_head_reads_and_the_passes(
@@ -109,8 +116,9 @@ async def test_a_change_is_read_at_once_by_the_head_reads_and_the_passes(
     tag = f"it.org_retention.{uuid.uuid4().hex}"
     with query_tag(tag):
         # A short default first, so that 90 days lengthens the retention on every table.
-        await _set(org, 7)
-        await _set(org, 90)
+        assert await _set(org, 7) is True
+        assert await _set(org, 90) is True
+        assert await _set(org, 90) is False  # the stored days sent again: nothing is written
         stored = await _row(dsn, org)
         assert stored is not None and stored["retention_days"] == 90
         assert stored["version"] > 10**18  # Postgres's clock in nanoseconds
@@ -208,3 +216,25 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
             "DELETE FROM loom.org_retention WHERE org IN {orgs:Array(String)}",
             params={"orgs": [kept, leaving]},
         )
+
+
+async def test_a_sign_up_finds_an_org_of_its_retention_alone_and_reads_no_copied_table(
+    dsn: str, client: CHClient
+) -> None:
+    """Under Postgres the boot steps copied each table of `steps_pg.PG_ORG_COPIES` before
+    any process served, so the org probe reads those tables in Postgres, and none of its
+    statements names the ClickHouse table of a `table_copied:` step, which the moved-table
+    check of a Postgres-mode run would count (tests/integration/_moved_tables.py)."""
+    org, unused = unique_org("probe-retention"), unique_org("probe-none")
+    assert await _set(org, 30) is True
+    tag = f"it.org_probe.{uuid.uuid4().hex}"
+    with query_tag(tag):
+        assert await IdentityDirectory().org_in_use(org)
+        assert not await IdentityDirectory().org_in_use(unused)
+    sent = await _statements(client, tag)
+    copied = {
+        f"{ch_names.database()}.{step.split(':', 1)[1]}"
+        for step in boot.MODE_STEPS
+        if step.startswith("table_copied:")
+    }
+    assert sent and not [r["query"] for r in sent if copied & set(r["tables"])]

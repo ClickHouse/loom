@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._resources import (
     auth_on,
+    grant_row,
     grant_rows,
     register_rows,
     stored_grants,
@@ -55,22 +57,9 @@ def _tool_call(tool: str, arguments: dict) -> dict:
     }
 
 
-def _grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, Any]:
-    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    return {
-        "org": org,
-        "namespace": namespace,
-        "subject": subject,
-        "role": role,
-        "granted_at": now,
-        "granted_by": "it",
-        "version": time.time_ns(),
-    }
-
-
 async def _grant_writer(org: str, namespace: str, subject: str, *, revoke: bool) -> None:
     """A person's writer grant on `namespace`, or its revocation."""
-    row = _grant_row(org, namespace, subject, "writer")
+    row = grant_row(org, namespace, subject, "writer")
     await _grant_rows({**row, "revoked_at": row["granted_at"] if revoke else None})
 
 
@@ -81,8 +70,13 @@ async def _grant_rows(*rows: dict[str, Any]) -> None:
         await grant_rows(ch, list(rows))
 
 
-async def _assert_unaddressed_write_lands_in(base_url: str, token: str, namespace: str) -> None:
-    """An MCP memory_set naming no namespace, read back by key in `namespace`."""
+async def _assert_unaddressed_write_lands_in(
+    base_url: str, token: str, namespace: str, *, read: Sequence[str] = ()
+) -> None:
+    """An MCP memory_set naming no namespace, read back by key in `namespace`. The minted
+    token is a service account's, so the write declares where its content comes from: the
+    namespaces the token read before it (`read`), or outside Loom (`labels: []`) for a
+    token that served no read."""
     key = f"mint-default-{uuid.uuid4().hex[:8]}"
     value = {"check": key}
     set_args = {
@@ -90,15 +84,19 @@ async def _assert_unaddressed_write_lands_in(base_url: str, token: str, namespac
         "memory_key": key,
         "memory_type": "semantic",
         "value": value,
+        "labels": list(read),
     }
 
-    async def _write() -> dict | None:
-        # The creator's new grant reaches the gate within the grant cache TTL.
+    # The creator's new grant reaches the gate within the grant cache TTL: the write is sent
+    # again while it is refused, and the last answer is the one judged.
+    deadline = time.monotonic() + 15.0
+    while True:
         r = await _mcp_post(base_url, _tool_call("loom_memory_set", set_args), token)
         result = r.json()["result"]
-        return None if result["isError"] else result
-
-    await eventually(_write, description="unaddressed memory_set succeeds")
+        if not result["isError"] or time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.1)
+    assert not result["isError"], result
     get_args = {"namespace": namespace, "agent": "setup-check", "memory_key": key}
     r = await _mcp_post(base_url, _tool_call("loom_memory_get", get_args), token)
     got = r.json()["result"]["structuredContent"]
@@ -163,7 +161,10 @@ async def test_a_default_token_reads_everything_and_carries_every_client_setup(
     # VS Code uses `servers`; Claude Code an http entry on the coding toolset.
     assert body["clients"]["vscode"]["config"]["servers"]["loom"]["type"] == "http"
     code = body["clients"]["claude-code"]["config"]["mcpServers"]["loom"]
-    assert code["type"] == "http" and code["url"] == f"{body['mcp_url']}?toolset=coding"
+    assert (
+        code["type"] == "http"
+        and code["url"] == f"{body['mcp_url']}?toolset=coding&schema_profile=compact"
+    )
 
     decoded = pyjwt.decode(body["token"], options={"verify_signature": False})
     # Saved to the person's token list under its own subject.
@@ -350,9 +351,9 @@ async def test_a_restricted_namespace_beside_star_reads_at_the_persons_grant(
     home, secret = f"home-{uuid.uuid4().hex[:6]}", f"priv-{uuid.uuid4().hex[:6]}"
     await _restricted_namespace(org, secret)
     await _grant_rows(
-        _grant_row(org, home, person, "writer"),
-        _grant_row(org, secret, person, "viewer"),
-        _grant_row(org, home, other, "writer"),
+        grant_row(org, home, person, "writer"),
+        grant_row(org, secret, person, "viewer"),
+        grant_row(org, home, other, "writer"),
     )
 
     def token_of(subject: str) -> str:
@@ -386,10 +387,12 @@ async def test_a_restricted_namespace_beside_star_reads_at_the_persons_grant(
         return None if result["result"]["isError"] else result
 
     await eventually(_reads, description="the token reads the restricted namespace")
-    write = {**read, "memory_type": "semantic", "value": {"x": 1}}
+    # Declared, so the refusal is the viewer's role on the namespace.
+    write = {**read, "memory_type": "semantic", "value": {"x": 1}, "labels": []}
     r = await _mcp_post(control_plane_url, _tool_call("loom_memory_set", write), token)
     assert r.json()["result"]["isError"] is True
-    await _assert_unaddressed_write_lands_in(control_plane_url, token, home)
+    # The token read the restricted namespace, so its write into its home declares it.
+    await _assert_unaddressed_write_lands_in(control_plane_url, token, home, read=[secret])
 
 
 async def _personal_token_row(

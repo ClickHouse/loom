@@ -15,15 +15,19 @@ raises nor settles an upstream note.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_upstream import Relation
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 
-class MemoryMoveInput(_Identity):
+class MemoryMoveInput(_Identity, PerItemInput, AudienceInput):
     """Rename `from_key` to `to_key`, leaving the old key answering.
 
     The destination row takes the source's value, type, tags, entities,
@@ -52,8 +56,9 @@ class MemoryMoveInput(_Identity):
 
     from_key: str = Field(..., description="The key to rename.")
     to_key: str = Field(..., description="The key the row moves to.")
-    # Overrides applied to the NEW row only; the source row is never rewritten.
-    value: Any = Field(
+    # Overrides applied to the NEW row only; the source row is never rewritten. The new row
+    # keeps the source's level, so the ledger row keeps only the value's length.
+    value: Annotated[Any, LEDGER_WITHHELD] = Field(
         default=None,
         description="Rewrite the value on the destination (e.g. the claim-first "
         "text that replaces a JSON blob). Default: the source's value.",
@@ -101,7 +106,7 @@ class CarriedEdge(BaseModel):
     already_present: bool = False
 
 
-class MemoryMoveOutput(BaseModel):
+class MemoryMoveOutput(AudienceEcho):
     # Echo of the source key.
     from_key: str
     # Echo of the destination key.
@@ -123,9 +128,13 @@ class MemoryMoveOutput(BaseModel):
     memory_type: str = ""
     # Dry run only: the first 200 chars of the destination value; "" for a high source,
     # whose value is read by key (memory.get).
-    value_preview: str = ""
+    value_preview: Annotated[str, CONTENT] = ""
     # Dry run only: the source's sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
+    # Dry run only: `imported` or `external` when the source row's text was copied from
+    # outside Loom, `imported` for a row that names no class (`provenance.fenced_class`);
+    # "" for Loom's own text. The fence reads the preview by it.
+    source_class: str = ""
     # The `depends_on` and `derived_from` edges out of the old key, each copied to the new
     # key with its write time and declaring author, or found there already. An edge into the
     # new key itself is neither copied nor listed: a key never links to itself. Empty when

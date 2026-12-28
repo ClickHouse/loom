@@ -35,6 +35,7 @@ from tests.integration._eventually import eventually
 from tests.integration._resources import (
     GRANT_COLUMNS,
     grant_rows,
+    mirrored_sources_on,
     past_rate_limit,
     seed_namespaces,
     unique_org,
@@ -166,7 +167,7 @@ def _copies_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
-    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    mirrored_sources_on(monkeypatch)
     monkeypatch.setattr(settings, "knowledge_source_worker_copy_concurrency", 1)
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3600)
 

@@ -374,7 +374,10 @@ async def test_the_people_map_folds_a_capital_past_ascii_into_the_accounts_handl
         org,
         email.upper(),
     )
-    assert await grants._persons(org, ["team"]) == ([email.upper()], [f"unal-{u}"])
+    assert await grants._persons(org, ["team"], {}) == (
+        [email.upper()],
+        ([f"unal-{u}"], [False]),
+    )
 
 
 async def _statements(call: Callable[[], Awaitable[Any]]) -> list[tuple[str, tuple[Any, ...]]]:

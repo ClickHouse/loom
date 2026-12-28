@@ -8,10 +8,12 @@ the driver reads them as ``uuid.UUID``, the handlers write them as ``str``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Final, NamedTuple, NotRequired, TypedDict
 from uuid import UUID
 
+from server.core import set_ids
 from server.tasks.domain.states import Disclosure, PolicyMode, RunStatus, TaskStatus
 
 # A `loom.tasks` row's columns, which the ClickHouse and the Postgres store both read.
@@ -20,10 +22,77 @@ TASK_COLS = (
     "blocked_on, not_before, resume_at, deadline, defer_count, title, brief, "
     "from_agent, from_subject, origin, parent_task_id, idempotency_key, owner, "
     "attempt, fence, lease_until, outcome, last_actor, created_at, updated_at, "
-    "version, is_deleted"
+    "version, is_deleted, item_set_id, kept_person, readers"
 )
 
 TASK_FIELDS: tuple[str, ...] = tuple(c.strip() for c in TASK_COLS.split(","))
+# A row's line.
+LINE_COLUMNS: Final = ("item_set_id", "kept_person", "readers")
+# The columns a reader's check reads of a row (`per_item`): its line, and its kind, since a
+# question's answer is read by its own rule. A read projects them whatever it asked for.
+CHECKED_COLUMNS: Final = ("kind", *LINE_COLUMNS)
+
+
+# The item sets of labelled lines one read checks: a list or a pull past it leaves out every
+# labelled line (`per_item.listed`, `per_item.pull_admitted`), and a count correction past
+# that many (group, item set) pairs subtracts every labelled line of each group
+# (`labelled_counts`).
+LINE_SETS_MAX: Final = 1_000  # not a setting: a bound on one statement
+
+
+@dataclass(frozen=True, slots=True)
+class LeftOut:
+    """The rows a read leaves out for its caller: the labelled lines whose item set is one
+    of `sets`, or every labelled line with `every`, and, with `readers` (the caller's
+    identities, `per_item.identities`), every row whose `readers` names none of them. A
+    kept line is never left out for its items: its row shows with a placeholder for its
+    text. `readers` None reads every row's readers, as a read with auth off does."""
+
+    sets: tuple[int, ...] = ()
+    every: bool = False
+    readers: tuple[str, ...] | None = None
+
+
+# A read that leaves out no row.
+NONE_LEFT_OUT: Final = LeftOut()
+
+
+def per_item_candidates(left: LeftOut, params: dict[str, Any], *, prefix: str = "") -> str:
+    """The ClickHouse condition of a `loom.tasks` or `loom.task_events` read that leaves out
+    `left`'s rows after `prefix` ('' when it leaves out none), binding `left_out_sets` and
+    `line_readers` in `params`."""
+    conds = []
+    if left.readers is not None:
+        params["line_readers"] = list(left.readers)
+        conds.append("(empty(readers) OR hasAny(readers, {line_readers:Array(String)}))")
+    if left.every:
+        conds.append("(item_set_id = 0 OR kept_person != '')")
+    elif left.sets:
+        params["left_out_sets"] = list(left.sets)
+        conds.append(
+            "(item_set_id = 0 OR kept_person != '' "
+            "OR NOT has({left_out_sets:Array(UInt64)}, item_set_id))"
+        )
+    return prefix + " AND ".join(conds) if conds else ""
+
+
+def per_item_candidates_pg(left: LeftOut, args: list[Any], *, prefix: str = "") -> str:
+    """`per_item_candidates` under the Postgres authority: its arguments are appended to
+    `args` and numbered after those already there, each item set id bound as the bigint
+    Postgres stores it as (`set_ids.pg_int64`)."""
+    conds = []
+    if left.readers is not None:
+        args.append(list(left.readers))
+        conds.append(f"(cardinality(readers) = 0 OR readers && ${len(args)}::text[])")
+    if left.every:
+        conds.append("(item_set_id = 0 OR kept_person <> '')")
+    elif left.sets:
+        args.append([set_ids.pg_int64(i) for i in left.sets])
+        conds.append(
+            "(item_set_id = 0 OR kept_person <> '' "
+            f"OR NOT (item_set_id = ANY(${len(args)}::bigint[])))"
+        )
+    return prefix + " AND ".join(conds) if conds else ""
 
 
 def is_uuid(value: Any) -> bool:
@@ -119,6 +188,13 @@ class TaskRow(TypedDict, total=False):
     updated_at: datetime
     version: int
     is_deleted: int
+    # The line of the row's outcome and reason (migration 466): its item set, 0 for none,
+    # and the one identity that reads their text, '' for every reader its items admit.
+    item_set_id: int
+    kept_person: str
+    # A question's readers (migration 468): when set, the only identities served the row
+    # at all, the question's person and its poster (`per_item.identities`).
+    readers: list[str]
     # A question's asking run and person, computed by ClickHouse from the brief: read
     # through TASK_READ_FIELDS and the question statements, never written.
     q_run_namespace: str
@@ -150,6 +226,20 @@ class TaskEventRow(TypedDict):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[str]
+    # The line of the event's note, reason and patch, as on the task row, and for a
+    # question's event its readers.
+    item_set_id: NotRequired[int]
+    kept_person: NotRequired[str]
+    readers: NotRequired[list[str]]
+
+
+class EventPage(NamedTuple):
+    """A cursor read: the events its reader is served, and the seq it read to, the last
+    event it read whether served or not (the cursor it read from when it read none), so a
+    cursor moves past events its reader is never served."""
+
+    events: list[TaskEventRow]
+    read_to: int
 
 
 class StaleTriageRow(TypedDict):
@@ -204,6 +294,19 @@ class InboxCountRow(TypedDict):
     oldest: datetime
 
 
+class LabelledCountRow(TypedDict):
+    """Labelled lines per `InboxCountRow` group and item set (0: every set of the group),
+    and with `hidden` the rows whose readers leave the caller out (item set 0)."""
+
+    inbox: str
+    status: str
+    blocked_on: str
+    for_me: int
+    item_set_id: int
+    hidden: int
+    n: int
+
+
 class QuestionCountRow(TypedDict):
     """Open questions per (namespace, inbox, for_me) and the oldest one's age."""
 
@@ -222,6 +325,9 @@ class OpenQuestionRow(TypedDict):
     from_agent: str
     addressed: str
     created_at: datetime
+    # The question's line, which the caller's check reads (`per_item.served`).
+    item_set_id: NotRequired[int]
+    kept_person: NotRequired[str]
 
 
 class OpenCountRow(TypedDict):
@@ -234,6 +340,9 @@ class OpenCountRow(TypedDict):
     n: int
     oldest: datetime
     oldest_q: tuple[str, str]
+    # The item set of the group's labelled questions, 0 for the others
+    # (`per_item.counted_groups` folds the groups its caller is served).
+    line_set: NotRequired[int]
 
 
 class TaskWaitRow(TypedDict):
@@ -322,9 +431,13 @@ class RunLedgerRow(TypedDict, total=False):
     summary: str
     # The requirements run.begin was given, as a JSON list of `{id, text}`.
     requirements: str
+    # The line of `final_response` and `summary` (migration 466): its item set, 0 for
+    # none, and the one identity that reads their text, '' for every reader its items admit.
+    item_set_id: int
+    kept_person: str
     # Present when the writer sets it (a session run's first begin from its start, the
-    # idle close and a session brief's summary fill from the row each read, the curator's
-    # rows from `PASS_VERSION_BASE`) or the row was read with it
+    # idle close, a session brief's summary fill and an agent's report from the row each
+    # read, the curator's rows from `PASS_VERSION_BASE`) or the row was read with it
     # (`fetch_run(versioned=True)`, the idle sweep's picks). Every other write takes the
     # server's clock.
     version: int
@@ -363,6 +476,8 @@ class RunStateRow(TypedDict, total=False):
     last_activity_at: datetime
     doing: str
     last_action: str
+    item_set_id: int
+    kept_person: str
     started_at: datetime
     updated_at: datetime
     version: int
@@ -370,7 +485,8 @@ class RunStateRow(TypedDict, total=False):
 
 class RunCheckRow(TypedDict):
     """One ``loom.run_checks`` version (``RUN_CHECK_COLUMNS``): the run's identity tuple,
-    the writer's ``actor`` and the check it reported."""
+    the writer's ``actor``, the check it reported and the line its command and summary
+    are stored with."""
 
     org: str
     namespace: str
@@ -385,6 +501,8 @@ class RunCheckRow(TypedDict):
     command: str
     result: str
     summary: str
+    item_set_id: int
+    kept_person: str
     requirement: str
     source: str
     subagent: str
@@ -414,6 +532,9 @@ class RunIntentRow(TypedDict):
     source_class: str
     branch: str
     summary: str
+    # The line of `summary` (migration 466), as on a task row.
+    item_set_id: int
+    kept_person: str
     subagent: str
     first_seen: datetime
     last_seen: datetime

@@ -1,10 +1,9 @@
 """The model step of an `assist` pass, and the opinions `curator.status` serves.
 
 After a pass counted its sections, the step asks the deployment's model whether each
-pending proposal fits the namespace's guide: one call a proposal, answered with a
-verdict and a reason from two closed sets (`curator_prompts`). The pass stores the
-answers in its row. An opinion changes no advice, no count and no decision, and no
-other code reads one: `curator.status` shows it beside the proposal.
+pending proposal fits the namespace's guide. One call per proposal returns a reason
+code, which determines the verdict. The pass stores both for reviewers. An opinion
+changes neither the advice nor the decision.
 
 What a model is sent: the guide and the text of one pending proposal of the namespace's
 shared scope that is not marked `high`, cut in the statement that reads it, each inside
@@ -42,6 +41,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.core.ch import own_write_reads
+from server.core.errors import LLMDisabledError
 from server.core.naming import is_reserved_name
 from server.llm import client as llm_client
 from server.llm import customer
@@ -60,6 +60,7 @@ from server.memory.domain.curator_prompts import (
     PROMPT_VERSION,
     PROPOSAL_CHANGED,
     REASON_TITLES,
+    VERDICT_FOR_REASON,
     VERDICT_TITLES,
     WITHHELD_TITLES,
     opinion_user,
@@ -139,8 +140,7 @@ def hash_prefix(content_sha256: str) -> str:
 
 
 def _opinions_of(metadata: Mapping[str, Any]) -> list[_Stored]:
-    """The opinions a pass row's metadata holds. An entry of another shape, or with a
-    code outside the closed sets, reads as not there."""
+    """Only consistent opinions count for display, retries and review statistics."""
     version, listed = metadata.get("prompt_version"), metadata.get("opinions")
     out: list[_Stored] = []
     for entry in listed if isinstance(listed, list) else ():
@@ -155,8 +155,7 @@ def _opinions_of(metadata: Mapping[str, Any]) -> list[_Stored]:
             and isinstance(prefix, str)
             and isinstance(verdict, str)
             and isinstance(reason, str)
-            and verdict in VERDICT_TITLES
-            and reason in REASON_TITLES
+            and VERDICT_FOR_REASON.get(reason) == verdict
             and type(revision) is int
         ):
             stored = version if type(version) is int else 0
@@ -340,13 +339,15 @@ async def _ask(
         operation=OPERATION,
         capture_level=capture,
     )
+    # Built before the count, so a build that `none` refuses counts no call.
+    llm = llm_client.get_llm_client()
     started = time.monotonic()
     spend = cost_accumulator.begin_op()
     work.llm_calls += 1
     try:
         with genai.llm_stage("curator_advice"), customer.for_org(org, namespace=namespace):
             out = await asyncio.wait_for(
-                llm_client.get_llm_client().complete(
+                llm.complete(
                     OPINION_SYSTEM,
                     opinion_user(guide, text, new_nonce(guide, text)),
                     max_tokens=llm_max_tokens("curator_advice"),
@@ -374,10 +375,12 @@ async def _gate(org: str, namespace: str, began: float, work: ModelWork) -> bool
 
 async def gate(org: str, namespace: str, work: ModelWork) -> bool:
     """Whether a call may be made for the namespace, read before every call of a pass:
-    its mode is still `assist`, the org's model calls are on and the curator's share of
-    the cap is unspent. What stops the model work is left on `work`."""
+    its mode is still `assist`, a provider is configured, the org's model calls are on
+    and the curator's share of the cap is unspent. What stops the model work is left on `work`."""
     if await store.pass_mode(org, namespace) != codes.MODE_ASSIST:
         work.mode_changed = True
+    elif not await gates.provider(org, namespace):
+        work.code = codes.MODEL_NO_PROVIDER  # a `none` applied mid-pass, or a key gone
     elif not await gates.model_on(org, namespace):
         work.code = codes.MODEL_OFF
     elif not await _under_cap(org, namespace):
@@ -435,9 +438,11 @@ async def run_step(
         parsed = None
         try:
             parsed = await _ask(org, namespace, guide.content, text, capture, work)
-        except (customer.ModelCallsDisabled, customer.SwitchUnread):
-            # Switched off, or no longer read, since the gate read the switch.
-            work.code = codes.MODEL_OFF
+        except (customer.ModelCallsDisabled, customer.SwitchUnread, LLMDisabledError) as e:
+            # Switched off, or no longer read, since the gate read the switch; or
+            # LOOM_LLM_PROVIDER=none applied since: no provider, not a failure.
+            refused = isinstance(e, LLMDisabledError)
+            work.code = codes.MODEL_NO_PROVIDER if refused else codes.MODEL_OFF
             break
         except TimeoutError as e:
             failures += 1

@@ -95,6 +95,8 @@ def pending(
         "target_user_id": target.user_id if target else "-",
         "reason": f"The text of {memory.memory_key} says so.",
         "quote": "" if target is None else f"quoted from {memory.memory_key}",
+        # The class of a prompt of rows written in Loom, as the pass stores it.
+        "source_class": "derived",
         "said_by": said_by,
         "owners": list(owners),
         "capture_id": "capture-1",

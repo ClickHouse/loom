@@ -19,7 +19,7 @@ revision instead.
 | `lag_commits`   | first-parent commits between `commit` and the mirror's fetched tip; `-1` unknown                                                                     |
 | `stale`         | `lag_commits` > `LOOM_CODE_STALE_AFTER_COMMITS` (default 5), or the mirror fetch is overdue                                                          |
 | `status`        | `fresh` (at the tip), `behind` (under the stale threshold), `stale`, `unknown` (lag `-1`)                                                            |
-| `stale_reason`  | `mirror_not_fetched` when the lag is counted against a mirror that stopped fetching                                                                  |
+| `stale_reason`  | `mirror_not_fetched` when the lag is counted against a mirror that stopped fetching; `shipment_unfinished` for a shipped index (below)               |
 | `fetched_at`    | with `stale_reason`: when the mirror last fetched                                                                                                    |
 | `failing_tiers` | present while a tier is failing on the entry: `tier`, `kind`, `failing_since`, `failed_passes`, `fix`, and for a tier with a watermark `lag_commits` |
 
@@ -35,6 +35,39 @@ graphs, references) as possibly behind and read the code you rely on.
 can still be commits behind. When `as_of` is returned, inspect `stale`; without it,
 inspect the relevant watermark through `code.index_status`. When freshness is stale or
 unknown, read files you are about to edit from your checkout.
+
+## An index another Loom instance ships
+
+An entry whose `indexer` is `external` ([repositories](repositories.md)) is indexed
+elsewhere and applied here one shipment at a time. A code call reads such an entry's
+state twice, each read sequentially consistent: once before its first read of index rows
+and once after its last. A fan-out or a repository group reads all such members in one
+statement each time. The answer's freshness is built from the second read, and nothing
+about such an entry is cached per process: not its `as_of` block, not its coverage note.
+
+While a shipment is half applied, or when one was applied between the two reads, the
+answer says so: an `as_of` block is `stale` with `stale_reason: shipment_unfinished`, a
+presence verdict is `unknown` with that reason, and an answer built at one head refuses
+with a retryable 503 of that reason. A fan-out's or a repository group's `as_of` is
+marked so when any member's is. `commit` is the published head the second read names
+(`""` before the first shipment ends). `lag_commits` is `-1` while that read shows a
+shipment half applied; otherwise it is the lag the last shipment carried, and the
+coverage note comes from the counts it published.
+
+An answer built at one head, such as a one-path draft or a file bundle, is built again
+when a shipment was applied during its build, starting from the state read after that
+build. The rows the first build read are not served, so the block is judged from the
+read the served build started from. A tree of drafts lists its modules at the call's
+first read, so it is judged from that read: a shipment applied during the call marks it
+stale.
+
+When the first read shows a shipment applied less than
+`LOOM_CH_READ_YOUR_WRITES_WINDOW_S` (default 20 s) ago, the call's reads of index rows
+run sequentially consistent too, so a replica that has not fetched that shipment's rows
+cannot serve them under a settled label. Past the window they are plain reads, on the
+bound the memory plane's
+[read-your-writes](../../architecture/clickhouse.md#read-your-writes) relies on; with the
+window at 0 the label is as strong as the operator chose.
 
 ## The mirror's own age
 
@@ -162,7 +195,11 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.refresh" \
   merge) or another replica's refresh, waits for it first, then runs its own pass; only
   triggers on one replica coalesce. When the lease store does not answer, a call with
   `wait=true` fails with 503 and can be sent again. On a ClickHouse-only deployment a
-  call that finds another replica's refresh running answers `already_running`.
+  call that finds another replica's refresh running answers `already_running`, as does
+  one sent while `loom code backfill` or `loom code reconcile --heal` holds the lease; in
+  Postgres mode such a call runs no pass when that run outlasts its wait. With the poller
+  off, send the trigger again once the run ends: a push that landed during it stays
+  unindexed until the next trigger.
 - A pass that ran to its end is followed by a recheck of the
   [memories linked to the namespace's code](../../concepts/memory.md#memories-linked-to-code),
   so with `wait=true` their link state is that of `head_after` when the call returns. The
@@ -227,6 +264,88 @@ With the poller off no tier lag is counted, so `loom.code.tiers_behind` and
 error and `code.status` for one entry's lag; the lagging-tier runbook is in
 [code index operations](../../operations/code-index-operations.md).
 
+## Ask with your edited files
+
+`code.symbol`, `code.outline`, `code.callers`, `code.callees`, `code.impact`,
+`code.verify_citations` and `code.review_brief` take the files your checkout changed and
+answer as your checkout has them. No pull request is needed.
+
+| Field             | What to send                                                                                   |
+| ----------------- | ---------------------------------------------------------------------------------------------- |
+| `working_files`   | repository path -> the file's full text, for each edited or new file (at most 50)              |
+| `working_deleted` | the paths the checkout no longer holds, a renamed file's old path included (at most 200)       |
+| `working_diff`    | the unified diff of the same edits: its hunks say which functions changed; the brief needs one |
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.callers" \
+  -H "Authorization: Bearer $LOOM_TOKEN" -H 'Content-Type: application/json' \
+  -d "$(jq -n --rawfile text pkg/app.py \
+        '{namespace: "code-myrepo", name: "load", working_files: {"pkg/app.py": $text}}')"
+```
+
+The answer names what it did with them:
+
+- `overlay: true`, with `overlay_head_sha` a `working:` label of what was sent. An answer
+  without `overlay: true` is the index's alone.
+- `overlay_changes`: each call the edits changed among the rows read, as `added`, `removed`,
+  `moved` (it is at another line) or `unresolved` (it names a definition the edits remove),
+  with its `line` and its indexed `was_line`. For `code.symbol` a row is also a definition
+  of the name asked, for `code.outline` a declaration of the file (`callee` names it,
+  `caller` is empty), and for `code.verify_citations` a citation, `moved` also when it
+  resolves in another file, with line 0 when it cites a path, an error code or a
+  registration string. `overlay_changes_more` counts the rows past 200.
+- `overlay_changes_known: true` when the text was compared with the index. Without it, no
+  `overlay_changes` does not mean that nothing changed. `code.callers`, `code.callees` and
+  `code.impact` leave it out when the index rows of the edited files did not read, when no
+  edited file was compared with them, as when each is in `overlay_unused`, or when the calls of
+  a deleted file could not be listed as removed, which their `overlay_note` counts. A brief
+  takes it and `overlay_changes` from its `code.impact` read, but its own `overlay_note` does
+  not count such a deleted file. `code.verify_citations` leaves it out when a name was not
+  looked for as a registration string: this host has no mirror, the search failed or used up
+  its git calls or time, or the text cites more than eight such names. `code.symbol` and
+  `code.outline` leave it out for a file in `overlay_unused`, for the end of a path that two
+  files have, and when the index cannot say whether a definition is new, moved or gone: only
+  the compiler's index has it, also beside another definition of its name, or it is a C or C++
+  `main`, a `static` outside a class or a member of an unnamed namespace, and the index holds
+  it for another file. A compiler's index that has not read a changed file again can cause
+  this for its unchanged definitions. `code.symbol` with a `lead` block also leaves it out
+  when that block's `code.callers` read leaves it out or does not answer; a deleted file
+  whose calls could not be listed is one such case, and its answer has no `overlay_note`
+  that counts such a file. The changes an answer does list still hold.
+- `overlay_unused`: each file the answer read from the index after all, with the reason. The
+  `lead` block of `code.symbol` can add a file whose definitions the answer took from the text
+  but whose calls it did not.
+
+| Reason       | The file                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------- |
+| `too_large`  | is over `LOOM_CODE_INGEST_MAX_FILE_BYTES`                                                   |
+| `not_parsed` | did not parse, or the diff changes or renames it and its text was not sent                  |
+| `language`   | is in a language the index reads no symbols, or for the call graph no calls, of             |
+| `busy`       | was not read within the second a request gives its files; the work goes on for the next ask |
+| `over_cap`   | is past the 50 files one request reads                                                      |
+
+`code.symbol` gives a definition of a sent file the lines, the signature and the body of the
+text, with tier `overlay`, and the `unit_id` its index row has. A name or a `path:line` is
+looked up in the text too. When the edits removed the definition you ask for, the first of
+`candidates` is the one that now stands in its place, such as the renamed function. The
+`lead` block counts the callers the sent text has. History, tests, examples and uses
+describe the indexed code. `code.outline` lists the declarations of the text.
+
+`code.impact` with no symbol, `files` or `diff` answers for the edits themselves: it starts
+from the first 200 files they change, and `overlay_note` counts the rest. A citation is
+judged on the text sent: a line number is the line in your checkout, and a file in
+`working_deleted` is an unknown path. When `working_diff` renames a file whose new
+text was not sent, its old path is still answered from the index. A brief of edited files
+is an open pull request's brief with no number, and it is built on each call.
+
+The server reads the text for the one request and does not store or log it. The fields do
+not go with `pr_number`, `merge_sha` or `at_commit`, which name a commit the server holds,
+or with `presence`, which asks other namespaces.
+Files of another repository are refused with 403 `WRONG_REPOSITORY`: a path outside the
+prefixes the namespace indexes, or an `X-Loom-Repo` header that names another repository.
+On a deployment that mirrors sources, a call with these fields needs
+[session protection](../../architecture/document-sources.md#the-session-rule).
+
 ## Settings
 
 | Setting                                      | Default | Effect                                                               |
@@ -242,7 +361,8 @@ error and `code.status` for one entry's lag; the lagging-tier runbook is in
 
 - Freshness is per branch namespace. A fix merged to `main` is not in a release-branch
   namespace until merged there; `code.grep mode=presence namespaces=[…]` checks several.
-- Open pull requests and your working tree are never in the index.
+- Open pull requests and your working tree are never in the index; a request can send their
+  files ([above](#ask-with-your-edited-files)).
 - There is no push for "the index moved"; `code.coverage.watch` notifies per commit.
 
 ## Related

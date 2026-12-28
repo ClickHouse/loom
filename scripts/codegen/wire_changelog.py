@@ -74,6 +74,8 @@ for op in ALL_OPERATIONS:
         "audit": bool(getattr(op, "audit", False)),
         "request_fields": sorted(op.input_model.model_fields),
         "response_fields": sorted(op.output_model.model_fields),
+        # An older revision's `Operation` has no `contract`.
+        "contract": int(getattr(op, "contract", 0)),
     }
     # As the catalogue serves it; elsewhere left out, and the diff skips an attribute
     # missing on either side.

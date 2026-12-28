@@ -22,6 +22,7 @@ from server.memory.app.session_brief import (
     handle_session_brief_save,
 )
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import OFFSET, ReplyShape
 
 session_brief_save = Operation(
     name="session.brief_save",
@@ -57,6 +58,10 @@ session_brief_list = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Each brief's age counts the seconds to the call, so a replay's digest leaves it out.
+    reply_shape=ReplyShape(
+        kind="items", paths=("briefs",), resume=OFFSET, per_call=("age_seconds",)
+    ),
 )
 
 session_brief_delete = Operation(

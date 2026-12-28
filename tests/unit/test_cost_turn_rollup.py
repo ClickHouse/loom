@@ -24,6 +24,7 @@ from server.insights.api.models_cost import (
 )
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
+from server.observability.cost_accumulator import _Accumulator
 from server.operations.registry import ALL_OPERATIONS
 from tests.fixtures.ledger_rows import event_row, insert_sql, n1_event_row
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -153,7 +154,8 @@ def test_the_statement_groups_by_the_folded_id(dim: str, include_cache: bool) ->
     )
     ((sql, sent),) = ch.calls
     assert f"SELECT if({dim} IN ('', '-'), '', {dim}) AS turn_key" in sql
-    assert "GROUP BY turn_key ORDER BY turn_key = '' DESC, start_ms DESC LIMIT 5000" in sql
+    order = "turn_key = '' DESC, calls > 0 DESC, start_ms DESC"
+    assert f"GROUP BY turn_key ORDER BY {order} LIMIT 5000" in sql
     assert "WHERE org = {org:String} AND toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date}" in sql
     assert "AND mirror_marked = 0 AND namespace = {ns:String} GROUP BY" in sql
     assert (cost_store.CACHE_SELECT in sql) is include_cache
@@ -366,6 +368,33 @@ def test_loom_time_and_provider_waits_sum_the_calls_alone(
 
 
 @real_sql
+def test_a_worker_row_neither_starts_a_session_that_called_nor_outranks_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker embeds a session's memories before the first of its calls in the window, and
+    those of a session whose calls all came before it."""
+    work = {"operation": "worker.embedding", "kind": "worker"}
+    ch = _local(
+        _call(100, 50, session_id="s-1", **work),
+        _call(500, 100, session_id="s-1", operation="memory.search", args={"out_hits": "1"}),
+        _call(600, 100, session_id="s-2"),
+        _call(900, 50, session_id="s-old", **work),
+        _call(950, 50, session_id="-", **work),
+    )
+    rows = _local_summary(monkeypatch, ch, dim="session_id").rows
+    assert [(r.session_id, r.ops, r.calls) for r in rows] == [
+        ("", 1, 0),
+        ("s-2", 1, 1),
+        ("s-1", 2, 1),
+        ("s-old", 1, 0),
+    ]
+    started = {r.session_id: r.started_at for r in rows}
+    assert started["s-1"] == NOW + timedelta(milliseconds=400)
+    assert started["s-old"] == NOW + timedelta(milliseconds=850)
+    assert rows[2].first_evidence_ms == 100
+
+
+@real_sql
 def test_rows_with_no_id_and_an_older_builds_rows_form_one_undeclared_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -384,6 +413,23 @@ def test_rows_with_no_id_and_an_older_builds_rows_form_one_undeclared_group(
     # A cap drops the declared groups that started first, never the undeclared one.
     monkeypatch.setattr(cost_store, "SUMMARY_LIMIT", 2)
     assert [r.prompt_id for r in _local_summary(monkeypatch, ch).rows] == ["", "t-2"]
+
+
+@real_sql
+def test_a_run_sums_the_prompt_cache_tokens_of_its_calls_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    acc = _Accumulator()
+    acc.add_llm("gpt-4.1", 1000, 100, cache_read=4000, cache_write_5m=300)
+    acc.add_llm("gpt-4.1-mini", 500, 50, cache_read=1000, cache_write_1h=200)
+    ch = _local(
+        _call(100, 10, run_id="r-1", operation="assistant.ask", cost_by_model=acc.breakdown()),
+        _call(200, 10, run_id="r-1", operation="memory.search"),
+        _call(300, 10, run_id="r-2", operation="assistant.ask", cost_by_model=acc.breakdown()),
+    )
+    runs = {r.run_id: r for r in _local_summary(monkeypatch, ch, dim="run_id").rows}
+    assert (runs["r-1"].cache_read_tokens, runs["r-1"].cache_write_tokens) == (5000, 500)
+    assert (runs["r-2"].cache_read_tokens, runs["r-2"].cache_write_tokens) == (5000, 500)
 
 
 @real_sql

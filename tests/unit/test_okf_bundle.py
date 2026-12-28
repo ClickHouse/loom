@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from server.memory.domain import okf_bundle as okf
+from server.memory.domain.files import MAX_FILES
 
 _NOW = datetime(2026, 9, 11, 12, 0, tzinfo=UTC)
 
@@ -234,6 +235,64 @@ def test_round_trip_json_value() -> None:
     files = okf.plan_bundle([_entry(value=v)], namespace="ns", exported_at=_NOW)
     c = okf.parse_concept("semantic/deploy_window.md", files["semantic/deploy_window.md"])
     assert okf.concept_to_memory(c)["value"] == v
+
+
+def _written_and_read(**over: Any) -> okf.Concept:
+    """The concept a reader gets of the file an export of one entry writes."""
+    path = "semantic/deploy_window.md"
+    files = okf.plan_bundle([_entry(**over)], namespace="ns", exported_at=_NOW)
+    return okf.parse_concept(path, files[path])
+
+
+def test_pin_and_files_survive_the_round_trip() -> None:
+    c = _written_and_read(pinned=True, files=["src/retry.py", "Makefile"])
+    assert (c.loom["pinned"], c.loom["files"]) == (True, ["src/retry.py", "Makefile"])
+    back = okf.concept_to_memory(c)
+    assert (back["pinned"], back["files"]) == (True, ["src/retry.py", "Makefile"])
+
+    # A row with neither, and a bundle written before both, say nothing of them.
+    plain = _written_and_read(pinned=False, files=[])
+    assert not {"pinned", "files"} & (set(plain.loom) | set(okf.concept_to_memory(plain)))
+
+
+@pytest.mark.parametrize(
+    ("row", "carried"),
+    [
+        ({"status": "conflicted"}, True),
+        ({"status": "superseded"}, False),
+        ({"status": "duplicate"}, False),
+        ({"tombstoned_at": "2026-09-10T09:00:00"}, False),
+    ],
+)
+def test_only_a_pin_in_force_is_carried(row: dict[str, Any], carried: bool) -> None:
+    # An import writes every concept as a live row, so a retired row's pin would come back
+    # to life in the copy.
+    assert ("pinned" in _written_and_read(pinned=True, **row).loom) == carried
+
+
+@pytest.mark.parametrize("mark", [False, "yes", 1])
+def test_only_yaml_true_is_a_pin(mark: object) -> None:
+    c = _written_and_read(pinned=True)
+    c.loom["pinned"] = mark
+    assert "pinned" not in okf.concept_to_memory(c)
+
+
+@pytest.mark.parametrize(
+    ("edited", "sent"),
+    [
+        ([], []),  # clears the target's
+        ("src/retry.py", None),
+        (["src/retry.py", 7], None),
+        ([f"src/f{i}.py" for i in range(40)], [f"src/f{i}.py" for i in range(MAX_FILES)]),
+    ],
+    ids=["none", "a string", "a number in the list", "too many"],
+)
+def test_an_edited_files_list_is_sent_as_memory_set_takes_it(
+    edited: object, sent: list[str] | None
+) -> None:
+    c = _written_and_read(files=["src/retry.py"])
+    c.loom["files"] = edited
+    assert okf.concept_to_memory(c).get("files") == sent
 
 
 def test_foreign_okf_concept_maps_by_type_and_folder() -> None:
@@ -475,6 +534,54 @@ def test_relates_to_resolves_to_link_payloads_and_reports_foreign_targets() -> N
         {"from_key": "key_a", "to_key": "b", "relation": "related", "path": "semantic/a.md"},
     ]
     assert [u["target"] for u in unresolved] == ["loom://acme/other/c", "semantic/missing.md"]
+
+
+def _own(
+    from_key: str, to_key: str, relation: str = "supports", *, why: str = "semantic/a.md"
+) -> dict[str, str]:
+    """The caller's live row of a link, as an import of the concept at `why` wrote it."""
+    marked = f"{okf.IMPORT_LINK_MARK}{why}"
+    return {"from_key": from_key, "to_key": to_key, "relation": relation, "explanation": marked}
+
+
+def test_only_a_marked_link_between_two_ends_that_left_the_bundle_is_retracted() -> None:
+    """Fails when the selection retracts a link the bundle still wants, one without the
+    import's mark, or one with a key that is no end; or when it leaves a marked link
+    between two ends that the bundle no longer holds."""
+    hand_made = {"from_key": "a", "to_key": "d", "relation": "supports", "explanation": "by hand"}
+    own = [
+        _own("a", "b"),  # left the bundle
+        _own("a", "c"),  # still in it
+        hand_made,
+        {**_own("c", "d"), "explanation": ""},  # no explanation: not the import's
+        _own("a", "x"),  # x is no end: another bundle's row
+        _own("y", "b"),  # so is y
+        _own("b", "a", "blocked_by"),  # stored as `a blocks b`
+        _own("a", "b"),  # listed twice: once
+    ]
+    wanted = {("a", "c", "supports")}
+    gone, kept = okf.links_left_behind(own, wanted, {"a", "b", "c", "d"})
+    assert gone == [("a", "b", "blocks"), ("a", "b", "supports")]
+    assert kept == 2
+    # A bundle that still wants every link, or a run with no ends, retracts none.
+    every = {("a", "b", "supports"), ("a", "b", "blocks"), ("a", "x", "supports")} | wanted
+    assert okf.links_left_behind(own, every | {("y", "b", "supports")}, {"a", "b"}) == ([], 0)
+    assert okf.links_left_behind(own, wanted, set()) == ([], 4)
+
+
+def test_links_are_marked_complete_only_in_a_bundle_whose_rows_are() -> None:
+    """Fails when a bundle that may lack rows says it holds every typed link (a link is
+    written only between two rows of the bundle), or when the marker moves the digest
+    `--prune` checks the concept files against."""
+    plan = okf.plan_bundle
+    whole = plan([_entry()], namespace="ns", exported_at=_NOW, complete=True, links_complete=True)
+    rows = plan([_entry()], namespace="ns", exported_at=_NOW, complete=True)
+    part = plan([_entry()], namespace="ns", exported_at=_NOW, links_complete=True)
+    pointers = [_root_pointer(files["index.md"]) for files in (whole, rows, part)]
+    assert pointers[0]["links_complete"] is True and pointers[0]["complete"] is True
+    assert "links_complete" not in pointers[1] and pointers[1]["complete"] is True
+    assert "links_complete" not in pointers[2] and "complete" not in pointers[2]
+    assert len({p["corpus_digest"] for p in pointers}) == 1
 
 
 def test_provenance_tier_travels_and_only_downgrades_are_declared() -> None:

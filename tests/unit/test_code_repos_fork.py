@@ -340,10 +340,6 @@ async def test_github_client_reads_parent_and_source(monkeypatch) -> None:
 def test_fork_lookup_never_sends_a_crafted_slug_to_github() -> None:
     """A candidate outside GitHub's owner/name grammar is dropped before the
     authenticated request (no URL steering with the server's token)."""
-    import asyncio
-
-    from server.code.app.index import fork_upstream as fu
-
     fu.reset()
     seen: list[str] = []
 
@@ -351,8 +347,11 @@ def test_fork_lookup_never_sends_a_crafted_slug_to_github() -> None:
         seen.append(slug)
         return []
 
-    bad = ["../..", "a/b?x=y", "a/..", "owner/na me", "-x/y", "a/b#c", ""]
-    asyncio.run(fu.fork_upstreams(bad, fetch=fetch))
+    # `someone/clickhouse\n`: `$` alone matches before a final newline.
+    bad = ["../..", "a/b?x=y", "a/..", "owner/na me", "-x/y", "a/b#c", "", "someone/clickhouse\n"]
+    # One call each: a lookup reads only its first `MAX_CANDIDATES` candidates.
+    for slug in bad:
+        asyncio.run(fu.fork_upstreams([slug], fetch=fetch))
     assert seen == []
     assert fu.valid_slug("someone/clickhouse") and fu.valid_slug("clickhouse/deploy-app")
     asyncio.run(fu.fork_upstreams(["someone/clickhouse"], fetch=fetch))

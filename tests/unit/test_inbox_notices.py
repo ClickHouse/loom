@@ -82,7 +82,7 @@ async def test_a_refused_source_tells_its_owners(sent: dict[str, list[Any]]) -> 
     assert notice.note == (
         "Live source events in team stopped serving: its checklist failed (grants, quota). "
         "live.source.list shows each item and its fix; after the fix, run "
-        '`loom call live.source.check --namespace team --data \'{"name": "events"}\'`.'
+        "`loom live source check --namespace team --name events`."
     )
 
 

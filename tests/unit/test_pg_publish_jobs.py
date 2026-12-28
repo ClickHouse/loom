@@ -354,13 +354,13 @@ async def test_a_refused_round_retries_its_jobs_after_a_doubling_backoff_and_goe
 
     monkeypatch.setattr(ch_errors, "refused_nothing", refused)
     # Past the delivery attempts cap: a publish job is never parked.
-    failing = [_job(attempts=1), _job(attempts=3), _job(attempts=40)]
+    failing = [_job(attempts=1), _job(attempts=3), _job(attempts=40), _job(attempts=1025)]
     queue = _Queue({"a": failing, "b": [_job(ids=[7])]})
     monkeypatch.setattr(jobs, "claim_spread", queue.claim_spread)
     publishers = [_publisher("a", fail=error), _publisher("b")]
     run = await loop.run(publishers, until=FAR)
-    assert ended["retried"] == [(failing, summary, [5.0, 20.0, 300.0])]
-    assert (run.retried, run.completed) == (3, 1)
+    assert ended["retried"] == [(failing, summary, [5.0, 20.0, 300.0, 300.0])]
+    assert (run.retried, run.completed) == (4, 1)
     assert inserts == [("loom.b", [{"org": "o", "id": 7}])]
 
 

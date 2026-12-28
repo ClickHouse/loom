@@ -4,16 +4,25 @@ code.review_brief.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import Field, PrivateAttr, SerializerFunctionWrapHandler, model_serializer
 
-from server.code.api.models_common import _CodeIdentity, _drop_unset_overlay, _PrPostImage
-from server.operations.reply_shape import ReplyChars
+from server.code.api.models_common import (
+    _CodeIdentity,
+    _drop_unset_overlay,
+    _PrPostImage,
+    _WorkingTree,
+    _WorkingTreeOut,
+)
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 from server.tasks.api.models_run import LinkedRun
 
 
-class CodePrCheckInput(_CodeIdentity, ReplyChars):
+class CodePrCheckInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """A PR draft asks whether a PR like it already exists. Every field is
     defaulted; the handler raises ValidationError after the gate when
     neither a title, changed paths nor an issue number is given."""
@@ -35,13 +44,13 @@ class CodePrCheckInput(_CodeIdentity, ReplyChars):
     top_k: int = Field(default=5, ge=1, le=20)
 
 
-class CodePrCheckOutput(BaseModel):
+class CodePrCheckOutput(AudienceEcho):
     # duplicate_of | related | none — `none` carries no items (open it)
     verdict: str = "none"
     # [{pr_number, state: open|merged|closed, title, author, opened_at, merged_at,
     #   closed_at, relation: duplicate|related, score, evidence: [str], shared_paths,
     #   files_total, linked_issues, labels, found_by: [leg], features}]
-    items: list[dict[str, Any]] = Field(default_factory=list)
+    items: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # the top candidate sits in the upper related band: a human should look
     undecided: bool = False
     # heuristic (every leg read) | lower_bound (a leg was unavailable) | unavailable
@@ -51,7 +60,7 @@ class CodePrCheckOutput(BaseModel):
     # rows read per leg, or "unavailable: <reason>"
     legs: dict[str, Any] = Field(default_factory=dict)
     # what the draft became: title_tokens, paths, symbols, issues
-    draft: dict[str, Any] = Field(default_factory=dict)
+    draft: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
 
@@ -61,7 +70,9 @@ class CodePrCheckOutput(BaseModel):
 # ============================================================
 
 
-class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyChars):
+class CodeReviewBriefInput(
+    _CodeIdentity, _PrPostImage, _WorkingTree, ReplyResume, PerItemInput, AudienceInput
+):
     """A merged PR's review brief: the point read of what the ingest built at merge —
     touched symbols with callers and fan-in, coverage verdicts, setting facts,
     regression history, blame of the deleted lines, path classes, the tracker record and
@@ -74,7 +85,9 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyChars):
     `token_budget` limits the returned rows; `order: reading` adds the served symbol rows
     as steps in call order. `runs` lists the runs linked to the PR that the caller reads,
     with their checks, requirement coverage and decisions, and those it sees as presence,
-    with their checks and requirement coverage alone."""
+    with their checks and requirement coverage alone. With `working_files` and
+    `working_diff` the brief is of the edits in the caller's checkout, built and never
+    stored."""
 
     # The PR to brief; 0 = find it by `merge_sha`. Required with `open`. A PR merged
     # after the commit the namespace indexes answers `missing`, as an unknown PR.
@@ -128,7 +141,7 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage, ReplyChars):
     order: Literal["stored", "reading"] = "stored"
 
 
-class CodeReviewBriefOutput(BaseModel):
+class CodeReviewBriefOutput(_WorkingTreeOut, AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = _drop_unset_overlay(handler(self))
@@ -180,13 +193,14 @@ class CodeReviewBriefOutput(BaseModel):
     # tracker status, reviewers, author, has_test, is_backport_pr; {} for a ledger- or
     # ingest-built brief
     provenance: dict[str, Any] = Field(default_factory=dict)
-    # On the wire only for `open: true`. `overlay` true = the brief is of the PR's head
-    # (`overlay_head_sha`) against its merge-base (`overlay_base_sha` in the payload's
-    # `base_sha`); `overlay_note` names why it could not be or what its overlay did not
-    # fully read (see the field).
+    # On the wire only for `open: true` or a working tree. `overlay` true = the brief is of
+    # the PR's head (`overlay_head_sha`) against its merge-base (`overlay_base_sha` in the
+    # payload's `base_sha`), or of the working tree; `overlay_note` names why it could not be
+    # or what its overlay did not fully read (see the field).
     # `merge_sha` is '' on an open brief.
     overlay: bool = False
-    # The open PR's head the brief was read or built at; '' when the mirror lacks it.
+    # The open PR's head the brief was read or built at, '' when the mirror lacks it; for a
+    # working tree `working:` and a digest of what was sent.
     overlay_head_sha: str = ""
     # Functions the open PR adds (the symbols section's `via: added` rows).
     overlay_added: int = 0
@@ -239,12 +253,15 @@ class CodeReviewBriefOutput(BaseModel):
     # `rows` (the trunk code namespace) or an earlier run row cite, at most
     # `code_review_brief_rationale_rows`; its verdict does not read them, and neither its
     # `tokens` nor a `token_budget` counts them.
-    sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    sections: Annotated[dict[str, dict[str, Any]], CONTENT] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
     # The order the symbols section was served in: `reading` when the request asked for it
     # and the section was served (its `steps`), else `stored`, which is left off the wire.
     order: Literal["stored", "reading"] = "stored"
+    # The trunk code namespace the rationale's rows were read from, for their read receipts
+    # (each row names its key alone); '' when the rationale was not read.
+    _rationale_namespace: str = PrivateAttr(default="")
     # The runs linked to the PR (by the run naming it, a `Loom-Run:` trailer, its branch or
     # its head) in namespaces the caller reads, ordered by start, at most 10: each with its
     # summary, its requirements and whether checks cover them, its check results and its

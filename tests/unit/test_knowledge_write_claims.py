@@ -125,15 +125,14 @@ def _keeps_chunks(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
     """A source worker's put of the text its copy already holds: the row alone."""
 
     @contextlib.asynccontextmanager
-    async def guard(turn: Any) -> AsyncIterator[None]:
+    async def guard() -> AsyncIterator[None]:
         yield
 
     held = store.documents[URI]
     store.documents[URI] = held.model_copy(update={"actor": SYNC_WORKER_ACTOR})
-    monkeypatch.setattr(turns, "_commit_guard", guard)
-    turn = SimpleNamespace(src=SimpleNamespace(org="o", namespace="n"), home="n")
+    src = SimpleNamespace(org="o", namespace="n")
     upload = (held.title, held.content, list(held.tags))
-    return lambda: turns._keeps_chunks(turn, URI, upload, {}, access=None)  # type: ignore[arg-type]
+    return lambda: turns.keeps_chunks(src, "n", guard, URI, upload, {}, access=None)  # type: ignore[arg-type]
 
 
 def _write_lists(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
@@ -154,7 +153,7 @@ def _write_lists(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
         store.documents[uri] = store.documents[uri].model_copy(update={"namespace": MIRROR})
     src = SimpleNamespace(org="o", mirror=MIRROR)
     lists = {u: access_list.AccessList(emails=("a@example.com",)) for u in (URI, OTHER)}
-    return lambda: source_sync_mirror._write_lists(src, lists)  # type: ignore[arg-type]
+    return lambda: source_sync_mirror.write_lists(src, lists)  # type: ignore[arg-type]
 
 
 ROUTES: dict[str, tuple[Callable[[_Claimed, pytest.MonkeyPatch], Op], list[str]]] = {

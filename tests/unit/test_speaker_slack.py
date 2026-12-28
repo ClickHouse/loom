@@ -29,6 +29,7 @@ class _Source:
     connection_id: str = ""
     credential_mode: str = "shared"
     rate_budget: dict[str, Any] = field(default_factory=dict)
+    paused: bool = False
 
     @property
     def source_id(self) -> str:
@@ -158,6 +159,27 @@ async def test_the_workspaces_that_answered_are_kept_with_their_sources_and_find
     [space] = out.spaces
     assert space.sources == (("eng", "general"), ("ops", "random"))
     assert space.drawer.source_id == "eng/general"  # the lower id: whose budget it draws on
+
+
+async def test_a_paused_source_is_still_asked_for_an_erasure(calls: dict[str, Any]) -> None:
+    """Fails when a source its admin paused stops a speaker preview from finding a person's
+    member ids in the workspace it reads, or when its budget is drawn on while a source not
+    paused holds the same token."""
+    calls["members"] = {"ana@acme.com": "U0123ABC"}
+    alone = _srcs(_Source("eng", "general", "xoxb-1", paused=True))
+    out = await docs.resolve_slack_org(alone, ["ana@acme.com"], deadline=math.inf)
+    [space] = out.spaces
+    assert space.drawer.source_id == "eng/general"
+    assert [(f.email, f.member_ids) for f in out.of_namespace("eng")[0]] == [
+        ("ana@acme.com", ("U0123ABC",))
+    ]
+    shared = _srcs(
+        _Source("eng", "general", "xoxb-1", paused=True), _Source("ops", "random", "xoxb-1")
+    )
+    out = await docs.resolve_slack_org(shared, ["ana@acme.com"], deadline=math.inf)
+    [space] = out.spaces
+    assert space.drawer.source_id == "ops/random"  # the source not paused, though its id is higher
+    assert space.sources == (("eng", "general"), ("ops", "random"))
 
 
 async def test_with_member_ids_given_and_no_email_only_the_workspace_is_asked(

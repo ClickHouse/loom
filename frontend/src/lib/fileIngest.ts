@@ -122,7 +122,7 @@ export function fileVerdict(
       available: false,
       refusal:
         `${file.name} is ${mb(file.size)}; this deployment takes files up to ${mb(formats.max_upload_bytes)}.` +
-        (entry && MEDIA_FORMATS.has(entry.format) ? MEDIA_TOO_LARGE : ""),
+        tooLargeAdvice(entry),
       listed: false,
     };
   if (!entry) return { format: "", available: null, refusal: "", listed: false }; // a listing without its default format
@@ -138,9 +138,16 @@ export function fileVerdict(
 
 // The formats the server transcribes rather than extracts.
 const MEDIA_FORMATS: ReadonlySet<string> = new Set(["audio", "video"]);
-// What a person can do with a recording over the upload cap.
-const MEDIA_TOO_LARGE =
-  " Export the audio only (an audio file is a fraction of the video's size), or read long recordings from a recording source.";
+
+/** What a person can do with a file of `entry`'s format over the upload cap: a video's
+ *  audio alone is a fraction of its size, and a recording source reads a long recording of
+ *  either kind; "" for a document. */
+function tooLargeAdvice(entry: KnowledgeFormat | undefined): string {
+  if (!entry || !isMediaJob(entry)) return "";
+  return entry.format === "video"
+    ? " Export the audio only (an audio file is a fraction of the video's size), or read long recordings from a recording source."
+    : " Read long recordings from a recording source.";
+}
 
 function mb(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -184,6 +191,8 @@ export const WAIT_CODES: ReadonlySet<string> = new Set([
   "extractor_unavailable",
   "extractor_busy",
   "optout_unreadable",
+  "rate_limited",
+  "source_busy",
 ]);
 
 /** Whether a job's file, or a picked file's verdict, is audio or video, which the server
@@ -221,6 +230,13 @@ export function ingestStep(
     case "pending":
       if (status.error_code === "turn_map_retrying") return "Published; writing its turns again soon…";
       if (status.error_code === "retrying") return "Waiting to try again…";
+      // A service the deployment needs (the embedder, an extractor or a store) did not
+      // answer: the job spends no try while it waits, and the message is the failure's.
+      if (status.error_code === "dependency_hold") {
+        const at = status.next_attempt_at ? `; trying again at ${absoluteTime(status.next_attempt_at)}` : "";
+        const why = status.error_message ? `: ${status.error_message}` : "";
+        return `Waiting for a service this deployment needs to answer${at}${why}`;
+      }
       // The server's message says what the job waits for.
       if (WAIT_CODES.has(status.error_code)) {
         const until = status.next_attempt_at ? ` until ${absoluteTime(status.next_attempt_at)}` : "";
@@ -303,24 +319,36 @@ export async function ingestFile(
 ): Promise<KnowledgeIngestStatus> {
   const { signal } = opts;
   const retry = opts.retry ?? ((step) => step());
-  const poll = opts.poll ?? ((step) => step());
   onStep("Uploading…", "upload");
   const up = await retry(() => uploadKnowledgeFile(id, file, signal));
   signal?.throwIfAborted(); // cancelled while the bytes went: nothing is queued
   onStep("Queuing…", "queue");
   const job = await retry(() => ingestKnowledge(id, { ...fields, upload_id: up.upload_id }));
   opts.onQueued?.(job.ingestion_id, job.ignored_args ?? []);
+  return followIngestion(id, job.ingestion_id, onStep, { signal, poll: opts.poll });
+}
+
+/** Follow a queued job until it ends, as `ingestFile` does once its job is queued: a job
+ *  queued again (`knowledge.ingest_retry`) is followed the same way. */
+export async function followIngestion(
+  id: Pick<Identity, "org" | "namespace">,
+  ingestionId: string,
+  onStep: (line: string, phase: IngestPhase) => void,
+  opts: { signal?: AbortSignal; poll?: <T>(step: () => Promise<T>) => Promise<T> } = {},
+): Promise<KnowledgeIngestStatus> {
+  const { signal } = opts;
+  const poll = opts.poll ?? ((step) => step());
   let missed = 0;
   for (;;) {
     signal?.throwIfAborted();
     let status: KnowledgeIngestStatus;
     try {
-      status = await poll(() => knowledgeIngestStatus(id, job.ingestion_id));
+      status = await poll(() => knowledgeIngestStatus(id, ingestionId));
       missed = 0;
     } catch (e) {
       // A poll that fails (a replica restarting, a rate limit, a dropped connection) is
       // tried again; the job is queued and goes on whatever the page hears of it.
-      if (++missed >= POLL_MISSES) throw new FollowLost(job.ingestion_id, e);
+      if (++missed >= POLL_MISSES) throw new FollowLost(ingestionId, e);
       await ingestClock.sleep(POLL_MS, signal);
       continue;
     }

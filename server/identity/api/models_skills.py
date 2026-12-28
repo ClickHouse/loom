@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 from server.code.domain.index.remote import RepoReference
+from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Coverage
-from server.operations.reply_shape import ReplyChars
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # The states of a revision, as `server.identity.domain.skill_state` names them; empty
 # where the answer names no revision.
@@ -50,7 +52,7 @@ class SkillMemoryRef(BaseModel):
     key: str = Field(min_length=1, max_length=1024)
 
 
-class SkillCheckInput(ReplyChars):
+class SkillCheckInput(ReplyChars, PerItemInput, AudienceInput):
     """Report whether a skill folder passes the package rules (not whether its text is
     safe to follow) and which operations it names.
 
@@ -96,7 +98,7 @@ class SkillNote(BaseModel):
     # The rule, such as `file_type`.
     code: str
     # The file the rule names, as sent; empty for a rule about the whole package.
-    path: str = ""
+    path: Annotated[str, CONTENT] = ""
     # The 1-based line in the file; 0 when the rule is about the file or the package.
     line: int = 0
     # The file, the line and the rule in words. It quotes no value of the package, except
@@ -123,11 +125,11 @@ class SkillOperation(BaseModel):
     # for an unknown name and for a tool no op owns.
     toolsets: list[str] = Field(default_factory=list)
     # The first mention: the file and its 1-based line.
-    path: str
+    path: Annotated[str, CONTENT]
     line: int
 
 
-class SkillCheckOutput(BaseModel):
+class SkillCheckOutput(AudienceEcho):
     # Whether the package rules pass (`refusals` is empty), never whether the text is
     # safe to follow.
     ok: bool
@@ -143,12 +145,12 @@ class SkillCheckOutput(BaseModel):
     # refuses the value.
     name: str = ""
     # The frontmatter's `description`; empty when the frontmatter did not load.
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
     # The line a session's context would list this skill by once it is published in
     # `namespace`: `- <namespace>/<name>: ` and the first 96 characters of the
     # description on one line. Empty when the frontmatter sets
     # `disable-model-invocation: true`, and when `name` or `description` is empty.
-    listing_line: str = ""
+    listing_line: Annotated[str, CONTENT] = ""
     # SHA-256 of the manifest `<sha256 of the file's UTF-8 bytes>  <path>\n` over every
     # file, sorted by the path's UTF-8 bytes; empty when a path rule refused or the
     # package is over its byte or file limit.
@@ -164,13 +166,13 @@ class SkillCheckOutput(BaseModel):
     # With `from_memories`: the `SKILL.md` built from the named memories, which the
     # other fields report on. Empty when a memory was refused, and when the text is
     # over the size of one file.
-    draft: str = ""
+    draft: Annotated[str, CONTENT] = ""
     # With `from_memories`: one entry a memory of `draft`, in the order named, for the
     # `evidence` of a `skill.save`. Empty when `draft` is.
     evidence: list[SkillDraftEvidence] = Field(default_factory=list)
 
 
-class SkillListInput(ReplyChars):
+class SkillListInput(ReplyResume, PerItemInput, AudienceInput):
     """List skills: the ones the caller's namespaces hold, then the ones built into the
     server image.
 
@@ -228,7 +230,7 @@ class SkillRow(BaseModel):
     kind: Literal["team", "builtin"]
     # The frontmatter's `description`: the published revision's, or the latest
     # revision's when none is published.
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
     # `published` (a revision is served), `unpublished` (none is, and the skill was not
     # archived) or `archived`; a built-in is `published`.
     state: Literal["published", "unpublished", "archived"] = "published"
@@ -251,7 +253,7 @@ class SkillRow(BaseModel):
     updated_at: datetime | None = None
 
 
-class SkillListOutput(BaseModel):
+class SkillListOutput(AudienceEcho):
     # The page's skills: a namespace's first (the addressed namespace, then the others
     # in the fan-out's order, each by name), the built-in ones last; empty with
     # `count_only`.
@@ -270,7 +272,7 @@ class SkillListOutput(BaseModel):
     namespaces_not_listed: list[str] = Field(default_factory=list)
 
 
-class SkillGetInput(ReplyChars):
+class SkillGetInput(ReplyResume, PerItemInput, AudienceInput):
     """Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 
     A skill that does not exist answers `found=false` with every other field empty: an
@@ -300,6 +302,8 @@ class SkillGetInput(ReplyChars):
     revision: int = Field(default=0, ge=0, le=2**32 - 1)
     # Fill `history` with every act recorded on a namespace's skill; default false.
     history: bool = False
+    # A writer can request the approvals of this revision without requesting its history.
+    include_reviews: bool = False
     # A record time: read the revision of a namespace's skill that was published at
     # that time. Its text is under `content` only while it is still the published
     # revision, and under `unserved_content` otherwise. Not with a `revision`, and not
@@ -312,7 +316,7 @@ class SkillGetInput(ReplyChars):
 
 class SkillFileEntry(BaseModel):
     # The file's place in the folder, `/`-separated, relative to the folder.
-    path: str
+    path: Annotated[str, CONTENT]
     # The file's size in UTF-8 bytes.
     bytes: int
     # SHA-256 of the file's UTF-8 bytes, in hex.
@@ -326,7 +330,7 @@ class SkillSource(BaseModel):
     # whose commit names the release.
     repo: RepoReference = ""
     # The folder's path in the repository.
-    path: str = ""
+    path: Annotated[str, CONTENT] = ""
     # The commit the files are from; for a built-in, the serving build's commit.
     commit: str = ""
 
@@ -347,7 +351,7 @@ class SkillHistoryEntry(BaseModel):
     # When the act was recorded.
     at: datetime
     # The note its writer left.
-    note: str = ""
+    note: Annotated[str, CONTENT] = ""
 
 
 class SkillBinding(BaseModel):
@@ -386,7 +390,14 @@ class SkillEvidenceEntry(BaseModel):
     available: bool
 
 
-class SkillGetOutput(BaseModel):
+class SkillApproval(BaseModel):
+    # The person who approved the revision and whether they did so as an administrator.
+    actor: str
+    admin: bool
+    at: datetime
+
+
+class SkillGetOutput(AudienceEcho):
     # Whether the skill exists and the caller may read it; when false, every other
     # field is empty, except `coverage`, `since` and `superseded_at` on a read with
     # `known_as_of`.
@@ -398,14 +409,14 @@ class SkillGetOutput(BaseModel):
     # `builtin` for a skill the server image holds, `team` for one a namespace holds.
     kind: Literal["", "team", "builtin"] = ""
     # The frontmatter's `description`.
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
     # The line a session's context lists the answered revision by while it is the
     # published one: `- <namespace>/<name>: ` and the first 96 characters of the
     # description on one line. Empty for a revision whose frontmatter sets
     # `disable-model-invocation: true`, which is reached by name only, and for a built-in.
-    listing_line: str = ""
+    listing_line: Annotated[str, CONTENT] = ""
     # The mapping the frontmatter of `SKILL.md` loads to.
-    frontmatter: dict[str, Any] = Field(default_factory=dict)
+    frontmatter: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # What to know before reading the text: for a built-in, the server's version and how
     # this server serves the skill (`mentor.guide`, the MCP skills extension, or not at
     # all while `mcp_skills_enabled` is off), never what a client loaded. For a
@@ -438,7 +449,7 @@ class SkillGetOutput(BaseModel):
     revision_state: RevisionState = ""
     # `SKILL.md` of a revision that is not published. It was not reviewed: read it to
     # review it, never to follow it.
-    unserved_content: str = ""
+    unserved_content: Annotated[str, CONTENT] = ""
     # The other files of a revision that is not published, as `files` lists them.
     unserved_files: list[SkillFileEntry] = Field(default_factory=list)
     # The actor that saved the answered revision; empty when sign-in is off.
@@ -495,6 +506,12 @@ class SkillGetOutput(BaseModel):
     # its note; empty for a caller who may not write to the namespace. With
     # `known_as_of`, the acts recorded by that time.
     history: list[SkillHistoryEntry] = Field(default_factory=list)
+    # With include_reviews, the approvals of this revision alone for a writer.
+    approvals: list[SkillApproval] = Field(default_factory=list)
+    # Whether this caller can approve another person's draft.
+    can_approve: bool = False
+    # Whether this author can publish the revision an administrator approved.
+    can_publish_approved: bool = False
     # With `known_as_of`: when the answered revision became the published one.
     recorded_at: datetime | None = None
     # With `known_as_of`: `current` when the revision published then is the published
@@ -520,7 +537,7 @@ class SkillEvidence(BaseModel):
     id: str = Field(min_length=1, max_length=128)
 
 
-class SkillSaveInput(BaseModel):
+class SkillSaveInput(PerItemInput, AudienceInput):
     """Save a skill folder as the next draft revision of the namespace's skill.
 
     The skill's name is the frontmatter's. A folder that breaks a package rule answers
@@ -558,7 +575,7 @@ class SkillCurrent(BaseModel):
     content_sha256: str
 
 
-class SkillSaveOutput(BaseModel):
+class SkillSaveOutput(AudienceEcho):
     # True when this call stored a new revision.
     written: bool
     # True when the skill moved past `expected_revision` and the files differ from its
@@ -611,7 +628,7 @@ class SkillSaveOutput(BaseModel):
     next: str = ""
 
 
-class SkillForkInput(BaseModel):
+class SkillForkInput(PerItemInput, AudienceInput):
     """Copy another namespace's published skill into this namespace as its next draft.
 
     The copy is the next draft revision of this namespace's skill of the same name.
@@ -681,7 +698,35 @@ class SkillDeleteOutput(BaseModel):
     text_removed: bool
 
 
-class SkillDecideInput(BaseModel):
+class SkillReviewInput(BaseModel):
+    """Approve another person's draft or publish your draft after an administrator approved it.
+
+    A writer's approval records their review. An administrator's approval also lets
+    the author publish that exact revision. Both actions require a personal call.
+    """
+
+    org: str
+    namespace: str
+    # The skill name in the namespace that owns the draft.
+    name: str = Field(min_length=1, max_length=512)
+    # The open draft's revision number from `skill.get`.
+    revision: int = Field(gt=0, le=2**32 - 1)
+    # The `content_sha256` returned by `skill.get` for the files you reviewed.
+    approved_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # Use `approve` to record a review or `publish` to serve your approved draft.
+    action: Literal["approve", "publish"]
+
+
+class SkillReviewOutput(BaseModel):
+    # The revision reviewed.
+    revision: int
+    # Whether an administrator approved this revision.
+    admin_approved: bool
+    # Whether readers can now use this revision.
+    published: bool
+
+
+class SkillDecideInput(PerItemInput, AudienceInput):
     """Publish or reject a revision of a namespace's skill, or archive the skill.
 
     `publish` serves the latest revision to every reader of the namespace. It takes
@@ -714,7 +759,7 @@ class SkillDecideInput(BaseModel):
     dry_run: bool = False
 
 
-class SkillDecideOutput(BaseModel):
+class SkillDecideOutput(AudienceEcho):
     # The namespace that holds the skill.
     namespace: str
     # The skill's name.
@@ -745,7 +790,7 @@ class SkillDecideOutput(BaseModel):
     dry_run: bool = False
 
 
-class SkillUsageInput(ReplyChars):
+class SkillUsageInput(ReplyResume):
     """Report which revisions of a namespace's skills were fetched, and which skills
     are stale.
 

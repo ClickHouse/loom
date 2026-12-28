@@ -1,16 +1,22 @@
 # ruff: noqa: F811 — the `store` fixture is imported and named in signatures
 """The `live_registration_check` worker's pass: a slow target ends its own re-check, never
-the pass; no re-check starts without the time it needs before the pass deadline; a claim
-cut at its block's end ends one registration; a registration removed before its re-check
-and an engine this build does not serve are left alone; under `enforce` a pass checks
-nothing before the process reads the approved live hosts; and the unsafe gauge counts
-refused and stale registrations."""
+the pass; no re-check starts without the time it needs before the pass deadline; the
+probes run first, so slow re-checks never keep a pass from them; a claim cut at its
+block's end ends one registration; a registration removed before its re-check and an
+engine this build does not serve are left alone; under `enforce` a pass checks nothing
+before the process reads the approved live hosts, unless the implicit listing is off,
+where it writes an approved source the allowlist omits as refused; the unsafe gauge
+counts refused and stale registrations; and sources held for their environment tier take
+no place in a pass, nor in the unsafe gauge but in the held one, and one held after the
+pass read it counts as no check."""
 
 from __future__ import annotations
 
 import asyncio
 import itertools
-from collections.abc import AsyncIterator
+import json
+import time
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -18,16 +24,26 @@ from typing import Any
 
 import pytest
 
-from server.core import leases, org_registry
-from server.live.app import checklist, egress_hosts, engines
+from server.core import hosts, leases, org_registry
+from server.core.datetimes import naive_utc_now_ms
+from server.live.app import cards as live_cards
+from server.live.app import checklist, egress_hosts, engines, registrations
 from server.live.app import sources as handlers
 from server.live.domain import checks
+from server.live.domain.model import LegResult, Operation
+from server.live.store.specs import DueOp
 from server.live.workers import checks as worker
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.test_live_sources import _GOLDEN, Store, store  # noqa: F401 — fixture reuse
 
+# The adapter and the host vetting as the build ships them, before `run` replaces the
+# adapter's checklist and `store` the vetting.
+_SHIPPED = engines.ENGINES["clickhouse"]
+_VET = registrations.vet
 _SLOW = "slow.example.com"
+# A pass's outcome with no operation due for a probe.
+_NO_PROBES = {"probed": 0, "probe_failing": 0, "probes_left": 0}
 _PASSING = [
     checks.result(code, True)
     for code in (
@@ -48,8 +64,14 @@ _PASSING = [
 @pytest.fixture
 def run(store: Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The pass's surroundings: an adapter whose checklist sleeps on the slow host, the
-    failures the pass notes, the timeouts counted and the gauge set."""
-    seen: dict[str, Any] = {"failures": [], "timeouts": 0, "gauge": None, "checked": []}
+    failures the pass notes, the timeouts counted and the gauges set."""
+    seen: dict[str, Any] = {
+        "failures": [],
+        "timeouts": 0,
+        "gauge": None,
+        "held": None,
+        "checked": [],
+    }
 
     async def checklist_of(c: checklist.Candidate, secret: str, *, principal: str) -> Any:
         seen["checked"].append(c.host)
@@ -76,6 +98,9 @@ def run(store: Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         worker.metrics, "set_live_registrations_unsafe", lambda n: seen.__setitem__("gauge", n)
     )
     monkeypatch.setattr(
+        worker.metrics, "set_live_registrations_tier_held", lambda n: seen.__setitem__("held", n)
+    )
+    monkeypatch.setattr(
         pass_context, "note_failure", lambda e, what="": seen["failures"].append(type(e).__name__)
     )
 
@@ -85,6 +110,14 @@ def run(store: Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(org_registry, "work_refused", nothing_refused)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
     return seen
+
+
+@pytest.fixture
+def fresh_allowlist() -> Iterator[None]:
+    """The outbound host allowlist built afresh for the test and dropped after it."""
+    hosts._allow_cache.clear()
+    yield
+    hosts._allow_cache.clear()
 
 
 def _due(store: Store, name: str, host: str, checked: datetime, **changes: Any) -> None:
@@ -116,7 +149,7 @@ async def test_a_slow_registration_does_not_stop_the_pass(
     _due(store, "quick", "db.example.com", datetime(2026, 1, 2))
     before = _head(store, "slow")
     out = await worker.run_pass()
-    assert out == {"checked": 1, "refused": 0}
+    assert out == {"checked": 1, "refused": 0} | _NO_PROBES
     assert run["failures"] == ["ValidationError"] and run["timeouts"] == 1
     after = _head(store, "slow")
     assert after["checked_at"] > before["checked_at"]
@@ -131,9 +164,57 @@ async def test_under_enforce_a_pass_checks_nothing_before_the_approved_hosts_are
     _due(store, "quick", "db.example.com", datetime(2026, 1, 1))
     monkeypatch.setattr(egress_hosts, "_read", False)
     monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
-    assert await worker.run_pass() == {"checked": 0, "refused": 0}
+    assert await worker.run_pass() == {"checked": 0, "refused": 0} | _NO_PROBES
     assert run["checked"] == [] and run["failures"] == []
     assert _head(store, "quick")["checked_at"] == datetime(2026, 1, 1)
+
+
+async def test_with_the_listing_off_a_pass_checks_before_any_read_of_the_approved_hosts(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No approved host is listed with `outbound_hosts_implicit` off, so a re-check waits
+    for no read of them."""
+    _due(store, "quick", "db.example.com", datetime(2026, 1, 1))
+    monkeypatch.setattr(egress_hosts, "_read", False)
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    monkeypatch.setattr(settings, "outbound_hosts_implicit", False)
+    assert (await worker.run_pass())["checked"] == 1
+    assert run["checked"] == ["db.example.com"] and run["failures"] == []
+    assert _head(store, "quick")["checked_at"] > datetime(2026, 1, 1)
+
+
+async def test_with_the_listing_off_a_recheck_refuses_an_approved_source_the_allowlist_omits(
+    store: Store, run: dict[str, Any], fresh_allowlist: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checklist the build ships vets the host first. The source's spec is approved
+    and its host read, which lists it for its org while the listing is on; with the
+    listing off under `enforce` the pass writes the registration as refused, its host item
+    in the check's own sentence, and keeps what the last passing check proved."""
+    monkeypatch.setitem(engines.ENGINES, "clickhouse", _SHIPPED)
+    monkeypatch.setattr(registrations, "vet", _VET)
+    monkeypatch.setattr(hosts, "_observers", [])
+    monkeypatch.setattr(hosts, "_approved", {"acme": frozenset({"db.example.com"})})
+    monkeypatch.setattr(egress_hosts, "_read", True)
+    monkeypatch.setattr(settings, "outbound_hosts_allowlist", "")
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    assert hosts.egress_check("db.example.com", live_org="acme") == ""
+    monkeypatch.setattr(settings, "outbound_hosts_implicit", False)
+    _due(store, "quick", "db.example.com", datetime(2026, 1, 1))
+    before = _head(store, "quick")
+    assert await worker.run_pass() == {"checked": 1, "refused": 1} | _NO_PROBES
+    assert run["failures"] == []
+    after = _head(store, "quick")
+    assert after["check_state"] == "refused" and after["checked_at"] > before["checked_at"]
+    items = {item["code"]: item for item in json.loads(after["check_items"])}
+    assert items["host"]["ok"] is False
+    assert items["host"]["sentence"].startswith(
+        "The host is refused: db.example.com is not on the outbound host allowlist "
+        "(outbound_hosts_mode=enforce); a platform admin adds it with "
+    )
+    # Nothing was connected to, and what the last passing check proved is kept.
+    assert store.connects == [] and items["golden"]["ok"] is True
+    for kept in ("check_ok_at", "objects_json", "active_spec"):
+        assert after[kept] == before[kept]
 
 
 async def test_rechecks_stop_before_the_pass_deadline(
@@ -183,7 +264,7 @@ async def test_a_registration_removed_before_its_recheck_is_skipped(
         return due
 
     monkeypatch.setattr(worker.sources, "due_for_check", then_removed)
-    assert await worker.run_pass() == {"checked": 1, "refused": 0}
+    assert await worker.run_pass() == {"checked": 1, "refused": 0} | _NO_PROBES
     assert run["failures"] == [] and run["checked"] == ["db.example.com"]
 
 
@@ -192,7 +273,7 @@ async def test_an_engine_without_an_adapter_is_left_alone(
 ) -> None:
     _due(store, "other", "db.example.com", datetime(2026, 1, 1), engine="unserved")
     written = len(store.rows)
-    assert await worker.run_pass() == {"checked": 0, "refused": 0}
+    assert await worker.run_pass() == {"checked": 0, "refused": 0} | _NO_PROBES
     assert len(store.rows) == written and run["checked"] == []
 
 
@@ -216,3 +297,135 @@ async def test_the_gauge_counts_refused_and_stale_registrations(
     _due(store, "pending", "c.example.com", datetime(2026, 1, 1), check_state="pending")
     await worker.run_pass()
     assert run["gauge"] == 2
+
+
+async def test_sources_held_for_their_tier_leave_the_pass_to_the_others(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when held sources, which no check renews, take the pass's page ahead of a
+    source that serves, are claimed and counted as checked, keep the pass from going idle,
+    or count as unsafe for a hold, a tier configuration rather than a failing check, rather
+    than in the held gauge."""
+    monkeypatch.setattr(settings, "environment_tier", "staging")
+    monkeypatch.setattr(worker, "_DUE_MAX", 2)
+    claims: list[str] = []
+    holding = leases.holding
+
+    @asynccontextmanager
+    async def claimed(name: str, **kw: Any) -> AsyncIterator[bool]:
+        claims.append(name)
+        async with holding(name, **kw) as held:
+            yield held
+
+    monkeypatch.setattr(leases, "holding", claimed)
+    for n in range(3):  # the longest unchecked, and stale past their check's age
+        _due(
+            store,
+            f"held{n}",
+            f"held{n}.example.com",
+            datetime(2026, 1, 1 + n),
+            check_ok_at=datetime(2026, 1, 1),
+            tier="production",
+        )
+    _due(store, "quick", "db.example.com", datetime(2026, 1, 9), check_ok_at=naive_utc_now_ms())
+    assert await worker.run_pass() == {"checked": 1, "refused": 0} | _NO_PROBES
+    assert run["checked"] == ["db.example.com"] and (run["gauge"], run["held"]) == (0, 3)
+    assert [c for c in claims if c.startswith("live.check/")] == ["live.check/acme/team/quick"]
+    for n in range(3):
+        assert _head(store, f"held{n}")["checked_at"] == datetime(2026, 1, 1 + n)
+    idle: list[bool] = []
+    monkeypatch.setattr(pass_context, "mark_idle", lambda: idle.append(True))
+    assert (await worker.run_pass())["checked"] == 0 and idle == [True]
+
+
+async def test_a_source_held_since_the_due_read_counts_as_no_check(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source the deployment's tier held after the pass read it due counts as
+    checked, or as refused for its stored state, although no check ran."""
+    _due(
+        store,
+        "held",
+        "db.example.com",
+        datetime(2026, 1, 1),
+        check_state="refused",
+        tier="production",
+    )
+    due_for_check = worker.sources.due_for_check
+
+    async def read_then_tiered(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        due = await due_for_check(*args, **kw)
+        monkeypatch.setattr(settings, "environment_tier", "staging")
+        return due
+
+    monkeypatch.setattr(worker.sources, "due_for_check", read_then_tiered)
+    assert await worker.run_pass() == {"checked": 0, "refused": 0} | _NO_PROBES
+    assert run["checked"] == [] and _head(store, "held")["checked_at"] == datetime(2026, 1, 1)
+
+
+async def test_a_pass_schedules_the_cards_of_a_changed_table_and_builds_none(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the pass built cards")
+
+    monkeypatch.setattr(live_cards, "run_cards", never)
+    monkeypatch.setattr(live_cards, "refresh_schema_cards", never)
+    _due(store, "quick", "db.example.com", datetime(2026, 1, 1))
+    assert await worker.run_pass() == {"checked": 1, "refused": 0} | _NO_PROBES
+    # The check stored another description of the tables: a cards run starts beside it,
+    # and leaves the catalogue lines, which hold nothing of the tables, as they are.
+    assert store.refreshes == [("acme", "team", "quick")]
+    assert store.catalogue_refreshes == [False]
+
+
+async def test_probes_run_when_rechecks_are_slow(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(handlers, "CHECKLIST_S", 0.2)
+    monkeypatch.setattr(worker, "RECHECK_NEEDS_S", 0.5)
+    deadline = time.monotonic() + 1.0
+    monkeypatch.setattr(pass_context, "time_left", lambda: deadline - time.monotonic())
+    names = [f"slow{n}" for n in range(5)]
+    for n, name in enumerate(names):
+        # Serving: its last passing check within its age, so its operation is probed.
+        _due(store, name, _SLOW, datetime(2026, 1, 1 + n), check_ok_at=naive_utc_now_ms())
+    op = Operation(id="errors", kind="query", title="Errors", description="Errors.")
+
+    async def probes_due(due_s: int, **_: Any) -> list[DueOp]:
+        return [DueOp("acme", "team", "slow0", "d1", op)]
+
+    async def run_service(*_: Any) -> LegResult:
+        run["checked"].append("probe")
+        return LegResult(
+            id="svc:errors",
+            namespace="team",
+            registration_id="src-slow0",
+            source_name="slow0",
+            engine="clickhouse",
+            operation_id="errors",
+            credential_mode="service",
+            state="searched",
+            reason=None,
+            rows=0,
+            bytes=0,
+            locators=(),
+        )
+
+    async def write_probe(*_: Any, **__: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(worker.specs, "probes_due", probes_due)
+    monkeypatch.setattr(worker.broker, "run_service", run_service)
+    monkeypatch.setattr(worker.cards, "write_probe", write_probe)
+    out = await worker.run_pass()  # no PassStopped
+    assert time.monotonic() < deadline
+    probe, *started = run["checked"]
+    assert probe == "probe" and out["probed"] == 1
+    assert 0 < len(started) < len(names)
+    # The registrations no re-check reached lead the next pass, in order.
+    due = await worker.sources.due_for_check(
+        settings.live_registration_recheck_s, deployment_tier="", refused=[], limit=10
+    )
+    left = names[len(started) :]
+    assert [r["source_name"] for r in due][: len(left)] == left

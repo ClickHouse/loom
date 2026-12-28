@@ -7,19 +7,22 @@ SUPERSESSIONS_TABLE = "loom.chunk_supersessions"
 _INGESTION = ("org", "namespace", "embedding_model", "source_uri", "doc_version")
 
 
-def _live_chunk_sql(scope: str, alias: str = "", fixed: tuple[str, ...] = ()) -> str:
+def _live_chunk_sql(
+    scope: str, alias: str = "", fixed: tuple[str, ...] = (), *, stamped: bool = True
+) -> str:
     """`fixed` names the key columns that `scope` and the statement's own WHERE both
     hold to one bound value. Equal on both sides, they are left out of the tuple, which
-    ClickHouse hashes for every chunk the statement reads."""
+    ClickHouse hashes for every chunk the statement reads. `stamped` adds the erasure's
+    stamp, which only loom.chunks carries."""
     p = f"{alias}." if alias else ""
     where = f" WHERE {scope}" if scope else ""
     columns = [column for column in _INGESTION if column not in fixed]
-    return (
-        f"{p}doc_superseded_at IS NULL"
-        f" AND ({', '.join(p + column for column in columns)})"
+    retired = (
+        f"({', '.join(p + column for column in columns)})"
         f" NOT IN (SELECT {', '.join(columns)}"
         f" FROM {SUPERSESSIONS_TABLE}{where})"
     )
+    return f"{p}doc_superseded_at IS NULL AND {retired}" if stamped else retired
 
 
 def live_chunk_sql(
@@ -55,6 +58,32 @@ def live_chunk_sql(
     `addresses` is a fixed condition on `source_uri` (never a caller's value) that every
     chunk the statement reads meets: the subquery then reads those addresses' retired
     ingestions, a range of the side table's key, not the whole scope's."""
+    scope, fixed = _scope(namespace, namespaces, namespace_set, model, addresses)
+    return _live_chunk_sql(scope, alias, fixed)
+
+
+def live_copy_sql(
+    *,
+    namespace: str = "",
+    namespaces: str = "",
+    namespace_set: str = "",
+    model: str = "",
+    alias: str = "",
+    addresses: str = "",
+) -> str:
+    """`live_chunk_sql` for a statement on loom.chunk_ivf: the copy row of an ingestion
+    not listed in loom.chunk_supersessions. A copy has no erasure stamp: no chunk the
+    erasure stamped is copied, and the erasure deletes the copy rows of the chunks it
+    stamps."""
+    scope, fixed = _scope(namespace, namespaces, namespace_set, model, addresses)
+    return _live_chunk_sql(scope, alias, fixed, stamped=False)
+
+
+def _scope(
+    namespace: str, namespaces: str, namespace_set: str, model: str, addresses: str
+) -> tuple[str, tuple[str, ...]]:
+    """The side table's scope of a reader in one scope, and the key columns that scope
+    holds to one bound value (`live_chunk_sql`)."""
     if sum(map(bool, (namespace, namespaces, namespace_set))) != 1:
         raise ValueError("live_chunk_sql takes one of namespace, namespaces and namespace_set")
     fixed = ["org"]
@@ -71,7 +100,7 @@ def live_chunk_sql(
         fixed.append("embedding_model")
     if addresses:
         scope += f" AND {addresses}"
-    return _live_chunk_sql(scope, alias, tuple(fixed))
+    return scope, tuple(fixed)
 
 
 def live_chunk_at_sql(
@@ -96,6 +125,19 @@ def live_chunk_at_sql(
     says so, and the subquery then reads those documents' retirements, not the
     namespace's: `source_uri` names the bound address (a String) and `source_uris` the
     bound addresses (an Array(String)). The tuple compares the address either way."""
+    return _live_at_sql(namespace, model, not_model, source_uri, source_uris, stamped=True)
+
+
+def live_copy_at_sql(*, namespace: str, model: str) -> str:
+    """`live_chunk_at_sql` for a statement on loom.chunk_ivf in one namespace and model:
+    the copy rows of the ingestions written by the stamp and not retired by the second.
+    A copy has no erasure stamp (`live_copy_sql`)."""
+    return _live_at_sql(namespace, model, "", "", "", stamped=False)
+
+
+def _live_at_sql(
+    namespace: str, model: str, not_model: str, source_uri: str, source_uris: str, *, stamped: bool
+) -> str:
     if model and not_model:
         raise ValueError("live_chunk_at_sql takes at most one of model and not_model")
     if source_uri and source_uris:
@@ -112,7 +154,7 @@ def live_chunk_at_sql(
     if source_uris:
         scope += f" AND source_uri IN {{{source_uris}:Array(String)}}"
     return "doc_version <= {k:UInt64} AND " + _live_chunk_sql(
-        f"{scope} AND superseded_at <= {{k_s:DateTime}}", fixed=tuple(fixed)
+        f"{scope} AND superseded_at <= {{k_s:DateTime}}", fixed=tuple(fixed), stamped=stamped
     )
 
 

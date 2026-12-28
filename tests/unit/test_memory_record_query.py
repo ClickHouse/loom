@@ -10,11 +10,27 @@ reference uses the CH-valid `AS <alias> FINAL` ordering.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from fastapi import HTTPException
 
+from server.core import label_scope
 from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
-from server.memory.store.record_query import _build_record_query, _build_record_query_at
+from server.memory.store import record_query
+
+# The plain scope of the namespace `_inp` names: nothing of it is left out.
+_LABEL = label_scope.LabelScope(("n",))
+
+
+def _build_record_query(input: MemoryRecordQueryInput) -> tuple[str, dict]:
+    return record_query._build_record_query(input, _LABEL)
+
+
+def _build_record_query_at(
+    input: MemoryRecordQueryInput, record_ns: int, world: datetime | None
+) -> tuple[str, dict]:
+    return record_query._build_record_query_at(input, record_ns, world, _LABEL)
 
 
 def _inp(**kw) -> MemoryRecordQueryInput:
@@ -134,6 +150,21 @@ def test_bad_predicate_field_name_rejected() -> None:
         _build_record_query(_inp(predicates=[RecordPredicate(field="1bad", number=1)]))
 
 
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"filters": {"amount\n": "1"}},
+        {"predicates": [RecordPredicate(field="amount\n", number=1)]},
+    ],
+)
+def test_a_field_name_with_a_final_newline_is_refused(named: dict) -> None:
+    # `$` alone matches before a final newline.
+    with pytest.raises(HTTPException) as exc:
+        _build_record_query(_inp(**named))
+    assert exc.value.status_code == 400
+    assert exc.value.detail["code"] == "BAD_FIELD_NAME"
+
+
 def test_the_builder_with_no_time_field_reads_the_current_records() -> None:
     """A time field is the other builder's: this one reads `loom.memory_records` and
     binds no instant, whatever the input carries."""
@@ -174,7 +205,8 @@ def test_about_a_world_time_one_record_decides_each_logical_key() -> None:
     sql, params = _build_record_query_at(_inp(), _K, world)
     assert "coalesce(a.valid_at, a.created_at) <= {as_of:DateTime}" in sql
     assert "ORDER BY a.first_version DESC, a.record_id DESC" in sql
-    assert "LIMIT 1 BY a.memory_key," in sql and "if(a.memory_key = '', a.record_id," in sql
+    assert "LIMIT 1 BY a.namespace, a.memory_key," in sql
+    assert "if(a.memory_key = '', a.record_id," in sql
     assert "r.status IN ('active', 'superseded') AND r.tombstoned_at IS NULL" in sql
     assert "(r.valid_to IS NULL OR r.valid_to > {as_of:DateTime})" in sql
     assert "r.valid_to >= {as_of:DateTime}" not in sql
@@ -195,7 +227,7 @@ def test_predicates_at_a_time_keep_the_terms_of_the_plain_query() -> None:
     assert having in sql
     assert "FROM loom.memory_record_fields AS f FINAL" in sql and "GROUP BY f.record_id" in sql
     assert "NYC" not in sql and "21" not in sql
-    assert {k: v for k, v in params.items() if k != "k"} == plain_params
+    assert {k: v for k, v in params.items() if k not in ("k", "lk_n")} == plain_params
     with pytest.raises(HTTPException):
         _build_record_query_at(_inp(filters={"bad-name!": "x"}), _K, None)
 
@@ -219,3 +251,39 @@ def test_a_record_rewritten_since_the_bound_is_judged_by_the_json_it_served() ->
     # The JSON holds no unknown state: an empty field reads absent.
     assert "'absent', 'value') = 'unknown'" in held
     assert "NYC" not in sql and params["fn2"] == "email"
+
+
+def test_a_read_for_an_audience_reads_the_records_of_no_one_user() -> None:
+    """`shared` keeps the records written for no one user, beside the request's label
+    condition, and names each row's update time and writer's user, which the count of what
+    an audience withheld compares; without it every writer's records are read, by id and
+    key alone."""
+    for predicates in ([], [RecordPredicate(field="age", op="gt", number=3)]):
+        plain, _ = _build_record_query(_inp(predicates=predicates))
+        shared, params = record_query._build_record_query(
+            _inp(predicates=predicates), _LABEL, shared=True
+        )
+        assert "r.user_id = '-'" in shared and "user_id" not in plain
+        assert "r.updated_at AS updated_at, r.user_id AS user_id" in shared
+        assert params["ls_t0"] == "n"
+    assert "GROUP BY r.record_id, r.memory_key, r.updated_at, r.user_id HAVING" in shared
+
+
+def test_the_audience_cost_reads_the_withheld_sets_and_the_records_of_one_user() -> None:
+    """The cost of an audience: the records of the label sets it withheld, under a
+    condition of its own parameters, and those of one user under the request's own, with
+    the page's filters, order and bound. Fails when a withheld set's condition shares the
+    request's parameters, or the cost reads the shared records the page served."""
+    scope = label_scope.LabelScope(
+        ("n",), shadows={"n~derived": (3,)}, withhold={"n~derived": (7,)}
+    )
+    input = _inp(filters={"city": "NYC"}, limit=5)
+    sql, params = record_query.build_audience_cost(input, scope)
+    page, _ = record_query._build_record_query(input, scope, shared=True)
+    held = label_scope.namespaces_sql(label_scope.withheld_scope(scope), {}, alias="r", prefix="lw")
+    served = label_scope.namespaces_sql(scope, {}, alias="r")
+    assert f"({held} OR ({served} AND r.user_id != '-'))" in sql
+    assert (params["lw_s0"], params["lw_l0"]) == ("n~derived", [7])
+    assert (params["ls_s0"], params["ls_l0"]) == ("n~derived", [3])
+    assert sql.split("GROUP BY", 1)[1] == page.split("GROUP BY", 1)[1]
+    assert params["lim"] == 6 and "NYC" not in sql

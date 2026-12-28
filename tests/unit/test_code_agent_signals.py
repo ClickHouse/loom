@@ -117,6 +117,7 @@ async def test_search_outside_prefixes_abstains_not_covered(
         return {"commit": "a" * 40, "lag_commits": 0, "stale": False}
 
     monkeypatch.setattr(search_mod, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     out = await search_mod.handle_code_search(
         CodeSearchInput(query="anything", path_prefix="docs/en/sql-reference")
     )
@@ -135,6 +136,7 @@ async def test_grep_outside_prefixes_flags_not_covered(monkeypatch: pytest.Monke
         return {}
 
     monkeypatch.setattr(grep, "index_as_of", _as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _as_of)
     out = await grep.handle_code_grep(CodeGrepInput(pattern="foo", path_prefix="docs/"))
     assert out.not_covered is True and out.matches == [] and out.chunks_matched == 0
     assert "docs/" in out.note

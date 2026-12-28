@@ -86,6 +86,7 @@ class _Store:
         self.writes: list[LineageEdge] = []
         self.rewrites: list[tuple[LineageEdge, int]] = []
         self.landed = True
+        self.forms: list[str] = []  # each rewrite's form
         monkeypatch.setattr(decision_sources, "edges_of_decisions", self.edges_of_decisions)
         monkeypatch.setattr(decision_sources, "write_edges", self.write_edges)
         monkeypatch.setattr(decision_sources, "rewrite_edges", self.rewrite_edges)
@@ -104,6 +105,7 @@ class _Store:
 
     async def rewrite_edges(self, pairs: Any, **kw: Any) -> list[LineageEdge]:
         self.rewrites.extend(pairs)
+        self.forms.append(kw.get("form", "plain"))
         return [] if self.landed else [e for e, _over in pairs]
 
 
@@ -170,6 +172,26 @@ async def test_record_mined_replaces_only_what_it_may(
         assert st.rewrites == []
 
 
+@pytest.mark.parametrize(
+    ("stored", "row", "left"),
+    [
+        ({"state": "refused"}, {}, True),
+        ({"cause": "erasure"}, {}, True),
+        ({"state": "kept", "kept_by": "pinned"}, {}, True),
+        ({"state": "retired", "cause": "deleted"}, {"tombstoned_at": "2026-01-01"}, True),
+        ({"state": "retired", "cause": "deleted"}, {}, False),
+        ({"state": "kept", "kept_by": "pinned", "memory_id": M1}, {}, False),
+        ({}, {}, False),
+    ],
+    ids=["refused", "erasure", "kept", "retired, row gone", "retired", "earlier kept", "live"],
+)
+def test_a_fresh_edge_leaves_as_stored_only_what_it_never_replaces(
+    stored: dict[str, Any], row: dict[str, Any], left: bool
+) -> None:
+    mined = _row(**row)
+    assert decision_lineage.left_as_stored(_edge(mined, **stored), mined) is left
+
+
 async def test_the_edges_of_a_run_are_one_read_and_one_insert(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -231,6 +253,22 @@ async def test_record_mined_answers_the_rewrites_that_did_not_land(
     st.landed = False
     fresh = _fresh(row)
     assert await decision_lineage.record_mined("o", [(row, fresh)]) == [fresh]
+
+
+async def test_a_placement_rewrites_an_edge_that_differs_in_what_it_supports_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a placement onto a decision this document is a source of leaves its
+    stored edge naming the version and stance it stored because its words read alike, or
+    when a re-mine rewrites an edge for its versions or stance."""
+    row = _row()
+    fresh = replace(_fresh(row), record_ids=("v3",), stance="changes")
+    stored = replace(fresh, record_ids=("v2",), stance="restates", version=7)
+    st = _Store(monkeypatch, [stored])
+    await decision_lineage.record_mined("o", [(row, fresh)])
+    assert st.rewrites == []
+    await decision_lineage.record_mined("o", [(row, fresh)], form="placed")
+    assert st.rewrites == [(fresh, 7)] and st.forms == ["plain", "placed"]
 
 
 async def test_an_earlier_edge_at_another_address_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -537,6 +575,24 @@ async def test_a_refusal_is_replaced_and_a_failure_counts_in_none(
     assert noted == ["decisions_deferred"]
 
 
+async def test_a_row_whose_key_is_pinned_is_not_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 409 of the pinned row that holds the key answers `replaced`, as a refused text
+    does; another 409 is a failure and escapes."""
+    from fastapi import HTTPException
+
+    from server.memory.app import pin_guard
+
+    row = _row(tombstoned_at=datetime.now(UTC), source_trace="decision_cascade:deleted")
+    edge = _edge(row, state="retired")
+    answers: dict[str, Any] = {row.memory_key: pin_guard.pinned_refusal(row.memory_key, "")}
+    _Restore(monkeypatch, [edge], [row], restore=answers)
+    assert await decision_lineage.restore_row("o", "ns", row.memory_key) is None
+    assert await decision_lineage._restore_one("o", edge, {}) == "replaced"
+    answers[row.memory_key] = HTTPException(409, {"code": "PRECONDITION_FAILED"})
+    with pytest.raises(HTTPException):
+        await decision_lineage.restore_row("o", "ns", row.memory_key)
+
+
 async def test_pr_edges_count_as_live_elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
     """A row that also cites a merged PR's description stays when its document goes: the PR
     edge is live with no document row and no privacy record at its address. A removed
@@ -570,3 +626,158 @@ async def test_pr_edges_count_as_live_elsewhere(monkeypatch: pytest.MonkeyPatch)
     got = await decision_lineage._live_elsewhere("o", "docs", {"a.md"}, heads)
     assert got == {decision_lineage.memory_key_of(rows["pr"])}
     assert sorted(recorded) == [pr, purged]
+
+
+class _Marks:
+    """A fake of the reads and the state write `mark_source` makes."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, edges: list[LineageEdge]) -> None:
+        self.edges = edges
+        self.pages: list[tuple[str, str]] = []
+        self.by_documents: list[list[str]] = []
+        self.sets: list[tuple[list[LineageEdge], dict[str, Any]]] = []
+        self.short = 0
+        self.lost: set[str] = set()  # keys rewritten since their read: not written
+        monkeypatch.setattr(decision_sources, "edges_of_source", self.edges_of_source)
+        monkeypatch.setattr(decision_sources, "edges_of_documents", self.edges_of_documents)
+        monkeypatch.setattr(decision_sources, "set_edge_state", self.set_edge_state)
+
+    async def edges_of_source(
+        self, org: str, namespace: str, name: str, *, after: Any, limit: int
+    ) -> list[LineageEdge]:
+        self.pages.append(after)
+        mine = sorted(
+            (e for e in self.edges if e.source_name == name), key=lambda e: (e.key[4], e.source_uri)
+        )
+        return [e for e in mine if (e.key[4], e.source_uri) > after][:limit]
+
+    async def edges_of_documents(
+        self, org: str, doc_namespace: str, uris: Any, *, namespace: str
+    ) -> list[LineageEdge]:
+        assert namespace == doc_namespace
+        self.by_documents.append(list(uris))
+        return [e for e in self.edges if e.source_uri in uris]
+
+    async def set_edge_state(self, edges: Any, **kw: Any) -> int:
+        self.sets.append((list(edges), kw))
+        return sum(e.key[4] not in self.lost for e in edges) - self.short
+
+
+def _cited(key: str, uri: str = "a.md", **over: Any) -> LineageEdge:
+    return _edge(_row(key, uri), uri, source_name="drive", **over)
+
+
+async def test_mark_source_stamps_markable_edges_by_state_and_kept_by(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marks = _Marks(
+        monkeypatch,
+        [
+            _cited("decision:1"),
+            _cited("decision:2", state="retired"),
+            _cited("decision:3", kept_by="pinned"),
+            _cited("decision:4", state="kept"),  # a kept edge is not markable
+            _cited("decision:5", cause="source_removed"),  # a privacy cause stands
+            _cited("decision:6", "held.md"),
+            _edge(_row("decision:7"), source_name="other"),
+        ],
+    )
+    out = await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=lambda u: u == "held.md"
+    )
+    assert (out.marked, out.held, out.complete) == (3, ["held.md"], True)
+    groups = [([e.key[4] for e in edges], kw) for edges, kw in marks.sets]
+    assert groups == [
+        (["decision:1"], dict(state="live", cause="rolling_expired", kept_by="", pass_id="p1")),
+        (
+            ["decision:3"],
+            dict(state="live", cause="rolling_expired", kept_by="pinned", pass_id="p1"),
+        ),
+        (["decision:2"], dict(state="retired", cause="rolling_expired", kept_by="", pass_id="p1")),
+    ]
+    assert marks.pages == [("", "")]
+
+
+async def test_mark_source_pages_by_key_and_narrows_to_addresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    marks = _Marks(monkeypatch, [_cited(f"decision:{n}", f"{n}.md") for n in range(5)])
+    out = await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=lambda u: False
+    )
+    assert (out.marked, out.complete, out.after) == (5, True, ("decision:4", "4.md"))
+    assert marks.pages == [("", ""), ("decision:1", "1.md"), ("decision:3", "3.md")]
+    marks.sets.clear()
+    await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p2",
+        held=lambda u: False,
+        uris=["2.md"],
+    )
+    assert marks.by_documents == [["2.md"]]
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:2"]]
+
+
+async def test_mark_source_stops_between_pages_once_told_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    marks = _Marks(monkeypatch, [_cited(f"decision:{n}", f"{n}.md") for n in range(5)])
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p1",
+        held=lambda u: False,
+        stop=lambda: len(marks.pages) == 2,
+    )
+    # Each page read is stamped whole; the next call resumes past the last one.
+    assert (out.marked, out.complete, out.after) == (4, False, ("decision:3", "3.md"))
+    assert marks.pages == [("", ""), ("decision:1", "1.md")]
+    marks.sets.clear()
+    out = await decision_lineage.mark_source(
+        "o",
+        "docs",
+        "drive",
+        cause="rolling_expired",
+        pass_id="p2",
+        held=lambda u: False,
+        after=out.after,
+    )
+    assert (out.marked, out.complete) == (1, True)
+    assert [[e.key[4] for e in edges] for edges, _ in marks.sets] == [["decision:4"]]
+
+
+async def test_mark_source_stops_at_a_page_written_short_and_resumes_at_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pages go on past a page with an edge rewritten since its read, or the
+    position moves past that page: its edge must be read again."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    marks = _Marks(monkeypatch, [_cited(f"decision:{n}", f"{n}.md") for n in range(5)])
+    marks.lost = {"decision:2"}
+    out = await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=lambda u: False
+    )
+    assert (out.marked, out.complete, out.after) == (3, False, ("decision:1", "1.md"))
+    assert marks.pages == [("", ""), ("decision:1", "1.md")]
+
+
+async def test_a_short_stamp_is_incomplete_and_a_cause_must_be_a_privacy_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marks = _Marks(monkeypatch, [_cited("decision:1")])
+    marks.short = 1
+    out = await decision_lineage.mark_source(
+        "o", "docs", "drive", cause="rolling_expired", pass_id="p1", held=lambda u: False
+    )
+    assert (out.marked, out.complete) == (0, False)
+    with pytest.raises(ValueError, match="privacy cause"):
+        await decision_lineage.mark_source(
+            "o", "docs", "drive", cause="source_retired", pass_id="p1", held=lambda u: False
+        )

@@ -8,9 +8,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
-import { hostEnv, withEnv } from "./host-env.mjs";
+import { hostEnv, withEnv, withTmpdir } from "./host-env.mjs";
 import { codeStashPath, shouldObserve } from "../lib/after-tool.mjs";
 import { eventId } from "../lib/code-events.mjs";
+import { derivationRefusedIn } from "../lib/run-citation.mjs";
+import { readLog } from "../lib/session-log.mjs";
 import { tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 /** A JWT-shaped token whose one claim is `jti: "t"`, the id its spool lines carry. */
@@ -21,6 +23,16 @@ process.env.LOOM_HOOK_NO_MAIN = "1";
 const { answerScope, buildObservation, fallbackReason, withoutMiddle } = await import("../hooks/loom-capture.mjs");
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
+
+test("only explicit run expiry requests expiry at observation capture", async () => {
+  for (const mode of ["", "keep", "demote", "invalid", " EXPIRE "]) {
+    await withEnv({ LOOM_PLUGIN_RUN_RETAIN: mode }, () => {
+      const body = buildObservation("PostToolUse", { tool_name: "Read" }, scope);
+      if (mode === " EXPIRE ") assert.equal(body.demote_after_capture, true);
+      else assert.ok(!("demote_after_capture" in body));
+    });
+  }
+});
 
 test("an observation carries the server's canonical fields, bounded", () => {
   const body = buildObservation(
@@ -243,6 +255,23 @@ test("captured tool input, output and error are redacted before they are sent", 
   assert.deepEqual(Object.keys(JSON.parse(body.tool_input)), ["command"], "redacted JSON still parses");
 });
 
+test("an observation cites the session's run by its id alone, and redacts as before", () => {
+  const secret = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123";
+  const payload = {
+    session_id: "s1",
+    tool_name: "Bash",
+    tool_input: { command: `GITHUB_TOKEN=${secret} git push` },
+    tool_response: { stdout: `pushed with ${secret}` },
+  };
+  const plain = buildObservation("PostToolUse", payload, scope);
+  const cited = buildObservation("PostToolUse", payload, scope, "cc-s1");
+  assert.equal("derived_from_run" in plain, false);
+  assert.equal(cited.derived_from_run, "cc-s1");
+  const { derived_from_run: _run, ...rest } = cited;
+  assert.deepEqual({ ...rest, observed_at: "" }, { ...plain, observed_at: "" });
+  assert.equal(JSON.stringify(cited).includes(secret.slice(4)), false);
+});
+
 test("redaction leaves ordinary text alone", () => {
   const body = buildObservation(
     "PostToolUse",
@@ -427,18 +456,21 @@ const CAPTURE = fileURLToPath(new URL("../hooks/loom-capture.mjs", import.meta.u
 
 /** A stand-in Loom that answers {} and keeps each request as {op, body};
  *  `close` drops it. Then `fn({url, seen, tmp, capture})`, where `capture(event,
- *  payload)` runs the capture hook in code mode with `tmp` as its home and
- *  temp directory. */
-async function capturing(fn) {
+ *  payload, client)` runs the capture hook in `mode` (code by default) with
+ *  `tmp` as its home and temp directory. `refuse(op)` is a refusal
+ *  {status, body} an op is answered instead, or null. */
+async function capturing(fn, { mode = "code", refuse = () => null } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-capture-run-")));
   const seen = [];
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      seen.push({ op: String(req.url).replace("/v1/", ""), body: raw ? JSON.parse(raw) : {} });
-      res.setHeader("content-type", "application/json");
-      res.end("{}");
+      const op = String(req.url).replace("/v1/", "");
+      seen.push({ op, body: raw ? JSON.parse(raw) : {} });
+      const refusal = refuse(op);
+      res.writeHead(refusal?.status ?? 200, { "content-type": "application/json" });
+      res.end(JSON.stringify(refusal?.body ?? {}));
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -449,11 +481,11 @@ async function capturing(fn) {
     TMPDIR: tmp,
     LOOM_BASE_URL: url,
     LOOM_API_KEY: TOKEN,
-    LOOM_MODE: "code",
+    LOOM_MODE: mode,
   });
-  const capture = (event, payload) =>
+  const capture = (event, payload, ...client) =>
     new Promise((resolve) => {
-      const child = spawn(process.execPath, [CAPTURE, event], { env, stdio: ["pipe", "ignore", "ignore"] });
+      const child = spawn(process.execPath, [CAPTURE, event, ...client], { env, stdio: ["pipe", "ignore", "ignore"] });
       child.on("close", resolve);
       child.stdin.end(JSON.stringify({ hook_event_name: event, cwd: tmp, ...payload }));
     });
@@ -510,6 +542,41 @@ test("Stop and SessionEnd post the session's code hook events, and no other sess
   }
 });
 
+test("an observation refused for want of a run is noted, and the session's next tool call sends none", async () => {
+  const noRun = {
+    status: 422,
+    body: {
+      detail: {
+        code: "VALIDATION_FAILED",
+        message: "m",
+        reason: "derivation_required",
+        setting: "label_person_writes",
+      },
+    },
+  };
+  await capturing(
+    async ({ seen, tmp, capture }) => {
+      const observed = () => seen.filter((s) => s.op === "observe.record");
+      const call = (command) => ({ session_id: "s1", tool_name: "Bash", tool_input: { command }, tool_response: "ok" });
+      await capture("PostToolUse", call("npm test"));
+      const [first] = observed();
+      // The helper noted no run for this session's connection: none is cited, and the refusal names that cause.
+      assert.equal("derived_from_run" in first.body, false);
+      const citation = { run: "", cause: "connection_run" };
+      assert.equal(derivationRefusedIn("s1", "observe.record", first.body.namespace, citation, { tmp }), true);
+      await capture("PostToolUse", call("npm run lint"));
+      assert.equal(observed().length, 1);
+      // Only the op the namespace refused stops: the crystallize still goes.
+      await capture("Stop", { session_id: "s1" });
+      assert.equal(seen.filter((s) => s.op === "observe.crystallize").length, 1);
+      // Another session's capture still goes.
+      await capture("PostToolUse", { ...call("npm test"), session_id: "s2" });
+      assert.equal(observed().length, 2);
+    },
+    { mode: "memory", refuse: (op) => (op === "observe.record" ? noRun : null) },
+  );
+});
+
 test("a code answer that names no repository reports no outcome: it would land on the token's namespace", async () => {
   await capturing(async ({ seen, tmp, capture }) => {
     const read = { session_id: "s1", tool_name: "Read", tool_input: { file_path: path.join(tmp, "parser.py") } };
@@ -529,4 +596,20 @@ test("a code answer that names no repository reports no outcome: it would land o
       [["opened_file", "code-x", "trace-1"]],
     );
   });
+});
+
+test("Codex's capture notes a call once; under Claude Code the launcher has noted it", async () => {
+  await capturing(
+    async ({ tmp, capture }) => {
+      const call = { session_id: "s1", tool_name: "exec_command", tool_input: { cmd: "make ch-up" } };
+      const noted = () => withTmpdir(tmp, () => readLog("likely-used", "s1")).map((line) => line.e);
+      await capture("PostToolUse", call);
+      assert.deepEqual(noted(), []);
+      await capture("PostToolUse", { ...call, loom_off_record: true }, "codex");
+      assert.deepEqual(noted(), []);
+      await capture("PostToolUse", call, "codex");
+      assert.deepEqual(noted(), ["call"]);
+    },
+    { mode: "both" },
+  );
 });

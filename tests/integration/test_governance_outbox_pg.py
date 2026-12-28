@@ -28,9 +28,12 @@ from server.core import (
 from server.core.election_fence import UNFENCED
 from server.core.logging_config import request_id_var
 from server.knowledge.store import pg_documents
+from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import pg_memory, pg_shared, rows
 from server.settings import settings
 from tests.integration._pg_database import own_database
+from tests.integration._review_rule import rules_off
+from tests.integration._stored_memory import store_content_key
 
 pytestmark = pytest.mark.asyncio
 
@@ -96,7 +99,9 @@ async def _memory() -> pg_memory.Committed:
         },
         now=datetime.now(UTC),
     )
-    return await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
+    return await pg_memory.commit_versions(
+        [row], [{}], writer="human:test", rules=rules_off([row]), protection=frozenset()
+    )
 
 
 async def _tombstone(stored: dict[str, Any]) -> None:
@@ -104,7 +109,9 @@ async def _tombstone(stored: dict[str, Any]) -> None:
     tombstone = rows.build_memory_version_row(
         head, tombstoned_at=datetime.now(UTC), version=rows.version_over(head), expires_at=None
     )
-    await pg_memory.commit_versions([tombstone], [{}], writer="human:test", rules={})
+    await pg_memory.commit_versions(
+        [tombstone], [{}], writer="human:test", rules=rules_off([tombstone]), protection=frozenset()
+    )
 
 
 async def _live_memories() -> int:
@@ -173,7 +180,8 @@ async def test_a_removal_that_fails_after_a_failed_commit_records_on_the_way_out
 
 
 async def _shared_head() -> None:
-    """A live shared head, as a promotion commits it."""
+    """A live shared head, as a promotion commits it: sealed under its content key."""
+    memory_id, key = uuid.uuid4(), b"k" * 32
     row = dict.fromkeys(rows.SHARED_PERSISTED_COLS, "")
     row.update(
         org="o",
@@ -190,12 +198,13 @@ async def _shared_head() -> None:
         tombstoned_at=None,
         version=1,
     )
+    await store_content_key(pg, "o", "ns", memory_id, key)
     await pg.execute(
         "INSERT INTO loom.shared_current (org, namespace, memory_key, memory_id, version, "
         "content_sha256, row, actor, source_class, updated_at) "
         "VALUES ('o', 'ns', 'k', $1, 1, 'sha', $2, 'user:a', 'user', now())",
-        uuid.uuid4(),
-        pg_shared.encode_row(row),
+        memory_id,
+        seal_row(pg_shared.encode_row(row), key),
     )
 
 

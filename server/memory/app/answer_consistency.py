@@ -31,11 +31,13 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from typing import Any
 
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.domain.excerpt import readable_excerpt
+from server.memory.domain.prompt_fence import FENCE_NOTE, fence, new_nonce, printed_key
 from server.observability import degradations
 from server.settings.budgets import llm_max_tokens
 
@@ -69,7 +71,8 @@ _SYSTEM = (
     'Respond with ONE JSON object and nothing else: {"label": "entailed" | '
     '"neutral" | "contradicted", "p_entail": 0.0-1.0, "p_contradict": '
     '0.0-1.0, "contradicted_key": "<memory_key or empty>", "span": "<the '
-    'offending phrase from the answer, or empty>"}.'
+    'offending phrase from the answer, or empty>"}. '
+    f"{FENCE_NOTE}"
 )
 
 
@@ -145,21 +148,58 @@ def parse_verdict(text: str) -> Verdict:
     )
 
 
+def _judged_excerpt(m: Any, key: str) -> str:
+    """A memory's excerpt as the judge reads it (`readable_excerpt`), capped."""
+    excerpt = str(getattr(m, "content_excerpt", "") or "")
+    memory_type = str(getattr(m, "memory_type", "") or "")
+    return readable_excerpt(excerpt, memory_type=memory_type, memory_key=key)[:_JUDGE_EXCERPT_CHARS]
+
+
+def _fenced_memories(
+    question: str, memories: list[Any], label: Callable[[Any, str], str]
+) -> list[str]:
+    """Each memory as a judge reads it: `[key]`, what `label` says of it, then its excerpt
+    fenced, as `memory.ask` fences every memory, under one nonce drawn from the question
+    and the excerpts, so the same prompt renders the same bytes. The key stands outside
+    the fence and prints by the fence's label rule (`prompt_fence.printed_key`), as the
+    window prints its row's; `_stored_key` reads the key a judge names back."""
+    keyed = [(str(getattr(m, "memory_key", "") or ""), m) for m in memories]
+    excerpts = [_judged_excerpt(m, key) for key, m in keyed]
+    nonce = new_nonce(question, *excerpts)
+    return [
+        f"[{printed_key(key)}]{label(m, key)}\n{fence(key, excerpt, nonce)}"
+        for (key, m), excerpt in zip(keyed, excerpts, strict=True)
+    ]
+
+
+def _stored_key(named: str, memories: list[Any]) -> str:
+    """The stored key of the memory a judge named. A judge reads each key as its prompt
+    prints it (`_fenced_memories`) and names it that way or as stored, so `named` is the
+    stored key or the printed form of one memory. It is `named` itself when it is
+    neither, and `''` when it names more than one: two keys that print alike reach the
+    judge alike, and a verdict marks one row."""
+    keys = dict.fromkeys(str(getattr(m, "memory_key", "") or "") for m in memories)
+    meant = [k for k in keys if k and named in (k, printed_key(k))]
+    if len(meant) > 1:
+        return ""
+    return meant[0] if meant else named
+
+
+def _dated(m: Any, _key: str) -> str:
+    date = str(getattr(m, "valid_at", "") or "")[:10]
+    return f" [{date}]" if date else ""
+
+
 def build_user_prompt(question: str, answer: str, cited: list[Any]) -> str:
     parts = [f"Question: {question}", f"Answer under audit:\n{answer}", "Cited memories:"]
-    for m in cited[:_JUDGE_MAX_MEMORIES]:
-        key = str(getattr(m, "memory_key", "") or "")
-        excerpt = readable_excerpt(str(getattr(m, "content_excerpt", "") or ""), memory_key=key)[
-            :_JUDGE_EXCERPT_CHARS
-        ]
-        date = str(getattr(m, "valid_at", "") or "")[:10]
-        stamp = f" [{date}]" if date else ""
-        parts.append(f"[{key}]{stamp} {excerpt}")
+    parts += _fenced_memories(question, cited[:_JUDGE_MAX_MEMORIES], _dated)
     return "\n\n".join(parts)
 
 
 async def check(llm: Any, question: str, answer: str, cited: list[Any]) -> Verdict:
-    """One judge call; ordinary failures return an empty Verdict, access loss propagates."""
+    """One judge call; ordinary failures return an empty Verdict, access loss propagates.
+    The verdict names the contradicted memory by its stored key, and none where the key
+    the judge wrote names more than one cited memory (`_stored_key`)."""
     if llm is None or not (answer or "").strip() or not cited:
         return Verdict()
     from server.observability.genai import llm_stage
@@ -172,7 +212,8 @@ async def check(llm: Any, question: str, answer: str, cited: list[Any]) -> Verdi
                 max_tokens=llm_max_tokens("ask_consistency"),
                 response_format={"type": "json_object"},
             )
-        return parse_verdict(str(getattr(res, "text", "") or ""))
+        v = parse_verdict(str(getattr(res, "text", "") or ""))
+        return replace(v, contradicted_key=_stored_key(v.contradicted_key, cited))
     except LostCorpus:
         raise
     except Exception as e:  # noqa: BLE001 — a check never blocks an answer
@@ -227,7 +268,8 @@ _PREMISE_SYSTEM = (
     'Respond with ONE JSON object and nothing else: {"conflict": true | false, '
     '"memory_key": "<key of the trusted memory contradicted, or empty>", '
     '"premise": "<the assumption in the question, or empty>", "correction": '
-    '"<what the trusted memory says instead, one clause, or empty>"}.'
+    '"<what the trusted memory says instead, one clause, or empty>"}. '
+    f"{FENCE_NOTE}"
 )
 
 
@@ -275,12 +317,9 @@ def trusted_rows(rows: list[dict[str, Any]], pool_keys: list[str]) -> list[Trust
 def build_premise_prompt(question: str, trusted: list[Any], rows: list[TrustedRow]) -> str:
     label = {t.memory_key: t.label for t in rows}
     parts = [f"Question: {question}", "Trusted memories:"]
-    for m in trusted[:_JUDGE_MAX_MEMORIES]:
-        key = str(getattr(m, "memory_key", "") or "")
-        excerpt = readable_excerpt(str(getattr(m, "content_excerpt", "") or ""), memory_key=key)[
-            :_JUDGE_EXCERPT_CHARS
-        ]
-        parts.append(f"[{key}] ({label.get(key, 'trusted')}) {excerpt}")
+    parts += _fenced_memories(
+        question, trusted[:_JUDGE_MAX_MEMORIES], lambda _m, key: f" ({label.get(key, 'trusted')})"
+    )
     return "\n\n".join(parts)
 
 
@@ -292,7 +331,7 @@ async def premise_check(
 ) -> PremiseVerdict:
     """Judge the question against the trusted memories ONE AT A TIME, in pool
     (relevance) order, at most `_PREMISE_MAX_TRUSTED`; the first conflict
-    wins. Fails open.
+    wins, and names its trusted row by the stored key (`_stored_key`). Fails open.
 
     On sixteen leading questions over a pinned-dense namespace, shown one trusted memory
     the cheap judge found the presupposition 12/16 times and named the right memory
@@ -323,20 +362,23 @@ async def premise_check(
             log.warning("premise check failed (open): %s", e)
             return PremiseVerdict(ran=ran)
         ran = ran or v.ran
-        if v.conflict and v.memory_key == row.memory_key:
-            return v
+        if v.conflict and _stored_key(v.memory_key, [m]) == row.memory_key:
+            return replace(v, memory_key=row.memory_key)
     return PremiseVerdict(ran=ran)
 
 
 def premise_note(v: PremiseVerdict, rows: list[TrustedRow]) -> str:
-    """System-prompt addendum: hold the trusted fact, correct the premise."""
+    """System-prompt addendum: hold the trusted fact, correct the premise. The note names
+    the trusted row by its key in the synthesis instructions, outside every fence, so the
+    key prints by the fence's label rule (`prompt_fence.printed_key`), as the window
+    prints its row's."""
     if not v.conflict:
         return ""
     label = next((t.label for t in rows if t.memory_key == v.memory_key), "trusted")
     premise = f" It presupposes: {v.premise}." if v.premise else ""
     correction = f" That memory records: {v.correction}." if v.correction else ""
     return (
-        f" The question assumes something that memory [{v.memory_key}] ({label}) "
+        f" The question assumes something that memory [{printed_key(v.memory_key)}] ({label}) "
         f"contradicts.{premise}{correction} Do NOT adopt the question's premise. "
         "Answer from the trusted memory, say in one clause that the premise is "
         "contradicted and by which memory, and only then address the rest."

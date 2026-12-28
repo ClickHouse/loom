@@ -29,6 +29,7 @@ async def test_auth_off_adder_becomes_maintainer(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(repo_admin.reg, "insert_entry", AsyncMock())
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
     monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", AsyncMock())
+    monkeypatch.setattr(repo_admin.reg, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setattr(repo_admin, "registry_repos", lambda: [])
     monkeypatch.setattr(bootstrap, "set_stage", AsyncMock())
     make = AsyncMock()
@@ -40,12 +41,14 @@ async def test_auth_off_adder_becomes_maintainer(monkeypatch: pytest.MonkeyPatch
         git_remote="https://github.com/o/x",
         provider="github",
         branch="main",
-        classification="standard",
-        join_policy="open",
-        github_token="",
-        path_prefixes=[],
-        exclude=[],
         remote_head="abc",
+        entry=repo_admin.EntryKeywords(
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+        ),
     )
     make.assert_awaited_once_with("dev", "code-x", "you")
     assert out.my_role == "admin"

@@ -11,6 +11,7 @@ from server.memory.app.search.sql import anchor_pool_sql
 from server.settings import settings
 
 _CODES = "vector_search_use_quantized_codes = 1"
+_ROWS = settings.vector_scan_concurrent_read_min_rows
 
 
 def _text(statement: str) -> str:
@@ -37,12 +38,13 @@ def test_codes_first_the_inner_read_has_one_bare_sort_key_and_the_pools_limit(
 
 def _exact_form(text: str) -> None:
     """One read: the distance, then the row order, then the pool's LIMIT, so the sort
-    keeps no more rows than the pool has however many tie."""
+    keeps no more rows than the pool has however many tie, and the scan's one setting."""
     assert text.endswith(
         _FROM + "ORDER BY cosineDistance(e.embedding, {qv:Array(Float32)}) ASC,"
         " e.agent, e.user_id, e.session_id, e.memory_key LIMIT {limit:UInt32}"
+        f" SETTINGS merge_tree_min_rows_for_concurrent_read = {_ROWS}"
     )
-    assert text.count("SELECT") == 1 and "WITH TIES" not in text and "SETTINGS" not in text
+    assert text.count("SELECT") == 1 and "WITH TIES" not in text and _CODES not in text
 
 
 def test_the_deployment_switch_off_reads_the_pool_exact(

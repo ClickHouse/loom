@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -66,6 +66,15 @@ class DrawScope:
     batch: int = 1  # the draws of one method class that may go out together (`step`)
     paused_until: datetime | None = None
     unavailable: bool = False  # sticky: after one Unavailable every draw raises at once
+    # Reads `credential_id` at the first draw, then is cleared: a scope opened before its
+    # entry point authorized the call reads no credential to key a budget it never draws.
+    resolve: Callable[[], str] | None = field(default=None, repr=False)
+
+    def key(self, method_class: str) -> BudgetKey:
+        """The budget a call of `method_class` draws from."""
+        if self.resolve is not None:
+            self.credential_id, self.resolve = self.resolve(), None
+        return BudgetKey(self.org, self.credential_id, self.upstream, method_class)
 
     def note_pause(self, until: datetime | None) -> None:
         """Keep `until` as `paused_until` when it is later than the one kept."""
@@ -88,7 +97,7 @@ def scope(
     org: str,
     cls: gcra.PrincipalClass,
     *,
-    credential_id: str,
+    credential_id: str | Callable[[], str],
     upstream: str,
     principal: str,
     declared: Mapping[str, Declared] | None = None,
@@ -97,16 +106,17 @@ def scope(
 ) -> Iterator[DrawScope]:
     """The scope every upstream call inside it draws in, as `principal`'s share of the
     `cls` class. A nested scope replaces this one until it ends; tasks started inside
-    share it."""
+    share it. A `credential_id` given as a function is read at the scope's first draw."""
     s = DrawScope(
         org=org,
         cls=cls,
-        credential_id=credential_id,
+        credential_id=credential_id if isinstance(credential_id, str) else "",
         upstream=upstream,
         principal=principal,
         declared=dict(declared or {}),
         deadline=deadline,
         max_wait_s=max_wait_s,
+        resolve=None if isinstance(credential_id, str) else credential_id,
     )
     token = _SCOPE.set(s)
     try:
@@ -160,7 +170,7 @@ async def draw(method_class: str = "default", *, documented: Declared | None = N
         raise upstream_budget.Unavailable(
             "the upstream budget store did not answer", operation="acquire"
         )
-    key = BudgetKey(s.org, s.credential_id, s.upstream, method_class)
+    key = s.key(method_class)
     declared = s.declared.get(method_class) or documented
     if declared is not None and declared.burst is not None and declared.burst < s.batch:
         declared = replace(declared, burst=float(s.batch))
@@ -230,7 +240,7 @@ async def observed(
     )
     if obs.empty:
         return
-    key = BudgetKey(s.org, s.credential_id, s.upstream, method_class)
+    key = s.key(method_class)
     if _memoized(key, obs):
         return
     paused = await upstream_budget.report(

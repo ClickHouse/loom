@@ -29,6 +29,8 @@ from server.memory.app.ops import (
     handle_memory_assign_category,
     handle_memory_link,
 )
+from server.memory.app.read_receipts import records_receipts, related_items
+from server.memory.domain.read_receipts import RECEIPT_COVERAGE_MIGRATION
 from server.operations.base import Operation, Role
 
 # ============================================================
@@ -40,7 +42,9 @@ memory_related = Operation(
     maturity="experimental",
     input_model=MemoryRelatedInput,
     output_model=MemoryRelatedOutput,
-    handler=handle_memory_related,
+    handler=records_receipts(related_items, required_from=RECEIPT_COVERAGE_MIGRATION)(
+        handle_memory_related
+    ),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

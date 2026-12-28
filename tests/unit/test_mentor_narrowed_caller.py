@@ -10,7 +10,8 @@ MCP handshake.
 Narrowed is the request's read scope: a token pinned with `read_user_id`, a token whose
 `read_scope` claim is `own_user` or `own_session`, a request that narrows itself with
 `read_scope`, and a scope that does not resolve. The handshake serves no request, so
-there the token alone decides.
+there the token alone decides; a grants-only bot, whose every read the gate refuses, gets
+neither the mentor line nor its profile there.
 
 The first cases run the real router, MCP dispatch and role gate up to stub handlers
 (`tests.unit.test_op_transport_contract`); the others call the transports' mentor
@@ -65,7 +66,6 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "mentor_max_hints_per_session", 6, raising=False)
     yield
     m.reset_cache()
-    ledger.set_hint_context("")
 
 
 # --- profiles ------------------------------------------------------------------------
@@ -202,47 +202,50 @@ def _token(**claims: Any) -> AuthInfo:
 
 @contextmanager
 def _caller(kind: str) -> Iterator[None]:
-    """The request context of one caller: its token, and the read scope a transport
-    bound for it where the case has one."""
-    if kind == "pinned_token":
-        with acting_as(_token(read_user_id="user-a")):
+    """The request context of one caller: its token, the read scope a transport bound for
+    it where the case has one, and the hint code its calls publish, which ends with it."""
+    try:
+        if kind == "pinned_token":
+            with acting_as(_token(read_user_id="user-a")):
+                yield
+        elif kind == "delegated_pinned_token":
+            with acting_as(_token(**_DELEGATED)):
+                yield
+        elif kind == "own_user_token_with_its_scope_bound":
+            auth = _token(read_scope="own_user")
+            with acting_as(auth), read_filters_bound(auth, _OWN_USER):
+                yield
+        elif kind == "own_user_scope_bound_with_no_token":
+            with read_filters_bound(None, _OWN_USER):
+                yield
+        elif kind == "own_user_token_naming_no_user":
+            # The scope does not resolve: such a token reads nothing until a user is named.
+            with acting_as(_token(read_scope="own_user")):
+                yield
+        elif kind == "own_session_token_with_its_scope_bound":
+            auth = _token(read_scope="own_session")
+            with acting_as(auth), read_filters_bound(auth, _OWN_SESSION):
+                yield
+        elif kind == "own_session_token_naming_no_session":
+            # The scope does not resolve: such a token reads nothing until a session is named.
+            with acting_as(_token(read_scope="own_session")):
+                yield
+        elif kind == "namespace_wide_token_with_a_narrowed_scope_bound":
+            auth = _token()
+            with acting_as(auth), read_filters_bound(auth, _OWN_USER):
+                yield
+        elif kind == "pinned_own_session_token_with_its_scope_bound":
+            auth = _token(read_user_id="user-a", read_scope="own_session")
+            with acting_as(auth), read_filters_bound(auth, _OWN_SESSION):
+                yield
+        elif kind == "namespace_wide_token":
+            with acting_as(_token()):
+                yield
+        else:
+            assert kind == "no_auth", kind
             yield
-    elif kind == "delegated_pinned_token":
-        with acting_as(_token(**_DELEGATED)):
-            yield
-    elif kind == "own_user_token_with_its_scope_bound":
-        auth = _token(read_scope="own_user")
-        with acting_as(auth), read_filters_bound(auth, _OWN_USER):
-            yield
-    elif kind == "own_user_scope_bound_with_no_token":
-        with read_filters_bound(None, _OWN_USER):
-            yield
-    elif kind == "own_user_token_naming_no_user":
-        # The scope does not resolve: such a token reads nothing until a user is named.
-        with acting_as(_token(read_scope="own_user")):
-            yield
-    elif kind == "own_session_token_with_its_scope_bound":
-        auth = _token(read_scope="own_session")
-        with acting_as(auth), read_filters_bound(auth, _OWN_SESSION):
-            yield
-    elif kind == "own_session_token_naming_no_session":
-        # The scope does not resolve: such a token reads nothing until a session is named.
-        with acting_as(_token(read_scope="own_session")):
-            yield
-    elif kind == "namespace_wide_token_with_a_narrowed_scope_bound":
-        auth = _token()
-        with acting_as(auth), read_filters_bound(auth, _OWN_USER):
-            yield
-    elif kind == "pinned_own_session_token_with_its_scope_bound":
-        auth = _token(read_user_id="user-a", read_scope="own_session")
-        with acting_as(auth), read_filters_bound(auth, _OWN_SESSION):
-            yield
-    elif kind == "namespace_wide_token":
-        with acting_as(_token()):
-            yield
-    else:
-        assert kind == "no_auth", kind
-        yield
+    finally:
+        ledger.set_hint_context("")
 
 
 def _told(
@@ -1091,6 +1094,34 @@ def test_the_handshake_of_a_narrowed_token_has_no_mentor_line_and_starts_no_prof
         _cache(_profile(_KEY))
     assert _mentor_line(_NARROWED_TOKENS[token], bound) == ""
     assert warmed == []
+
+
+@pytest.mark.parametrize("cached", [True, False], ids=["profile_cached", "nothing_cached"])
+def test_the_handshake_of_a_grants_only_bot_reads_nothing_for_it(
+    cached: bool, warmed: list[tuple[str, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a grants-only bot, whose every read the gate refuses, is shown a hint
+    read from the ledger or its profile, starts a profile read, or leaves the ledger row
+    of a profile read its handshake did not make."""
+    from server.auth.bot_flags import BotFlags
+
+    if cached:
+        _cache(_profile(_KEY))
+    bot = _token(bot_flags=BotFlags(grants_only=True))
+    assert _mentor_line(bot, "no_scope_bound") == ""
+    assert asyncio.run(mcp_primer._profile_section(bot, dict(_HERE))) == ""
+    assert warmed == []
+
+    async def _defaults(_auth: Any, _client_name: str | None = None) -> dict[str, str]:
+        return dict(_HERE)
+
+    emitted: list[dict[str, Any]] = []
+    monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
+    monkeypatch.setattr(mcp_primer, "_emit_mcp_event", lambda **kw: emitted.append(kw))
+    asyncio.run(mcp_primer._emit_initialize_event(bot, "client"))
+    assert emitted == []
+    asyncio.run(mcp_primer._emit_initialize_event(_token(), "client"))  # an unflagged one's
+    assert [e["op_name"] for e in emitted] == [mcp_primer.INITIALIZE_OP]
 
 
 @_scope_bound

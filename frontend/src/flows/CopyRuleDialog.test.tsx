@@ -357,7 +357,7 @@ describe("CopyRuleDialog", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/at most 100 copy rules: delete one first/);
     expect(name).not.toHaveAttribute("aria-invalid");
     // A server that does not serve copy rules: the one line, not an error's words.
-    vi.mocked(setCopyRule).mockRejectedValueOnce(new ApiError({ status: 404, code: "NOT_FOUND", message: "no op" }));
+    vi.mocked(setCopyRule).mockRejectedValueOnce(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no op" }));
     await save(user);
     await waitFor(() =>
       expect(screen.getByRole("alert")).toHaveTextContent("Copy rules are not available on this deployment yet."),

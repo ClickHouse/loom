@@ -18,6 +18,7 @@ import pytest
 from server.code.app.index import denylist as dl
 from server.code.app.index import dependents, gitrepo, ingest, pass_commit, reconcile
 from server.code.app.index.gitrepo import BlobTooLarge, show_file
+from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.git_blob import blob_sha
 from server.settings import settings
@@ -193,8 +194,11 @@ async def test_an_unread_oversize_file_gets_the_row_its_bytes_would(monkeypatch)
 async def test_an_unread_oversize_file_the_denylist_refuses_is_tombstoned(monkeypatch) -> None:
     gone: list[str] = []
 
-    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> None:
+    async def tombstone(
+        repo: Any, org: str, ns: str, *, path: str, embedding_model: str
+    ) -> FileIngestStats:
         gone.append(path)
+        return FileIngestStats(path=path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone)
     repo = _StubRepo()
@@ -237,7 +241,7 @@ def test_a_commit_records_an_oversize_file_without_reading_it(tmp_path, monkeypa
             embed_reuse_from="",
             denylist=None,
             result=result,
-            gitrepo=SimpleNamespace(show_file=show),
+            gitrepo=SimpleNamespace(show_file=show, is_ancestor=gitrepo.is_ancestor),
             ingest_file=ingest_file,
             tombstone_file=None,
         )
@@ -257,6 +261,28 @@ def test_a_dependents_batch_skips_an_oversize_file(tmp_path, monkeypatch) -> Non
         dependents._batch_sources(["big.py", "a.py", "gone.py"], git_dir, sha, show_file, out)
     )
     assert got == {"a.py": b"x = 1\n"} and out.skipped == 2
+
+
+@pytest.mark.parametrize(("round_files", "at_once"), [(0, 1), (3, 3)])
+def test_a_dependents_batch_reads_at_most_a_round_at_once(monkeypatch, round_files, at_once):
+    """Each read starts a git process: a drain that is one batch (`round_files` 0) reads one
+    path at a time, and a round's batch reads its paths side by side."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    open_reads: list[int] = [0]
+    peak: list[int] = [0]
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
+        open_reads[0] += 1
+        peak[0] = max(peak[0], open_reads[0])
+        await asyncio.sleep(0)
+        open_reads[0] -= 1
+        return b"x = 1\n"
+
+    paths = [f"p{i}.py" for i in range(6)]
+    out = dependents.DependentsResult()
+    got = asyncio.run(dependents._batch_sources(paths, "/git", "a" * 40, show, out))
+    assert sorted(got) == paths and out.skipped == 0
+    assert peak[0] == at_once
 
 
 def test_a_heal_records_an_oversize_file_and_counts_it(tmp_path, monkeypatch) -> None:
@@ -324,8 +350,11 @@ async def test_an_oversize_file_is_refused_by_its_first_bytes_as_before(
 ) -> None:
     gone: list[str] = []
 
-    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> None:
+    async def tombstone(
+        repo: Any, org: str, ns: str, *, path: str, embedding_model: str
+    ) -> FileIngestStats:
         gone.append(path)
+        return FileIngestStats(path=path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone)
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)

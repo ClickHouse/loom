@@ -2,7 +2,7 @@
 
 `knowledge.corrections.close` with `awaiting_review` submits a plan. `asked` holds the
 body's rules and `checked` runs the checks under the author's token, in order: each
-target at its named version or digest, shared documents only for a namespace-wide item,
+target holding its named content or digest, shared documents only for a namespace-wide item,
 one quote check for every citation, the support rule and the references, the reports to
 resolve, and a dry run of the write each item becomes, followed for a definition by the
 refusals its promotion makes before it writes. Any refusal names the item and stores
@@ -23,7 +23,6 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from typing import Any, NamedTuple
 
-import pydantic
 from fastapi import HTTPException
 
 from server.core.background import gather_or_cancel
@@ -53,7 +52,9 @@ from server.memory.domain.procedure_graph import (
     reset_evidence,
 )
 from server.memory.domain.proposal_review import pending_review
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, detector_text, reads_high
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.observability.budget_shape import note_budget_shape
 
 # The shape of a `close` that submits a plan and of every answer that serves one
@@ -172,7 +173,11 @@ async def exact_row(
 
     scope = {part: target[part] for part in ("agent", "user_id", "session_id")}
     key = MemoryGetInput(
-        org=row["org"], namespace=row["namespace"], memory_key=target["memory_key"], **scope
+        org=row["org"],
+        namespace=row["namespace"],
+        memory_key=target["memory_key"],
+        fields=["value", "content_sha256"],  # none of the reads only a reader is served
+        **scope,
     )
     key._strong_read = strong
     out = await handle_memory_get(key)
@@ -180,33 +185,65 @@ async def exact_row(
     return out if exact else None
 
 
+def row_read(row: Any) -> dict[str, Any]:
+    """What the rules take of a read of a memory row (`rules.ROW_READ`), from a
+    `MemoryGetOutput` or a `MemoryGetByIdOutput`."""
+    return {part: getattr(row, part) for part in rules.ROW_READ}
+
+
 def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
     """Whether `head`, a `MemoryGetOutput` or a `ReadableRow`, is the row this plan
     published for `item`: it carries the item's trace and the hash of the item's value.
     An update that keeps the row's text keeps the trace; the hash holds the match to the
     plan's own text. A procedure is the item's when it serves the item's graph, whoever
-    revised it to that graph. The plan read and the accept's resume read both ask it, so
-    the row an interrupted accept wrote reads as no change to the reviewer and is
-    recorded as published when the accept goes on."""
+    revised it to that graph, and holds its fields and its bookkeeping records in the
+    shape Loom writes (`in_loom_shape`): a graph no read serves is digested as an empty
+    one and is none a plan published. A proposed graph this build refuses, in a plan an
+    older build stored, is none a row serves. The plan read and the accept's resume read
+    both ask it, so the row an interrupted accept wrote reads as no change to the
+    reviewer and is recorded as published when the accept goes on."""
     if item["value"] is None:
         return False
     if item["action"] == rules.PROCEDURE:
-        return serving_digest(head) == graph_digest(proposed_graph(item))
+        try:
+            proposed = graph_digest(proposed_graph(item))
+        except ValidationError:
+            return False
+        return serving_digest(head) == proposed and in_loom_shape(head)
     trace = correction_trace(correction_id, item["item"])
     return bool(
         head.source_trace == trace and head.content_sha256 == served_content_sha256(item["value"])
     )
 
 
+def in_loom_shape(head: MemoryGetOutput) -> bool:
+    """Whether a write goes over the procedure `head`, a row `serving_digest` digests:
+    its row holds no field and no bookkeeping record in another shape than Loom writes
+    (`procedure.refuse_unreadable`). A row a write refuses is one the reads serve by a
+    default: no plan published it and an accept resolves no report over it."""
+    from server.memory.app.procedure import refuse_unreadable
+
+    try:
+        refuse_unreadable(dict(head.value))  # type: ignore[arg-type]
+    except ValidationError:
+        return False
+    return True
+
+
 def serving_digest(head: MemoryGetOutput | None) -> str | None:
     """The digest of the graph the procedure `head` serves; None when `head` is None
-    or is no procedure."""
+    or is no procedure. A row that holds no graph, or one no read serves
+    (`procedure.served_graph`), is digested as an empty graph, which an item can
+    propose: a caller that takes an equal digest as the item's graph asks
+    `in_loom_shape` too."""
+    from server.memory.app.procedure import served_graph
+
     value = None if head is None else head.value
     if head is None or head.memory_type != rules.PROCEDURE_TYPE:
         return None
     if not isinstance(value, dict) or "steps" not in value:
         return None
-    return graph_digest(ProcedureGraph.model_validate(value.get("graph") or {}))
+    return graph_digest(served_graph(value) or ProcedureGraph())
 
 
 def _bad_graph(item: str, why: object) -> ValidationError:
@@ -215,19 +252,21 @@ def _bad_graph(item: str, why: object) -> ValidationError:
 
 def proposed_graph(item: Mapping[str, Any]) -> ProcedureGraph:
     """The graph a `procedure` item proposes, normalised as `procedure.revise`
-    normalises it; a graph its rules refuse is the item's 422 with the rule's text."""
+    normalises it; a graph its model or its rules refuse is the item's 422 with the
+    refusal's text."""
     try:
         return normalize_graph(item["value"])
     except GraphValidationError as e:
         raise _bad_graph(item["item"], e) from e
-    except pydantic.ValidationError as e:
-        raise _bad_graph(item["item"], "nodes and edges are lists of objects") from e
 
 
-def _rejected_at(value: Mapping[str, Any], digest: str) -> Any | None:
-    """The revision at which the procedure's evaluation rejected the topology `digest`,
-    None when it rejected none such or when `digest` is the accepted graph of the
-    revision under test, which proposing again withdraws."""
+def _rejected_entry(value: Mapping[str, Any], digest: str) -> dict[str, Any] | None:
+    """The rejected revision of the procedure whose topology is `digest`, as
+    `procedure.revise` reads it (`procedure.rejected_revisions`: the fields Loom writes
+    there, so a `revision` only where the row holds an integer). None when its evaluation
+    rejected none such or when `digest` is the accepted graph of the revision under test,
+    which proposing again withdraws."""
+    from server.memory.app.procedure import rejected_revisions
     from server.memory.app.procedure_evolve import pending_revision
 
     under_test = pending_revision(dict(value))
@@ -235,10 +274,7 @@ def _rejected_at(value: Mapping[str, Any], digest: str) -> Any | None:
         accepted = ProcedureGraph.model_validate(under_test.get("graph") or {})
         if graph_digest(accepted) == digest:
             return None
-    for rejected in value.get("rejected") or []:
-        if isinstance(rejected, dict) and rejected.get("digest") == digest:
-            return rejected.get("revision")
-    return None
+    return next((r for r in rejected_revisions(dict(value)) if r.get("digest") == digest), None)
 
 
 async def _procedure_target(
@@ -246,14 +282,24 @@ async def _procedure_target(
 ) -> tuple[dict[str, Any], Any]:
     """Check 1 of a `procedure` item. (the target as the plan stores it, the procedure's
     row), read with sequential consistency under the caller's token. A key that holds no
-    procedure and one the caller cannot read are one answer. The procedure serves the
+    procedure and one the caller cannot read are one answer. A row that holds a field or
+    a bookkeeping record in another shape than Loom writes is refused as
+    `procedure.revise`, which the accept calls, refuses it
+    (`procedure.refuse_unreadable`), with the item's name. The procedure serves the
     graph of the item's digest; the proposed graph is valid, is another graph, and is no
     topology the procedure's evaluation rejected."""
+    from server.memory.app.procedure import refuse_unreadable
+
     name, target = item["item"], item["target"]
     found = await exact_row(row, target)
     serving = serving_digest(found)
     if found is None or serving is None:
         raise _gone(name, "target_not_found", "no procedure you can read has this key")
+    try:
+        refuse_unreadable(found.value)  # type: ignore[arg-type]
+    except ValidationError as e:
+        e.extra["item"] = name
+        raise
     if serving != target["graph_digest"]:
         # The caller read the procedure: the digest of what it serves tells them nothing new.
         moved = _gone(name, "target_changed", "the procedure serves another graph; read it again")
@@ -266,13 +312,16 @@ async def _procedure_target(
             reason="no_change",
             item=name,
         )
-    revision = _rejected_at(found.value, digest)  # type: ignore[arg-type]
-    if revision is not None:
+    rejected = _rejected_entry(found.value, digest)  # type: ignore[arg-type]
+    if rejected is not None:
+        # The refusal names the revision by the integer Loom wrote there alone.
+        named = {"revision": rejected["revision"]} if "revision" in rejected else {}
+        at = f" at revision {named['revision']}" if named else ""
         raise ValidationError(
-            f"item {name!r}: this topology was rejected at revision {revision}",
+            f"item {name!r}: this topology was rejected{at}",
             reason="rejected_topology",
             item=name,
-            revision=revision,
+            **named,
         )
     await _refuse_sensitive(item, found)
     scope = {part: target[part] for part in ("agent", "user_id", "session_id")}
@@ -290,7 +339,12 @@ async def _procedure_target(
 async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict[str, Any], Any]:
     """Check 1. (the target as the plan stores it, the row a `revise` changes or None
     for an `add`), read under the caller's token. A row that is absent, in another
-    namespace or not the caller's to read is one answer. A value a plan does not hold
+    namespace or not the caller's to read is one answer. A `revise` is held to the
+    content hash it names, not to the version: a copy of the row with the content it
+    had (an entity pass, a touch, a pin) is the row its author read, and the plan
+    stores the version read here. Its row is one readers are served
+    (`rules.holds_target` holds the accept to the same, but for the review flag, which
+    the read it judges does not carry). A value a plan does not hold
     in clear, and a row of `high` sensitivity, refuse the item last."""
     from server.memory.app.handlers import live_row_by_id, readable_version
 
@@ -314,10 +368,15 @@ async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict
     if found is None:
         raise _gone(name, "target_not_found", "no memory row you can read has this id")
     sha = served_content_sha256(found.value)
-    if (int(found.version or 0), sha) != (int(target["version"]), target["content_sha256"]):
-        raise _gone(name, "target_changed", "the row is at another version; read it again")
-    if pending_review(found):
-        raise _gone(name, "target_not_served", "the row is a proposal that awaits review")
+    if sha != target["content_sha256"]:
+        raise _gone(name, "target_changed", "the row holds other content; read it again")
+    if pending_review(found) or found.status not in SERVED_STATUSES:
+        raise _gone(
+            name,
+            "target_not_served",
+            "readers are not served the row: it awaits review, was rejected, is a duplicate"
+            " or was replaced",
+        )
     stored = {part: getattr(found, part) for part in ("agent", "user_id", "session_id")}
     stored |= {"memory_key": found.memory_key, "memory_type": found.memory_type}
     try:
@@ -329,7 +388,7 @@ async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict
             f"item {name!r}: the value is what the row holds", reason="no_change", item=name
         )
     await _refuse_sensitive(item, found)
-    kept = {"memory_id": target["memory_id"], "version": int(target["version"])}
+    kept = {"memory_id": target["memory_id"], "version": int(found.version or 0)}
     return {**kept, "content_sha256": sha, **stored}, found
 
 
@@ -516,10 +575,13 @@ def _revision_write(
     """The write a revision of the procedure `row` to the item's graph makes, as a dry
     run: the procedure's value with the proposed graph and the steps the revision
     serves, under the row's hash, so the blacklist and the sensitivity gate judge the
-    graph's texts."""
+    graph's texts. The row's steps and tags are read as the revision reads them
+    (`procedure.served_strings`): a null holds none."""
+    from server.memory.app.procedure import served_strings
+
     graph = proposed_graph(item)
     held: dict[str, Any] = dict(row.value)  # type: ignore[arg-type]
-    steps = live_steps(reset_evidence(graph)) or held["steps"]
+    steps = live_steps(reset_evidence(graph)) or served_strings(held.get("steps"))
     value = {**held, "graph": graph.model_dump(), "steps": steps}
     return MemorySetInput(
         org=correction["org"],
@@ -530,7 +592,7 @@ def _revision_write(
         memory_key=item["target"]["memory_key"],
         memory_type=rules.PROCEDURE_TYPE,
         value=value,
-        tags=["procedure", *list(held.get("tags", []))],
+        tags=["procedure", *served_strings(held.get("tags"))],
         if_match_sha256=row.content_sha256,
         dry_run=True,
     )
@@ -655,17 +717,26 @@ async def _existing(
     row: Mapping[str, Any], item: Mapping[str, Any]
 ) -> tuple[dict[str, Any] | None, bool | None]:
     """(what the row a `revise` changes holds now, whether the target moved), as the
-    reader reads it: `memory.get_by_id`'s own read, so its receipt and its audit of a
-    sensitive read apply. A row the reader cannot read and one that is gone are both
-    (None, None). An `add` has no row: its second value is whether the key holds one
-    now. A `procedure` is read by `memory.get`: the graph it serves with its revision,
-    digest and steps, and whether that digest is no longer the item's. A target that
-    holds this plan's own write has not moved (`own_write`)."""
+    reader reads it: `memory.get_by_id`'s own read in the plan's namespace, so its receipt
+    and its audit of a sensitive read apply. A row the reader cannot read and one that is
+    gone are both (None, None). An `add` has no row: its second value is whether the key
+    holds one now. A `procedure` is read by `memory.get`: the graph it serves with its
+    revision, digest and steps, and whether that digest is no longer the item's. A
+    `revise` has moved when its row is no longer what the item was written against
+    (`rules.holds_target`), as the accept's recheck judges it: a later version that
+    holds the same content has not. A target that holds this plan's own write has not
+    moved (`own_write`). What the row holds names the class the row is read by
+    (`fenced_class`), so the transport fences a copied row's value, graph and steps. A
+    procedure's `revision`, `steps` and `graph` are read as a procedure read serves them
+    (`procedure.served_revision`, `served_strings`, `served_graph`): one the row holds in
+    another shape than Loom writes by its default, which for a graph no read serves is
+    none, and a graph through its model, which serves no key the model does not have."""
     from server.memory.app.handlers import (
         handle_memory_get_by_id,
         readable_by_id,
         readable_version,
     )
+    from server.memory.app.procedure import served_graph, served_revision, served_strings
 
     org, namespace, target = row["org"], row["namespace"], item["target"]
     mine = partial(own_write, row["correction_id"], item)
@@ -675,8 +746,11 @@ async def _existing(
         if found is None or serving is None:
             return None, None
         held: dict[str, Any] = dict(found.value)  # type: ignore[arg-type]
-        served = {"graph": held.get("graph") or {}, "revision": int(held.get("revision") or 1)}
-        served |= {"digest": serving, "steps": list(held["steps"])}
+        graph = served_graph(held)
+        served: dict[str, Any] = {"graph": {} if graph is None else graph.model_dump()}
+        served |= {"revision": served_revision(held)}
+        served |= {"digest": serving, "steps": served_strings(held.get("steps"))}
+        served["source_class"] = fenced_class(str(found.source_class or ""))
         return served, serving != target["graph_digest"] and not mine(found)
     if item["action"] == "add":
         key = MemoryGetInput(
@@ -689,19 +763,29 @@ async def _existing(
         )
         now = await readable_version(key, exact=True)
         return None, now is not None and not mine(now)
-    out = await handle_memory_get_by_id(MemoryGetByIdInput(org=org, memory_id=target["memory_id"]))
-    if not out.found or out.namespace != namespace:
+    # In the plan's namespace: a namespace restored from it holds the same ids.
+    out = await handle_memory_get_by_id(
+        MemoryGetByIdInput(org=org, memory_id=target["memory_id"]), in_namespace=namespace
+    )
+    if not out.found:
         return None, None
     at = (int(out.version or 0), out.content_sha256)
     current = {"value": out.value, "version": at[0], "content_sha256": at[1]}
+    # `memory.get_by_id` names a class the fence can read already; named again here so
+    # `existing` never names none, whatever that read answers.
+    current["source_class"] = fenced_class(str(out.source_class or ""))
     if at == (int(target["version"]), target["content_sha256"]):
         return current, False
     if item["value"] is None:
-        # A redacted item holds no value to match: no own write to look for.
+        # A redacted item holds no value to publish: no later version to judge.
         return current, True
-    # get_by_id serves no provenance pointer: the row's own read carries it.
+    # get_by_id serves no status and no provenance pointer: the row's own read carries them.
     now = await readable_by_id(org, namespace, target["memory_id"])
-    return current, now is None or not mine(now)
+    if now is None:
+        return current, True
+    # The status alone: the rest of the judged row is the read `current` serves.
+    read = row_read(out) | {"status": now.status}
+    return current, not (rules.holds_target(target, read) or mine(now))
 
 
 def _affects(item: Mapping[str, Any], current: Mapping[str, Any] | None) -> list[dict[str, Any]]:
@@ -744,14 +828,17 @@ async def served(
     items: Sequence[Mapping[str, Any]],
     now: Mapping[str, int | None],
     checks: Sequence[Sequence[citation_passage.Passage]] | None = None,
+    *,
+    written: bool,
 ) -> list[dict[str, Any]]:
     """The stored `items` of the correction `row` as the current principal is served
     them. One quote check answers every stored token of the plan, with its passage;
     each target is read as `memory.get_by_id` reads it; `now` holds, for each
     supporting and conflicting reference as it is read, its revision for this reader or
     None. `checks` is that check's answers per item when this request already made it
-    for these items, which is the close that stored them: no second check is made.
-    Nothing here is stored."""
+    for these items, which is the close that stored them: no second check is made. Each
+    passage is masked for this reader (`citation_passage.masked`), whole where the
+    masking cannot be read when the call wrote (`written`). Nothing here is stored."""
     org, namespace = row["org"], row["namespace"]
     held = [rules.references(item, namespace) for item in items]
     if checks is None:
@@ -759,6 +846,7 @@ async def served(
             await citation_passage.passages(org, namespace, [r for refs in held for r in refs])
         )
         checks = [[next(made) for r in refs for _ in r["recheck"]] for refs in held]
+    checks = await citation_passage.masked(org, checks, written=written)
     existing = await each([partial(_existing, row, item) for item in items])
     note_budget_shape(PLAN_SHAPE)
     out = []

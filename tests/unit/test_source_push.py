@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import dataclasses
 import hashlib
 import hmac
@@ -18,8 +20,9 @@ import pytest
 
 from server.clients import _http, upstream_draw
 from server.clients._vendor import RateLimited
-from server.core import gcra
-from server.core.errors import ErasureRunningError
+from server.core import gcra, leases, webhooks
+from server.core.errors import ErasureRunningError, OverloadedError
+from server.core.paths import MIGRATIONS_DIR
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_source_push import (
     PushConfigureInput,
@@ -28,8 +31,9 @@ from server.knowledge.api.models_source_push import (
     PushStatusOutput,
 )
 from server.knowledge.app import source_push as app
+from server.knowledge.app import source_push_routes as routes
 from server.knowledge.domain.source_push import DeliveryRefused, PushRegistration
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KINDS, KnowledgeSource
 from tests.unit.conftest import RequestMarkers
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -329,7 +333,14 @@ async def test_a_delivery_that_records_a_request_moves_last_delivery_at(
     detail = json.loads(env.sync["detail"])
     # One state write carries the request and the time.
     assert detail["push_delivered_at"] == first and len(env.requests) == 1
-    assert set(env.requests[0][1]) == {"requested_at", "full", "push_delivered_at"}
+    assert set(env.requests[0][1]) == {
+        "requested_at",
+        "full",
+        "push_delivered_at",
+        "hint_requested_at",
+    }
+    # The turn that serves the request counts what it writes as a notification's.
+    assert detail["hint_requested_at"] == detail["requested_at"]
 
 
 @pytest.mark.asyncio
@@ -473,6 +484,37 @@ async def test_an_irrelevant_verified_delivery_reads_and_writes_nothing(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(app.domain.ISSUE_TYPES))
+async def test_an_issue_delivery_requests_a_sync_of_a_source_that_reads_teams(
+    env: SimpleNamespace, kind: str
+) -> None:
+    # The deny-listed issue and comment types are what a source of team items writes.
+    env.src = dataclasses.replace(env.src, items=[{"type": "team", "id": "team-id"}])
+    await _active(env, "linear")
+    writes = len(env.writes)
+    await app.receive("org", "docs", "source-id", env.reg.generation, *_proven("linear", kind))
+    assert len(env.reads) == 1 and len(env.requests) == 1 and len(env.writes) == writes
+
+
+@pytest.mark.asyncio
+async def test_another_deny_listed_delivery_requests_no_sync_of_a_source_that_reads_teams(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A source of team items reads issues and comments alone of the deny-listed types.
+    denied = app.domain.IRRELEVANT_TYPES["linear"] | {"Reaction"}
+    monkeypatch.setitem(app.domain.IRRELEVANT_TYPES, "linear", denied)
+    env.src = dataclasses.replace(env.src, items=[{"type": "team", "id": "team-id"}])
+    await _active(env, "linear")
+    writes = len(env.writes)
+    await app.receive(
+        "org", "docs", "source-id", env.reg.generation, *_proven("linear", "Reaction")
+    )
+    assert env.requests == [] and len(env.writes) == writes
+    await app.receive("org", "docs", "source-id", env.reg.generation, *_proven("linear", "Issue"))
+    assert len(env.requests) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("provider", "kind"), _IRRELEVANT)
 async def test_an_irrelevant_verified_delivery_to_a_worker_source_is_refused(
     env: SimpleNamespace, provider: str, kind: str
@@ -574,6 +616,41 @@ async def test_removal_during_drive_watch_cannot_reactivate(
 
 
 @pytest.mark.asyncio
+async def test_a_drive_source_its_tier_holds_renews_no_channel(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a renewal of the change channels of a source its environment tier holds
+    calls the provider; the first renewal once its tier matches watches again."""
+    await setup_notion(env)
+    env.src = dataclasses.replace(env.src, kind="gdrive", tier="staging")
+    env.reg = dataclasses.replace(env.reg, provider="gdrive")
+    monkeypatch.setattr(app.settings, "environment_tier", "production")
+    token = AsyncMock(return_value="token")
+    drives = AsyncMock(return_value=set())
+    watch = AsyncMock(
+        return_value={
+            "id": "created",
+            "token": "channel-token",
+            "resource_id": "resource",
+            "expiration": 4102444800.0,
+            "drive_id": "",
+        }
+    )
+    monkeypatch.setattr(app.gdrive, "parse_service_account", lambda key: object())
+    monkeypatch.setattr(app.gdrive, "access_token", token)
+    monkeypatch.setattr(app.gdrive_push, "member_drives", drives)
+    monkeypatch.setattr(app.gdrive_push, "watch", watch)
+    monkeypatch.setattr(app.gdrive_push, "stop", AsyncMock())
+    kept, writes = env.reg, len(env.writes)
+    await app._renew_drive(env.reg, initial=False)
+    assert (token.await_count, drives.await_count, watch.await_count) == (0, 0, 0)
+    assert env.reg is kept and len(env.writes) == writes
+    env.src = dataclasses.replace(env.src, tier="production")
+    await app._renew_drive(env.reg, initial=False)
+    assert watch.await_count == 1 and env.reg.status == "active"
+
+
+@pytest.mark.asyncio
 async def test_a_renewal_refused_past_its_provider_timeout_is_the_drive_s_rate_limit(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeBudgets
 ) -> None:
@@ -649,6 +726,7 @@ async def test_reseal_rechecks_row_after_scanning_before_erasure(
     scanned = env.reg
     pages = AsyncMock(side_effect=[[scanned], []])
     monkeypatch.setattr(app.store, "sealed_page", pages)
+    monkeypatch.setattr(app, "under_target", lambda purpose, value: False)  # another root's
 
     @asynccontextmanager
     async def erase_before_claim(*args: object, **kwargs: object):
@@ -662,6 +740,29 @@ async def test_reseal_rechecks_row_after_scanning_before_erasure(
 
 
 @pytest.mark.asyncio
+async def test_reseal_takes_no_lease_for_a_setup_under_the_current_seal_root(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reseal runs on every chart upgrade once a sealing root is set: a setup the page
+    holds under the current seal root is neither leased nor read again."""
+    await setup_notion(env)
+    await capture(env)
+    assert env.reg.secret_enc
+    monkeypatch.setattr(app.store, "sealed_page", AsyncMock(side_effect=[[env.reg], []]))
+    leased: list[tuple[object, ...]] = []
+
+    @asynccontextmanager
+    async def lease(*args: object, **kwargs: object):
+        leased.append(args)
+        yield
+
+    monkeypatch.setattr(app.sources, "sources_lease", lease)
+    before = len(env.writes)
+    assert await app.reseal_registry(dry_run=False) == (0, [])
+    assert leased == [] and len(env.writes) == before
+
+
+@pytest.mark.asyncio
 async def test_reseal_uses_current_generation_and_fleet_gate(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -670,6 +771,7 @@ async def test_reseal_uses_current_generation_and_fleet_gate(
     await setup_notion(env)
     generation = env.reg.generation
     monkeypatch.setattr(app.store, "sealed_page", AsyncMock(side_effect=[[scanned], []]))
+    monkeypatch.setattr(app, "under_target", lambda purpose, value: False)
     monkeypatch.setattr(app, "resealed", lambda purpose, value: value)
     assert await app.reseal_registry(dry_run=False) == (1, [])
     assert env.reg.generation == generation
@@ -1028,3 +1130,528 @@ async def test_confirm_refuses_a_source_added_again_before_the_lease(
         )
     # Nothing was confirmed: the pending setup stays as it was.
     assert len(reads) == 2 and len(env.writes) == writes and env.reg.status == "pending"
+
+
+# Built here, so no tracked file holds a value shaped like a signing secret.
+HINT_SECRET = "whsec_" + base64.b64encode(b"k" * 32).decode()
+
+
+@pytest.fixture
+def claims(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The lease store as the duplicate check meets it: each name is held once until its
+    claim is released, and `down` makes every take fail as an unanswered store does."""
+    state = SimpleNamespace(held={}, taken=[], released=[], down=False)
+
+    class Claim:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def release(self) -> None:
+            state.released.append(self.name)
+            state.held.pop(self.name, None)
+
+    async def take(name: str, *, ttl_s: float, expect_free: bool = False, **_: object):
+        assert expect_free and ttl_s == app.domain.HINT_DEDUPE_TTL_S
+        if state.down:
+            raise leases.LeaseUnavailable("the lease store did not answer")
+        state.taken.append(name)
+        if name in state.held:
+            return None
+        state.held[name] = Claim(name)
+        return state.held[name]
+
+    monkeypatch.setattr(app.leases, "take", take)
+    return state
+
+
+async def _hinted(env: SimpleNamespace, kind: str = "slack") -> None:
+    """An active Standard Webhooks setup for the env's source, of `kind`."""
+    env.src = dataclasses.replace(env.src, kind=kind)
+    pending = await app.handle_configure(
+        PushConfigureInput(org="org", namespace="docs", name="source", scheme="standard_webhooks")
+    )
+    assert (pending.status, pending.scheme, pending.provider) == (
+        "pending",
+        "standard_webhooks",
+        kind,
+    )
+    await app.handle_confirm(
+        PushConfirmInput(
+            org="org",
+            namespace="docs",
+            name="source",
+            generation=pending.generation,
+            signing_secret=HINT_SECRET,
+        )
+    )
+    env.reads.clear()
+
+
+def _hint(
+    event: str = "message.posted",
+    *,
+    msg_id: str = "msg_1",
+    secret: str = HINT_SECRET,
+    raw: bytes | None = None,
+) -> tuple[bytes, dict[str, str]]:
+    """A delivery of `event`, or of the body `raw`, signed as Standard Webhooks with
+    `secret`, as the route passes its headers."""
+    raw = json.dumps({"type": event}).encode() if raw is None else raw
+    stamp = int(time.time())
+    key = webhooks.secret_bytes(secret)
+    return raw, {
+        "webhook-id": msg_id,
+        "webhook-timestamp": str(stamp),
+        "webhook-signature": webhooks.sign(key, msg_id=msg_id, timestamp=stamp, body=raw),
+    }
+
+
+async def _send(env: SimpleNamespace, delivery: tuple[bytes, dict[str, str]]) -> None:
+    raw, headers = delivery
+    await app.receive("org", "docs", "source-id", env.reg.generation, raw, headers)
+
+
+def test_the_scheme_gate_names_its_marker_migration() -> None:
+    # A renumbered marker must move the gate with it, or configure opens early.
+    number = app.domain.STANDARD_WEBHOOKS_MIGRATION
+    assert (MIGRATIONS_DIR / f"{number}_standard_webhooks_gate.sql").is_file()
+
+
+@pytest.mark.asyncio
+async def test_each_scheme_serves_its_own_kinds(env: SimpleNamespace) -> None:
+    for kind, scheme, kinds in (
+        ("notion", "standard_webhooks", app.domain.HINT_KINDS),
+        ("slack", "provider", app.domain.PROVIDER_KINDS),
+    ):
+        env.src = dataclasses.replace(env.src, kind=kind)
+        with pytest.raises(app.ValidationError, match="push supports") as refused:
+            await app.handle_configure(
+                PushConfigureInput(org="org", namespace="docs", name="source", scheme=scheme)
+            )
+        # The refusal names the kinds the scheme serves, from the set itself.
+        assert str(refused.value).endswith(", ".join(sorted(kinds)))
+    assert env.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_standard_webhooks_setup_waits_for_every_replica(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = app.domain.STANDARD_WEBHOOKS_MIGRATION
+    fleet = AsyncMock(side_effect=lambda _ch, migration: migration != gate)
+    monkeypatch.setattr(app.machines, "fleet_at", fleet)
+    env.src = dataclasses.replace(env.src, kind="slack")
+    with pytest.raises(OverloadedError) as refused:
+        await app.handle_configure(
+            PushConfigureInput(
+                org="org", namespace="docs", name="source", scheme="standard_webhooks"
+            )
+        )
+    assert str(refused.value) == app.machines.ROLLOUT_INCOMPLETE
+    assert refused.value.status_code == 503 and refused.value.code == "OVERLOADED"
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert refused.value.extra["retry_after_s"] == 30
+    assert env.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_linear_source_takes_either_scheme_and_its_hint_setup_asks_linear_nothing(
+    env: SimpleNamespace,
+) -> None:
+    await _hinted(env, "linear")
+    assert env.reg.provider == "standard_webhooks" and env.reg.provider_id == ""
+    app.linear.organization_id.assert_not_awaited()
+    assert json.loads(app.unseal(app.domain.SECRET_PURPOSE, env.reg.secret_enc)) == {
+        "signing_secret": HINT_SECRET
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "a-plain-signing-secret-of-many-bytes",
+        "whsec_" + base64.b64encode(b"k" * 23).decode(),
+        "whsec_" + base64.b64encode(b"k" * 65).decode(),
+        "whsec_not*base64",
+    ],
+)
+async def test_confirm_refuses_a_secret_that_is_no_whsec_value_without_naming_it(
+    env: SimpleNamespace, secret: str
+) -> None:
+    env.src = dataclasses.replace(env.src, kind="slack")
+    pending = await app.handle_configure(
+        PushConfigureInput(org="org", namespace="docs", name="source", scheme="standard_webhooks")
+    )
+    with pytest.raises(app.ValidationError) as refused:
+        await app.handle_confirm(
+            PushConfirmInput(
+                org="org",
+                namespace="docs",
+                name="source",
+                generation=pending.generation,
+                signing_secret=secret,
+            )
+        )
+    assert refused.value.status_code == 422
+    assert str(refused.value) == "the signing secret must be a whsec_ value of 24 to 64 bytes"
+    assert env.reg.status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_fresh_takes_a_hint_setup_for_a_hint_kind_only(env: SimpleNamespace) -> None:
+    await _hinted(env)
+    assert (await app._fresh(env.reg)).kind == "slack"
+    env.src = dataclasses.replace(env.src, kind="gdrive")
+    with pytest.raises(DeliveryRefused, match="no longer current"):
+        await app._fresh(env.reg)
+
+
+@pytest.mark.asyncio
+async def test_a_signed_hint_requests_a_turn_and_a_replay_requests_nothing(
+    env: SimpleNamespace, claims: SimpleNamespace
+) -> None:
+    await _hinted(env)
+    delivery = _hint()
+    await _send(env, delivery)
+    [(_, changes)] = env.requests
+    assert changes["full"] is False and changes["hint_requested_at"] == changes["requested_at"]
+    assert env.markers.writes == [(*MARKER, True)]
+    # A turn cleared the marker; the same delivery again is a replay and asks for nothing.
+    env.markers.pending[MARKER] = False
+    reads = len(env.reads)
+    await _send(env, delivery)
+    assert len(env.requests) == 1 and len(env.reads) == reads
+    assert env.markers.writes == [(*MARKER, True)]
+    assert len(claims.taken) == 2 and len(set(claims.taken)) == 1 and claims.released == []
+
+
+@pytest.mark.asyncio
+async def test_an_unproven_hint_answers_401_and_a_bad_provider_proof_403(
+    env: SimpleNamespace, claims: SimpleNamespace
+) -> None:
+    await _hinted(env)
+    raw, headers = _hint()
+    for bad in (
+        {**headers, "webhook-signature": "v1," + "A" * 44},
+        {k: v for k, v in headers.items() if k != "webhook-signature"},
+        _hint(secret="whsec_" + base64.b64encode(b"o" * 32).decode())[1],
+    ):
+        with pytest.raises(DeliveryRefused) as refused:
+            await app.receive("org", "docs", "source-id", env.reg.generation, raw, bad)
+        assert refused.value.status == 401
+    # No claim is taken for an unproven delivery: it must not burn the sender's id.
+    assert claims.taken == [] and env.requests == [] and env.reads == []
+    # A proven delivery whose body is no JSON object is refused 401 too, after the proof.
+    with pytest.raises(DeliveryRefused) as refused:
+        await _send(env, _hint(msg_id="msg_2", raw=b"[]"))
+    assert refused.value.status == 401 and claims.taken == []
+    # A provider scheme keeps its 403.
+    env.src = dataclasses.replace(env.src, kind="notion")
+    await setup_notion(env)
+    await activate(env)
+    with pytest.raises(DeliveryRefused) as refused:
+        await app.receive("org", "docs", "source-id", env.reg.generation, _page_edit()[0], {})
+    assert refused.value.status == 403
+
+
+@pytest.mark.asyncio
+async def test_a_pending_hint_setup_refuses_every_delivery(
+    env: SimpleNamespace, claims: SimpleNamespace
+) -> None:
+    env.src = dataclasses.replace(env.src, kind="slack")
+    await app.handle_configure(
+        PushConfigureInput(org="org", namespace="docs", name="source", scheme="standard_webhooks")
+    )
+    with pytest.raises(DeliveryRefused) as refused:
+        await _send(env, _hint())
+    assert refused.value.status == 401 and claims.taken == [] and env.requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_to_a_setup_of_an_unknown_scheme_is_refused_unread(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a delivery to an active setup whose `provider` this build does not know
+    is answered other than 403, or reads its source or sync state first: a build meets
+    the setups of a scheme a newer build writes while the two serve side by side."""
+    env.reg = PushRegistration(
+        org="org",
+        namespace="docs",
+        name="source",
+        source_id="source-id",
+        provider="future_scheme",
+        generation="generation",
+        fingerprint=app._fingerprint(env.src),
+        status="active",
+        secret_enc=app._sealed({"signing_secret": "signing-secret"}),
+    )
+    get_source = AsyncMock(return_value=env.src)
+    monkeypatch.setattr(app.source_store, "get_source", get_source)
+    with pytest.raises(DeliveryRefused) as refused:
+        await app.receive("org", "docs", "source-id", "generation", b"{}", {})
+    assert refused.value.status == 403
+    get_source.assert_not_awaited()
+    assert env.reads == [] and env.requests == [] and env.markers.writes == []
+
+
+def test_each_push_kind_is_a_source_kind() -> None:
+    # A kind no source can have would be offered by every surface that lists push kinds.
+    assert app.domain.PROVIDER_KINDS | app.domain.HINT_KINDS <= set(KINDS)
+
+
+def test_a_claim_outlasts_every_replay_the_tolerance_admits() -> None:
+    # A delivery is admitted up to the tolerance either side of its timestamp.
+    assert app.domain.HINT_DEDUPE_TTL_S == 2 * webhooks.TIMESTAMP_TOLERANCE_S
+
+
+@pytest.mark.asyncio
+async def test_every_refused_hint_is_logged_by_its_check_and_counted(
+    env: SimpleNamespace,
+    claims: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a refusal of a delivery to a Standard Webhooks setup goes unlogged or
+    uncounted: one to a pending setup, a body that is no JSON object, and a source that
+    changed once the delivery's id was claimed, whose claim is released."""
+    counted: list[str] = []
+    monkeypatch.setattr(app.metrics, "record_source_hint_event", counted.append)
+    env.src = dataclasses.replace(env.src, kind="slack")
+    await app.handle_configure(
+        PushConfigureInput(org="org", namespace="docs", name="source", scheme="standard_webhooks")
+    )
+    with caplog.at_level("INFO", logger=app.log.name), pytest.raises(DeliveryRefused):
+        await _send(env, _hint())
+    await _hinted(env)
+    with caplog.at_level("INFO", logger=app.log.name), pytest.raises(DeliveryRefused):
+        await _send(env, _hint(msg_id="msg_2", raw=b"[]"))
+    replaced = dataclasses.replace(env.src, source_id="replaced-id")
+    monkeypatch.setattr(app.source_store, "get_source", AsyncMock(side_effect=[env.src, replaced]))
+    with caplog.at_level("INFO", logger=app.log.name), pytest.raises(DeliveryRefused):
+        await _send(env, _hint(msg_id="msg_3"))
+    assert counted == ["refused"] * 3
+    checks = [r.getMessage().rsplit(": ", 1)[1] for r in caplog.records]
+    assert checks == ["pending setup", "invalid delivery", "push setup no longer current"]
+    assert all("org/docs/source-id" in r.getMessage() for r in caplog.records)
+    assert claims.released == claims.taken and env.requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_hint_refused_after_its_proof_is_logged_by_its_code_and_counted(
+    env: SimpleNamespace,
+    claims: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a server error raised after the proof goes unlogged or uncounted: an
+    open erasure counts as refused, and a sources lease that stayed busy, answered 503
+    for the sender to retry, as unavailable, its claim released. Fails too when the
+    lease's wait leaves the route's callback deadline no time to answer that refusal."""
+    await _hinted(env)
+    counted: list[str] = []
+    monkeypatch.setattr(app.metrics, "record_source_hint_event", counted.append)
+    erasure = AsyncMock(side_effect=ErasureRunningError("an erasure will still run"))
+    monkeypatch.setattr(app.sources, "_require_no_erasure", erasure)
+    with caplog.at_level("INFO", logger=app.log.name), pytest.raises(ErasureRunningError):
+        await _send(env, _hint(msg_id="msg_1"))
+    monkeypatch.setattr(app.sources, "_require_no_erasure", AsyncMock())
+    waits: list[float] = []
+
+    @asynccontextmanager
+    async def busy(org: str, namespace: str, *, wait_s: float = app.sources.SOURCES_LEASE_WAIT_S):
+        # Busy past its whole wait, as the real lease refuses.
+        waits.append(wait_s)
+        raise OverloadedError("source writes are busy in this namespace; retry")
+        yield
+
+    monkeypatch.setattr(app.sources, "sources_lease", busy)
+    with caplog.at_level("INFO", logger=app.log.name), pytest.raises(OverloadedError):
+        await _send(env, _hint(msg_id="msg_2"))
+    assert waits == [app.HINT_LEASE_WAIT_S] and 2 * waits[0] <= routes.CALLBACK_TIMEOUT_S
+    assert counted == ["refused", "unavailable"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "source push hint refused for org/docs/source-id: ERASURE_RUNNING",
+        "source push hint unavailable for org/docs/source-id: OVERLOADED",
+    ]
+    assert len(claims.taken) == 1 and claims.released == claims.taken and env.requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_hint_the_callback_deadline_cuts_short_is_logged_and_counted(
+    env: SimpleNamespace,
+    claims: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a delivery the route's deadline cancels, which the route answers 503 for
+    the sender to retry, goes unlogged or uncounted, or keeps its claim."""
+    await _hinted(env)
+    counted: list[str] = []
+    monkeypatch.setattr(app.metrics, "record_source_hint_event", counted.append)
+
+    @asynccontextmanager
+    async def held(*args: object, **kwargs: object):
+        await asyncio.Event().wait()  # another writer holds it past the deadline
+        yield
+
+    monkeypatch.setattr(app.sources, "sources_lease", held)
+    with caplog.at_level("INFO", logger=app.log.name), pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):  # the route's deadline, shortened
+            await _send(env, _hint())
+    assert counted == ["unavailable"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "source push hint unavailable for org/docs/source-id: cancelled"
+    ]
+    assert len(claims.taken) == 1 and claims.released == claims.taken and env.requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_hint_an_unnamed_error_cuts_short_is_logged_and_counted(
+    env: SimpleNamespace,
+    claims: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a delivery cut short by any other error, such as a read that fails for
+    good, which the route answers 500 for the sender to retry, goes unlogged or uncounted,
+    or keeps its claim."""
+    await _hinted(env)
+    counted: list[str] = []
+    monkeypatch.setattr(app.metrics, "record_source_hint_event", counted.append)
+    failed = AsyncMock(side_effect=RuntimeError("the marker read failed"))
+    monkeypatch.setattr(app.request_markers, "read", failed)
+    with caplog.at_level("INFO", logger=app.log.name), pytest.raises(RuntimeError):
+        await _send(env, _hint())
+    assert counted == ["unavailable"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "source push hint unavailable for org/docs/source-id: RuntimeError"
+    ]
+    assert len(claims.taken) == 1 and claims.released == claims.taken and env.requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_duplicate_check_that_cannot_run_requests_nothing(
+    env: SimpleNamespace, claims: SimpleNamespace
+) -> None:
+    await _hinted(env)
+    claims.down = True
+    with pytest.raises(app.HintStoreUnavailable):
+        await _send(env, _hint())
+    assert env.requests == [] and env.reads == [] and env.markers.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_lifecycle_hint_records_a_full_request_over_a_waiting_one(
+    env: SimpleNamespace, claims: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a lifecycle hint makes a waiting plain request full on its stamp: a turn
+    that started with that request clears it, and the full turn never runs
+    (`test_source_hint_counts.py` runs that turn). Fails too when a delivery is counted
+    `verified` though it recorded no request."""
+    await _hinted(env)
+    counted: list[str] = []
+    monkeypatch.setattr(app.metrics, "record_source_hint_event", counted.append)
+    await _send(env, _hint(msg_id="msg_1"))
+    # A plain hint joins the waiting request: no state is read for it.
+    reads = len(env.reads)
+    await _send(env, _hint(msg_id="msg_2"))
+    assert len(env.requests) == 1 and len(env.reads) == reads
+    stamp = json.loads(env.sync["detail"])["requested_at"]
+    await _send(env, _hint("container.access_changed", msg_id="msg_3"))
+    detail = json.loads(env.sync["detail"])
+    assert detail["full"] is True and detail["requested_at"] > stamp
+    assert detail["hint_requested_at"] == detail["requested_at"] and len(env.requests) == 2
+    # The marker already waits: no second one is written.
+    assert env.markers.writes == [(*MARKER, True)]
+    # A full request that waits takes no other lifecycle hint's write: that hint joins it.
+    await _send(env, _hint("container.deleted", msg_id="msg_4"))
+    assert len(env.requests) == 2
+    assert counted == ["verified", "joined", "verified", "joined"]
+
+
+@pytest.mark.asyncio
+async def test_a_lifecycle_hint_records_a_full_request_over_one_a_running_walk_took(
+    env: SimpleNamespace, claims: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a lifecycle hint joins a full request that a recording walk by scope,
+    which began after it, already took: the walk clears that request when it completes,
+    and the full turn the event asked for never runs."""
+    await _hinted(env, "recording")
+    counted: list[str] = []
+    monkeypatch.setattr(app.metrics, "record_source_hint_event", counted.append)
+    asked = "2026-01-05T09:00:00.000000+00:00"
+    walk = {
+        "phase": "full",
+        "started_at": "2026-01-05T10:00:00+00:00",
+        "window": 2,
+        "user_key": "",
+        "listed_to": "",
+    }
+    env.sync = {"detail": json.dumps({"requested_at": asked, "full": True, "window_cursor": walk})}
+    await _send(env, _hint("container.access_changed"))
+    [(_, changes)] = env.requests
+    assert changes["full"] is True and changes["requested_at"] > asked
+    assert changes["hint_requested_at"] == changes["requested_at"]
+    assert counted == ["verified"]
+
+
+@pytest.mark.asyncio
+async def test_a_hint_that_fails_under_its_claim_releases_it(
+    env: SimpleNamespace, claims: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _hinted(env)
+    update_state = app.sources._update_state
+    monkeypatch.setattr(app.sources, "_update_state", AsyncMock(side_effect=ConnectionError))
+    delivery = _hint()
+    with pytest.raises(ConnectionError):
+        await _send(env, delivery)
+    assert claims.released == claims.taken and claims.held == {}
+    # The sender's retry is a new delivery, not a replay.
+    monkeypatch.setattr(app.sources, "_update_state", update_state)
+    await _send(env, delivery)
+    assert env.requests and len(claims.held) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_obsolete_hint_setup_answers_its_scheme(env: SimpleNamespace) -> None:
+    """Fails when the status of a setup whose source changed drops its scheme: the next
+    step `push status` prints would start a setup of the provider's own scheme."""
+    moved = [{"type": "channel", "id": "C0123ABCE"}]
+    await _hinted(env)
+    env.src = dataclasses.replace(env.src, items=moved)
+    status = await app.handle_status(PushStatusInput(org="org", namespace="docs", name="source"))
+    assert (status.status, status.provider, status.scheme) == (
+        "obsolete",
+        "slack",
+        "standard_webhooks",
+    )
+    env.src = dataclasses.replace(env.src, kind="notion", items=[])
+    await setup_notion(env)
+    env.src = dataclasses.replace(env.src, items=moved)
+    status = await app.handle_status(PushStatusInput(org="org", namespace="docs", name="source"))
+    assert (status.status, status.provider, status.scheme) == ("obsolete", "notion", "provider")
+
+
+@pytest.mark.asyncio
+async def test_push_status_answers_the_scheme_and_the_hint_share(env: SimpleNamespace) -> None:
+    await _hinted(env)
+    status = await app.handle_status(PushStatusInput(org="org", namespace="docs", name="source"))
+    assert (status.scheme, status.provider, status.hint_share) == (
+        "standard_webhooks",
+        "slack",
+        None,
+    )
+    env.sync = {"detail": json.dumps({"hints": {"first_by_hint": 21, "first_by_poll": 29}})}
+    status = await app.handle_status(PushStatusInput(org="org", namespace="docs", name="source"))
+    assert status.hint_share == 0.42
+    env.src = dataclasses.replace(env.src, kind="notion")
+    await setup_notion(env)
+    status = await app.handle_status(PushStatusInput(org="org", namespace="docs", name="source"))
+    assert (status.scheme, status.provider) == ("provider", "notion")
+    # No setup held: no scheme, which a slack source could not take as `provider` anyway.
+    off = PushConfigureInput(org="org", namespace="docs", name="source", enabled=False)
+    status = await app.handle_configure(off)
+    assert (status.status, status.scheme) == ("disabled", "")
+    status = await app.handle_status(PushStatusInput(org="org", namespace="docs", name="source"))
+    assert (status.status, status.scheme) == ("disabled", "")

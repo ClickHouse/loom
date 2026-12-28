@@ -342,3 +342,120 @@ def test_the_op_keeps_every_evidence_value() -> None:
     before = json.dumps(payload, sort_keys=True)
     lr.lean_search_result(payload, {"query": "q"}, home_ns="home")
     assert json.dumps(payload, sort_keys=True) == before
+
+
+def _labelled(label: str, *, machine: bool = False, **fields: Any) -> dict[str, Any]:
+    """A document hit with its information-flow label, as the answer serves it."""
+    ifc = {"source_class": "asserted", "audience_label": label, "machine_authored": machine}
+    return _evidence_hit(
+        source_class="asserted",
+        audience_label=label,
+        machine_authored=machine,
+        _meta={"ifc": ifc},
+        **fields,
+    )
+
+
+def _lean_section(*hits: dict[str, Any], **arguments: Any) -> dict[str, Any]:
+    payload = {"memory": {"results": []}, "knowledge": {"results": list(hits)}}
+    asked = {"query": "q", **arguments}
+    return dict(
+        lr.lean_search_result(payload, asked, home_ns="home", why=lambda h: "")["knowledge"]
+    )
+
+
+def test_a_hit_leaves_out_its_label_defaults_and_its_meta() -> None:
+    """Fails when a lean hit renders `audience_label: members`, `machine_authored: false`
+    or its `_meta`, which the tool result's own `_meta` carries."""
+    hit = _lean_hit(_labelled("members"))
+    assert not {"audience_label", "machine_authored", "_meta"} & hit.keys()
+    assert hit["source_class"] == "asserted"
+
+
+def test_a_machine_authored_hit_and_a_wider_label_stay() -> None:
+    hit = _lean_hit(_labelled("internal", machine=True))
+    assert hit["machine_authored"] is True and hit["audience_label"] == "internal"
+    assert "_meta" not in hit
+
+
+@pytest.mark.parametrize("label", ["internal", "restricted:vault", "unknown"])
+def test_a_label_every_hit_shares_is_stated_once_on_the_section(label: str) -> None:
+    section = _lean_section(_labelled(label), _labelled(label, source_uri="loom://b"))
+    assert section["audience_label"] == label
+    assert all("audience_label" not in h for h in section["results"])
+
+
+@pytest.mark.parametrize(
+    "labels", [("members", "internal"), ("internal", "members"), ("public", "internal")]
+)
+def test_mixed_labels_render_per_hit(labels: tuple[str, str]) -> None:
+    """A `members` hit beside an `internal` one names no label, so the section names none:
+    stating `internal` there would widen the `members` hit."""
+    hits = (_labelled(label, source_uri=f"loom://{i}") for i, label in enumerate(labels))
+    section = _lean_section(*hits)
+    assert "audience_label" not in section
+    assert [h.get("audience_label", "members") for h in section["results"]] == list(labels)
+
+
+def test_a_section_of_members_hits_names_no_label() -> None:
+    section = _lean_section(_labelled("members"), _labelled("members", source_uri="loom://b"))
+    assert "audience_label" not in section
+    assert all("audience_label" not in h for h in section["results"])
+
+
+def test_an_explained_search_keeps_each_hits_label_but_its_meta() -> None:
+    section = _lean_section(_labelled("members"), _labelled("members"), explain=True)
+    assert [h["audience_label"] for h in section["results"]] == ["members", "members"]
+    assert all("_meta" not in h for h in section["results"]) and "audience_label" not in section
+
+
+def test_the_op_by_name_states_a_shared_label_once_and_trims_a_fetch() -> None:
+    """`knowledge.search` called by name factors its hits' label as `loom_search` does;
+    a `knowledge.get` answer leaves out its `_meta` and its default label."""
+    answer = {"results": [_labelled("public"), _labelled("public", source_uri="loom://b")]}
+    out = lr.mcp_op_result("knowledge.search", answer, {"query": "q"}, None)
+    assert out["audience_label"] == "public"
+    assert all({"audience_label", "_meta"}.isdisjoint(h) for h in out["results"])
+    fetch = _labelled("members", found=True, content="text")
+    got = lr.mcp_op_result("knowledge.get", fetch, {"source_uri": "loom://a"}, None)
+    assert not {"audience_label", "machine_authored", "_meta"} & got.keys()
+    held = lr.mcp_op_result(
+        "knowledge.get",
+        _labelled("restricted:vault", machine=True),
+        {"source_uri": "loom://a"},
+        None,
+    )
+    assert held["audience_label"] == "restricted:vault" and held["machine_authored"] is True
+    assert fetch["_meta"]["ifc"]["audience_label"] == "members"  # the answer keeps its own
+
+
+@pytest.mark.parametrize("live", [{"results": [{"id": "page-1"}]}, {"op_results": [{"id": "r"}]}])
+def test_an_answer_that_serves_live_items_keeps_each_hits_label(live: dict[str, Any]) -> None:
+    """Fails when a `knowledge.search` answer whose `live` section serves a hit or a row
+    states its hits' shared label on the answer, where it would read as the label of the
+    live items too, which carry none."""
+    hits = [_labelled("internal"), _labelled("internal", source_uri="loom://b")]
+    out = lr.mcp_op_result(
+        "knowledge.search", {"results": hits, "live": live}, {"query": "q"}, None
+    )
+    assert "audience_label" not in out
+    assert [h["audience_label"] for h in out["results"]] == ["internal", "internal"]
+
+
+def test_each_item_of_a_read_of_several_leaves_out_its_label_defaults_and_its_meta() -> None:
+    """Fails when an item of a lean `knowledge.get` of several documents renders its
+    `_meta` or a default label, or loses one that says more; an explained read keeps each
+    item's label fields but its `_meta`, and the answer keeps every item's `_meta`."""
+    items = [
+        _labelled("members", found=True, deferred=False),
+        _labelled("internal", machine=True, found=True, deferred=False, source_uri="loom://b"),
+    ]
+    several = {"found": True, "source_uri": "", "items": items, "truncated": False}
+    lean = lr.mcp_op_result("knowledge.get", several, {"items": []}, None)["items"]
+    assert not {"audience_label", "machine_authored", "_meta"} & lean[0].keys()
+    assert (lean[1]["audience_label"], lean[1]["machine_authored"]) == ("internal", True)
+    assert "_meta" not in lean[1]
+    explained = lr.mcp_op_result("knowledge.get", several, {"explain": True}, None)["items"]
+    assert [i["audience_label"] for i in explained] == ["members", "internal"]
+    assert all("_meta" not in i for i in explained)
+    assert all("_meta" in i for i in several["items"])

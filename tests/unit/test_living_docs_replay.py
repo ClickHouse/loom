@@ -338,9 +338,9 @@ def test_a_part_keeps_its_id_when_its_section_relocates_and_its_anchor_is_re_key
     assert part_id(episode, part | {"opened_at": "t1"}) != pid
 
 
-def test_a_part_links_its_whole_unit_where_a_series_changed_the_symbol_before_its_file() -> None:
-    """A rebase-merged series of four: c2 changed `Invoice.total`, c4 another function of
-    its file, so the part's commit is c4. The labeller reads c0..c4, which holds c2."""
+def test_a_part_links_its_whole_unit_where_a_series_changed_the_symbol_twice() -> None:
+    """A rebase-merged series of four: c2 changed `Invoice.total` and so did c4, so the
+    part's first commit is c2. The labeller reads c0..c4, which holds both."""
     unit = Unit("c4", "c0", "rebase", 4, "")
     episode = SimpleNamespace(
         mark_id="m-1",
@@ -351,9 +351,9 @@ def test_a_part_links_its_whole_unit_where_a_series_changed_the_symbol_before_it
     )
     part = {"channel": "inline", "declared": "Invoice.total", "opened_at": "t0"}
     part |= {"kind": "symbol", "state": "changed", "change_kind": "body", "def_kind": "leaf"}
-    part["first_commit"] = "c4"  # the newest commit of the unit that changed billing.py
+    part["first_commit"] = "c2"
     row = part_row("opened", "lib", unit, "https://github.com/o/n.git", episode, part)
-    assert (row["commit"], row["revs"]) == ("c4", "c0..c4")
+    assert (row["commit"], row["revs"]) == ("c2", "c0..c4")
     assert row["diff_url"] == "https://github.com/o/n/compare/c0...c4"
     assert (row["section"], row["change_kind"]) == ("Billing › Totals", "body")
 

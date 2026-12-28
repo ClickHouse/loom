@@ -25,7 +25,7 @@ async def test_invalid_org_refuses_before_key_construction_or_store_reads(
     async def no_memo(*_, **__):
         pytest.fail("invalid decision inputs must refuse before constructing a memo key")
 
-    monkeypatch.setattr(authz, "_remembered", no_memo)
+    monkeypatch.setattr(authz, "remembered", no_memo)
     assert await scim.refuses_subject("owner", org=org) is True
     assert not people.reads
 
@@ -44,7 +44,7 @@ async def test_org_shares_the_same_utf8_and_serialized_input_budget(
     async def no_memo(*_, **__):
         pytest.fail("the aggregate input budget must be checked before the memo")
 
-    monkeypatch.setattr(authz, "_remembered", no_memo)
+    monkeypatch.setattr(authz, "remembered", no_memo)
     assert await scim.refuses_subject(subject, org=org) is True
     assert not people.reads
 
@@ -98,7 +98,7 @@ async def test_invalid_primary_refuses_before_memo_or_reads(people, monkeypatch,
     async def no_memo(*_, **__):
         pytest.fail("invalid decision inputs must refuse before constructing a memo key")
 
-    monkeypatch.setattr(authz, "_remembered", no_memo)
+    monkeypatch.setattr(authz, "remembered", no_memo)
     assert await scim.refuses_subject(subject, org="acme") is True
     assert not people.reads
 
@@ -117,7 +117,7 @@ async def test_an_invalid_token_org_refuses_before_memo_or_reads(
     async def no_memo(*_, **__):
         pytest.fail("invalid decision inputs must refuse before constructing a memo key")
 
-    monkeypatch.setattr(authz, "_remembered", no_memo)
+    monkeypatch.setattr(authz, "remembered", no_memo)
     assert await scim.refuses_subject("owner", org="acme", home=home) is True
     assert not people.reads
 
@@ -135,7 +135,7 @@ async def test_an_issue_time_that_is_no_integer_refuses_before_memo_or_reads(
     async def no_memo(*_, **__):
         pytest.fail("invalid decision inputs must refuse before constructing a memo key")
 
-    monkeypatch.setattr(authz, "_remembered", no_memo)
+    monkeypatch.setattr(authz, "remembered", no_memo)
     refused = await scim.refuses_subject("owner", org="acme", home=home, issued_at=issued_at)
     assert refused is True
     assert not people.reads

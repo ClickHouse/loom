@@ -1,6 +1,9 @@
 """knowledge.move's answers that need no store: where the caller cannot write, the same
-place, a synced document, a held source, an earlier move's copy, an erasure, a speaker
-erasure at the target, and one source failing among others."""
+place, a namespace with a default label, a synced document, a held source, an earlier
+move's copy, an erasure, a speaker erasure at the target, and one source failing among
+others. A labelled document, stored in loom.documents on clickhouse-local and read back as
+the move reads it, refuses the call before any claim, naming every labelled one, and an
+unlabelled one moves."""
 
 from __future__ import annotations
 
@@ -9,13 +12,20 @@ import json
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import governance_journal, org_quota, pg
+from server.auth import namespace_labels
+from server.core import governance_journal, grant_cache, org_quota, pg
 from server.core.ch import sequential_reads_active
-from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
+from server.core.errors import (
+    HoldsUnreadableError,
+    LabelledCopyRefusedError,
+    LegalHoldError,
+    ValidationError,
+)
 from server.core.leases import ClaimExpired
 from server.core.object_store import ObjectStoreError
 from server.core.pg_lease import PublicationPending
@@ -30,7 +40,10 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import blobs
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.documents import get_many_by_uris as read_documents
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
+from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG = "acme"
 URI = "doc://a.md"
@@ -42,7 +55,7 @@ def _doc(namespace: str, uri: str = URI, **over: Any) -> DocumentRow:
         "org": ORG,
         "namespace": namespace,
         "source_uri": uri,
-        "doc_id": "d1",
+        "doc_id": "00000000-0000-0000-0000-0000000000d1",
         "title": "A",
         "content": "text",
         "content_sha256": "sha",
@@ -99,15 +112,17 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return [state[ns][u] for u in uris if u in state[ns]]
 
     @asynccontextmanager
-    async def claim(org: str, ns: str, uri: str, *, wait_s: float = 10):
+    async def claim(org: str, keys: Any, *, wait_s: float = 10):
+        # One hold of every name, taken in order and given up in reverse.
+        names = sorted({ns for ns, _ in keys})
         if state["on_claim"] is not None:
             state.pop("on_claim")()
             state["on_claim"] = None
-        state["events"].append(f"claim {ns}")
+        state["events"].extend(f"claim {ns}" for ns in names)
         try:
             yield state["held"]
         finally:
-            state["events"].append(f"release {ns}")
+            state["events"].extend(f"release {ns}" for ns in reversed(names))
 
     async def count(org: str, ns: str, uri: str, *, revision: int, upto_version: int) -> int:
         return state["chunks"][ns]
@@ -139,6 +154,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         admission: Any,
         *,
         turn_map: Any = None,
+        label: Any = None,
     ) -> move._Copy:
         failure = state["fail"].get(doc.source_uri)
         if failure is not None:
@@ -176,7 +192,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(move.documents_repo, "get_many_by_uris", get_many)
     monkeypatch.setattr(move.documents_repo, "publication_may_land", no)
     monkeypatch.setattr(move.ingest_jobs, "open_for_source", no)
-    monkeypatch.setattr(move.source_claims, "claim_source", claim)
+    monkeypatch.setattr(move.source_claims, "claim_keys", claim)
     monkeypatch.setattr(move.blobs, "ch_now_s", now)
     monkeypatch.setattr(move, "_erasing", erasing)
     monkeypatch.setattr(move, "_store_originals", originals)
@@ -228,7 +244,7 @@ async def test_the_arrival_ends_the_edges_there_unless_the_carry_ended_them(
     """A carry that ran copied the page's edges and ended those a deleted document left
     where it went, so the arrival's effects keep the live ones (`ended`). A carry that
     failed copied none: the arrival ends them (`end`), so the page inherits no deleted
-    document's sources."""
+    document's sources. A failed carry of its owned links changes neither."""
     handed: list[list[WriteContext]] = []
 
     async def deleted(doc: DocumentRow) -> bool:
@@ -244,8 +260,21 @@ async def test_the_arrival_ends_the_edges_there_unless_the_carry_ended_them(
     async def fails(doc: DocumentRow, dst: DocumentRow) -> None:
         raise RuntimeError("ClickHouse is down")
 
+    links_carried: list[tuple[str, str]] = []
+
+    async def links_down(doc: DocumentRow, dst: DocumentRow, actor: str) -> None:
+        links_carried.append((doc.namespace, dst.namespace))
+        raise RuntimeError("ClickHouse is down")
+
     monkeypatch.setattr(move, "_delete_source", deleted)
     monkeypatch.setattr(move.document_effects, "after_publish_many", effects)
+
+    async def rows_may_exist() -> bool:
+        return True
+
+    # The owned links' carry fails each time: it never reads as a failed carry of the edges.
+    monkeypatch.setattr(move.item_links_write, "may_hold_rows", rows_may_exist)
+    monkeypatch.setattr(move.item_links_write, "_carried", links_down)
     src, there = _doc("src"), _doc("dst", version=99)
     for carry in (carried, fails):
         monkeypatch.setattr(move, "_carry", carry)
@@ -255,6 +284,82 @@ async def test_the_arrival_ends_the_edges_there_unless_the_carry_ended_them(
         [("dst", False, "ended"), ("src", True, "end")],
         [("dst", False, "end"), ("src", True, "end")],
     ]
+    assert links_carried == [("src", "dst"), ("src", "dst")]
+
+
+# Bot x read `handbook`, granted to everyone in the org, and wrote into `src`, which the
+# public does not reach: the label dropped `handbook` for every reader of `src`.
+HANDBOOK = "handbook#0:everyone"
+OTHER, THIRD = "doc://b.md", "doc://c.md"
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+
+async def _stored(path: Path, *docs: DocumentRow) -> dict[str, DocumentRow]:
+    """`docs` written to loom.documents as a write builds their rows, and read back by the
+    read the move makes: the label columns are what the store holds."""
+    kept = KeptCH(path, ddl("documents"))
+    await kept.insert("loom.documents", [dict(documents_repo.build_document_row(d)) for d in docs])
+    read = await read_documents(ORG, "src", [d.source_uri for d in docs], ch=kept)
+    return {d.source_uri: d for d in read}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "label",
+    [
+        {"reach_removed": [HANDBOOK]},
+        # Defence in depth: a write whose label has entries is stored in the target's
+        # derived shadow, which the move never reads, so no write leaves this row in `src`.
+        {"input_namespaces": ["r1#0"], "label_set_id": 7},
+        # x read `dst`, granted to everyone, and wrote into `src`: kept on the copy, the
+        # removal would hide it from `dst`'s pushed sets and refuse `dst`'s export.
+        {"reach_removed": ["dst#0:everyone"]},
+    ],
+    ids=["removals_alone", "entries", "removal_of_where_it_goes"],
+)
+async def test_a_labelled_document_refuses_the_call_before_any_claim(
+    store: dict[str, Any], tmp_path: Path, label: dict[str, Any]
+) -> None:
+    store["src"] = await _stored(tmp_path, _doc("src", **label), _doc("src", OTHER))
+    assert store["src"][URI].model_dump(include=set(label)) == label
+    with pytest.raises(LabelledCopyRefusedError) as refused:
+        await _run(uris=[OTHER, URI])
+    assert refused.value.code == "LABELLED_COPY_REFUSED"
+    assert refused.value.extra == {"labelled": [URI], "labelled_count": 1}
+    assert repr(URI) in str(refused.value) and repr(OTHER) not in str(refused.value)
+    # Nothing moves, the unlabelled document either.
+    assert store["events"] == [] and store["originals"] == []
+    assert store["copied"] == [] and store["deleted"] == []
+
+
+@needs_clickhouse
+async def test_the_refusal_names_every_labelled_document_in_the_calls_order(
+    store: dict[str, Any], tmp_path: Path
+) -> None:
+    store["src"] = await _stored(
+        tmp_path,
+        _doc("src", reach_removed=[HANDBOOK]),
+        _doc("src", OTHER),
+        _doc("src", THIRD, reach_removed=["dst#0:everyone"]),
+    )
+    with pytest.raises(LabelledCopyRefusedError) as refused:
+        await _run(uris=[THIRD, OTHER, URI])
+    assert refused.value.extra == {"labelled": [THIRD, URI], "labelled_count": 2}
+    assert str(refused.value).startswith(f"knowledge.move refuses {THIRD!r} and 1 other document:")
+    assert store["copied"] == [] and store["deleted"] == []
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "label", [{}, {"derived_from_run": "run-1"}], ids=["unlabelled", "run_alone"]
+)
+async def test_a_document_whose_copy_keeps_no_label_moves(
+    store: dict[str, Any], tmp_path: Path, label: dict[str, Any]
+) -> None:
+    store["src"] = await _stored(tmp_path, _doc("src", **label))
+    assert store["src"][URI].model_dump(include=set(label)) == label
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert store["copied"] == [URI] and store["deleted"] == [URI]
 
 
 async def test_a_place_the_caller_cannot_write_moves_nothing_and_says_found_false(
@@ -269,6 +374,27 @@ async def test_a_place_the_caller_cannot_write_moves_nothing_and_says_found_fals
 async def test_the_same_place_is_refused(store: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         await _run(to="src")
+
+
+async def test_a_namespace_with_a_default_label_moves_nothing_out(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A moved document keeps its label, which never names the namespace it leaves: moved
+    out of a labelled namespace, it would reach every reader of the other one."""
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "src", "default_label": ["k"]}])
+
+    grant_cache.clear()
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    try:
+        with pytest.raises(ValidationError) as refused:
+            await _run()
+    finally:
+        grant_cache.clear()
+    assert refused.value.extra["reason"] == "source_labelled"
+    assert (store["copied"], store["deleted"], store["audited"]) == ([], [], [])
 
 
 async def test_me_from_a_caller_that_is_not_an_end_user_is_refused(store: dict[str, Any]) -> None:
@@ -805,6 +931,10 @@ async def test_a_copy_there_with_chunks_missing_stays_where_it_was_if_the_copy_f
     assert store["deleted"] == []
 
 
+async def _vectors_kept() -> bool:
+    return False
+
+
 @pytest.fixture
 def real_copy(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """`store` with the move's own copy and take-back, over fake statements: the chunk copy
@@ -840,6 +970,9 @@ def real_copy(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[st
     monkeypatch.setattr(retention_stamp, "stamps", stamps)
     monkeypatch.setattr(move, "_remove_copy", take_back)
     monkeypatch.setattr(move.chunks_repo, "copy_revision", copy_revision)
+    # The copy rows go in before the chunks; this fake holds no copy.
+    monkeypatch.setattr(move.chunk_writes.vector_copy_repo, "copy_revision_rows", nothing)
+    monkeypatch.setattr(move.chunk_writes, "vectors_dropped", _vectors_kept)
     monkeypatch.setattr(move.chunks_repo, "embedding_models", models)
     monkeypatch.setattr(move.held_items, "rows_of", no_rows)
     for repo, names in (
@@ -989,18 +1122,18 @@ async def test_a_claim_cut_off_during_the_copy_takes_it_back_and_answers_busy(
     events = real_copy["events"]
 
     @asynccontextmanager
-    async def cut_off_claim(org: str, ns: str, uri: str, *, wait_s: float = 10):
+    async def cut_off_claim(org: str, keys: Any, *, wait_s: float = 10):
         # As `leases.holding`: the block is cut off at its share of the TTL.
-        events.append(f"claim {ns}")
+        events.append("claim")
         try:
             async with asyncio.timeout(0.05):
                 yield True
         except TimeoutError as e:
             raise ClaimExpired("cut off") from e
         finally:
-            events.append(f"release {ns}")
+            events.append("release")
 
-    monkeypatch.setattr(move.source_claims, "claim_source", cut_off_claim)
+    monkeypatch.setattr(move.source_claims, "claim_keys", cut_off_claim)
     assert _answers(await _run()) == [(URI, False, "busy")]
     assert "taken back" in events
     assert events.index("taken back") < min(
@@ -1053,7 +1186,7 @@ async def test_a_table_cleanup_past_the_claims_cut_off_still_counts_the_move(
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     @asynccontextmanager
-    async def cut_off_claim(org: str, ns: str, uri: str, *, wait_s: float = 10):
+    async def cut_off_claim(org: str, keys: Any, *, wait_s: float = 10):
         # As `leases.holding`: the block is cut off at its share of the TTL.
         try:
             async with asyncio.timeout(0.05):
@@ -1061,7 +1194,7 @@ async def test_a_table_cleanup_past_the_claims_cut_off_still_counts_the_move(
         except TimeoutError as e:
             raise ClaimExpired("cut off") from e
 
-    monkeypatch.setattr(move.source_claims, "claim_source", cut_off_claim)
+    monkeypatch.setattr(move.source_claims, "claim_keys", cut_off_claim)
     store["forget_wait_s"] = 0.2  # longer than the claims last
     out = await _run()
     assert _answers(out) == [(URI, True, "")]
@@ -1207,14 +1340,13 @@ async def test_a_cancel_while_the_claims_are_given_up_still_audits_the_move(
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     @asynccontextmanager
-    async def cancelled_on_release(org: str, ns: str, uri: str, *, wait_s: float = 10):
+    async def cancelled_on_release(org: str, keys: Any, *, wait_s: float = 10):
         try:
             yield True
         finally:
-            if ns == "src":  # the request's cancel lands as this claim is given up
-                raise asyncio.CancelledError
+            raise asyncio.CancelledError  # the request's cancel lands as the claims are given up
 
-    monkeypatch.setattr(move.source_claims, "claim_source", cancelled_on_release)
+    monkeypatch.setattr(move.source_claims, "claim_keys", cancelled_on_release)
     with pytest.raises(asyncio.CancelledError):
         await _run()
     assert store["deleted"] == [URI] and store["forgotten"] == [URI]
@@ -1265,7 +1397,7 @@ async def test_a_claim_cut_off_while_the_tombstone_is_in_flight_answers_moved(
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     @asynccontextmanager
-    async def cut_off_claim(org: str, ns: str, uri: str, *, wait_s: float = 10):
+    async def cut_off_claim(org: str, keys: Any, *, wait_s: float = 10):
         try:
             async with asyncio.timeout(0.05):
                 yield True
@@ -1276,7 +1408,7 @@ async def test_a_claim_cut_off_while_the_tombstone_is_in_flight_answers_moved(
         await asyncio.sleep(0.2)  # past the claims' cut-off
         store["deleted"].append(doc.source_uri)
 
-    monkeypatch.setattr(move.source_claims, "claim_source", cut_off_claim)
+    monkeypatch.setattr(move.source_claims, "claim_keys", cut_off_claim)
     monkeypatch.setattr(move, "_delete_source", slow_delete)
     assert _answers(await _run()) == [(URI, True, "")]
     assert store["forgotten"] == [URI]
@@ -1346,7 +1478,7 @@ async def test_a_delete_refused_after_the_claims_cut_off_still_takes_the_copy_ba
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     @asynccontextmanager
-    async def cut_off_claim(org: str, ns: str, uri: str, *, wait_s: float = 10):
+    async def cut_off_claim(org: str, keys: Any, *, wait_s: float = 10):
         try:
             async with asyncio.timeout(0.05):
                 yield True
@@ -1357,7 +1489,7 @@ async def test_a_delete_refused_after_the_claims_cut_off_still_takes_the_copy_ba
         await asyncio.sleep(0.2)  # its commit waits past the claims' cut-off
         raise HeadMoved(doc.source_uri)
 
-    monkeypatch.setattr(move.source_claims, "claim_source", cut_off_claim)
+    monkeypatch.setattr(move.source_claims, "claim_keys", cut_off_claim)
     monkeypatch.setattr(move, "_delete_source", refused_late)
     assert _answers(await _run()) == [(URI, False, "busy")]
     assert store["taken_back"] == [URI] and store["audited"] == []

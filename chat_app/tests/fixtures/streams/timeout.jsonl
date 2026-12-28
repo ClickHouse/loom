@@ -1,0 +1,4 @@
+{"choices": [], "id": "<run_id>", "object": "loom.step", "steps": [{"duration_ms": 0, "label": "Searching memories", "ok": true, "op": "memory.search", "origin": "host_context", "phase": "searching"}, {"duration_ms": 0, "label": "Searching documents", "ok": true, "op": "knowledge.search", "origin": "host_context", "phase": "searching"}]}
+{"choices": [], "duration_ms": 0, "id": "<run_id>", "object": "loom.context", "operation": "memory.search", "origin": "host_context", "outcome": "ok"}
+{"choices": [], "duration_ms": 0, "id": "<run_id>", "object": "loom.context", "operation": "knowledge.search", "origin": "host_context", "outcome": "ok"}
+{"error": {"category": "dependency", "code": "ASSISTANT_UPSTREAM_FAILED", "message": "the answer exceeded its total deadline", "next_step": "This answer took too long; narrow the question or try again.", "outcome": "timeout", "reason": "deadline", "retry_after_s": 5, "retryable": true, "status": 503}}

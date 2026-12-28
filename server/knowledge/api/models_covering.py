@@ -9,14 +9,17 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.code.domain.index.remote import RepoReference
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_anchors import CheckStateOut, MarkOut
 from server.knowledge.domain.mark_notes import WriteMode
 from server.knowledge.domain.text_owner import TextOwner
 from server.memory.domain.use_guidance import UseGuidance
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 
-class KnowledgeCoveringInput(ReplyChars):
+class KnowledgeCoveringInput(ReplyResume, PerItemInput, AudienceInput):
     """The sections that describe one file or one symbol of a repository."""
 
     org: str
@@ -44,13 +47,13 @@ class CoveringAnchor(BaseModel):
     """The anchor that ties a section to the file or symbol."""
 
     # The declaration as written: `#Invoice.total`, `src/billing/**`, `validateToken`.
-    declared: str
+    declared: Annotated[str, CONTENT]
     channel: Literal["frontmatter", "inline", "automatic"]
     kind: Literal["symbol", "file", "glob"]
     # Where it resolved: the file (symbol, file) or the glob's literal prefix ('' for none).
-    path: str = ""
+    path: Annotated[str, CONTENT] = ""
     # A symbol's name without its module part (`Invoice.total`); '' otherwise.
-    name: str = ""
+    name: Annotated[str, CONTENT] = ""
     # A symbol's lines at the commit the anchor was last checked at; 0 otherwise.
     start_line: int = 0
     end_line: int = 0
@@ -67,13 +70,19 @@ class CoveringRow(BaseModel):
     title: str
     # Where the document's text is changed.
     text_owner: TextOwner
+    # The document's source class: `imported` or `external` for text copied from outside
+    # Loom or read live, whose title and repository path an MCP reply fences.
+    source_class: str = ""
     # How lines name the section: `docs/specs/auth.md › Token validation` for a
-    # repository document, else `[source_uri] Title › Heading`.
-    location: str
+    # repository document, else `[source_uri] Title › Heading`. Over MCP, and in the file
+    # hook's rows (`HookDocumentRow`, `AnchoredSection`) on every transport, for a copied
+    # document, the file is named by its field (the file `text_owner.repo_path` names) and
+    # no title is given, and so are the row's lines and note.
+    location: Annotated[str, CONTENT]
     # The section's address (heading, or path joined with ` > `, `[2]` for a duplicate);
     # '' for the document level.
-    section: str
-    section_path: list[str] = Field(default_factory=list)
+    section: Annotated[str, CONTENT]
+    section_path: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # 1 unless the section is the n-th of siblings with the same heading path.
     section_ordinal: int = 1
     # The section's body hash on trunk (normalized as `section_sha256` everywhere).
@@ -92,7 +101,7 @@ class CoveringRow(BaseModel):
     not_in_hook: Literal["", "not_taken_up", "host_loaded", "glob_without_prefix"] = ""
 
 
-class KnowledgeCoveringOutput(BaseModel):
+class KnowledgeCoveringOutput(AudienceEcho):
     # The repository's id (10 hex); the request's `repo` as read when it is unknown.
     repo: str
     # Its trunk code namespace; '' when unknown or unreadable.
@@ -117,90 +126,102 @@ class CheckoutLinesOut(BaseModel):
     # `git merge-base --is-ancestor <marking_commit> HEAD` succeeds.
     marking_commit: str
     # Names the section's text cites that no longer resolve on trunk.
-    gone_names: list[str] = Field(default_factory=list)
+    gone_names: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The lines the hook chooses among, as it prints them: the checkout changes the
     # section; it changes it but still names a gone name (by that name); it predates the
     # commit that marked the section.
-    changes: str
-    still_names: dict[str, str] = Field(default_factory=dict)
-    predates: str
+    changes: Annotated[str, CONTENT]
+    still_names: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
+    predates: Annotated[str, CONTENT]
 
 
 class HookDocumentRow(CoveringRow):
-    """A covering row as the file hook prints it."""
+    """A covering row as the file hook prints it.
+
+    For a document copied from outside Loom (`source_class` `imported` or `external`), on
+    every transport, since the hook prints them as served: its lines name the file by its
+    field, followed on the line by the path, fenced, and the row's own line by a page's
+    title, fenced; its `text` is fenced whole."""
 
     # `  - <location> (<anchor>)`, naming the writer when an agent wrote the section.
-    line: str
+    line: Annotated[str, CONTENT]
     # `  - <location>`: the line once the session's document budget is spent.
-    short_line: str
+    short_line: Annotated[str, CONTENT]
     # The section's text whole, each line indented four spaces; '' unless it is the
     # nearest row whose text holds no section with a demoting mark and it fits
     # `document_token_budget`.
     text: str = ""
     # Printed above `text` when nearer sections are marked and this row's text is shown in
     # their place: "(nearer sections are possibly stale; showing <location>)"; '' otherwise.
-    substituted: str = ""
-    # Who wrote the section's revision, and its source class.
+    substituted: Annotated[str, CONTENT] = ""
+    # Who wrote the section's revision.
     author_kind: Literal["person", "agent", "worker"] = "person"
-    source_class: str = ""
     # Where to read the section: the local file and heading for a repository document,
     # else a knowledge.outline call.
-    pointer: str
+    pointer: Annotated[str, CONTENT]
     # The mark's note for this reader, indented; '' when unmarked.
-    note: str = ""
+    note: Annotated[str, CONTENT] = ""
     # A repository document of the requested repository whose note words an open code
     # mark: that mark's checkout lines (the section's own mark first).
     checkout: CheckoutLinesOut | None = None
     # A repository document of the requested repository (a file of the caller's
     # checkout): its path from the repository root; '' otherwise.
-    local_path: str = ""
+    local_path: Annotated[str, CONTENT] = ""
 
 
 class HookMarkRow(BaseModel):
     """An open mark of the repository document read."""
 
-    location: str
-    section: str
-    section_path: list[str] = Field(default_factory=list)
+    # The document's class when its text was copied from outside Loom (`imported`,
+    # `external`), '' for Loom's own: a reply that fences copied text reads it.
+    source_class: str = ""
+    location: Annotated[str, CONTENT]
+    section: Annotated[str, CONTENT]
+    section_path: Annotated[list[str], CONTENT] = Field(default_factory=list)
     section_ordinal: int = 1
     # The section's current trunk hash (its parse record).
     section_sha256: str
-    # `  - <location>: <note>`.
-    line: str
+    # `  - <location>: <note>`, a decision's text the note quotes fenced as data on the
+    # line.
+    line: Annotated[str, CONTENT]
     # `  - <location>`: the line once the session's document budget is spent.
-    short_line: str
+    short_line: Annotated[str, CONTENT]
     mark: MarkOut
     checkout: CheckoutLinesOut
 
 
 class AnchoredSection(BaseModel):
-    """A section that describes a symbol of the file read."""
+    """A section that describes a symbol of the file read.
+
+    Its edit lines name a copied document's file as `HookDocumentRow`'s lines do."""
 
     namespace: str
     source_uri: str
-    section: str
-    location: str
-    section_path: list[str] = Field(default_factory=list)
+    section: Annotated[str, CONTENT]
+    location: Annotated[str, CONTENT]
+    section_path: Annotated[list[str], CONTENT] = Field(default_factory=list)
     ordinal: int = 1
     text_owner: TextOwner
+    # The document's source class, as `CoveringRow.source_class`.
+    source_class: str = ""
     mark: MarkOut | None = None
     # How the reader changes the section's text.
     write_mode: WriteMode
     # The line before an edit of the symbol: `<location> describes <symbol> in this file`
     # and what the change asks of the section.
-    edit_line: str
+    edit_line: Annotated[str, CONTENT]
     # `<location> describes <symbol> in this file.`
-    edit_line_short: str
+    edit_line_short: Annotated[str, CONTENT]
 
 
 class AnchoredSymbol(BaseModel):
     """A symbol of the file read that sections describe."""
 
     # The name without its module part, as lines print it.
-    symbol: str
+    symbol: Annotated[str, CONTENT]
     qualified_name: str
     # The last component, which an edit's text is searched for.
-    name: str
+    name: Annotated[str, CONTENT]
     # Its lines in the indexed blob.
     start_line: int
     end_line: int

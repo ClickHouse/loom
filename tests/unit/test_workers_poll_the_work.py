@@ -132,6 +132,8 @@ async def test_the_supervisor_sleeps_the_idle_interval_after_an_idle_pass_and_th
             pass
 
     monkeypatch.setattr(ev_mod, "get_emitter", lambda: _Em())
+    # No boot stagger: it waits through `_sleep_or_drain` too, which stops the loop here.
+    monkeypatch.setattr(sup, "first_pass_delay", lambda spec: 0.0)
     slept: list[float] = []
 
     async def _idle() -> None:
@@ -161,7 +163,6 @@ async def test_the_supervisor_sleeps_the_idle_interval_after_an_idle_pass_and_th
 
 
 def test_mark_idle_outside_a_pass_is_quiet_and_inside_sets_the_flag() -> None:
-    pass_context.clear()
     pass_context.mark_idle()  # no context: a debug line, never an error
     ctx = pass_context.begin("w")
     try:
@@ -579,6 +580,8 @@ def ee_env(monkeypatch: pytest.MonkeyPatch):
             "value": f"Alice {i}",
             "version": 1,
             "content_sha256": "",
+            "label_set_id": 0,
+            "reach_removed": [],
         }
         for i in range(6)
     ]
@@ -596,13 +599,13 @@ def ee_env(monkeypatch: pytest.MonkeyPatch):
         return {"memory": len(items), "memory_embeddings": len(items)}
 
     async def _extract(v):
-        return ["alice"]
+        return ee.Named(["alice"], {})
 
     monkeypatch.setattr(memory_repo, "find_unentitied_memories", _find)
     monkeypatch.setattr(memory_repo, "apply_entities_batch", _batch)
     monkeypatch.setattr(ee, "namespaces_over_cap", _caps)
     monkeypatch.setattr(ee, "_extract", _extract)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     monkeypatch.setattr(ee, "_heal_due", lambda now=None: False)
     ee._parse_fail_streaks.clear()
     return env
@@ -652,6 +655,22 @@ async def test_a_busy_pass_does_not_mark_idle(ee_env) -> None:
         assert pass_context.current().idle is False
     finally:
         pass_context.clear()
+
+
+async def test_a_unit_pass_reads_no_ontology(ee_env, monkeypatch) -> None:
+    """Unmarked, a unit test's extractor reads no namespace's ontology
+    (`_no_extractor_ontology_read`), so a ClickHouse listening on this host decides
+    nothing: its calls stay untyped and its pass clean."""
+    from server.identity.app import namespace_ontology
+    from server.memory.workers import entity_extractor as ee
+
+    async def read(org: str, namespace: str, **kw: Any) -> Any:
+        raise AssertionError("the ontology was read")
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", read)
+    with pass_context.ensure_pass("entity_extractor") as ctx:
+        await ee.run_pass()
+    assert ctx.count == 0 and len(ee_env["batches"][0]) == 6
 
 
 # ------------------------------------------------ memory_repo.apply_entities_batch

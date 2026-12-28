@@ -74,9 +74,8 @@ export function placeErrorCopy(err: unknown): { text: string; blocks: boolean } 
   return { text: errorLine(err), blocks: false };
 }
 
-/** Whether the sync writes `s` into the namespace's mirror, as the server's
- *  `mirror_synced` reads it: a mirrored folder-store source, or a person's connected
- *  page or project source. */
+/** Whether the sync writes `s` into the namespace's mirror: the server's `mirror_synced`,
+ *  as `MIRROR_SYNCED_MODES` lists it. */
 function mirrorSynced(s: KnowledgeSource): boolean {
   if (isWorkerSource(s) || s.access !== "mirrored") return false;
   return (MIRROR_SYNCED_MODES[s.kind] ?? []).includes(s.credential_mode);
@@ -176,6 +175,8 @@ export function PlaceLegalHoldDialog({
   const [choice, setChoice] = useState<string>("new");
   const [holds, setHolds] = useState<LegalHold[] | null>(null);
   const [coverage, setCoverage] = useState<LegalHold | null>(null);
+  // What the dry run warns of: a target that covers a rolling source.
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [line, setLine] = useState<string | null>(null);
   const [blocked, setBlocked] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -219,6 +220,7 @@ export function PlaceLegalHoldDialog({
   const ready = (joins !== null || reason.trim() !== "") && targets.length > 0;
   const changed = () => {
     setCoverage(null);
+    setWarnings([]);
     setLine(null);
   };
 
@@ -233,8 +235,10 @@ export function PlaceLegalHoldDialog({
           ? await placeLegalHold(scope, { reason: reason.trim(), targets, dry_run: dryRun })
           : await updateLegalHold(scope, { hold_id: joins, add_targets: targets, dry_run: dryRun });
       if (!mounted.current) return;
-      if (dryRun) setCoverage(r.hold);
-      else onPlaced(r.hold);
+      if (dryRun) {
+        setCoverage(r.hold);
+        setWarnings(r.warnings ?? []);
+      } else onPlaced(r.hold);
     } catch (err) {
       if (!mounted.current) return;
       const copy = placeErrorCopy(err);
@@ -368,6 +372,7 @@ export function PlaceLegalHoldDialog({
           </p>
         )}
         {coverage && conflictsLine(coverage) && <Alert role="status" state="warning" text={conflictsLine(coverage)} />}
+        {coverage && warnings.map((w) => <Alert key={w} role="status" state="warning" text={w} />)}
         {line && <Alert role="alert" state="danger" text={line} />}
         {blocked && <Alert role="status" state="warning" text={blocked} />}
         <ModalFooter>

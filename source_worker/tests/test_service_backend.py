@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 import pytest
+from loom_source_worker._syntax import ProfileRefused
 from loom_source_worker.service_backend import (
     Profile,
     ServiceBackend,
@@ -58,6 +59,23 @@ async def test_a_claimed_source_gets_the_reader_of_its_profile() -> None:
     ]
     assert [put["document_id"] for put in loom.sent("put")] == ["a"]
     assert loom.sent("commit")[-1]["error"] == ""
+
+
+async def test_a_claim_that_names_no_access_binds_a_namespace_source() -> None:
+    """Fails when the claim of a server that names no access mode or permission lag bound
+    binds its source as mirrored, or with a bound: the reader would send each document's
+    access list to a server that stores none."""
+    profile = _profile(_PAGES)
+    built: list[Pages] = []
+
+    def pages(held: Profile) -> Pages:
+        built.append(Pages(held))
+        return built[-1]
+
+    backend = ServiceBackend([profile], {"pages": pages})
+    assert await _turn(Loom(digest=profile.digest), backend) == "done"
+    [[binding]] = [reader.bound for reader in built]
+    assert (binding.access, binding.permission_lag_bound_s) == ("namespace", 0)
 
 
 async def test_a_digest_the_worker_does_not_hold_ends_the_turn_with_mapping_changed() -> None:
@@ -245,6 +263,27 @@ def test_a_conformance_block_is_part_of_the_digest_and_not_of_the_config() -> No
     ):
         with pytest.raises(ValueError, match="conformance block is malformed"):
             _profile({**_PAGES, "conformance": block})
+
+
+def test_a_link_pattern_is_part_of_the_digest_and_not_of_the_config() -> None:
+    """Fails when a profile's `link_pattern` reaches its reader's configuration, leaves
+    its digest unchanged, or is admitted when the pattern breaks a rule; a refusal names
+    the rule and never the pattern."""
+    plain = _profile(_PAGES)
+    linked = _profile({**_PAGES, "link_pattern": "https://wiki.example.com/pages/{id}"})
+    assert linked.config == plain.config and "link_pattern" not in linked.config
+    assert linked.digest != plain.digest
+    assert (linked.link_pattern, plain.link_pattern) == ("https://wiki.example.com/pages/{id}", "")
+    backend = ServiceBackend([linked, plain], readers={"pages": Pages})
+    assert backend.link_pattern(dataclasses.replace(BINDING, profile_digest=linked.digest)) == (
+        linked.link_pattern
+    )
+    assert backend.link_pattern(dataclasses.replace(BINDING, profile_digest=plain.digest)) == ""
+    with pytest.raises(ProfileRefused, match="breaks the id rule") as refused:
+        _profile({**_PAGES, "link_pattern": "https://wiki.example.com/{id}/{id}"})
+    assert refused.value.where == "$.link_pattern" and "wiki.example.com" not in str(refused.value)
+    with pytest.raises(ProfileRefused, match="one {id}"):
+        _profile({**_PAGES, "link_pattern": ["https://wiki.example.com/{id}"]})
 
 
 async def test_a_qualification_plan_needs_a_block_and_a_reader(tmp_path: Path) -> None:

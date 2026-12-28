@@ -46,12 +46,13 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import Annotated, Any, Final, Literal
 from urllib.parse import quote, unquote
 
 from pydantic import BaseModel, Field
 
 from server.code.domain.index.remote import stored_reference
+from server.core.content_tag import CONTENT
 
 PROMPT_VERSION = "sb-5"
 
@@ -138,24 +139,24 @@ class BriefEvent(BaseModel):
 
 
 class BriefDecision(BaseModel):
-    what: str = Field(default="", max_length=TEXT_CAP)
-    why: str = Field(default="", max_length=TEXT_CAP)
+    what: Annotated[str, CONTENT] = Field(default="", max_length=TEXT_CAP)
+    why: Annotated[str, CONTENT] = Field(default="", max_length=TEXT_CAP)
 
 
 class BriefDeadEnd(BaseModel):
-    tried: str = Field(default="", max_length=TEXT_CAP)
-    why_not: str = Field(default="", max_length=TEXT_CAP)
+    tried: Annotated[str, CONTENT] = Field(default="", max_length=TEXT_CAP)
+    why_not: Annotated[str, CONTENT] = Field(default="", max_length=TEXT_CAP)
 
 
 class BriefDone(BaseModel):
     """A finished piece of the work and the identifier that proves it."""
 
-    what: str = Field(default="", max_length=TEXT_CAP)
+    what: Annotated[str, CONTENT] = Field(default="", max_length=TEXT_CAP)
     ref: str = Field(default="", max_length=200)
 
 
 class BriefFile(BaseModel):
-    path: str = Field(default="", max_length=500)
+    path: Annotated[str, CONTENT] = Field(default="", max_length=500)
     role: str = Field(default="", max_length=200)
 
 
@@ -171,22 +172,22 @@ class BriefSections(BaseModel):
     them, except constraints and pointers (and, from events, files), which
     merge; history sections (decisions, dead_ends, done) accumulate."""
 
-    goal: str = Field(default="", max_length=GOAL_CAP)
-    status: str = Field(default="", max_length=STATUS_CAP)
+    goal: Annotated[str, CONTENT] = Field(default="", max_length=GOAL_CAP)
+    status: Annotated[str, CONTENT] = Field(default="", max_length=STATUS_CAP)
     # The command or CI check and the result observed in the session.
-    verification: str = Field(default="", max_length=TEXT_CAP)
+    verification: Annotated[str, CONTENT] = Field(default="", max_length=TEXT_CAP)
     decisions: list[BriefDecision] = Field(default_factory=list, max_length=40)
     dead_ends: list[BriefDeadEnd] = Field(default_factory=list, max_length=40)
     done: list[BriefDone] = Field(default_factory=list, max_length=60)
-    open_questions: list[str] = Field(default_factory=list, max_length=40)
-    next_steps: list[str] = Field(default_factory=list, max_length=40)
+    open_questions: Annotated[list[str], CONTENT] = Field(default_factory=list, max_length=40)
+    next_steps: Annotated[list[str], CONTENT] = Field(default_factory=list, max_length=40)
     files: list[BriefFile] = Field(default_factory=list, max_length=60)
-    constraints: list[str] = Field(default_factory=list, max_length=40)
-    pointers: list[str] = Field(default_factory=list, max_length=40)
+    constraints: Annotated[list[str], CONTENT] = Field(default_factory=list, max_length=40)
+    pointers: Annotated[list[str], CONTENT] = Field(default_factory=list, max_length=40)
     # The client's own summary from its latest compaction,
     # verbatim (never revised by the model), and when it was written. Served
     # below the brief only on `session.brief_get(full=true)`.
-    client_summary: str = Field(default="", max_length=16000)
+    client_summary: Annotated[str, CONTENT] = Field(default="", max_length=16000)
     client_summary_at: str = Field(default="", max_length=40)
 
     def item_count(self) -> int:
@@ -874,7 +875,8 @@ def overlay_sections(prev: BriefSections | None, given: BriefSections) -> BriefS
     """A brief the agent wrote itself (`sections` on the save): every state
     section it filled replaces the previous one, except constraints and pointers,
     which merge into the previous ones; history sections append; the ones it left
-    empty keep the previous value."""
+    empty keep the previous value. An item without its text, or a file without its path,
+    is left out."""
     p = prev or BriefSections()
     return BriefSections(
         goal=given.goal or p.goal,
@@ -885,7 +887,7 @@ def overlay_sections(prev: BriefSections | None, given: BriefSections) -> BriefS
         done=_append_history(p.done, given.done, "what", LIST_CAPS["done"]),
         open_questions=(given.open_questions or p.open_questions)[: LIST_CAPS["open_questions"]],
         next_steps=(given.next_steps or p.next_steps)[: LIST_CAPS["next_steps"]],
-        files=(given.files or p.files)[: LIST_CAPS["files"]],
+        files=([f for f in given.files if f.path] or p.files)[: LIST_CAPS["files"]],
         constraints=_union_str(given.constraints, p.constraints, LIST_CAPS["constraints"]),
         pointers=_union_str(given.pointers, p.pointers, LIST_CAPS["pointers"]),
     )

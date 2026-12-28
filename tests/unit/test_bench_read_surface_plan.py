@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import math
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -19,8 +21,13 @@ import httpx
 import pytest
 
 from bench import read_surface as rs
+from bench._gate import MIN_LINKED_MULTI_HOP
 from bench.agent_arms import definition_sha256, tools_sha256
-from bench.raw_sessions import plan_sha256
+from bench.goal_records import load_plan
+from bench.judge_configs import fingerprint_of
+from bench.raw_sessions import plan_sha256, sha256_text, write_plan
+from server.observability.judge_trust import TrustThresholds
+from server.settings import Settings
 
 FIXTURES = Path(__file__).resolve().parents[2] / "bench" / "fixtures" / "read_surface"
 MODEL = "claude-sonnet-5-5"  # priced, so the estimate bounds the budget
@@ -79,6 +86,23 @@ def _check(
     return rs.check(plan, given or {}, items, cohorts, live)
 
 
+def _linked_inputs(tmp_path: Path, n: int) -> Path:
+    """A copy of the fixture inputs whose items hold `n` linked multi-hop items: copies of
+    the fixture's linked item under ids of their own, in place of the fixture's two."""
+    inputs = _inputs(tmp_path)
+    rows = [json.loads(line) for line in (inputs / "items.jsonl").read_text().splitlines()]
+    linked = next(r for r in rows if r["stratum"] == rs.LINKED_STRATUM)
+    rows = [r for r in rows if r["stratum"] != rs.LINKED_STRATUM]
+    rows += [{**linked, "id": f"rs-l{i:02d}"} for i in range(n)]
+    (inputs / "items.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return inputs
+
+
+def _gated(inputs: Path, *extra: str) -> tuple[dict[str, Any], list[str]]:
+    """A gated plan (judge J 0.8) on `inputs`, under a budget that holds its estimate."""
+    return _plan(inputs, "--judge-j", "0.8", "--budget", "2000", *extra)
+
+
 def _ok_plan() -> dict[str, Any]:
     plan, lines = _plan()
     assert lines == []
@@ -104,15 +128,23 @@ def test_plan_writes_plan_and_ids_and_holds_out_a_share_of_each_stratum(
     assert plan_sha256(plans[0]) == plan_sha256(plans[1])
     assert f"sha256 {plan_sha256(plans[0])}" in capsys.readouterr().out
     plan = plans[0]
-    assert len(plan["items"]) == 12 and plan["arms"] == ["a0", "a5", "b"]
+    assert len(plan["items"]) == 14 and plan["arms"] == ["a0", "a5", "b"]
     assert plan["trials"] == 3 and plan["gate"]["repeats"] == 3 and plan["gate"]["margin_pp"] == 7
-    assert plan["judge"] == {"harness": "longmemeval", "model": MODEL}
+    assert plan["judge"] == {
+        "harness": "longmemeval",
+        "model": MODEL,
+        "fingerprint": fingerprint_of("longmemeval", models=(MODEL,)),
+        "gold": "person_written",
+    }
+    assert plan["gate"]["trust_thresholds"] == dataclasses.asdict(TrustThresholds()) | {
+        "cohorts": []
+    }
     for ids in plan["strata"].values():
         held = [i for i in ids if i in plan["hold_out"]]
         assert held == ids[: math.ceil(0.3 * len(ids))]
     assert plan["aa_items"] == []
     with_aa, _ = _plan(FIXTURES, "--arms", "a0,a5,b,aa")
-    assert with_aa["aa_items"] == with_aa["items"][:3]  # 0.2 of 12, rounded up
+    assert with_aa["aa_items"] == with_aa["items"][:3]  # 0.2 of 14, rounded up
     # A plan this checkout wrote passes its check.
     assert _check(plan) == []
 
@@ -154,11 +186,12 @@ def test_check_refuses_a_plan_the_checkout_no_longer_matches(
         data["tools"][3]["description"] = "Find a person's account id."
 
     _edit_json(inputs / "per_system.json", describe)
-    # tickets_find_user is in both cohorts' residual set, so B's hash moves with it.
+    # tickets_find_user is in both cohorts' residual set, so B's hash moves with it, and
+    # the fan-out arm's, which keeps B's residual tools.
     assert _check(plan, inputs) == [
         _moved(f"cohort {c} {entry}")
         for c in cohorts
-        for entry in ("per_system_sha256", "b_tools_sha256")
+        for entry in ("per_system_sha256", "b_tools_sha256", "fanout_off")
     ]
     shutil.copy(FIXTURES / "per_system.json", inputs / "per_system.json")
 
@@ -314,6 +347,89 @@ def test_an_a5_record_keeps_five_main_tools_and_omits_with_a_reason(tmp_path: Pa
     ]
 
 
+# Each fixture cohort's system prompt hashes; a cohort file without arm_text keeps them.
+_FIXTURE_SYSTEMS = {
+    "coding_agent": {
+        "a0": "77ab13e9e34d5ca3bc04e30e55dbd9258a99c12901cb9c89f17938e25def92e3",
+        "a5": "77ab13e9e34d5ca3bc04e30e55dbd9258a99c12901cb9c89f17938e25def92e3",
+        "b": "6ffb31591174c4b348c3a1ee474b4ab2eb38c3718aa07c769d777622fc3cef87",
+    },
+    "framework_agent": {
+        "a0": "77ab13e9e34d5ca3bc04e30e55dbd9258a99c12901cb9c89f17938e25def92e3",
+        "a5": "860bfaef26a8c23a2f8c2a851284447adf7cbf33391166dff7ada0e34078a80b",
+        "b": "3586fc51b9211fba44a022a9741d7f8d37debf5346990181b7ad962358fe6ade",
+    },
+}
+
+
+def test_a_cohort_without_arm_text_keeps_its_system_prompt_hashes() -> None:
+    plan = _ok_plan()
+    for name, systems in _FIXTURE_SYSTEMS.items():
+        assert plan["cohorts"][name]["arm_system_sha256"] == systems
+        assert "arm_text_sha256" not in plan["cohorts"][name]
+
+
+def _give_arm_text(cohorts: Path, arm_text: Any) -> None:
+    def give(data: dict[str, Any]) -> None:
+        data["cohorts"]["framework_agent"]["arm_text"] = arm_text
+
+    _edit_json(cohorts, give)
+
+
+@pytest.mark.parametrize("arm", rs.PROMPT_ARMS)
+def test_an_arm_text_reaches_only_its_arm_and_moves_only_its_hashes(
+    tmp_path: Path, arm: str
+) -> None:
+    inputs = _inputs(tmp_path)
+    before, _ = _plan(inputs)
+    plain = rs.load_cohorts(inputs / "cohorts.json")["framework_agent"]
+    text = "Each ticket's state is its status field: open, blocked or closed."
+    _give_arm_text(inputs / "cohorts.json", {arm: text})
+    cohort = rs.load_cohorts(inputs / "cohorts.json")["framework_agent"]
+    # aa and the ablation arms send b's prompt, so b's text reaches them too.
+    reached = rs.LOOM_ARMS if arm == "b" else {arm}
+    for each in rs.ARMS:
+        unchanged = rs.arm_system(plain, each)
+        expected = f"{unchanged}\n\n{text}" if each in reached else unchanged
+        assert rs.arm_system(cohort, each) == expected, each
+
+    after, lines = _plan(inputs)
+    assert lines == []
+    entry, was = after["cohorts"]["framework_agent"], before["cohorts"]["framework_agent"]
+    assert entry["arm_text_sha256"] == {arm: sha256_text(text)}
+    moved = sha256_text(rs.arm_system(cohort, arm))
+    assert moved != was["arm_system_sha256"][arm]
+    assert entry["arm_system_sha256"] == {**was["arm_system_sha256"], arm: moved}
+    assert after["cohorts"]["coding_agent"] == before["cohorts"]["coding_agent"]
+    # A plan written without the text is refused at check, naming both entries.
+    assert _check(before, inputs) == [
+        _moved("cohort framework_agent arm_text_sha256"),
+        _moved("cohort framework_agent arm_system_sha256"),
+    ]
+    assert _check(after, inputs) == []
+
+
+@pytest.mark.parametrize(
+    "arm_text, error",
+    [
+        ({"a9": "text"}, 'arm_text arm "a9" is not one of a0, a5, b'),
+        # aa and the ablation arms send b's prompt; they have no text of their own.
+        ({"aa": "text"}, 'arm_text arm "aa" is not one of a0, a5, b'),
+        ({"b_rank": "text"}, 'arm_text arm "b_rank" is not one of a0, a5, b'),
+        ({"a0": " "}, "arm_text a0 is not a text"),
+        ({"a0": ["text"]}, "arm_text a0 is not a text"),
+        (["a0"], "arm_text is not an object"),
+    ],
+)
+def test_an_arm_text_outside_the_arms_with_their_own_prompt_is_refused(
+    tmp_path: Path, arm_text: Any, error: str
+) -> None:
+    inputs = _inputs(tmp_path)
+    _give_arm_text(inputs / "cohorts.json", arm_text)
+    with pytest.raises(rs.PlanInputError, match=re.escape(f"cohorts: framework_agent: {error}")):
+        rs.load_cohorts(inputs / "cohorts.json")
+
+
 class _Mcp:
     """An MCP endpoint serving one listing; `tools/list` answers 500 when `down`."""
 
@@ -408,29 +524,30 @@ def test_an_unpriced_model_cannot_bound_the_budget(dest: str, flag: str) -> None
 
 
 def test_check_composes_the_plan_again_and_refuses_what_plan_refuses(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan, _ = _plan(FIXTURES, "--judge-j", "0.8")
-    assert _check(plan) == []
+    inputs = _linked_inputs(tmp_path, MIN_LINKED_MULTI_HOP)
+    plan, _ = _gated(inputs)
+    assert _check(plan, inputs) == []
     # A hand-edited entry comes out otherwise when the plan is composed again.
     for key, value in (
         ("hold_out", []),
         ("aa_items", plan["items"][:3]),
         ("estimate_usd", [0.0, 1.0]),
     ):
-        assert _check({**plan, key: value}) == [_moved(key)]
+        assert _check({**plan, key: value}, inputs) == [_moved(key)]
     # The refusals of `plan` apply to the plan's own entries.
-    lines = _check({**plan, "budget_usd": 1.0})
+    lines = _check({**plan, "budget_usd": 1.0}, inputs)
     assert len(lines) == 1 and lines[0].endswith(
         " is above the budget $1.00; raise --budget or plan fewer items, arms or trials"
     )
-    assert _check({**plan, "gate": {**plan["gate"], "judge_j": 0.55}}) == [
+    assert _check({**plan, "gate": {**plan["gate"], "judge_j": 0.55}}, inputs) == [
         _moved("gate"),
         "plan: judge J 0.55 is below the 0.6 floor: no gate runs below it",
     ]
     # A model the price table no longer has.
     monkeypatch.setattr(rs, "is_priced", lambda model: False)
-    assert _check(plan) == [_unpriced(flag, MODEL) for flag in ("--model", "--judge-model")]
+    assert _check(plan, inputs) == [_unpriced(flag, MODEL) for flag in ("--model", "--judge-model")]
 
 
 def test_a_plan_with_no_item_of_a_cohort_in_the_file_is_refused(tmp_path: Path) -> None:
@@ -465,6 +582,20 @@ def test_item_ids_are_declared_ids_of_at_most_64_characters(tmp_path: Path) -> N
             "items: rs-c01: gold evidence 0 has no source_uri",
         ),
         ({"answer": "a"}, "items: rs-c01: gold has no evidence list"),
+        (
+            {"answer": "a", "evidence": [{"namespace": "n", "source_uri": "u"}]},
+            "items: rs-c01: gold provenance is missing; a judged item's gold answer and "
+            "evidence are written or verified by a person",
+        ),
+        (
+            {
+                "answer": "a",
+                "evidence": [{"namespace": "n", "source_uri": "u"}],
+                "provenance": "model_written",
+            },
+            "items: rs-c01: gold provenance is model_written; a judged item's gold answer "
+            "and evidence are written or verified by a person",
+        ),
     ],
 )
 def test_gold_records_are_checked_at_load(tmp_path: Path, gold: Any, error: str) -> None:
@@ -476,15 +607,193 @@ def test_gold_records_are_checked_at_load(tmp_path: Path, gold: Any, error: str)
     assert str(caught.value) == error
 
 
+def test_the_identifier_stratum_is_no_judged_gold(tmp_path: Path) -> None:
+    # The identifier stratum is scored against its identifiers, not by a judge.
+    path = tmp_path / "items.jsonl"
+    gold = {"answer": "a", "evidence": [{"namespace": "n", "source_uri": "u"}]}
+    row = {"id": "rs-i01", "cohort": "c", "stratum": "identifier", "question": "q", "gold": gold}
+    path.write_text(json.dumps(row) + "\n")
+    items = rs.load_items(path)
+    assert [it.id for it in items] == ["rs-i01"]
+    # With no judged item, no person checked any gold: the plan records none.
+    assert rs.judged_gold(items) is None
+
+
+A = "https://wiki.example.com/pages/a"
+B = "https://tickets.example.com/OPS-2"
+C = "https://tickets.example.com/OPS-3"
+D = "https://tickets.example.com/OPS-4"
+
+
+def _linked_row(path: list[tuple[str, str, str]], hops: int, evidence: str = D) -> dict[str, Any]:
+    gold = {
+        "answer": "a",
+        "evidence": [{"namespace": "n", "source_uri": evidence}],
+        "provenance": "person_written",
+    }
+    steps = [{"source": s, "relation": r, "target": t} for s, r, t in path]
+    return {
+        "id": "rs-l01",
+        "cohort": "c",
+        "stratum": rs.LINKED_STRATUM,
+        "question": "q",
+        "hops": hops,
+        "link_path": steps,
+        "gold": gold,
+    }
+
+
+def _load_row(tmp_path: Path, row: dict[str, Any]) -> list[rs.Item]:
+    path = tmp_path / "items.jsonl"
+    path.write_text(json.dumps(row) + "\n")
+    return rs.load_items(path)
+
+
+CHAIN = [(A, "references", B), (B, "caused_by", C), (C, "blocked_by", D)]
+
+
+def test_a_linked_item_walks_a_chained_path_to_its_gold_evidence(tmp_path: Path) -> None:
+    # Addresses compare in canonical form: a web address's host case does not matter.
+    path = [*CHAIN[:2], (C.replace("tickets", "TICKETS"), "blocked_by", D)]
+    (item,) = _load_row(tmp_path, _linked_row(path, 3))
+    assert item.hops == 3 and [s.target for s in item.link_path] == [B, C, D]
+    assert item.link_path[2] == rs.LinkStep(path[2][0], "blocked_by", D)
+    assert rs.hop_of(item) == "linked_multi"
+
+
+@pytest.mark.parametrize(
+    "path, hops, evidence, error",
+    [
+        (
+            [CHAIN[0], (C, "caused_by", B), CHAIN[2]],
+            3,
+            D,
+            "items: rs-l01: link_path step 1 does not start where step 0 ended",
+        ),
+        (
+            CHAIN[:1],
+            1,
+            B,
+            "items: rs-l01: stratum linked_multi_hop needs hops 2 to 4 and a link_path of that "
+            "many steps",
+        ),
+        (
+            [*CHAIN, (D, "references", A), (A, "references", B)],
+            5,
+            B,
+            "items: rs-l01: stratum linked_multi_hop needs hops 2 to 4 and a link_path of that "
+            "many steps",
+        ),
+        (
+            CHAIN,
+            2,
+            D,
+            "items: rs-l01: stratum linked_multi_hop needs hops 2 to 4 and a link_path of that "
+            "many steps",
+        ),
+        (
+            CHAIN,
+            3,
+            C,
+            "items: rs-l01: gold.evidence does not hold the target of link_path step 2",
+        ),
+        (
+            [(" ", "references", B), *CHAIN[1:]],
+            3,
+            D,
+            "items: rs-l01: link_path step 0 source is not an item address",
+        ),
+        (CHAIN, 3, "\x01", "items: rs-l01: gold evidence 0 source_uri is not an item address"),
+    ],
+)
+def test_a_linked_item_that_does_not_chain_to_its_evidence_is_refused(
+    tmp_path: Path, path: list[tuple[str, str, str]], hops: int, evidence: str, error: str
+) -> None:
+    with pytest.raises(rs.PlanInputError) as caught:
+        _load_row(tmp_path, _linked_row(path, hops, evidence))
+    assert str(caught.value) == error
+
+
+def test_a_linked_item_needs_a_gold_record(tmp_path: Path) -> None:
+    row = _linked_row(CHAIN, 3)
+    del row["gold"]
+    with pytest.raises(rs.PlanInputError) as caught:
+        _load_row(tmp_path, row)
+    assert str(caught.value) == "items: rs-l01: stratum linked_multi_hop needs a gold record"
+
+
+def test_a_linked_path_walks_at_most_the_hops_a_links_read_walks() -> None:
+    [ceiling] = [
+        m.le
+        for m in Settings.model_fields["knowledge_links_traverse_max_hops"].metadata
+        if getattr(m, "le", None) is not None
+    ]
+    assert rs.MULTI_HOP_MAX == ceiling
+
+
+def test_only_a_linked_item_has_a_link_path(tmp_path: Path) -> None:
+    row = {**_linked_row(CHAIN, 3), "stratum": "single_fact"}
+    with pytest.raises(rs.PlanInputError) as caught:
+        _load_row(tmp_path, row)
+    assert str(caught.value) == "items: rs-l01: only linked_multi_hop items have a link_path"
+    (item,) = _load_row(tmp_path, {**row, "link_path": []})
+    assert rs.hop_of(item) == "multi" and rs.hop_of(dataclasses.replace(item, hops=1)) == "single"
+
+
+def test_a_gated_plan_needs_fifty_linked_multi_hop_items(tmp_path: Path) -> None:
+    refusal = (
+        "plan: a gated plan needs the linked_multi_hop stratum with at least 50 items; it has "
+    )
+    short = _linked_inputs(tmp_path / "short", MIN_LINKED_MULTI_HOP - 1)
+    assert _gated(short)[1] == [refusal + "49"]
+    inputs = _linked_inputs(tmp_path / "enough", MIN_LINKED_MULTI_HOP)
+    gated, lines = _gated(inputs)
+    linked = gated["strata"][rs.LINKED_STRATUM]
+    assert lines == [] and len(linked) == 50
+    # The check applies the floor to the plan's own entries.
+    fewer = {**gated, "strata": {**gated["strata"], rs.LINKED_STRATUM: linked[:49]}}
+    assert _check(fewer, inputs) == [_moved("strata"), refusal + "49"]
+    # Strata that leave the linked stratum out are refused in a gated plan only.
+    six = ",".join(s for s in rs.STRATA if s != rs.LINKED_STRATUM)
+    assert _gated(inputs, "--strata", six)[1] == [refusal + "0"]
+    ungated, lines = _plan(FIXTURES)
+    assert lines == [] and ungated["strata"][rs.LINKED_STRATUM] == ["rs-f07", "rs-c07"]
+
+
+def test_the_items_hash_covers_each_link_step() -> None:
+    items = rs.load_items(FIXTURES / "items.jsonl")
+    linked = next(i for i in items if i.stratum == rs.LINKED_STRATUM)
+    moved = rs.LinkStep(linked.link_path[0].source, "mentions", linked.link_path[0].target)
+    edited = [
+        dataclasses.replace(i, link_path=(moved, *i.link_path[1:])) if i is linked else i
+        for i in items
+    ]
+    assert rs.items_sha256(edited) != rs.items_sha256(items)
+
+
 def test_a_plan_names_its_judge_and_its_judged_set_size(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         rs.parser().parse_args(
             ["plan", "--items", "i", "--cohorts", "c", "--model", MODEL, "--out", "p"]
         )
-    plan, lines = _plan(FIXTURES, "--judge-j", "0.8")
+    inputs = _linked_inputs(tmp_path, MIN_LINKED_MULTI_HOP)
+    plan, lines = _gated(inputs)
     assert lines == [] and plan["gate"]["judge_j"] == 0.8 and plan["gate"]["judged_set_min"] == 391
-    _, lines = _plan(FIXTURES, "--judge-j", "0.55")
+    _, lines = _plan(inputs, "--judge-j", "0.55", "--budget", "2000")
     assert lines == ["plan: judge J 0.55 is below the 0.6 floor: no gate runs below it"]
+
+
+def test_a_plan_names_its_goal_cohorts_and_refuses_one_the_cohort_file_lacks(
+    tmp_path: Path,
+) -> None:
+    assert _ok_plan()["goal_cohorts"] == []
+    plan, lines = _plan(FIXTURES, "--goal-cohorts", "framework_agent,coding_agent,coding_agent")
+    assert lines == [] and plan["goal_cohorts"] == ["coding_agent", "framework_agent"]
+    assert _check(plan) == []
+    write_plan(plan, tmp_path / "plan.json")
+    assert load_plan(tmp_path / "plan.json").goal_cohorts == ("coding_agent", "framework_agent")
+    _, lines = _plan(FIXTURES, "--goal-cohorts", "coding_agent,decision_questions")
+    assert lines == ["plan: goal cohort decision_questions is not a cohort of the cohort file"]
 
 
 def test_check_command_prints_ok_or_every_refusal(

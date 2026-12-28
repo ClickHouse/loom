@@ -123,7 +123,7 @@ describe("sending a change", () => {
   let toastErrorLine: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
     vi.mocked(api.excludeFromSource).mockReset();
-    toast = vi.spyOn(toasts, "toast").mockImplementation(() => {});
+    toast = vi.spyOn(toasts, "toast").mockImplementation(() => 0);
     toastErrorLine = vi.spyOn(toasts, "toastErrorLine").mockImplementation(() => {});
   });
   afterEach(() => vi.restoreAllMocks());

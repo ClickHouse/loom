@@ -35,13 +35,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import string
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
 from server.auth.sharing import PERSONAL_ALIAS, is_collection
+from server.core.ascii_case import ascii_lower
 from server.core.datetimes import as_aware_utc
 from server.core.naming import (
     NAMESPACE_MAX_LEN,
@@ -56,6 +56,7 @@ from server.core.principals import (
     AGENT,
     EVERYONE,
     GROUP,
+    PUBLIC,
     SERVICE_ACCOUNT,
     USER,
     end_user_revocation_subject,
@@ -92,6 +93,10 @@ class TargetOrg:
     # The names landed in this org that the target refuses outright, lower-cased: revoked in
     # every org, or by this org's own SCIM token.
     revoked: frozenset[str] = frozenset()
+    # The deployment id and address of an absorb begun on the target and not landed that
+    # brings this org (`server.core.absorbs_here`): its passes delete the org's rows there
+    # as their own copies, an import's among them.
+    absorbing: tuple[str, str] | None = None
 
     def holds(self, name: str, key: str) -> bool:
         """Whether namespace `name` is still landing `key`'s: finished, or its row the one
@@ -159,13 +164,10 @@ class Plan:
         return hashlib.sha256(body.encode()).hexdigest()[:16]
 
 
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
-
-
 def gate_fold(subject: str) -> str:
     """A stored subject as the gate folds it to match a person's spelling, lowered by
     `str.lower()`: ClickHouse's `lower()`, which folds ASCII letters only."""
-    return subject.translate(_ASCII_LOWER)
+    return ascii_lower(subject)
 
 
 def gate_keys(name: str) -> set[str]:
@@ -215,8 +217,8 @@ def landed_row(row: Mapping[str, Any], created_at: Any) -> bool:
 
 # A deployment's refusals, as a bundle's `revoked` section and the target's reads carry
 # them (`instance_export.revocations`): (org, subject lower-cased) pairs, org '' for one
-# that holds in every org and an org's name for one that its own SCIM token made in it
-# alone.
+# that holds in every org and an org's name for one that holds in that org alone (a
+# revocation there, or its own SCIM token's).
 Refusals = Collection[tuple[str, str]]
 
 
@@ -231,7 +233,7 @@ def revoked_subject(revoked: Refusals, org: str, subject: str) -> bool:
 
 def _collection_only(subject: str) -> bool:
     """A subject that holds grants on collections only, which do not move."""
-    return subject.startswith((GROUP, AGENT)) or subject == EVERYONE
+    return subject.startswith((GROUP, AGENT)) or subject in (EVERYONE, PUBLIC)
 
 
 def legacy_name(name: str, *, account: str = "") -> str:
@@ -365,8 +367,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         o.problem(
             f"account {name!r}: the source revoked it after an earlier bundle landed it, and "
             f"{o.target_org}/{held} still signs in on the target: revoke it there (`loom "
-            f"revoke-token --subject {held}`, which revokes {held!r} in every org of the "
-            "deployment), then plan again"
+            f"revoke-token --subject {held} --org {o.target_org}`), then plan again"
         )
         return
     # A claimed or dropped account's namespace goes with it; a mapped one's has its own rule.
@@ -403,8 +404,8 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         return
     if email and (other := o.emails.get(email)):
         o.problem(
-            f"account {name!r}: its email is also {other!r}'s, which this bundle brings too, "
-            "and single sign-on refuses an email two accounts hold: drop one",
+            f"account {name!r}: its email is also the email of {other!r}, which this bundle "
+            "brings too, and single sign-on refuses an email two accounts hold: drop one",
             key,
             "subjects",
             "drop",
@@ -761,6 +762,15 @@ def plan(
             revoked=revoked,
         )
         rows = o.rows
+        if target.absorbing is not None:
+            deployment, address = target.absorbing
+            o.problem(
+                f"orgs.{org}: an absorb begun on the target and not landed brings "
+                f"{target_org!r}, from deployment {deployment}"
+                + (f" ({address})" if address else "")
+                + ", and each of its passes deletes that org's rows there as its own copies: "
+                "map this org to another name, or let that absorb land first"
+            )
         # The rows an export writes, and no other: a checksum does not make a bundle's
         # content trusted. Another row is no landing, so neither it nor its subjects are
         # planned.

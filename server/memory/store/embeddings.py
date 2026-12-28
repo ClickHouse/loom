@@ -18,12 +18,15 @@ from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.store import refusals
 from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.rows import (
+    ATTESTATION_COLUMNS,
     EMBEDDING_PERSISTED_COLS,
     IDENTITY_COLUMNS,
     IdentityKey,
     KeyInNamespace,
+    attested_flag,
     build_embedding_row,
     created_month,
     identity_key,
@@ -84,6 +87,51 @@ async def live_embedding_rows_for_key(
     )
 
 
+# The most models `vector_models` lists for one key, which holds a row per model.
+VECTOR_MODELS_MAX = 64  # not a setting: a bound on one statement's rows
+
+
+async def vector_models(
+    org: str,
+    namespace: str,
+    ident: KeyInNamespace,
+    content_sha256: str,
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The embedding models of which the key at `ident` (agent, user_id, session_id,
+    memory_key) holds a live vector of the text whose hash is `content_sha256`, sorted:
+    memory.get's `embedding_models`. A vector stored with no content hash (written before
+    hashes, or copied from such a row) counts, as search serves it; a stub
+    (`embedding_dim = 0`), a tombstone and a vector of another text's hash do not. Only the
+    key's own rows (`private`), one per model under FINAL, with the sort-key columns in
+    PREWHERE; no vector column is read."""
+    if not content_sha256:
+        return []
+    agent, user_id, session_id, memory_key = ident
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT embedding_model
+        FROM loom.memory_embeddings FINAL
+        PREWHERE {EMB_KEY_PREWHERE} AND scope = 'private'
+        WHERE tombstoned_at IS NULL AND embedding_dim > 0
+          AND (content_sha256 = {{sha:String}} OR NOT match(content_sha256, '^[0-9a-f]{{64}}$'))
+        ORDER BY embedding_model
+        LIMIT {VECTOR_MODELS_MAX}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "a": agent,
+            "u": user_id,
+            "s": session_id,
+            "k": memory_key,
+            "sha": content_sha256,
+        },
+    )
+    return [str(r["embedding_model"]) for r in rows]
+
+
 async def mirror_status_to_embeddings(
     memory_rows: list[dict[str, Any]],
     *,
@@ -98,22 +146,26 @@ async def mirror_status_to_embeddings(
     """Re-emit each identity's live vector rows with its memory row's `status` (and
     `invalid_at`, and `tombstoned_at` for a tombstone), at the memory row's `version`, or
     at read + 1 without one; a vector at or above that version (a newer write's) and one
-    already mirrored are left alone. Read by the full identity: a key repeats across
-    identities, each with its own status. Returns the rows re-emitted (with `dry_run`,
-    the rows it would). Never raises, unless `strict`. `sequential` reads the vector
-    rows sequentially consistent, so a vector row written just before is found.
+    already mirrored are left alone, except that a tombstone retires one above it when the
+    key's head is deleted or 'high'. Read by the full identity: a key repeats across
+    identities, each with its own status. Returns the rows re-emitted (with `dry_run`, the
+    rows it would). Never raises, unless `strict`. `sequential` reads the vector rows
+    sequentially consistent, so a vector row written just before is found.
 
     `carry` names more columns copied from the memory row (a decision's `tags`): a vector
     whose carried column differs is re-emitted even when its status is mirrored already.
+    `verified` among them is derived (`_carried`): loom.memory holds the attestation, and
+    a search reads the flag from the vector row. It needs whole version rows: one without
+    the attestation columns raises KeyError.
 
     `judged` (a verdict reached after the write): only the vectors of the memory row's
-    `content_sha256` are copied, at a version drawn before a sequential read, so a
+    content (`_of_content`) are copied, at a version drawn before a sequential read, so a
     metadata copy stays below it and a newer revision's vector stays above it; a vector
     a retire hid meanwhile stays hidden."""
     ch = ch or _default_client()
     drawn = next_version() if judged else 0
     wanted: dict[IdentityKey, dict[str, Any]] = {}
-    shas: dict[IdentityKey, str] = {}
+    heads: dict[IdentityKey, dict[str, Any]] = {}
     for m in memory_rows:
         key = (
             str(m.get("org") or ""),
@@ -125,7 +177,7 @@ async def mirror_status_to_embeddings(
         )
         overrides: dict[str, Any] = {
             "status": m.get("status"),
-            **{column: m.get(column) for column in carry},
+            **{column: _carried(m, column) for column in carry},
         }
         # A served head's None is its value too: a vector served again loses the end a
         # retirement stamped on it.
@@ -137,12 +189,13 @@ async def mirror_status_to_embeddings(
             overrides["tombstoned_at"] = m.get("tombstoned_at")
         if judged:
             overrides["version"] = drawn
-            shas[key] = hash_text(m.get("content_sha256"))
+            heads[key] = m
         elif m.get("version"):
             overrides["version"] = int(m["version"])
         wanted[key] = overrides
     keys = list(wanted)
     out: list[dict[str, Any]] = []
+    above: list[dict[str, Any]] = []  # live rows a tombstone's version does not cover
     step = max(1, int(batch))
     for start in range(0, len(keys), step):
         chunk = keys[start : start + step]
@@ -157,7 +210,7 @@ async def mirror_status_to_embeddings(
             want = wanted.get(identity_key(r))
             if (
                 judged
-                and hash_text(r.get("content_sha256")) != shas.get(identity_key(r))
+                and not _of_content(r, heads[identity_key(r)])
                 and not _unproven_retirement(r, want)
             ):
                 continue  # another revision's vector
@@ -173,21 +226,58 @@ async def mirror_status_to_embeddings(
             row = _copy_row(r, want)
             if row is not None:
                 out.append(row)
+            elif "tombstoned_at" in want:
+                above.append(r)
     if dry_run:
         return len(out)
-    if out:
+    if out or above:
         try:
-            candidates = out
-            out = await insert_embedding_rows(candidates, ch=ch)
-            if not judged:
-                out += await _retire_held_status_copies(candidates, out, wanted, ch=ch)
-            await retire_copies_under_unembedded_heads(out, ch=ch)
+            out = await _send_mirrored(out, above, wanted, judged=judged, ch=ch)
         except Exception as e:  # a mirror, never the write; strict re-raises
             if strict:
                 raise
             _log.warning("status mirror: embeddings re-emit failed (%d rows): %s", len(out), e)
             return 0
     return len(out)
+
+
+def _of_content(vector: Mapping[str, Any], memory_row: Mapping[str, Any]) -> bool:
+    """Whether a vector row is of the content its memory row holds. A verification stores
+    the hash of the value as served on the memory row alone, so a vector written before it
+    can hold the value's other hash (`refusals.holds`)."""
+    sha = hash_text(vector.get("content_sha256"))
+    return sha == hash_text(memory_row.get("content_sha256")) or refusals.holds(memory_row, sha)
+
+
+def _carried(memory_row: Mapping[str, Any], column: str) -> Any:
+    """What a vector row takes for a carried `column` of `memory_row`: the row's value.
+    `verified` is no loom.memory column: it is the flag the row's search document is
+    written with (`rows.attested_flag`) and the drift repair reads, so a decision that
+    attests sets it and one that removes the attestation clears it."""
+    if column != "verified":
+        return memory_row.get(column)
+    # Indexed: a row without the attestation columns fails here; read with a default it
+    # would clear a live flag.
+    return attested_flag({c: memory_row[c] for c in ATTESTATION_COLUMNS})
+
+
+async def _send_mirrored(
+    copies: list[dict[str, Any]],
+    above: list[dict[str, Any]],
+    wanted: Mapping[IdentityKey, dict[str, Any]],
+    *,
+    judged: bool,
+    ch: _CHClient,
+) -> list[dict[str, Any]]:
+    """Insert a mirror's `copies` and retire, with those that landed under a deleted or
+    'high' head, the live rows `above` a tombstone's version. The rows it wrote."""
+    out = await insert_embedding_rows(copies, ch=ch) if copies else []
+    if not judged:
+        out += await _retire_held_status_copies(copies, out, wanted, ch=ch)
+    await retire_copies_under_unembedded_heads(
+        [*out, *above], ch=ch, sequential=judged or bool(above)
+    )
+    return out
 
 
 async def _retire_held_status_copies(
@@ -407,17 +497,22 @@ async def reemit_embedding_rows_for_keys(
     per key (one-row parts from a sweep of ~1,000 keys a pass would dominate
     memory_embeddings' part count). Each key keeps its own overrides (a
     `version` among them replaces the read row's + 1, and only rows older than it are
-    re-emitted); a key listed twice takes the last. A key in `of_content` re-emits only
+    re-emitted; a tombstone also retires a newer one whose key's head is deleted or
+    'high'); a key listed twice takes the last. A key in `of_content` re-emits only
     the rows of that content hash, so a copy never carries another version's text; the
     caller names only a real hash (`is_content_hash`), since a placeholder is shared by
-    every version written before hashes. Returns the rows re-emitted."""
+    every version written before hashes. Returns the rows re-emitted, with the newer ones a
+    tombstone retired."""
     ch = ch or _default_client()
     by_key: dict[IdentityKey, dict[str, Any]] = {k: dict(o) for k, o in items}
     keys = list(by_key)
     written = 0
     for start in range(0, len(keys), max(1, int(batch))):
-        rows = await _live_rows_for_keys(ch, keys[start : start + max(1, int(batch))])
-        out = []
+        chunk = keys[start : start + max(1, int(batch))]
+        deletion = any(by_key[k].get("tombstoned_at") is not None for k in chunk)
+        rows = await _live_rows_for_keys(ch, chunk, sequential=deletion)
+        out: list[dict[str, Any]] = []
+        above: list[dict[str, Any]] = []
         for r in rows:
             key = identity_key(r)
             want = (of_content or {}).get(key)
@@ -427,10 +522,15 @@ async def reemit_embedding_rows_for_keys(
             row = _copy_row(r, overrides) if overrides is not None else None
             if row is not None:
                 out.append(row)
-        if out:
-            out = await insert_embedding_rows(out, ch=ch)
-            await retire_copies_under_unembedded_heads(out, ch=ch)
-            written += len(out)
+            elif overrides is not None and overrides.get("tombstoned_at") is not None:
+                above.append(r)
+        if out or above:
+            out = await insert_embedding_rows(out, ch=ch) if out else []
+            retired = await retire_copies_under_unembedded_heads(
+                [*out, *above], ch=ch, sequential=deletion
+            )
+            # A live copy retired at once is counted among `out`; a tombstone never is.
+            written += len(out) + (retired if deletion else 0)
     return written
 
 
@@ -488,7 +588,7 @@ async def stub_heads(
 async def conflict_marks(
     keys: list[IdentityKey], *, model: str, ch: _CHClient | None = None
 ) -> dict[IdentityKey, tuple[str, datetime | None]]:
-    """The content hash and conflict resolver mark of each identity key's live private
+    """The content hash and conflict resolver mark of each identity key's own live
     row of `model`, the row a stub of the key replaces (absent when there is none), at
     most `_HEAD_READ_BATCH` keys per statement."""
     ch = ch or _default_client()
@@ -710,18 +810,20 @@ _HEAD_READ_BATCH = 500
 
 
 async def retire_copies_under_unembedded_heads(
-    written: list[dict[str, Any]], *, ch: _CHClient | None = None
+    written: list[dict[str, Any]], *, ch: _CHClient | None = None, sequential: bool = False
 ) -> int:
     """After a copy of live vector rows (a touch, a verify, a tag, a status mirror),
     re-read the keys' heads; a key whose head is 'high' or deleted has each copied
     row tombstoned two above itself. A copy that read its head before a 'high' write
     landed would otherwise carry the vector up past that write's retire, and copies
     chain: each one checks after its own insert, so the last to land retires above
-    itself. Tombstones, dim-0 rows and shared-scope rows (no head of their own) are
-    not checked. A missing head counts only on a sequentially consistent read (a
-    lagging replica can miss a fresh key). Never raises: the copy already landed, and
-    a failed check is logged (the orphan reconcile is the backstop for a deleted
-    head). Returns the rows tombstoned."""
+    itself. A deletion passes the live rows its version does not cover, and a write its
+    own when the row was deleted before they were in: whichever lands last reads the other.
+    Tombstones, dim-0 rows and shared-scope rows (no head of their own) are not checked.
+    A missing head counts only on a sequentially consistent read (a lagging replica can
+    miss a fresh key); `sequential` asks for one whatever `ch_read_your_writes` says.
+    Never raises: the rows already landed, and a failed check is logged (the orphan
+    reconcile is the backstop for a deleted head). Returns the rows tombstoned."""
     from server.memory.store.sql import read_your_writes_enabled
 
     copies = [
@@ -734,7 +836,7 @@ async def retire_copies_under_unembedded_heads(
     if not copies:
         return 0
     ch = ch or _default_client()
-    sequential = read_your_writes_enabled()
+    sequential = sequential or read_your_writes_enabled()
     try:
         keys = sorted({identity_key(r) for r in copies})
         heads = await head_sensitivities(keys, ch=ch, sequential=sequential)
@@ -850,7 +952,8 @@ async def tombstone_embeddings_for_key(
     loom.memory keeps surfacing. `version` is the loom.memory row that retires
     the key (the delete's tombstone, the sweep's relabel): a late metadata copy
     of an older read writes read + 1, below it, so it cannot bring the vector
-    back; rows at or above it (a newer write's) are kept. Returns rows re-emitted."""
+    back. A row at or above it is kept as a newer write's, unless the key's head is deleted
+    or 'high': then it is retired too. Returns the rows re-emitted and those retired."""
     key = (org, namespace, agent, user_id, session_id, memory_key)
     return await reemit_embedding_rows_for_keys(
         [(key, {"tombstoned_at": ts, "version": int(version)})], ch=ch
@@ -890,7 +993,8 @@ async def retire_vectors_for_keys(
     the unembedded memory row that replaces them: its memory_embeddings rows below
     that version and its entity_vectors rows created no later than that second. A
     concurrent embedded write that lands a newer version keeps its memory_embeddings
-    rows, and its entity_vectors rows only when created in a later second. Residual:
+    rows (without `bare`, a row above the version whose key's head is deleted or 'high' is
+    retired too), and its entity_vectors rows only when created in a later second. Residual:
     created_at is whole seconds, so a newer write's entity vectors from the same
     second are retired too; that write loses only its entity boost. `bare`: each
     memory_embeddings tombstone holds no text or vector (`_bare_tombstones`) rather than
@@ -1283,12 +1387,37 @@ async def namespace_vector_rows(org: str, namespace: str, *, ch: _CHClient | Non
     vector scan of it reads (the chunk leg's `memory_chunks` are not counted). A scan of one
     scope reads up to all of them, as the sort key holds the scope after the agent, user and
     session, so the index skips the other scope's granules only as far as those sort them
-    apart. The scan filters tombstones after `FINAL`, so tombstoned rows and versions not
-    yet merged away count; another model's rows count too, though the index may skip some of
-    their granules."""
+    apart. The scan filters tombstones after the head test (`fact_sql.head_test_sql`), so
+    tombstoned rows and versions not yet merged away count; another model's rows count too,
+    though the index may skip some of their granules."""
     row = await (ch or _default_client()).query_one(
         "SELECT count() AS vector_rows FROM loom.memory_embeddings "
         "WHERE org = {org:String} AND namespace = {ns:String}",
         {"org": org, "ns": namespace},
     )
     return int(row["vector_rows"]) if row else 0
+
+
+async def holds_user_rows(
+    org: str,
+    namespaces: Sequence[str],
+    statuses: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether any of `namespaces` holds a live memory vector of one user (a `user_id`
+    other than `-`) in one of `statuses`, the ones the search serves. Read without
+    `FINAL`: a version a later one replaced or tombstoned answers until the two merge, so
+    the answer can overstate for that long, never understate. The sort key holds the
+    user after the agent, so a namespace whose every row is `-` is read whole, its user
+    column alone."""
+    if not namespaces:
+        return False
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 AS held FROM loom.memory_embeddings "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND user_id != '-' "
+        "AND tombstoned_at IS NULL AND status IN {statuses:Array(String)} "
+        "LIMIT 1",
+        {"org": org, "nss": sorted(set(namespaces)), "statuses": list(statuses)},
+    )
+    return row is not None

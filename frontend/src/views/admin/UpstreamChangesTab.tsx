@@ -23,6 +23,7 @@ import { reviewDecided, setViewParam, useIdentity, useStore } from "../../lib/st
 import * as U from "../../lib/upstream";
 import { useOpReason } from "../../lib/useOpReason";
 import { useUrlParam } from "../../lib/useUrlParam";
+import { NamesReplacedList, useNamesReplaced } from "./NamesReplacedList";
 
 /** Where focus goes once a settle's rows leave: the row now at `row` in group `group`, else
  *  the group now at `index`, else the empty line. */
@@ -45,7 +46,9 @@ const rowOf = (e: UpstreamEntry) => ({
 /**
  * The Review queue's Upstream changes tab: the memories that rest on a memory that changed,
  * one group per changed upstream with its version steps, each row settled by edge
- * (`memory.link`). A viewer lists them and compares; every settle needs a writer.
+ * (`memory.link`). A viewer lists them and compares; every settle needs a writer. Under them,
+ * unless one upstream is shown alone, stand the memories that name something a replaced
+ * decision was about.
  */
 export function UpstreamChangesPanel() {
   const { org, namespace } = useIdentity();
@@ -104,8 +107,14 @@ export function UpstreamChangesPanel() {
   const [said, setSaid] = useState("");
   const [refusals, setRefusals] = useState<{ key: string; reason: string }[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
+  const names = useNamesReplaced({ org, namespace }, one === null);
   const box = useRef<HTMLDivElement>(null);
   const focusAt = useRef<FocusAt | null>(null);
+  /** Focus `target` in the tab, else what stands first in it. */
+  const focusIn = (target: string) => {
+    const targets = [...(box.current?.querySelectorAll<HTMLElement>("[data-focus-target]") ?? [])];
+    (targets.find((el) => el.dataset.focusTarget === target) ?? targets[0] ?? box.current)?.focus();
+  };
 
   // The rows a settle here cleared leave at once, through the settle memory, until the
   // re-list drops them.
@@ -134,8 +143,7 @@ export function UpstreamChangesPanel() {
       : groups.length
         ? `group:${groups[Math.min(at.index, groups.length - 1)].key}`
         : "empty";
-    for (const el of box.current?.querySelectorAll<HTMLElement>("[data-focus-target]") ?? [])
-      if (el.dataset.focusTarget === target) return el.focus();
+    focusIn(target);
   });
 
   const announce = (line: string) => setSaid((prev) => (prev === line ? `${line} ` : line));
@@ -218,12 +226,19 @@ export function UpstreamChangesPanel() {
     relist();
   };
 
+  /** The tab: the changed upstreams, or what stands in their place, then the second list. */
+  const tab = (upstreams: ReactNode) => (
+    <div ref={box} tabIndex={-1} className="space-y-4">
+      {upstreams}
+      {one === null && <NamesReplacedList read={names} focus={focusIn} />}
+    </div>
+  );
   if (error !== null)
-    return <ListState kind="error" things={U.THINGS} error={error} onRetry={() => setReads((n) => n + 1)} />;
-  if (list === null) return <TableSkeleton label={U.LOADING} />;
-  if (list.unknownKind) return <p className="m-0 text-sm text-text-muted">{U.UNKNOWN_KIND}</p>;
+    return tab(<ListState kind="error" things={U.THINGS} error={error} onRetry={() => setReads((n) => n + 1)} />);
+  if (list === null) return tab(<TableSkeleton label={U.LOADING} />);
+  if (list.unknownKind) return tab(<p className="m-0 text-sm text-text-muted">{U.UNKNOWN_KIND}</p>);
   if (list.failed)
-    return <ListState kind="error" things={U.THINGS} error={U.NOT_READ} onRetry={() => setReads((n) => n + 1)} />;
+    return tab(<ListState kind="error" things={U.THINGS} error={U.NOT_READ} onRetry={() => setReads((n) => n + 1)} />);
 
   /** One settle button, gated on its op. */
   const act = (label: string, name: string, kind: U.SettleKind, rows: UpstreamEntry[], at: FocusAt, title?: string) => (
@@ -273,8 +288,12 @@ export function UpstreamChangesPanel() {
     );
 
   const oneGroup = one !== null ? groups.find((g) => g.key === one) : undefined;
-  return (
-    <div ref={box} className="space-y-4">
+  // A read cut short that found none is not known to be empty. A list emptied by settles made
+  // here keeps the empty line until the background re-list answers.
+  const unlisted = capped && all.length === 0 ? (one === null ? U.CUT_SHORT : U.CUT_SHORT_ONE) : null;
+  const empty = unlisted ?? (one !== null ? U.EMPTY_ONE : names.none ? U.EMPTY : null);
+  return tab(
+    <>
       <p className="m-0 max-w-2xl text-sm text-text-muted">
         {U.INTRO_LEAD} <strong>{U.STILL_HOLDS}</strong> {U.INTRO_TAIL}
       </p>
@@ -318,12 +337,9 @@ export function UpstreamChangesPanel() {
           </p>
         )
       )}
-      {groups.length === 0 && (
+      {groups.length === 0 && empty !== null && (
         <p tabIndex={-1} data-focus-target="empty" className="m-0 text-sm text-text-muted">
-          {/* A read cut short that found none is not known to be empty. A list emptied
-              by settles made here keeps the empty line until the background re-list
-              answers. */}
-          {capped && all.length === 0 ? (one === null ? U.CUT_SHORT : U.CUT_SHORT_ONE) : U.EMPTY}
+          {empty}
         </p>
       )}
       {groups.map((g, index) => {
@@ -423,7 +439,7 @@ export function UpstreamChangesPanel() {
           </section>
         );
       })}
-    </div>
+    </>,
   );
 }
 

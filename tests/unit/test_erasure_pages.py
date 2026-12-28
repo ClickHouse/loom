@@ -16,6 +16,7 @@ from server.core import ch, pg
 from server.erasure.store import consent, refusals, steps_pg
 from server.memory.domain import pg_followers
 from server.settings import settings
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 
 def test_the_cut_is_the_longest_prefix_within_the_limit() -> None:
@@ -48,7 +49,7 @@ async def test_each_run_reads_the_page_size_anew(monkeypatch: pytest.MonkeyPatch
     async def dedicated(**_: Any) -> AsyncIterator[None]:
         yield None
 
-    async def page(*args: Any) -> tuple[int, list[float], bool]:
+    async def page(*args: Any, **_k: Any) -> tuple[int, list[float], bool]:
         limits.append(args[-1])
         return 0, [], True
 
@@ -72,9 +73,24 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
     monkeypatch.setattr(refusals, "_PAGE", 2)
     events: list[tuple[str, str]] = []
     first_reads: list[str] = []
-    identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "content_key": None}
+    # The page's journal rows, their typed columns beside the rest of each row.
+    identity = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
+        "memory_id": UUID(int=1),
+        "version": 1,
+        "content_sha256": "x",
+    }
     sources = [
-        {**identity, "memory_key": f"notes/decision/{n:06d}", "row": {"value": f'"fact {n}"'}}
+        {
+            **identity,
+            "memory_key": f"notes/decision/{n:06d}",
+            "row": sealed({"value": f'"fact {n}"'}),
+            "content_key": CONTENT_KEY,
+        }
         for n in range(1000)
     ]
 
@@ -85,7 +101,7 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
             events.append(("pg", "COMMIT"))
 
         async def cursor(self, sql: str, *args: Any) -> AsyncIterator[dict[str, Any]]:
-            if "loom.memory_revisions" in sql:
+            if "FROM loom.memory_journal" in sql:
                 for source in sources:
                     yield source
 
@@ -102,7 +118,7 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
 
         async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
             events.append(("pg", sql))
-            return {"n": 0, "live": 0, "old_revisions": 0, "left_s": []}
+            return {"n": 0, "live": 0, "left_s": []}
 
     class ClickHouse:
         async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
@@ -128,7 +144,7 @@ async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
     async def nothing(*_: Any, **__: Any) -> list[Any]:
         return []
 
-    async def candidates(*_: Any) -> tuple[list[Any], bool]:
+    async def candidates(*_: Any, **_k: Any) -> tuple[list[Any], bool]:
         return [(("n", UUID(int=1)), 0)], True
 
     policy = SimpleNamespace(
@@ -189,12 +205,12 @@ async def test_a_page_locks_its_markers_and_late_rows_before_it_deletes_the_jour
             return 0
 
         async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
-            return {"n": 1, "live": 1, "old_revisions": 0, "left_s": []}
+            return {"n": 1, "live": 1, "left_s": []}
 
     async def nothing(*_: Any, **__: Any) -> list[Any]:
         return []
 
-    async def candidates(*_: Any) -> tuple[list[Any], bool]:
+    async def candidates(*_: Any, **_k: Any) -> tuple[list[Any], bool]:
         return [(("n", UUID(int=1)), 0)], True
 
     policy = SimpleNamespace(lock_erasure=nothing, lock_namespaces=nothing)

@@ -10,6 +10,7 @@ from server.core import pg
 from server.knowledge.app.source_sync import WORKER, PassResult, run_sync
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources
+from server.observability import metrics
 from server.workers.status import log_pass_errors, record_pass
 
 logger = logging.getLogger("loom.workers.knowledge_source_sync")
@@ -24,8 +25,11 @@ async def run_pass() -> PassResult:
         else:
             log_pass_errors(logger, WORKER, result.errors)
         rec.outcome = outcome(result)
+    if result.tier_held is not None:
+        metrics.set_tier_held(result.tier_held)
     if pg.enabled():
         await _read_slack_follow()
+        await _read_unshare()
     return result
 
 
@@ -45,6 +49,20 @@ async def _read_slack_follow() -> None:
     otel_probes.hold_slack_follow([_follow_times(d) for d in details])
 
 
+async def _read_unshare() -> None:
+    """When each active page store source passes its unshare bound, for
+    `loom.knowledge.unshare_pass_overdue_seconds`, read from Postgres as the Slack follow
+    times are (`_read_slack_follow`)."""
+    from server.observability import otel_probes
+
+    try:
+        dues = await sources.unshare_due_bys(limit=otel_probes.UNSHARE_LIMIT)
+    except Exception as e:  # noqa: BLE001 — a gauge reading must not fail the pass
+        logger.warning("unshare times unread: %s", e)
+        return
+    otel_probes.hold_unshare(dues)
+
+
 def _follow_times(detail: dict[str, Any]) -> tuple[str, str, str]:
     """A Slack sync state's times the gauge reads, '' for each it lacks: its last walk, its
     last check of recent replies, and since when its oldest followed channel waits for its
@@ -58,8 +76,10 @@ def _follow_times(detail: dict[str, Any]) -> tuple[str, str, str]:
 
 
 def outcome(result: PassResult) -> dict[str, int | bool | str]:
-    """The pass's counts as `loom.worker_status` reads them, and beside `cut` which of
-    the pass's bounds stopped it first."""
+    """The pass's counts as `loom.worker_status` reads them, beside `cut` which of the
+    pass's bounds stopped it first, and the dependency whose outage held the pass with
+    when the hold ends ('' for a pass none held)."""
+    held = result.held or {}
     return {
         "items_planned": result.sources,
         "items_done": result.synced,
@@ -70,10 +90,8 @@ def outcome(result: PassResult) -> dict[str, int | bool | str]:
         "unconverted": result.unconverted,
         "skipped": result.skipped,
         "failed": result.failed,
-        "extracted": result.extracted,
-        "flagged_pinned": result.flagged_pinned,
-        "unextracted": result.unextracted,
-        "extract_deferred": result.extract_deferred,
         "cut": result.cut,
         "cut_reason": result.cut_reason,
+        "held": held.get("dependency", ""),
+        "held_until": held.get("until", ""),
     }

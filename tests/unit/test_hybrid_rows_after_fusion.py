@@ -25,7 +25,8 @@ from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import lexical_leg, pg_serving, search, search_legs
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.domain.serving import Serving
-from server.knowledge.store import pg_documents
+from server.knowledge.store import pg_documents, source_candidates
+from tests.unit.fusion_fake import DEFAULT_FUSION, DEFAULT_WEIGHTS
 from tests.unit.test_lexical_ranked_page import Chunks, Key, Row, _key, _q
 
 _HIT_COLUMNS = ("content", "context", "tags", "chunk_metadata")
@@ -33,7 +34,9 @@ _HIT_COLUMNS = ("content", "context", "tags", "chunk_metadata")
 
 class _Table(Chunks):
     """`Chunks`, telling apart the three reads at exact keys: `rows` (the hit columns),
-    `distances` (the distance alone) and `keys` (neither). Each is answered with the
+    `distances` (the distance alone) and `keys` (neither). The distance of a chunk the
+    copy holds is read from its copy row beside the read of its chunk row (`copied`),
+    which then names no distance. Each is answered with the
     columns its statement names and no other. A chunk named in `revisions` records
     that revision in its metadata."""
 
@@ -56,11 +59,17 @@ class _Table(Chunks):
         params: dict[str, Any] | None = None,
         settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
+        measured, sent = len(self.measured), len(self.calls)
         found = await super().query_all(sql, params, settings)
+        if len(self.measured) > measured or len(self.calls) == sent:
+            return found  # the distances read from the copy rows at the keys
         kind, text, bound = self.calls[-1]
         if kind != "rows":
             return found
-        found = [{**row, "chunk_metadata": self.metadata(lexical_leg._key(row))} for row in found]
+        found = [
+            {**row, "chunk_metadata": self.metadata(source_candidates.version_key(row))}
+            for row in found
+        ]
         dropped: tuple[str, ...] = ()
         if "content" not in text:
             self.calls[-1] = ("distances" if "cosineDistance(" in text else "keys", text, bound)
@@ -68,6 +77,10 @@ class _Table(Chunks):
         if "cosineDistance(" not in text:
             dropped = (*dropped, "distance")
         return [{k: v for k, v in row.items() if k not in dropped} for row in found]
+
+    def copied(self) -> list[Key]:
+        """The keys whose distance was read from their copy rows, in the order sent."""
+        return [tuple(key) for params in self.measured for key in params["keys"]]
 
     def read(self, kind: str) -> list[Key]:
         """The keys of every statement of `kind`, in the order they were sent."""
@@ -132,7 +145,7 @@ async def _fused(
     table = _Table(lexical, retired=retired)
     _serve(monkeypatch, table, vector)
     legs = await search_legs.collect(
-        _q(top_k=top_k), "hybrid", lexical_weight=1.0, pooled_rows=pooled_rows
+        _q(top_k=top_k), "hybrid", fusion=DEFAULT_FUSION, pooled_rows=pooled_rows
     )
     page, dropped = await legs.read(await legs.ranked(), keep)
     return page, dropped, table
@@ -195,10 +208,11 @@ async def test_rows_are_read_only_for_hits_at_or_above_the_cut(
     lexical, vector = _staggered()
     page, _, table = await _fused(monkeypatch, lexical, vector, top_k=4)
     assert _keys(page) == [_key(0), _key(100), _key(1), _key(101)]
-    assert table.sent() == ["ranking", "distances", "rows"]
-    # The tie at the cut is ordered by a distance read alone; the one row read is the
-    # page's hit that the lexical leg alone returned.
-    assert table.read("distances") == [_key(2)]
+    assert table.sent() == ["ranking", "keys", "rows"]
+    # The tie at the cut is ordered by a distance read alone, from the copy row of the key
+    # its chunk row still holds; the one row read is the page's hit that the lexical leg
+    # alone returned, its distance read from its copy row beside it.
+    assert table.read("keys") == [_key(2)] and table.copied() == [_key(2), _key(1)]
     assert table.read("rows") == [_key(1)]
     assert page[2].content == _key(1)[1] and page[2].distance == 0.5
 
@@ -211,9 +225,9 @@ async def test_a_tie_group_inside_the_list_reads_distances_and_no_text() -> None
     rows = [(_key(0), 9.0, 0.3), *tied, *[(_key(i), 4.0 - i / 10, 0.2) for i in range(4, 9)]]
     table = _Table(rows)
     page = await lexical_leg.rank(_q(top_k=6, rows_after_fusion=True), ch=table)
-    assert table.sent() == ["ranking", "distances"]
-    assert sorted(table.read("distances")) == [_key(1), _key(2), _key(3)]
-    (keyed,) = [sql for kind, sql, _params in table.calls if kind == "distances"]
+    assert table.sent() == ["ranking", "keys"]
+    assert sorted(table.copied()) == table.read("keys") == [_key(1), _key(2), _key(3)]
+    (keyed,) = [sql for kind, sql, _params in table.calls if kind == "keys"]
     assert "content" not in keyed and "context" not in keyed
     assert _keys(page.hits) == [_key(i) for i in (0, 3, 2, 1, 4, 5)]
     assert all(hit.unread and hit.content == "" for hit in page.hits)
@@ -223,7 +237,7 @@ async def test_a_tie_group_inside_the_list_reads_distances_and_no_text() -> None
     # The same group at the cut of a page of three: its two nearest keys take the places.
     table = _Table(rows)
     page = await lexical_leg.rank(_q(top_k=3, rows_after_fusion=True), ch=table)
-    assert table.sent() == ["ranking", "distances"]
+    assert table.sent() == ["ranking", "keys"]
     assert _keys(page.hits) == [_key(0), _key(3), _key(2)]
 
     # A page of two ranks four keys and the group runs past them: the group statement
@@ -263,8 +277,9 @@ async def test_a_key_the_late_read_does_not_return_is_replaced_by_the_next_hit(
     assert _keys(page) == [_key(0), _key(100), _key(101), _key(2)]
     assert table.read("rows") == [_key(1), _key(2)]
     assert not any(hit.unread for hit in page)
-    # The tie at the cut read the replacement's distance: its row read names no vector.
-    assert table.read("distances") == [_key(2)] and page[3].distance == 0.5
+    # The tie at the cut read the replacement's distance: its row read names no vector,
+    # and its copy row is read once.
+    assert table.copied() == [_key(2), _key(1)] and page[3].distance == 0.5
     assert "cosineDistance(" not in table.calls[-1][1]
 
     judged: list[list[Key]] = []
@@ -336,7 +351,7 @@ async def test_a_stale_version_ranked_above_the_served_one_leaves_it_on_the_page
     captured: list[search_legs.LegPools] = []
 
     async def fetch(width: int) -> list[ChunkHit]:
-        legs = await search_legs.collect(_q(top_k=width), "hybrid", lexical_weight=1.0)
+        legs = await search_legs.collect(_q(top_k=width), "hybrid", fusion=DEFAULT_FUSION)
         captured[:] = [legs]
         return await legs.ranked()
 
@@ -391,7 +406,7 @@ async def test_lexical_mode_reads_the_page_as_before(monkeypatch: pytest.MonkeyP
     lexical, vector = _staggered()
     table = _Table(lexical)
     _serve(monkeypatch, table, vector)
-    legs = await search_legs.collect(_q(top_k=4), "lexical", lexical_weight=1.0)
+    legs = await search_legs.collect(_q(top_k=4), "lexical", fusion=DEFAULT_FUSION)
     ranked = await legs.ranked()
     assert table.sent() == ["ranking", "rows"]
     assert table.read("rows") == [_key(i) for i in range(4)]
@@ -429,6 +444,11 @@ async def test_a_hit_both_legs_return_takes_the_vector_legs_row() -> None:
         unread=True,
     )
     for semantic, keyed in (([read], []), ([], [read])):
-        (fused,) = search.fuse_rrf(semantic, [ranked], keyed=keyed, top_k=5)
+        (fused,) = search.fuse_rrf(
+            {"semantic": semantic, "lexical": [ranked], "keys": keyed},
+            top_k=5,
+            weights=DEFAULT_WEIGHTS,
+            k=DEFAULT_FUSION.k,
+        )
         assert (fused.content, fused.context, fused.tags) == ("text", "c", ["t"])
         assert fused.distance == 0.2 and fused.lexical_score == 3.0 and not fused.unread

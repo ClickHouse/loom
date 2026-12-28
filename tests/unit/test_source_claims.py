@@ -17,6 +17,7 @@ from server.knowledge.app import source_claims
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.claims_fake import FakeLockTable
+from tests.unit.document_admission import admitting
 from tests.unit.source_claims_fake import FakeLeases
 
 
@@ -283,3 +284,29 @@ async def test_claim_or_held_inside_bulk_hold(monkeypatch: pytest.MonkeyPatch) -
             assert not held
     assert [t.names[0] for t in claims.takes] == [_name("d0"), _name("y"), _name("z")]
     assert claims.takes[1].wait_s == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_document_insert_the_claim_cuts_inside_its_publish_may_have_landed(
+    monkeypatch: pytest.MonkeyPatch, lease_table: FakeLockTable
+) -> None:
+    """With no Postgres authority a document's rows are published to ClickHouse under the
+    source claim. Cut inside that publish by the claim's bound, the rows may still land,
+    and the refusal says so."""
+
+    async def unanswered(rows: list[Any], **kw: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: lease_table)
+    monkeypatch.setattr(documents_repo, "publish", unanswered)
+    row = {
+        "org": "o",
+        "namespace": "n",
+        "source_uri": "kb://a.md",
+        "content_sha256": "c" * 64,
+        "superseded_at": None,
+    }
+    with pytest.raises(leases.ClaimExpired) as cut:
+        async with source_claims.holding_source("o", "n", "kb://a.md"):
+            await documents_repo.insert_many([row], admission=admitting(row), over={})
+    assert cut.value.extra["outcome_unknown"] is True

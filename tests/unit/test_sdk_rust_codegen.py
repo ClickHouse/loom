@@ -321,6 +321,16 @@ def test_an_open_enum_reads_a_value_it_does_not_know_as_unknown(
     assert em.declarations["Status"].endswith("Failed,\n#[serde(other)]\nUnknown,\n}")
 
 
+@pytest.mark.parametrize("name", ["DryRunWarningCode", "ScopeWarningCode"])
+def test_a_vector_search_warning_code_a_later_server_adds_reads_as_unknown(name: str) -> None:
+    """A newer server adds vector search warning codes (`WarningCode`): the Rust SDK reads
+    one it does not know as `Unknown` instead of failing the status or set answer, as
+    `sdk/rust/tests/compatibility.rs` reads one. Fails when the enum leaves `OPEN_ENUMS`."""
+    assert name in gen.OPEN_ENUMS
+    declared = re.search(rf"pub enum {name} \{{\n(.*?)\n\}}", gen.TARGET.read_text(), re.S)
+    assert declared and declared.group(1).endswith("#[serde(other)]\n    Unknown,")
+
+
 def test_a_string_enum_value_of_symbols_is_named_by_its_characters() -> None:
     em = gen.Emitter()
     em.wire_type({"anyOf": [{"const": "/", "type": "string"}, {"type": "null"}]}, "Delimiter")
@@ -409,6 +419,25 @@ def test_every_registry_request_response_field_and_method_is_emitted(monkeypatch
         assert f'client.call("{op.name}", &self, options)' in send
 
 
+def test_a_retired_request_name_names_no_struct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every op of a shared model whose name is retired has a struct named after the op,
+    so code naming the retired struct fails to compile rather than send another op."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    monkeypatch.setattr(gen, "rustfmt", lambda text: text)
+    source = gen.build()
+    assert not [n for n in gen.RETIRED_REQUEST_NAMES if f"pub struct {n} {{" in source]
+    named = {
+        op: gen.operation_type(OPERATIONS_BY_NAME[op], request=True)
+        for op in ("task.cancel", "task.reopen", "task.wont_do")
+    }
+    assert named == {
+        "task.cancel": "TaskCancelInput",
+        "task.reopen": "TaskReopenInput",
+        "task.wont_do": "TaskWontDoInput",
+    }
+
+
 def test_selected_operations_and_check_never_overwrite_stale_output(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -438,6 +467,9 @@ def test_selected_operations_and_check_never_overwrite_stale_output(
     assert "pub struct OpsCapabilitiesOutput" in preview
     output = tmp_path / "contracts.rs"
     assert gen.main(["--out", str(output)]) == 0
+    assert output.read_text() == text
+    assert "fn default_" in text
+    assert "wire_defaults.rs" not in text
     assert gen.main(["--out", str(output), "--check"]) == 0
     output.write_text("stale")
     assert gen.main(["--out", str(output), "--check"]) == 1
@@ -526,8 +558,10 @@ def test_registered_factory_defaults_match_server_values() -> None:
     for op in ALL_OPERATIONS:
         for request, model in ((True, op.input_model), (False, op.output_model)):
             schema = gen.schema_for(model, request=request)
+            # The schema names a field by its alias where it has one (`_meta` for `meta`).
+            by_name = {info.alias or name: info for name, info in model.model_fields.items()}
             for field, prop in schema.get("properties", {}).items():
-                info = model.model_fields[field]
+                info = by_name[field]
                 factory = info.default_factory
                 if factory is not None:
                     if info.default_factory_takes_validated_data:
@@ -535,11 +569,31 @@ def test_registered_factory_defaults_match_server_values() -> None:
                         continue
                     value = factory()
                     if isinstance(value, BaseModel):
+                        own = {
+                            f.alias or n: f.get_default(call_default_factory=True)
+                            for n, f in type(value).model_fields.items()
+                        }
                         value = value.model_dump(mode="json")
-                    assert prop["default"] == value
+                        # A model whose serializer leaves out a null key (`omit_none`), or a
+                        # key that holds its field's default (an empty people field), keeps
+                        # it in its schema default: an SDK reads that value and the absent
+                        # key alike.
+                        kept = {
+                            k: v
+                            for k, v in prop["default"].items()
+                            if k in value or (v is not None and v != own.get(k))
+                        }
+                        assert kept == value
+                    else:
+                        assert prop["default"] == value
                     checked.add((model.__name__, field))
+    # A nested model's field, which no op's own fields reach: checked here.
+    from server.knowledge.domain.reference_rules import AppliesTo
+
+    assert gen.factory_defaults()["AppliesTo", "fields"] == AppliesTo().fields
     assert set(gen.factory_defaults()) <= checked | {
-        ("InspectSettings", "extraction_instructions_refs")
+        ("InspectSettings", "extraction_instructions_refs"),
+        ("AppliesTo", "fields"),
     }
 
 
@@ -660,3 +714,43 @@ def test_one_inserted_field_changes_only_its_own_lines_in_each_model_sdk(monkeyp
     assert helpers(after["rust"]) - helpers(before["rust"]) == {
         "default_knowledge_add_output_probe_stable"
     }
+
+
+def test_a_union_of_models_keeps_each_model_as_a_variant() -> None:
+    em = gen.Emitter()
+    em.defs = {
+        "Named": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+        },
+        "Counted": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]},
+    }
+    union = {"oneOf": [{"$ref": "#/$defs/Named"}, {"$ref": "#/$defs/Counted"}]}
+    assert em.wire_type(union, "Either") == "Either"
+    assert "Variant0(Named)" in em.declarations["Either"]
+    assert "Variant1(Counted)" in em.declarations["Either"]
+    # The variants stay unboxed whatever their sizes, so clippy's size lint is allowed.
+    assert (
+        "#[allow(clippy::large_enum_variant)]\n#[serde(untagged)]\npub enum Either {"
+        in em.declarations["Either"]
+    )
+
+
+def test_a_field_whose_change_only_removes_nested_fields_keeps_its_type(monkeypatch) -> None:
+    # Fails when an output row whose change only removes nested fields (`removes`) leaves
+    # its field another type, or a generated struct denies unknown fields: an older
+    # server's extra nested field decodes as before.
+    from server.operations.deprecations import DEPRECATIONS
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    monkeypatch.setattr(gen, "rustfmt", lambda text: text)
+    narrowed = [
+        (row.op, row.field)
+        for row in DEPRECATIONS
+        if row.removes and row.contract == OPERATIONS_BY_NAME[row.op].contract
+    ]
+    assert ("memory.bulk_set", "written") in narrowed
+    text = gen.build()
+    assert "deny_unknown_fields" not in text
+    assert "pub written: Vec<BulkSetResult>," in text

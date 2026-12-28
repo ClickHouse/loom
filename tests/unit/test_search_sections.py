@@ -9,10 +9,11 @@ them.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import math
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,6 +30,7 @@ from server.core.read_envelope import (
     fanout_coverage,
     finish_coverage,
 )
+from server.knowledge.app import catalog_section, knowledge_search
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, sections
 from server.memory.app.loom_search.answer_first import HELD_BACK, Lead
@@ -167,6 +169,35 @@ async def test_a_section_reads_what_is_left_of_its_deadline(
     assert cut_deadline.left_s() == math.inf
     results = await run_sections(section_plan("memory"), NO_DEADLINE)
     assert results[0].value == NO_DEADLINE.left()
+
+
+async def test_a_section_s_cut_is_declared_as_one_that_moves(
+    registry: Callable[..., None],
+) -> None:
+    """A section and a section's last step run under a cut that moves out while another
+    call is a provider wait (`BudgetDeadline`), declared as one (`cut_deadline.cut_by`), so
+    it bounds the local reranker's wait for its slot but not the inference it would run
+    after the wait: fails when either declares a fixed cut (`cut_deadline.fixed_at`)."""
+
+    async def fixed() -> float:
+        return cut_deadline.fixed_at()
+
+    registry(_Stub("memory", fixed))
+    results = await run_sections(section_plan("memory"), _At(5.0))
+    assert results[0].value == math.inf
+    seen: list[float] = []
+
+    async def step() -> SectionResult:
+        seen.append(cut_deadline.fixed_at())
+        return SectionResult(
+            "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+        )
+
+    first = SectionResult(
+        "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+    )
+    await sections.finish_section(first, step, _At(5))
+    assert seen == [math.inf]
 
 
 async def test_a_failed_section_is_unavailable_with_its_code(
@@ -328,9 +359,13 @@ class _Reads:
     knowledge_skipped: list[str] = field(default_factory=list)
     # The coverage notes of the knowledge search whose hits the section serves.
     knowledge_notes: CoverageNotes = field(default_factory=CoverageNotes)
+    # The dumped hits the knowledge section serves.
+    knowledge_results: list[dict[str, Any]] = field(default_factory=list)
     # What an `all_mine` conversation search's own fan-out left unread.
     conversations_skipped: list[str] = field(default_factory=lambda: ["team-x", "team-y"])
     asked: list[str] = field(default_factory=list)
+    # The live catalogue lines each namespace holds; one not named holds a line.
+    catalog_lines: dict[str, int] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -347,6 +382,13 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def namespaces(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
         return [namespace], ["team-x", "team-y"] if scope == "all_mine" else []
 
+    async def knowledge_fanout(org: str, scope: str, **_kinds: Any) -> auth_fanout.Fanout | None:
+        """The knowledge fan-out the catalogue section reads: what the knowledge search
+        left unread."""
+        if scope != "all_mine":
+            return None
+        return auth_fanout.Fanout(org=org, namespaces=tuple(got.knowledge_skipped), cap=0)
+
     async def memory(inp: Any, *, repo_namespace: str) -> MemorySearchOutput:
         got.asked.append("memory")
         if got.memory is not None:
@@ -358,7 +400,9 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def nothing(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    async def knowledge_scope(input: Any, repo_namespace: str) -> tuple[str, ReadPlan]:
+    async def knowledge_scope(
+        input: Any, repo_namespace: str, _scope: Any = None
+    ) -> tuple[str, ReadPlan]:
         return "knowledge", ReadPlan(input.org)
 
     async def knowledge(*_args: Any) -> str:
@@ -366,7 +410,10 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
         return "knowledge"
 
     async def published(*_args: Any) -> Any:
-        section = {"results": [], "namespaces_skipped": got.knowledge_skipped}
+        section = {
+            "results": list(got.knowledge_results),
+            "namespaces_skipped": got.knowledge_skipped,
+        }
         return fanout._Knowledge(section, None, got.knowledge_notes)
 
     async def profile(*_args: Any, **_kwargs: Any) -> list[Any]:
@@ -382,7 +429,16 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def tracker(*_args: Any, **_kwargs: Any) -> None:
         got.asked.append("tracker")
 
+    async def catalog(*_args: Any, **_kwargs: Any) -> tuple[list[Any], None]:
+        return [], None
+
+    async def catalog_lines(org: str, namespaces: Sequence[str]) -> dict[str, int]:
+        return {ns: got.catalog_lines.get(ns, 1) for ns in namespaces}
+
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(catalog_section.catalog_store, "live_lines", catalog_lines)
+    monkeypatch.setattr(knowledge_search.fanout, "fanout_to_search", knowledge_fanout)
+    monkeypatch.setattr(catalog_section, "search", catalog)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
     monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", knowledge_scope)
@@ -425,9 +481,10 @@ class _FirstPass:
             namespace=HOME,
         )
         self.output = KnowledgeSearchOutput(results=[rule], embedding_model="fake")
-        self.request = SimpleNamespace(
-            base=SimpleNamespace(input=SimpleNamespace(top_k=1)), wider=lambda k: k
-        )
+        self.request = SimpleNamespace(base=SimpleNamespace(input=SimpleNamespace(top_k=1)))
+
+    def wider(self, top_k: int) -> int:
+        return top_k
 
     async def blocked(self, step: str) -> Any:
         try:
@@ -597,8 +654,9 @@ async def test_reviewed_only_skips_every_corpus_that_records_no_review(
         "profile": ("skipped", "filtered_out"),
         "conversations": ("skipped", "filtered_out"),
         "tracker": ("skipped", "filtered_out"),
+        "catalog": ("skipped", "filtered_out"),
     }
-    assert payload["knowledge"] == fanout.NOT_SEARCHED
+    assert payload["knowledge"] == fanout.not_searched("reviewed_only")
     this = await search_plan(
         org=ORG, namespace=HOME, query="deploy day", namespace_scope="this", reviewed_only=True
     )
@@ -616,7 +674,8 @@ async def test_a_narrowed_read_and_a_blank_query_skip_what_they_cannot_answer(
     reads: _Reads,
 ) -> None:
     """Fails when a token scoped below the namespace reads conversations or the tracker,
-    which hold no bound it could apply, or a blank question searches conversations."""
+    which hold no bound it could apply, a blank question under a filter searches
+    conversations, or one with no filter is served."""
     narrowed = await search_plan(
         org=ORG,
         namespace=HOME,
@@ -629,9 +688,14 @@ async def test_a_narrowed_read_and_a_blank_query_skip_what_they_cannot_answer(
     assert _legs(cov)["conversations"] == _legs(cov)["tracker"] == ("skipped", "identity")
     assert "conversations" not in reads.asked and "tracker" not in reads.asked
 
-    blank = await search_plan(org=ORG, namespace=HOME, query=" ", namespace_scope="this")
+    blank = await search_plan(
+        org=ORG, namespace=HOME, query=" ", namespace_scope="this", tags=["ops"]
+    )
     _, cov = await fanout.search_sections(blank, NO_DEADLINE)
     assert _legs(cov)["conversations"] == ("skipped", "no_query")
+    with pytest.raises(ValidationError) as refused:
+        await search_plan(org=ORG, namespace=HOME, query=" ", namespace_scope="this")
+    assert refused.value.code == "ORDER_RECENT_NEEDS_A_WORD"
 
 
 async def test_a_failed_leg_leaves_the_answer_incomplete_and_the_others_served(
@@ -648,14 +712,15 @@ async def test_a_failed_leg_leaves_the_answer_incomplete_and_the_others_served(
         "knowledge": ("searched", None),
         "profile": ("searched", None),
         "conversations": ("searched", None),
+        "catalog": ("searched", None),
     }
     assert not finish_coverage(cov, empty=True, view="summary").complete
 
 
 async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> None:
     """Fails when a namespace the fan-out's limit left unread is not named on the legs
-    that read the fan-out, or the knowledge and conversations legs name other names than
-    their own searches left unread."""
+    that read the fan-out, or the knowledge, catalogue and conversations legs name other
+    names than their own scopes left unread."""
     reads.knowledge_skipped = ["docs-z"]
     reads.conversations_skipped = ["team-y"]
     plan = await search_plan(org=ORG, namespace=HOME, query="deploy day")
@@ -667,8 +732,44 @@ async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> 
         "knowledge": ("partial", "fanout_limit", ["docs-z"]),
         "profile": fanned,
         "conversations": ("partial", "fanout_limit", ["team-y"]),
+        "catalog": ("partial", "fanout_limit", ["docs-z"]),
     }
     assert not finish_coverage(cov, empty=True, view="summary").complete
+
+
+async def test_the_catalogues_namespace_bound_leaves_the_answer_complete_and_its_gap_recorded(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a knowledge fan-out past the catalogue's line bound leaves its leg
+    partial: every search over that many lines would answer incomplete and record no gap
+    when nothing answers it. The leg names the namespaces it left out."""
+    from server.knowledge.app import gaps as gaps_app
+    from server.memory.app.loom_search import handler
+    from server.settings import settings
+
+    fanned = [HOME, *(f"docs-{n:02}" for n in range(39))]
+
+    async def forty(org: str, scope: str, **_kinds: Any) -> Any:
+        return knowledge_search.fanout.Fanout(
+            org=org, namespaces=tuple(fanned), cap=len(fanned), named=True
+        )
+
+    misses: list[dict[str, Any]] = []
+    full = catalog_section.INDEX_LINES_MAX
+    reads.catalog_lines = dict.fromkeys(fanned, full)
+    monkeypatch.setattr(knowledge_search.fanout, "fanout_to_search", forty)
+    monkeypatch.setattr(gaps_app, "record_miss", lambda **kw: misses.append(kw))
+    monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: True)
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    [leg] = [leg for leg in cov.legs if leg.leg == "catalog"]
+    assert (leg.state, leg.reason) == ("searched", "namespace_bound")
+    assert leg.namespaces == fanned[catalog_section.SCOPE_LINES_MAX // full :]
+    done = finish_coverage(cov, empty=True, view="summary")
+    assert done.complete
+    handler._record_gap_miss(plan, payload, done)
+    assert [m["op"] for m in misses] == ["search.query"]
 
 
 async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_trim(
@@ -704,6 +805,97 @@ async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_t
     assert not finished.complete
 
 
+@pytest.mark.parametrize("mirrored", [False, True])
+async def test_the_label_scope_of_the_memory_hits_marks_no_other_leg(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch, mirrored: bool
+) -> None:
+    """Fails when the label scope the memory hits are labelled from marks the knowledge
+    leg partial for the audience, or when what the knowledge section's publication check
+    over mirrored items withheld, which runs once every section answered, is left off its
+    leg: each counting section counts its own reads."""
+    from server.auth import audience_label, reach
+    from server.core import label_scope
+    from server.knowledge.app import coverage_tally
+    from server.knowledge.app.source_access import ReadPlan
+    from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+
+    hit = _MemorySearchHit(
+        memory_key="a", memory_type="semantic", content_excerpt="a", distance=0.1, similarity=0.9
+    )
+    hit._row_identity = ("writer", "-", "-")
+
+    async def memory(inp: Any, *, repo_namespace: str) -> MemorySearchOutput:
+        out = MemorySearchOutput(results=[hit], embedding_model="fake", term_leg="empty")
+        out._settled_input = inp
+        return out
+
+    async def knowledge_scope(*_args: Any) -> tuple[str, ReadPlan]:
+        return "knowledge", ReadPlan(ORG, marked=mirrored)
+
+    async def published(*_args: Any) -> Any:
+        coverage_tally.add_withheld("unverified_copy", [("docs", "copy-a")])
+        return fanout._Knowledge({"results": [], "namespaces_skipped": []}, None, CoverageNotes())
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        # As `request_scope` notes a scope whose label sets name a namespace the audience cut.
+        reach.note_uncounted()
+        return label_scope.LabelScope(targets=tuple(sorted(targets)))
+
+    async def labels(org: str, namespaces: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, "internal")
+
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", knowledge_scope)
+    monkeypatch.setattr(fanout, "_published_knowledge", published)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(audience_label, "audience_labels", labels)
+    # Bound as a request is, so a mark that every leg of the request reads would land.
+    with reach.bound(reach.Reach(org=ORG)):
+        _, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    assert hit.audience_label == "internal"
+    assert _legs(cov)["knowledge"] == ("searched", None)
+    assert finish_coverage(cov, empty=True, view="full").withheld == {"unverified_copy": 1}
+
+
+async def test_a_source_filter_judges_the_documents_leg_by_its_selected_sources(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search filtered to `wiki`, current, in a namespace whose `archive` fails to
+    sync. Fails when the answer lists `archive`, which could serve no hit, or reads as
+    incomplete for its state."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app import coverage_sources
+    from server.knowledge.app.knowledge_search import SearchRequest, SearchScope
+    from server.knowledge.app.repo_docs import RepoSearchRequest
+    from server.knowledge.app.source_access import ReadPlan
+    from server.knowledge.app.source_filter import SourceSelection
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    def listed(name: str, state: Any) -> Any:
+        return coverage_sources._Listed(f"id-{name}", True, name, "wiki", state, None, None)
+
+    async def states(org: str, namespaces: list[str]) -> dict[str, tuple[Any, ...]]:
+        found = (listed("archive", "not_syncing"), listed("wiki", "current"))
+        return {ns: found if ns == HOME else () for ns in namespaces}
+
+    monkeypatch.setattr(coverage_sources, "_read", states)
+    asked = KnowledgeSearchInput(org=ORG, namespace=HOME, query="deploy day")
+    prepared = RepoSearchRequest(SearchRequest(asked, (HOME,), ()), None, "", 0.0)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    plan = dataclasses.replace(plan, knowledge=(prepared, ReadPlan(ORG)))
+    _, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    every = finish_coverage(cov, empty=True, view="full")
+    assert {s.name for s in every.sources} == {"archive", "wiki"} and not every.complete
+    wiki = KnowledgeSource(org=ORG, namespace=HOME, name="wiki", kind="wiki", source_id="id-wiki")
+    sourced = SearchScope((HOME,), (), SourceSelection.of([wiki]))
+    selected = dataclasses.replace(plan, source_scope=sourced)
+    _, cov = await fanout.search_sections(selected, NO_DEADLINE)
+    finished = finish_coverage(cov, empty=True, view="full")
+    assert [(s.name, s.state) for s in finished.sources] == [("wiki", "current")]
+    assert finished.complete
+
+
 _NOTE_KEYS = ("connect_to_read", "source_withheld", "rechecked", "recheck_unavailable")
 
 
@@ -711,7 +903,8 @@ async def test_the_knowledge_section_hands_its_notes_to_the_answer(
     reads: _Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the notes of the search the knowledge section serves miss the answer's
-    coverage, or a section that noted nothing adds a key to the block."""
+    coverage, a failed recheck of a hit the answer does not serve is named, or a section
+    that noted nothing adds a key to the block."""
     from server.memory.app.loom_search import handler
     from server.observability import capture_consent
     from server.settings import settings
@@ -728,8 +921,23 @@ async def test_the_knowledge_section_hands_its_notes_to_the_answer(
     assert not set(_NOTE_KEYS) & set(plain)
     wiki = SourceNote(name="Team wiki", namespace=HOME, link="https://loom.example.com/c")
     reads.knowledge_notes.add(
-        CoverageNotes(sources=[("connect_to_read", wiki)], rechecked=2, recheck_unavailable=["r1"])
+        CoverageNotes(
+            sources=[("connect_to_read", wiki)], rechecked=2, recheck_unavailable=["r1", "r2"]
+        )
     )
+    from server.knowledge.api.models_knowledge import _SearchHit
+
+    served = _SearchHit(
+        source_uri="doc://served",
+        content="deploy day",
+        chunk_idx=0,
+        tags=[],
+        distance=0.1,
+        similarity=0.9,
+        namespace=HOME,
+        ref="r1",
+    )
+    reads.knowledge_results = [served.model_dump(mode="json")]
     noted = (await handler.handle_search(search)).model_dump(mode="json")["coverage"]
     assert noted["connect_to_read"] == [wiki.model_dump()]
     assert (noted["rechecked"], noted["recheck_unavailable"]) == (2, ["r1"])
@@ -791,6 +999,40 @@ async def test_the_knowledge_section_takes_the_notes_of_the_search_it_serves(
     assert "_coverage_notes" not in section
 
 
+async def test_a_page_in_date_order_leaves_out_a_rule_without_a_wider_read() -> None:
+    """Fails when a search ordered by date widens past a rule it drops, whose wider read
+    serves documents past the first read's cursor that the next page lists again, or
+    when the page loses that cursor."""
+    rule = _hit("rule", "source-kind:assistant_turn", "agent:another-bot")
+    first = _noted_output([_hit("a"), rule, _hit("b")], "first")
+    first.next_cursor = "after-b"
+
+    async def widen(k: int) -> Any:
+        raise AssertionError("a page in date order asked for a wider read")
+
+    plan = dataclasses.replace(knowledge_plan("support-bot"), order="recent")
+    section, *_ = await fanout._filtered_knowledge(first, widen, plan, 3)
+    assert [h["source_uri"] for h in section["results"]] == ["a", "b"]
+    assert section["next_cursor"] == "after-b"
+
+
+@pytest.mark.parametrize("widened", [True, False])
+async def test_the_knowledge_section_names_a_cold_read_of_either_search(widened: bool) -> None:
+    """Fails when the section drops the cold vector read of the wider search whose hits
+    it serves, or the first search's tier when nothing widened."""
+    rule = _hit("rule", "source-kind:assistant_turn", "agent:another-bot")
+    first = _noted_output([rule, _hit("a")] if widened else [_hit("a")], "first")
+    first._tier = "warm"
+    wider = _noted_output([rule, _hit("a"), _hit("b")], "wider")
+    wider._tier = "cold"
+
+    async def widen(k: int) -> Any:
+        return wider
+
+    knowledge = await fanout._filtered_knowledge(first, widen, knowledge_plan("support-bot"), 2)
+    assert knowledge.tier == ("cold" if widened else "warm")
+
+
 @pytest.mark.parametrize(
     ("option", "applied", "archived"),
     [
@@ -836,7 +1078,9 @@ async def test_the_knowledge_section_hands_its_lifecycle_to_the_answer(
     searched = KnowledgeSearchOutput(results=[_hit("a")], embedding_model="m", applied=applied)
     searched._archived_trimmed = archived
 
-    async def knowledge_scope(input: Any, repo_namespace: str) -> tuple[str, ReadPlan]:
+    async def knowledge_scope(
+        input: Any, repo_namespace: str, _scope: Any = None
+    ) -> tuple[str, ReadPlan]:
         sent.append(input.lifecycle)
         return "knowledge", ReadPlan(input.org)
 
@@ -916,7 +1160,7 @@ async def test_the_repository_search_applies_the_lifecycle_and_counts_what_it_le
 
     sent: list[tuple[str, str]] = []
 
-    async def resolve(input: KnowledgeSearchInput) -> Any:
+    async def resolve(input: KnowledgeSearchInput, *, scope: Any = None) -> Any:
         sent.append((input.namespace, input.lifecycle))
         return knowledge_search.SearchRequest(input, (input.namespace,), ())
 
@@ -1012,39 +1256,70 @@ async def test_the_answer_carries_coverage_and_no_top_level_lists(
     dumped = out.model_dump(mode="json")
     assert "withheld" not in dumped and "namespaces_skipped" not in dumped
     legs = {leg["leg"]: leg for leg in dumped["coverage"]["legs"]}
-    assert list(legs) == ["memory", "knowledge", "profile", "conversations"]
+    assert list(legs) == ["memory", "knowledge", "profile", "conversations", "catalog"]
     assert legs["memory"]["namespaces"] == ["team-x", "team-y"]
     assert dumped["coverage"]["summary"].startswith("Searched")
 
 
-async def test_a_past_time_search_that_leaves_memory_out_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a search at another time, which reads memory alone, serves memory to a
-    request whose `sections` leave it out instead of refusing it, or refuses one whose
-    `sections` select memory."""
+def test_a_past_time_search_whose_sections_answer_none_then_is_refused() -> None:
+    """Fails when a search at another time serves a request whose `sections` hold none
+    that answers then instead of refusing it: memory at either time, documents at a
+    record time only, since they hold no validity time."""
     from datetime import UTC, datetime
 
     from server.core.errors import PastTimeUnsupportedError
-    from server.memory.app.loom_search import handler
+    from server.memory.app.loom_search.plan import instants_asked
 
-    asked: list[SearchInput] = []
-
-    async def search_at(input: SearchInput, _instants: Any) -> None:
-        asked.append(input)
-
-    monkeypatch.setattr(handler, "_search_at", search_at)
     at = datetime(2026, 1, 5, tzinfo=UTC)
     with pytest.raises(PastTimeUnsupportedError, match="sections"):
-        await handler.handle_search(
-            SearchInput(org=ORG, namespace=HOME, query="q", known_as_of=at, sections=["knowledge"])
+        instants_asked(
+            SearchInput(org=ORG, namespace=HOME, query="q", as_of=at, sections=["knowledge"]),
+            "relevance",
         )
-    assert asked == []
-    with_memory = SearchInput(
-        org=ORG, namespace=HOME, query="q", known_as_of=at, sections=["memory", "knowledge"]
-    )
-    await handler.handle_search(with_memory)
-    assert asked == [with_memory]
+    with pytest.raises(PastTimeUnsupportedError, match="sections"):
+        instants_asked(
+            SearchInput(org=ORG, namespace=HOME, query="q", known_as_of=at, sections=["profile"]),
+            "relevance",
+        )
+    for when, selected in (
+        ({"known_as_of": at}, ["knowledge"]),
+        ({"as_of": at}, ["memory", "knowledge"]),
+    ):
+        asked = SearchInput(org=ORG, namespace=HOME, query="q", sections=selected, **when)
+        assert instants_asked(asked, "relevance") is not None
+
+
+@pytest.mark.parametrize(
+    "document_filter",
+    [
+        {"session_ids": ["s1"]},
+        {"source_classes": ["asserted"]},
+        {"formats": ["sql"]},
+        {"block_types": ["paragraph"]},
+    ],
+    ids=["session_ids", "source_classes", "formats", "block_types"],
+)
+def test_a_document_filter_is_refused_at_a_validity_time_alone(
+    document_filter: dict[str, list[str]],
+) -> None:
+    """Fails when a document filter is served beside `as_of`, where memory is skipped for
+    it and documents, which hold no validity time, are not read: the answer would read
+    nothing and say it was complete. At a record time the knowledge section reads
+    documents and applies it."""
+    from datetime import UTC, datetime
+
+    from server.core.errors import PastTimeUnsupportedError
+    from server.memory.app.loom_search.plan import instants_asked
+
+    at = datetime(2026, 1, 5, tzinfo=UTC)
+    [name] = document_filter
+    with pytest.raises(PastTimeUnsupportedError, match=name):
+        instants_asked(
+            SearchInput(org=ORG, namespace=HOME, query="q", as_of=at, **document_filter),
+            "relevance",
+        )
+    asked = SearchInput(org=ORG, namespace=HOME, query="q", known_as_of=at, **document_filter)
+    assert instants_asked(asked, "relevance") is not None
 
 
 async def test_conversation_search_and_skill_list_name_unread_namespaces_in_coverage(

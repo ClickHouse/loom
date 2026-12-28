@@ -12,7 +12,9 @@ content_sha256}}`. Nothing else of the original is copied: not its declared sour
 authors, its notes, its history or its usage.
 
 Every original that cannot be forked answers one 404 in the same words, so a caller
-learns no name, state or namespace it cannot read.
+learns no name, state or namespace it cannot read. An original in a namespace with a
+default label is refused (`namespace_labels.refuse_labelled_source`): the fork would be a
+plain row of the target, served to its readers who do not hold the label.
 
 The audit row (`fork_audit_subject`) names the fork and never the original: the
 target's audit log is read by people who may not read the original's namespace.
@@ -105,6 +107,7 @@ async def _original(input: SkillForkInput) -> tuple[SkillForkedFrom, list[tuple[
 
 async def handle_skill_fork(input: SkillForkInput) -> SkillForkOutput:
     # Lazy: server.auth pulls in authz, which imports the op modules.
+    from server.auth import namespace_labels
     from server.auth.authz import row_in_scope
     from server.auth.context import current_auth
 
@@ -119,6 +122,7 @@ async def handle_skill_fork(input: SkillForkInput) -> SkillForkOutput:
     # here, and a caller who may not read it is answered as for a missing skill.
     if not await row_in_scope(input.org, input.from_namespace, Role.VIEWER):
         raise _missing(input)
+    await namespace_labels.refuse_labelled_source(input.org, input.from_namespace, input.namespace)
     original, files = await _original(input)
     recorded = original.model_dump()
 

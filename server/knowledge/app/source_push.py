@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import hashlib
 import hmac
 import json
 import logging
@@ -16,16 +17,18 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from server.auth import machines
 from server.clients import gdrive, gdrive_push, linear, notion
-from server.core import leases, source_context
-from server.core.ch import get_client, sequential_reads
+from server.core import leases, source_context, webhooks
+from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.errors import (
     BadConfigError,
+    LoomServerError,
     OverloadedError,
     SourceReplacedError,
     ValidationError,
 )
 from server.core.lease_writes import fenced
-from server.core.secrets_at_rest import resealed, seal, unseal
+from server.core.logging_config import log_value
+from server.core.secrets_at_rest import resealed, seal, under_target, unseal
 from server.knowledge.api.models_source_push import (
     PushConfigureInput,
     PushConfirmInput,
@@ -33,18 +36,33 @@ from server.knowledge.api.models_source_push import (
     PushStatusInput,
     PushStatusOutput,
 )
-from server.knowledge.app import source_draw, sources
+from server.knowledge.app import source_draw, source_tiers, sources
 from server.knowledge.domain import source_push as domain
 from server.knowledge.domain.source_push import DeliveryRefused, PushRegistration
-from server.knowledge.domain.sources import KnowledgeSource, is_worker_source, json_object
+from server.knowledge.domain.sources import (
+    KnowledgeSource,
+    is_worker_source,
+    json_object,
+    reads_issues,
+)
 from server.knowledge.store import source_push as store
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as source_store
 from server.memory.app.provenance import writer_actor
+from server.observability import metrics
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 PUSH_MIGRATION = 109
+# How long a delivery to a Standard Webhooks setup waits for its namespace's sources
+# lease: half the route's callback deadline (`source_push_routes.CALLBACK_TIMEOUT_S`), so
+# a lease that stays busy refuses with OVERLOADED before that deadline cuts the delivery.
+HINT_LEASE_WAIT_S = 2.0  # not a setting: bounded by the callback deadline
+
+
+class HintStoreUnavailable(Exception):
+    """The duplicate check of a Standard Webhooks delivery could not run: it requested
+    nothing, and the sender sends it again."""
 
 
 def _require_enabled() -> None:
@@ -128,7 +146,7 @@ async def _fresh(
         or current.generation != reg.generation
         or current.status == "retired"
         or fresh.source_id != reg.source_id
-        or fresh.kind != reg.provider
+        or not domain.serves(reg.provider, fresh.kind)
         # A public callback learns nothing of a source a worker now owns.
         or is_worker_source(fresh)
     ):
@@ -158,12 +176,15 @@ async def retire(src: KnowledgeSource) -> None:
 
 
 async def reseal_registry(*, dry_run: bool, ch: Any = None) -> tuple[int, list[str]]:
-    """Re-read under the lifecycle lease; a scanned row cannot recreate an erased one."""
+    """Re-read under the lifecycle lease; a scanned row cannot recreate an erased one. A
+    setup the page holds under the sealing root needs nothing and takes no lease."""
     after = ("", "", "")
     count = 0
     lost: list[str] = []
     while page := await store.sealed_page(after, ch=ch):
         for observed in page:
+            if under_target(domain.SECRET_PURPOSE, observed.secret_enc):
+                continue
             async with sources.sources_lease(observed.org, observed.namespace, ch=ch):
                 with sequential_reads():
                     await sources._require_no_erasure(observed.org, observed.namespace, ch=ch)
@@ -195,6 +216,23 @@ async def reseal_registry(*, dry_run: bool, ch: Any = None) -> tuple[int, list[s
     return count, lost
 
 
+def check_signing_secret(raw: str) -> str:
+    """A Standard Webhooks signing secret as sent, surrounding whitespace dropped: a
+    `whsec_` value whose base64 body decodes to SECRET_MIN_BYTES to SECRET_MAX_BYTES.
+    ValidationError otherwise, whose message never holds the value."""
+    value = raw.strip()
+    try:
+        key = webhooks.secret_bytes(value) if value.startswith("whsec_") else b""
+    except ValueError:  # not base64
+        key = b""
+    if not domain.SECRET_MIN_BYTES <= len(key) <= domain.SECRET_MAX_BYTES:
+        raise ValidationError(
+            f"the signing secret must be a whsec_ value of {domain.SECRET_MIN_BYTES} to "
+            f"{domain.SECRET_MAX_BYTES} bytes"
+        )
+    return value
+
+
 async def handle_configure(input: PushConfigureInput) -> PushStatusOutput:
     src = await _source(input)
     if not input.enabled:
@@ -209,14 +247,25 @@ async def handle_configure(input: PushConfigureInput) -> PushStatusOutput:
         )
     _require_enabled()
     await require_ready()
-    if src.kind not in {"gdrive", "notion", "linear"}:
-        raise ValidationError("push supports gdrive, notion and linear sources")
+    standard = input.scheme == domain.STANDARD_WEBHOOKS
+    if standard:
+        if src.kind not in domain.HINT_KINDS:
+            raise ValidationError(
+                "Standard Webhooks push supports the source kinds "
+                + ", ".join(sorted(domain.HINT_KINDS))
+            )
+        # An older build refuses every delivery to such a setup.
+        await machines.require_fleet(get_client(), domain.STANDARD_WEBHOOKS_MIGRATION)
+    elif src.kind not in domain.PROVIDER_KINDS:
+        raise ValidationError(
+            "provider push supports the source kinds " + ", ".join(sorted(domain.PROVIDER_KINDS))
+        )
     reg = PushRegistration(
         org=src.org,
         namespace=src.namespace,
         name=src.name,
         source_id=src.source_id,
-        provider=src.kind,
+        provider=domain.STANDARD_WEBHOOKS if standard else src.kind,
         generation=str(uuid.uuid4()),
         fingerprint=_fingerprint(src),
         agent=input.agent,
@@ -228,9 +277,9 @@ async def handle_configure(input: PushConfigureInput) -> PushStatusOutput:
     credential = sources.credential_of(src)
     async with asyncio.timeout(settings.knowledge_source_push_provider_timeout_s):
         with source_draw.live_scope(src):
-            if src.kind == "notion":
+            if reg.provider == "notion":
                 reg = dataclasses.replace(reg, provider_id=await notion.workspace_id(credential))
-            elif src.kind == "linear":
+            elif reg.provider == "linear":
                 provider_id = await linear.organization_id(credential)
                 reg = dataclasses.replace(reg, provider_id=provider_id)
     reg = dataclasses.replace(reg, secret_enc=_sealed({}))
@@ -241,9 +290,14 @@ async def handle_configure(input: PushConfigureInput) -> PushStatusOutput:
             if fresh.source_id != src.source_id or _fingerprint(fresh) != reg.fingerprint:
                 raise OverloadedError("source changed during setup; retry")
             await _put(reg)
-    if src.kind == "gdrive":
+    if reg.provider == "gdrive":
         await renew_drive(reg, initial=True)
     return await handle_status(PushStatusInput(org=src.org, namespace=src.namespace, name=src.name))
+
+
+def _scheme(reg: PushRegistration) -> str:
+    """How the deliveries to the setup `reg` are signed, as `push_status` answers it."""
+    return domain.STANDARD_WEBHOOKS if reg.provider == domain.STANDARD_WEBHOOKS else "provider"
 
 
 async def handle_status(input: PushStatusInput) -> PushStatusOutput:
@@ -258,6 +312,7 @@ async def handle_status(input: PushStatusInput) -> PushStatusOutput:
         return PushStatusOutput(
             status="obsolete",
             provider=src.kind,
+            scheme=_scheme(reg),
             enabled=bool(settings.knowledge_source_push_enabled),
         )
     data = _secrets(reg)
@@ -271,13 +326,14 @@ async def handle_status(input: PushStatusInput) -> PushStatusOutput:
         # A paused deployment may have removed its public origin; admins must
         # still be able to inspect and retire existing setup.
         address = ""
-    delivered = json_object((await sources._read_state(src)).get("detail", "")).get(
-        "push_delivered_at"
-    )
+    detail = json_object((await sources._read_state(src)).get("detail", ""))
+    delivered = detail.get("push_delivered_at")
+    scheme = _scheme(reg)
     return PushStatusOutput(
         enabled=bool(settings.knowledge_source_push_enabled),
         status=status,
-        provider=reg.provider,
+        provider=reg.provider if scheme == "provider" else src.kind,
+        scheme=scheme,
         generation=reg.generation,
         callback_url=address,
         provider_id=reg.provider_id,
@@ -286,6 +342,7 @@ async def handle_status(input: PushStatusInput) -> PushStatusOutput:
         channels=len(channels),
         expires_at=expiration,
         last_delivery_at=delivered if isinstance(delivered, str) else "",
+        hint_share=domain.hint_share(detail.get("hints")),
     )
 
 
@@ -304,13 +361,18 @@ async def handle_confirm(input: PushConfirmInput) -> PushStatusOutput:
             reg = await store.get(src.org, src.namespace, src.source_id)
             if (
                 reg is None
-                or reg.provider not in {"notion", "linear"}
+                or reg.provider not in {"notion", "linear", domain.STANDARD_WEBHOOKS}
                 or reg.status != "pending"
                 or reg.generation != input.generation
             ):
                 raise ValidationError("the pending setup changed")
             await _fresh(reg)
-            if reg.provider == "linear":
+            if reg.provider == domain.STANDARD_WEBHOOKS:
+                if input.challenge_fingerprint:
+                    raise ValidationError("a Standard Webhooks setup takes no challenge")
+                secret = check_signing_secret(input.signing_secret)
+                reg = dataclasses.replace(reg, secret_enc=_sealed({"signing_secret": secret}))
+            elif reg.provider == "linear":
                 if not input.signing_secret.strip() or input.challenge_fingerprint:
                     raise ValidationError("the Linear webhook signing secret is required")
                 reg = dataclasses.replace(
@@ -336,20 +398,28 @@ async def receive(
     """One provider delivery: DeliveryRefused unless its setup is current and its proof
     holds. The proof of a delivery to an active setup is checked on the setup row alone,
     before the source, its namespace and the open erasures are read: a request without
-    one costs that read and is answered by nothing else. A proven delivery about nothing
-    a turn writes, and one whose source's request marker already reads pending, are
-    answered before the namespace's sources lease: they write nothing, so a burst on one
-    source is not queued behind that lease. Every other delivery is proven again under
-    the lease, which fences the writes."""
+    one costs that read and is answered by nothing else. A delivery to a Standard Webhooks
+    setup is `_receive_hint`'s: it is proven once, on the setup row, and not again under
+    the lease, since an active generation's secret never changes; there the setup, the
+    source, its namespace and the open erasures are read again (`_fresh`). A proven
+    provider delivery about nothing a turn writes, and one whose source's request marker
+    already reads pending, are answered before the namespace's sources lease: they write
+    nothing, so a burst on one source is not queued behind that lease. Every other
+    provider delivery is proven again under the lease, which fences the writes."""
     if not settings.knowledge_source_push_enabled:
         raise DeliveryRefused("push is disabled")
     with sequential_reads():
         reg = await store.get(org, namespace, source_id)
         if reg is None or reg.generation != generation or reg.status not in {"pending", "active"}:
             raise DeliveryRefused("unverifiable delivery")
+    if reg.provider == domain.STANDARD_WEBHOOKS:
+        await _receive_hint(reg, raw, headers)
+        return
+    with sequential_reads():
         if reg.status == "active":
             relevant = _relevant(reg, _secrets(reg), raw, headers)
-            await _fresh(reg, current=reg)
+            src = await _fresh(reg, current=reg)
+            relevant = relevant or _reads_issue(reg, raw, src)
             # Proven, but about nothing a turn writes, or a request already waits on the
             # request worker: the sync state is not read.
             if not relevant or await request_markers.read(reg.org, reg.namespace, reg.name):
@@ -380,8 +450,117 @@ async def receive(
                         )
                     )
                 return
-            if _relevant(current, data, raw, headers):
+            if _relevant(current, data, raw, headers) or _reads_issue(current, raw, fresh):
                 await request_sync(fresh)
+
+
+def _reads_issue(reg: PushRegistration, raw: bytes, src: KnowledgeSource) -> bool:
+    """Whether a proven delivery is an issue or a comment that the tracker source `src`,
+    of team or workspace items, reads: those types are on the deny-list for any other
+    source, so this is asked only after `_relevant` and its proof."""
+    return reg.provider == "linear" and reads_issues(src) and domain.about_issues(raw)
+
+
+async def _receive_hint(reg: PushRegistration, raw: bytes, headers: dict[str, str]) -> None:
+    """One delivery to a Standard Webhooks setup (`_take_hint`), counted by what came of
+    it. A delivery that requested nothing is logged with the org, namespace, source ID and
+    what stopped it, never a header or the body: the check that failed, the error code
+    of a refusal after the proof, `cancelled`, or the type of any other error.
+    One answered 503 or 500, which the sender retries, counts as `unavailable`, as does
+    one cancelled before it finished, and every other as `refused`."""
+    set_query_tag("knowledge.source.push.hint")
+    try:
+        result = await _take_hint(reg, raw, headers)
+    except DeliveryRefused as refused:
+        _not_taken(reg, "refused", str(refused))
+        raise
+    except HintStoreUnavailable as unavailable:
+        _not_taken(reg, "unavailable", str(unavailable))
+        raise
+    except LoomServerError as refused:
+        # An open erasure, a source no longer served or placed, or a sources lease that
+        # stayed busy or unanswered.
+        _not_taken(reg, "unavailable" if refused.status_code == 503 else "refused", refused.code)
+        raise
+    except asyncio.CancelledError:
+        # The route's callback deadline, which answers 503, or a stopping server.
+        _not_taken(reg, "unavailable", "cancelled")
+        raise
+    except Exception as e:  # re-raised: a delivery that failed is counted too
+        _not_taken(reg, "unavailable", type(e).__name__)
+        raise
+    metrics.record_source_hint_event(result)
+
+
+def _not_taken(reg: PushRegistration, result: str, reason: str) -> None:
+    log.info(
+        "source push hint %s for %s/%s/%s: %s",
+        result,
+        log_value(reg.org),
+        log_value(reg.namespace),
+        reg.source_id,
+        reason,
+    )
+    metrics.record_source_hint_event(result)
+
+
+async def _take_hint(reg: PushRegistration, raw: bytes, headers: dict[str, str]) -> str:
+    """One delivery to a Standard Webhooks setup, and what came of it: `duplicate`,
+    `joined` or `verified`. Its proof is checked on the setup row alone, before any other
+    read (`_proven`), and its `webhook-id` is then claimed for HINT_DEDUPE_TTL_S, so a
+    replay within the timestamp tolerance requests nothing; a claim that cannot be taken
+    refuses with HintStoreUnavailable. A plain hint that finds its source's marker pending
+    joins the request that waits; a lifecycle hint, and a plain one that finds no marker,
+    takes the sources lease for at most HINT_LEASE_WAIT_S and requests a turn
+    (`request_sync`), a full one for a lifecycle event, or joins a request it finds there
+    that answers it. A delivery that fails after its claim releases it, so the sender's
+    retry is not taken for a replay."""
+    event = _proven(reg, raw, headers)
+    lifecycle = domain.lifecycle_event(raw)
+    with sequential_reads():
+        await _fresh(reg, current=reg)
+    claim = await _claim_once(reg, event.msg_id)
+    if claim is None:
+        return "duplicate"
+    try:
+        with sequential_reads():
+            joined = not lifecycle and await request_markers.read(reg.org, reg.namespace, reg.name)
+        if not joined:
+            async with sources.sources_lease(reg.org, reg.namespace, wait_s=HINT_LEASE_WAIT_S):
+                with sequential_reads():
+                    joined = not await request_sync(await _fresh(reg), full=lifecycle)
+    except BaseException:
+        await leases.release_shielded(claim)
+        raise
+    return "joined" if joined else "verified"
+
+
+def _proven(reg: PushRegistration, raw: bytes, headers: dict[str, str]) -> webhooks.VerifiedEvent:
+    """The proof of a delivery to the Standard Webhooks setup `reg`, checked on its row
+    alone (`webhooks.verify`); DeliveryRefused with 401 and the name of the check that
+    failed otherwise. A pending setup holds no secret yet and proves nothing."""
+    if reg.status != "active":
+        raise DeliveryRefused("pending setup", status=401)
+    try:
+        secret = webhooks.secret_bytes(str(_secrets(reg).get("signing_secret") or ""))
+        return webhooks.verify(secret, headers, raw, now=time.time())
+    except webhooks.WebhookRefused as refused:
+        raise DeliveryRefused(str(refused), status=401) from None
+    except ValueError:  # the stored secret no longer opens or decodes
+        raise DeliveryRefused("secret unavailable", status=401) from None
+
+
+async def _claim_once(reg: PushRegistration, msg_id: str) -> leases.Lease | None:
+    """The claim on a Standard Webhooks delivery's id for `reg`'s source, held until it
+    expires; None while an earlier delivery of the id holds it. HintStoreUnavailable when
+    the lease store cannot answer: a claim nobody could confirm is not taken, and the
+    delivery requests nothing."""
+    key = json.dumps([reg.org, reg.namespace, reg.source_id, msg_id])
+    name = "knowledge-hint:" + hashlib.sha256(key.encode()).hexdigest()
+    try:
+        return await leases.take(name, ttl_s=domain.HINT_DEDUPE_TTL_S, expect_free=True)
+    except leases.LeaseUnavailable:
+        raise HintStoreUnavailable("the duplicate check could not run") from None
 
 
 def _relevant(
@@ -418,28 +597,50 @@ def _relevant(
     raise DeliveryRefused("unverifiable delivery")
 
 
-async def request_sync(src: KnowledgeSource, *, delivered: bool = True) -> None:
+async def request_sync(src: KnowledgeSource, *, delivered: bool = True, full: bool = False) -> bool:
     """Record a proven delivery about `src`'s documents as a sync request and mark it for
-    the request worker (`sources.start_soon`, whose refusals apply). The caller holds
+    the request worker (`sources.start_soon`, whose refusals apply: a paused source's
+    request waits, with no marker, for its first turn after the resume); whether it recorded
+    one, False for a delivery that joins a request already recorded. The caller holds
     `sources_lease`. While the source's marker reads pending a request already waits on
-    that worker: the sync state, which can be a megabyte, is neither read nor written.
-    A delivery that finds a request no marker waits on (a turn is running on it, or it
-    was left to the sync worker's pass) joins it with no state write, and the marker it
-    writes renews the request when that turn ends (`source_sync._write_state`). A request
-    that is no delivery (`delivered=False`, from `ask_sync`) stamps no delivery time."""
+    that worker: the sync state, which can be a megabyte, is neither read nor written,
+    unless the delivery asks for a `full` turn. A delivery that finds a request no marker
+    waits on (a turn is running on it, or it was left to the sync worker's pass) joins it
+    with no state write, and the marker it writes renews the request when that turn ends
+    (`source_sync._write_state`). A full request makes the change a person's makes
+    (`sources.request_over`): it joins only a full request that still waits, and takes a
+    stamp of its own over a plain one, or over a full one a running recording walk took:
+    the turn that started with either clears only the stamp it read, so the full turn
+    still runs.
+    A request a delivery writes is named a hint's by its stamp (`HINT_REQUEST`), and its
+    turn counts the documents it writes as first seen by a hint; a request that is no
+    delivery (`delivered=False`, from `ask_sync`) stamps no delivery time and names
+    none."""
     with sequential_reads():
-        if await request_markers.read(src.org, src.namespace, src.name):
-            return
+        waiting = await request_markers.read(src.org, src.namespace, src.name)
+        if waiting and not full:
+            return False
         state = await sources._read_state(src)
-    if not json_object(state.get("detail", "")).get("requested_at"):
-        changes: dict[str, Any] = {"requested_at": sources._request_stamp(), "full": False}
+    detail = json_object(state.get("detail", ""))
+    if full:
+        changes = sources.request_over(detail, full=True)
+    elif not detail.get("requested_at"):
+        changes = {"requested_at": sources._request_stamp(), "full": False}
+    else:
+        changes = None
+    if changes is not None:
         if delivered:
+            changes[domain.HINT_REQUEST] = changes["requested_at"]
             changes["push_delivered_at"] = sources._now_iso()
         async with fenced(domain.writer_lease_name(src.org, src.namespace)) as uncertain:
             uncertain(True)
             await sources._update_state(src, state, changes)
             uncertain(False)
-    await sources.start_soon(src, state)
+        if delivered:
+            metrics.record_source_hint_turn()
+    if not waiting:
+        await sources.start_soon(src, state)
+    return changes is not None
 
 
 async def ask_sync(src: KnowledgeSource) -> None:
@@ -476,7 +677,11 @@ async def renew_drive(reg: PushRegistration, *, initial: bool = False) -> None:
 async def _renew_drive(reg: PushRegistration, *, initial: bool) -> None:
     """Watch the drive's changes again. Its requests draw from the source's budget as the
     `push` principal, waiting for it only within the timeout they run under, so a refusal
-    that outlasts it is the client's rate-limit error rather than that timeout."""
+    that outlasts it is the client's rate-limit error rather than that timeout. A paused
+    source's channels, and those of a source its environment tier holds
+    (`source_tiers.held`), are not renewed: they lapse, and the first renewal after its
+    resume, or once its tier matches, watches again. A delivery meanwhile records a request
+    its first turn serves."""
     created: list[dict[str, Any]] = []
     publication_attempted = False
     token = ""
@@ -491,6 +696,8 @@ async def _renew_drive(reg: PushRegistration, *, initial: bool) -> None:
                     raise DeliveryRefused("setup missing")
                 data = _secrets(current)
                 old = data.get("channels") or []
+                if not initial and (src.paused or source_tiers.held(src)):
+                    return
                 if (
                     not initial
                     and old

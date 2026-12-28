@@ -13,6 +13,7 @@ import {
   subscribeInflight,
   whoami,
 } from "./api";
+import { version } from "../package.json";
 import { ApiError } from "./lib/errors";
 
 // The GET reads ride the same request path as post(): a failure is an ApiError with the
@@ -45,7 +46,7 @@ it("requests mirror freshness in the projected repository list", async () => {
   await listCodeRepos("acme");
   const [url, init] = fetchMock.mock.calls[0];
   expect(url).toBe("/v1/code.repos");
-  expect(JSON.parse(String(init?.body)).fields).toContain("fetch_overdue");
+  expect(JSON.parse(String(init?.body)).fields).toEqual(expect.arrayContaining(["fetch_overdue", "repo_key"]));
 });
 
 describe("getMySharingSummary", () => {
@@ -120,6 +121,15 @@ describe("a call's idempotency key", () => {
     expect(keys).toEqual(["k-1", null]);
     // The body is the op's own: the key is not a field of it.
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ consumer: "loom-ui", org: "o" });
+  });
+});
+
+describe("a call that may outlive the page", () => {
+  it("reaches fetch with keepalive, and a call without it sends none", async () => {
+    const fetchMock = stubFetch(200, "{}");
+    await post("/v1/namespace.register_ontology", { org: "o" }, undefined, { keepalive: true });
+    await post("/v1/namespace.register_ontology", { org: "o" });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.keepalive)).toEqual([true, undefined]);
   });
 });
 
@@ -383,5 +393,32 @@ describe("with auth off", () => {
     const answers = await Promise.all([1, 2, 3].map(() => api.post("/v1/memory.list", { org: "o" })));
     expect(answers).toEqual([{ ok: true }, { ok: true }, { ok: true }]);
     expect(sentWith.filter((a) => a === "")).toHaveLength(3);
+  });
+});
+
+describe("a person's per-item reads", () => {
+  it("ask for all the person's access admits on a census read, keep the body's own choice, and leave the snapshot alone", async () => {
+    const fetchMock = stubFetch(200, "{}");
+    await post("/v1/memory.list", { org: "o" });
+    await post("/v1/memory.list", { org: "o", include_per_item: false });
+    await post("/v1/namespace.snapshot", { org: "o" });
+    await post("/v1/namespace.get", { org: "o" });
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies).toEqual([
+      { consumer: "loom-ui", include_per_item: true, org: "o" },
+      { consumer: "loom-ui", include_per_item: false, org: "o" },
+      { consumer: "loom-ui", org: "o" },
+      { consumer: "loom-ui", org: "o" },
+    ]);
+  });
+});
+
+describe("the dashboard's build", () => {
+  it("names the dashboard and the server version it carries on every request, a read and a post alike", async () => {
+    const fetchMock = stubFetch(200, "{}");
+    await post("/v1/memory.get", { org: "o" });
+    await getMySharingSummary();
+    const builds = fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("X-Loom-SDK"));
+    expect(builds).toEqual([`loom-dashboard/${version}`, `loom-dashboard/${version}`]);
   });
 });

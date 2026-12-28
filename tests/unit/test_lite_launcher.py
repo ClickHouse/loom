@@ -5,6 +5,8 @@ calls a server up, and how it stops."""
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import itertools
 import json
 import os
@@ -13,10 +15,12 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.request
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -83,12 +87,20 @@ def _lite(
     env: dict[str, str] | None = None,
     proc: type[_Proc] = _Proc,
     flags: dict[str, Any] | None = None,
+    local_llm: str | None = None,
+    ollama: bool = False,
+    models: set[str] | None = None,
+    probed: list[str] | None = None,
 ) -> tuple[list[_Proc], list[str], int]:
     """Run `loom lite` on `data` with fake children and a fake answer per health and
     readiness call (the last one repeats). An `instance` of "server" in a health body
     is the server's, the last one started. `flags` replace the start's own (`--port
-    7781` on `data`). The started children, what the running file said while the
-    banner printed, and the exit code."""
+    7781` on `data`, `--local-llm` as `local_llm`). Ollama answers the first-start probe
+    when `ollama`, and the model server lists `models` (None: none answers), so no test
+    reaches a real one; the base URL of each model-server probe is added to `probed`.
+    The server's admin routes, which the banner reads, hold no override and report no
+    model setup. The started children, what the running file said while the banner
+    printed, and the exit code."""
     started: list[_Proc] = []
     shown: list[str] = []
     ready = ready or [(True, [])]
@@ -116,7 +128,22 @@ def _lite(
     monkeypatch.setattr(
         lite, "print_connect", lambda **kw: shown.append((data / "lite.json").read_text())
     )
+    monkeypatch.setattr(lite.local_llm_preset, "ollama_answers", lambda: ollama)
+
+    def served(base_url: str) -> set[str] | None:
+        if probed is not None:
+            probed.append(base_url)
+        return models
+
+    monkeypatch.setattr(lite.local_llm_preset, "served_models", served)
+
+    def admin(request: Any, timeout: float) -> Any:
+        listed = isinstance(request, urllib.request.Request)  # settings.list is a POST
+        return io.BytesIO(json.dumps({"settings": []} if listed else {}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", admin)
     for name in (
+        "LOOM_LOCAL_MODELS",
         "LOOM_INSTANCE_LABEL",
         "LOOM_JWT_SECRET",
         "LOOM_DOCUMENT_EXTRACTOR_URL",
@@ -128,8 +155,8 @@ def _lite(
     monkeypatch.setenv("LOOM_EMBEDDING_MODEL", "fake-ngram-1024")
     for name, value in (env or {}).items():
         monkeypatch.setenv(name, value)
-    args = {"port": 7781, "path": str(data), "open": False} | (flags or {})
-    code = lite.run(argparse.Namespace(**args))
+    args = {"port": 7781, "path": str(data), "open": False, "local_llm": local_llm}
+    code = lite.run(argparse.Namespace(**(args | (flags or {}))))
     return started, shown, code
 
 
@@ -172,7 +199,7 @@ def test_lite_starts_the_server_and_its_extractor_on_loopback(
     assert (key.stat().st_mode & 0o777, data.stat().st_mode & 0o777) == (0o600, 0o700)
     # The extractor on loopback with this start's token, and nothing else of this
     # environment: a parser it runs can read it. Its children may not read the data.
-    assert extractor.argv[-2:] == ["-m", "loom_extractor"]
+    assert extractor.argv[-3:] == ["-P", "-m", "loom_extractor"]
     host, token = extractor.env["LOOM_EXTRACTOR_HOST"], extractor.env["LOOM_EXTRACTOR_TOKEN"]
     url = f"http://{host}:{extractor.env['LOOM_EXTRACTOR_PORT']}"
     assert host == "127.0.0.1" and server.env["LOOM_DOCUMENT_EXTRACTOR_URL"] == url
@@ -926,7 +953,7 @@ def test_the_local_model_is_fetched_before_the_server_only_when_missing(
         local_embedding_model_dir=str(tmp_path),
     )
     assert lite._fetch_model(settings, {})
-    assert fetched[0][-2:] == ["fetch", "bge-small"]
+    assert fetched[0][1:] == ["-P", "-m", "server.embedding.local_models", "fetch", "bge-small"]
     where = tmp_path / "bge-small" / PINNED["bge-small"].revision
     where.mkdir(parents=True)
     for name in PINNED["bge-small"].files:
@@ -936,44 +963,46 @@ def test_the_local_model_is_fetched_before_the_server_only_when_missing(
     assert lite._fetch_model(hosted, {}) and len(fetched) == 1
 
 
-def test_lite_says_whether_ask_ai_has_its_local_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    import io
-    import urllib.request
-
-    listed: dict[str, Any] | None = {"data": [{"id": "qwen3:8b"}]}
-
-    def urlopen(url: str, timeout: float) -> Any:
-        assert url == "http://localhost:11434/v1/models"
-        if listed is None:
-            raise ConnectionRefusedError
-        return io.BytesIO(json.dumps(listed).encode())
-
-    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    base = "http://localhost:11434/v1/"
-    assert "answers with qwen3:8b" in lite._ask_ai(base, "qwen3:8b")
-    listed = {"data": []}
-    assert "does not serve: ollama pull qwen3:8b" in lite._ask_ai(base, "qwen3:8b")
-    listed = None
-    assert "install Ollama" in lite._ask_ai(base, "qwen3:8b")
+def test_a_model_server_line_says_whether_it_serves_the_model() -> None:
+    root = "http://localhost:11434/v1"
+    said = lite._served("Ask AI runs", "qwen3:8b", root, {"qwen3:8b"})
+    assert said == f"  Ask AI runs qwen3:8b at {root}"
+    said = lite._served("Ask AI runs", "qwen3:8b", root, set())
+    assert said == f"! Ask AI runs qwen3:8b, which {root} does not serve: ollama pull qwen3:8b"
+    said = lite._served("Ask AI runs", "qwen3:8b", root, None)
+    assert (
+        said.startswith("! Ask AI runs qwen3:8b on a local model server")
+        and "install Ollama" in said
+    )
+    said = lite._served("The model jobs run", "qwen3:4b", root, {"qwen3:4b"})
+    assert said == f"  The model jobs run qwen3:4b at {root}"
 
 
+@pytest.mark.parametrize("tilde", [False, True])
 def test_the_extractor_takes_its_own_settings_from_lite_s_settings_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tilde: bool
 ) -> None:
     """`LOOM_EXTRACTOR_*` lines in `<data>/loom.env` reach the extractor, under the
     shell's; nothing else of the file does."""
     data = tmp_path / "lite"
     data.mkdir()
     (data / lite.SETTINGS_FILE).write_text(
-        "LOOM_EXTRACTOR_OCR_LANGUAGES=deu\nLOOM_EXTRACTOR_MEMORY_MB=256\nOPENAI_API_KEY=sk-file\n"
+        "LOOM_EXTRACTOR_OCR_LANGUAGES=deu\nLOOM_EXTRACTOR_MEMORY_MB=256\n"
+        "LOOM_EXTRACTOR_CONCURRENCY=2\nOPENAI_API_KEY=sk-file\n"
     )
     monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    if tilde:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.setenv("LOOM_ENV_FILE", "~/lite/loom.env")
     monkeypatch.delenv("LOOM_EXTRACTOR_OCR_LANGUAGES", raising=False)
+    monkeypatch.delenv("LOOM_EXTRACTOR_CONCURRENCY", raising=False)
     monkeypatch.setenv("LOOM_EXTRACTOR_MEMORY_MB", "512")
     (extractor, _server), _, code = _lite(monkeypatch, data, health=[None, _UP])
     assert code == 0
     assert extractor.env["LOOM_EXTRACTOR_OCR_LANGUAGES"] == "deu"
     assert extractor.env["LOOM_EXTRACTOR_MEMORY_MB"] == "512"
+    assert extractor.env["LOOM_EXTRACTOR_CONCURRENCY"] == "2"
     assert "OPENAI_API_KEY" not in extractor.env
 
 
@@ -1002,10 +1031,55 @@ def test_lite_reads_its_data_directorys_settings_not_the_start_directorys(
     assert lite._settings(args).assistant_model == "qwen3:8b"  # Lite's own default
 
 
+@pytest.mark.parametrize(
+    "content", [b"LOOM_ASSISTANT_MODEL=\xff\xfe\n", None], ids=["undecodable", "unreadable"]
+)
+def test_a_settings_file_lite_cannot_read_stops_it_naming_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: bytes | None,
+) -> None:
+    """An undecodable or unreadable `loom.env` refuses the start with a line naming the
+    file, as a settings value Lite refuses does: fails when the load's error ends Lite in
+    a traceback."""
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    target = tmp_path / lite.SETTINGS_FILE
+    target.write_bytes(content or b"LOOM_ASSISTANT_MODEL=qwen3:4b\n")
+    if content is None:
+        if os.name == "nt" or os.geteuid() == 0:
+            pytest.skip("a mode bit stops no read here")
+        target.chmod(0)
+    assert lite._settings(argparse.Namespace(path=str(tmp_path))) is None
+    assert capsys.readouterr().err.startswith(f"✗ cannot load {target}: ")
+
+
+@pytest.mark.parametrize("encoded", [True, False], ids=["undecodable", "missing"])
+def test_a_settings_file_loom_env_names_stops_lite_with_its_own_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    encoded: bool,
+) -> None:
+    """A YAML file `loom.env` names in LOOM_SETTINGS_FILE that the load cannot use refuses
+    the start with the line that names that file: fails when Lite blames `loom.env`, which
+    decodes, or ends in a traceback."""
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    monkeypatch.delenv("LOOM_SETTINGS_FILE", raising=False)
+    yaml_file = tmp_path / "settings.yaml"
+    if encoded:
+        yaml_file.write_bytes("version: 1\nsettings: {}\n".encode("utf-16"))
+    (tmp_path / lite.SETTINGS_FILE).write_text(f"LOOM_SETTINGS_FILE={yaml_file}\n")
+    assert lite._settings(argparse.Namespace(path=str(tmp_path))) is None
+    err = capsys.readouterr().err
+    assert err.startswith("✗ ") and str(yaml_file) in err
+    assert str(tmp_path / lite.SETTINGS_FILE) not in err
+
+
 def test_the_lite_command_puts_no_start_directory_env_file_in_its_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from server.cli import app
+    from server.cli import main
 
     (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=sk-from-the-project\n")
     monkeypatch.chdir(tmp_path)
@@ -1015,7 +1089,7 @@ def test_the_lite_command_puts_no_start_directory_env_file_in_its_environment(
     monkeypatch.setattr(
         lite, "run", lambda args: seen.append(os.environ.get("ANTHROPIC_API_KEY")) or 0
     )
-    assert app.main(["lite", "--path", str(tmp_path / "lite")]) == 0
+    assert main(["lite", "--path", str(tmp_path / "lite")]) == 0
     assert seen == [None]
 
 
@@ -1023,10 +1097,7 @@ def test_the_banner_names_ask_ais_model_as_the_server_holds_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A model changed in the dashboard outlives a restart in the server, not in the
-    settings this start read."""
-    import io
-    import urllib.request
-
+    settings this start read, so with no answer there is no model to name."""
     rows: Any = {
         "assistant_": [{"name": "assistant_model", "value": "qwen3:4b", "live": True}],
         "local_llm_": [{"name": "local_llm_base_url", "value": "http://h:1/v1", "live": True}],
@@ -1043,7 +1114,32 @@ def test_the_banner_names_ask_ais_model_as_the_server_holds_it(
     held = lite._held_assistant(start, "http://127.0.0.1:7781")
     assert (held.assistant_model, held.local_llm_base_url) == ("qwen3:4b", "http://h:1/v1")
     rows = None
-    assert lite._held_assistant(start, "http://127.0.0.1:7781") is start
+    assert lite._held_assistant(start, "http://127.0.0.1:7781") is None
+
+
+def test_the_banner_says_what_a_call_without_a_token_gets_only_where_it_gets_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the single-user line names another org or namespace than the server
+    fills from its settings, or shows under another provider with auth off, where a call
+    without a token is filled with nothing and the dashboard has no sign-in."""
+    import urllib.request
+
+    def refused(request: Any, timeout: float) -> Any:
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(urllib.request, "urlopen", refused)
+    common: dict[str, Any] = {"storage": "chdb", "auth_required": False}
+    filled = Settings(**common, self_signup_org="acme", default_namespace="team")
+    lite._banner(filled, "http://127.0.0.1:7781", {})
+    assert "names no namespace uses acme/team." in capsys.readouterr().out
+    lite._banner(Settings(**common, identity_provider="gateway"), "http://127.0.0.1:7781", {})
+    out = capsys.readouterr().out
+    assert "No login and no token" not in out
+    assert "sign in or sign up" not in out
+    assert "must name its org and namespace" in out
+    lite._banner(Settings(storage="chdb", auth_required=True), "http://127.0.0.1:7781", {})
+    assert "sign in or sign up at http://127.0.0.1:7781/" in capsys.readouterr().out
 
 
 def _restored(tmp_path: Path) -> Path:
@@ -1093,7 +1189,7 @@ def test_the_restore_cleanup_migrates_then_cleans_under_lites_settings_and_key(
         ["restore-cleanup", "--apply" if apply else "--dry-run"],
     ]
     for argv, env in ran:
-        assert argv[:3] == [lite.sys.executable, "-m", "server.cli"]
+        assert argv[:4] == [lite.sys.executable, "-P", "-m", "server.cli"]
         assert env["LOOM_STORAGE"] == "chdb" and env["LOOM_CHDB_PATH"] == str(data)
         assert env["LOOM_ENV_FILE"] == str(data / lite.SETTINGS_FILE)
         assert env["LOOM_JWT_SECRET"] == key
@@ -1164,6 +1260,26 @@ def test_apply_without_the_restore_cleanup_is_refused(
     assert app.main(["lite", "--path", str(tmp_path / "lite"), "--apply"]) == 2
 
 
+@pytest.mark.parametrize("run", [["--restore-cleanup"], ["--move"], ["--export"]])
+def test_the_local_llm_preset_is_refused_with_a_run_that_serves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    run: list[str],
+) -> None:
+    """The cleanup, a move and an export serve nothing, so nothing would read the preset."""
+    from server.cli import app
+
+    def no_run(args: argparse.Namespace) -> int:
+        raise AssertionError("refused before it runs")
+
+    for name in ("run", "restore_cleanup", "move", "export"):
+        monkeypatch.setattr(lite, name, no_run)
+    argv = ["lite", "--path", str(tmp_path / "lite"), *run, "--local-llm", "off"]
+    assert app.main(argv) == 2
+    assert "--local-llm go with a start that serves" in capsys.readouterr().err
+
+
 def test_the_directory_lock_is_exclusive_until_close(tmp_path: Path) -> None:
     for _ in range(2):
         held = lite._lock(tmp_path)
@@ -1186,7 +1302,8 @@ def test_a_windows_start_waits_for_the_interpreter_and_drains_by_pipe(
     monkeypatch.setattr(lite.subprocess, "Popen", start)
     assert lite._child("server.cli", ["serve"], {}) is server
     assert start.call_args.kwargs["stdin"] == subprocess.PIPE
-    assert start.call_args.args[0][-3:] == ["server.cli._lite_child", "server.cli", "serve"]
+    argv = start.call_args.args[0]
+    assert argv[1:] == ["-P", "-m", "server.cli._lite_child", "server.cli", "serve"]
     (tmp_path / "lite.pid").write_text("502")
     replies = iter([{"instance": "host:501"}, {"instance": "host:502"}, None])
     monkeypatch.setattr(lite, "_running", lambda url: next(replies))
@@ -1244,6 +1361,69 @@ def test_windows_serving_and_restore_share_utf8_migrations(
     env = lite._server_env(Settings(_env_file=None), tmp_path)
     assert env["PYTHONUTF8"] == "1"
     assert env["PYTHONIOENCODING"] == "utf-8"
+
+
+@pytest.fixture
+def no_roots(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("LOOM_JWT_SECRET", "LOOM_SEALING_SECRET", "LOOM_SEALING_KMS_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.usefixtures("no_roots")
+def test_with_auth_off_the_data_directorys_key_signs_and_seals(tmp_path: Path) -> None:
+    env = lite._server_env(Settings(_env_file=None, auth_required=False), tmp_path)
+    assert env["LOOM_JWT_SECRET"] == env["LOOM_SEALING_SECRET"] == lite.secret(tmp_path)
+
+
+@pytest.mark.usefixtures("no_roots")
+@pytest.mark.parametrize(
+    ("given", "sealing"),
+    [
+        # Auth on: a root of the operator's own, never the signing root.
+        ({"auth_required": True}, None),
+        # An operator's sealing root is the server's to read: never replaced.
+        ({"auth_required": False, "sealing_secret": "s" * 40}, None),
+        # An operator's signing root too short to be a sealing root seals nothing.
+        ({"auth_required": False, "jwt_secret": "short-operator-secret"}, None),
+        ({"auth_required": False, "jwt_secret": "j" * 40}, "j" * 40),
+    ],
+)
+def test_the_signing_root_seals_only_with_auth_off_and_no_root_of_its_own(
+    tmp_path: Path, given: dict[str, Any], sealing: str | None
+) -> None:
+    env = lite._server_env(Settings(_env_file=None, **given), tmp_path)
+    assert env.get("LOOM_SEALING_SECRET") == sealing
+
+
+def test_lites_minimum_admits_no_root_readiness_refuses() -> None:
+    """Fails when Lite hands the server, as its sealing root, a signing root that readiness
+    refuses as too short, or holds back one it accepts: Lite keeps its own copy of the
+    minimum."""
+    from server.auth import keyring, sealing
+
+    assert lite._SECRET_MIN_BYTES == keyring.MIN_HMAC_BYTES == sealing.MIN_ROOT_BYTES
+
+
+@pytest.mark.usefixtures("no_roots")
+def test_with_auth_on_and_no_sealing_root_lite_starts_no_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when Lite starts a server readiness refuses with a text that does not name
+    loom.key: the start stops first and names the roots that keep the saved keys opening,
+    and with them set it serves."""
+    data = tmp_path / "lite"
+    started, _, code = _lite(monkeypatch, data, health=[None], env={"LOOM_AUTH_REQUIRED": "true"})
+    assert (started, code) == ([], 2)
+    key = data / lite.SECRET_FILE
+    assert (
+        f"set LOOM_SEALING_SECRET to the value of {key} and LOOM_JWT_SECRET to a new secret "
+        "of at least 32 bytes"
+    ) in capsys.readouterr().err
+    roots = {"LOOM_SEALING_SECRET": key.read_text(), "LOOM_JWT_SECRET": "n" * 64}
+    (_, server), _, code = _lite(
+        monkeypatch, data, health=[None, None, _UP], env={"LOOM_AUTH_REQUIRED": "true", **roots}
+    )
+    assert code == 0 and server.env["LOOM_SEALING_SECRET"] == key.read_text()
 
 
 def test_windows_supervisor_uses_server_encoding_for_redirected_logs(
@@ -1840,6 +2020,8 @@ def test_a_ready_file_another_start_replaced_is_left_to_it(
     [
         ["--ephemeral", "--path", "kept"],
         ["--ephemeral", "--restore-cleanup"],
+        ["--ephemeral", "--move", "--to-clickhouse", "https://u@ch:8443"],
+        ["--ephemeral", "--export", "--out", "bundle"],
         ["--ephemeral", "service", "install"],
         ["--ready-file", "ready.json", "service", "install"],
         ["--stop-on-stdin-close", "service", "install"],
@@ -1852,7 +2034,8 @@ def test_an_ephemeral_start_names_no_directory_and_a_service_is_never_one(
 
     ran: list[argparse.Namespace] = []
     monkeypatch.setattr(lite, "run", lambda args: ran.append(args) or 0)
-    monkeypatch.setattr(lite, "restore_cleanup", lambda args: ran.append(args) or 0)
+    for mode in ("restore_cleanup", "move", "export"):
+        monkeypatch.setattr(lite, mode, lambda args: ran.append(args) or 0)
     monkeypatch.setattr(lite_service, "_manager", lambda: pytest.fail("a service was reached"))
     assert app.main(["lite", *argv]) == 2 and ran == []
     assert argv[0] in capsys.readouterr().err
@@ -2088,3 +2271,98 @@ def test_windows_peeks_at_the_pipe_and_a_broken_one_is_closed(
     file.ReadFile.assert_called_once_with(7, 5)
     pipe.PeekNamedPipe.side_effect = _Broken()
     assert lite._stdin_closed()
+
+
+class _PipeError(Exception):
+    """pywin32's `win32api.error`: a Windows error code and its text."""
+
+    def __init__(self, winerror: int, strerror: str) -> None:
+        self.winerror, self.strerror = winerror, strerror
+
+
+@pytest.mark.parametrize(
+    ("peeks", "said"),
+    [
+        (
+            [0, 0, _PipeError(109, "The pipe has been ended.")],
+            "Loom Lite's server stops\n",
+        ),
+        (
+            [0, 5],
+            "! Loom Lite's server stops: 5 bytes came on its supervisor's pipe, which nothing "
+            "writes to\n",
+        ),
+        (
+            [0, _PipeError(6, "The handle is invalid.")],
+            "! Loom Lite's server stops: its supervisor's pipe failed (6: The handle is "
+            "invalid.)\n",
+        ),
+    ],
+)
+def test_a_windows_child_says_what_ended_its_wait_for_a_stop(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    peeks: list[int | _PipeError],
+    said: str,
+) -> None:
+    """A stop before the server serves ends it without a message of its own (uvicorn
+    exits 3): each end of the wait on the supervisor's pipe is said, the normal one too,
+    so a stop without the line came from elsewhere."""
+    from server.cli import _lite_child
+
+    interrupted = _child_pipe(monkeypatch, peeks)
+    _lite_child._wait_for_stop("server.cli")
+    interrupted.assert_called_once_with()
+    assert capsys.readouterr().err == said
+
+
+@pytest.mark.parametrize(
+    ("target", "name", "exits"),
+    [
+        ("loom_extractor", "extractor", False),
+        ("server.embedding.local_models", "model download", True),
+    ],
+)
+def test_a_windows_child_names_the_part_of_lite_that_stops(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    name: str,
+    exits: bool,
+) -> None:
+    """The extractor and the model download say which part of Lite stops, as the server
+    does. The download ends at once (130), since a blocked read cannot handle Ctrl-C;
+    the extractor is interrupted as the server is."""
+    from server.cli import _lite_child
+
+    interrupted = _child_pipe(monkeypatch, [_PipeError(109, "The pipe has been ended.")])
+    exited = Mock(side_effect=SystemExit)
+    monkeypatch.setattr(_lite_child.os, "_exit", exited)
+    with contextlib.suppress(SystemExit):
+        _lite_child._wait_for_stop(target)
+    assert capsys.readouterr().err == f"Loom Lite's {name} stops\n"
+    assert exited.call_args_list == ([call(130)] if exits else [])
+    assert interrupted.called is not exits
+
+
+def _child_pipe(monkeypatch: pytest.MonkeyPatch, peeks: list[int | _PipeError]) -> Mock:
+    """A Windows child's pipe to its supervisor that answers `peeks` in turn; the main
+    thread's interruption returned."""
+
+    from server.cli import _lite_child
+
+    looks = iter(peeks)
+
+    def peek(handle: object, size: int) -> tuple[bytes, int, int]:
+        look = next(looks)
+        if isinstance(look, _PipeError):
+            raise look
+        return (b"", look, 0)
+
+    win32api = SimpleNamespace(error=_PipeError, GetStdHandle=lambda which: "stdin")
+    monkeypatch.setitem(sys.modules, "win32api", win32api)
+    monkeypatch.setitem(sys.modules, "win32pipe", SimpleNamespace(PeekNamedPipe=peek))
+    monkeypatch.setattr(_lite_child.time, "sleep", lambda s: None)
+    interrupted = Mock()
+    monkeypatch.setattr(_lite_child._thread, "interrupt_main", interrupted)
+    return interrupted

@@ -4,6 +4,7 @@ compound-token matching, and the corpus-stats read the BM25 arm binds.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from server.core import bm25 as _bm25
@@ -13,6 +14,22 @@ from server.memory.app.search_bm25 import (
     fetch_bm25_corpus_stats_probing,
 )
 from server.memory.domain.search_types import SearchQuery, _CHClient
+
+
+def non_ascii_words(text: str) -> list[str]:
+    """The query's words the lemmas miss, as the term-frequency views split them, to score
+    as written. The lemmas cover words of ASCII letters alone, so these are each run that
+    holds a letter or digit outside ASCII, a word of Korean or Cyrillic, and every word of
+    a run of a script written without spaces (`bm25.joined_words`), where the lemmas find
+    no word boundary: `clickhouse` in `使用ClickHouse存储` as well as `使用`. A run that
+    holds no such letter, as `“rollback”` with its quotes, is left to the lemmas."""
+    spaced = [
+        t
+        for t in _bm25.run_tokens(text, min_len=_bm25.MIN_TERM_LEN)
+        if not _bm25.has_unspaced(t) and any(not ch.isascii() and ch.isalnum() for ch in t)
+    ]
+    joined = _bm25.joined_words(text, min_len=_bm25.MIN_TERM_LEN)
+    return list(dict.fromkeys([*spaced, *joined]))
 
 
 def compound_match(excerpt: str, compounds: tuple[str, ...] | list[str]) -> bool:
@@ -48,11 +65,15 @@ def bm25_lexical_expr(q: SearchQuery, params: dict[str, Any], tokens: list[str])
     return f"1.0 / (1.0 + exp(-{_steep:.6f} * (({bm25_expr}) - {_mid:.6f})))"
 
 
-def _lexical_score_expr(q: SearchQuery, params: dict[str, Any]) -> str:
+def _lexical_score_expr(
+    q: SearchQuery, params: dict[str, Any], *, stored_json: bool = False
+) -> str:
     """The rank statement's lexical arm for the modes that carry one (lexical,
     hybrid, bm25_hybrid, graph, rrf): the greatest of the content arm, the
     key arm, the key exact match and the key loose match; "0.0" otherwise.
-    Binds every parameter the expression names on `params`."""
+    Binds every parameter the expression names on `params`. `stored_json`: the
+    content is a stored value's JSON, which writes each non-ASCII character as its
+    `\\uXXXX` escape, so the content arm also looks for each token in that form."""
     # Lexical match on content_excerpt AND memory_key — "what is X" queries
     # often name a key directly, so matching the key surfaces the exact-key
     # row alongside content matches (underscores <-> spaces normalized).
@@ -70,7 +91,10 @@ def _lexical_score_expr(q: SearchQuery, params: dict[str, Any]) -> str:
         params["q_text"] = lemmatized_query
         params["q_text_loose"] = lemmatized_query.replace("_", " ")
         params["q_text_raw"] = q.query_text
-        score_tokens = _lemma_tokens(q.query_text) or [lemmatized_query]
+        # The lemmas are of words in ASCII letters; every other script adds its words.
+        lemmas = _lemma_tokens(q.query_text)
+        score_tokens = list(dict.fromkeys([*lemmas, *non_ascii_words(q.query_text)]))
+        score_tokens = score_tokens or [lemmatized_query]
         # The compounds the corpus knows score like tokens.
         score_tokens = [*score_tokens, *[c for c in q.lexical_compounds if c not in score_tokens]]
         params["score_tokens"] = score_tokens
@@ -87,12 +111,22 @@ def _lexical_score_expr(q: SearchQuery, params: dict[str, Any]) -> str:
         # value), key exact-full-query match, key loose (underscore<->space).
         # Token-overlap survives multi-word queries the full string never
         # matches contiguously.
-        content_arm = (
-            f"arraySum(arrayMap("
-            "    t -> if(positionCaseInsensitive(e.content_excerpt, t) > 0, 1.0, 0.0), "
-            "    {score_tokens:Array(String)}"
-            f"  )) / {n_tokens}"
-        )
+        if stored_json:
+            params["score_tokens_json"] = [json.dumps(t)[1:-1] for t in score_tokens]
+            content_arm = (
+                "arraySum(arrayMap("
+                "    (t, j) -> if(positionCaseInsensitive(e.content_excerpt, t) > 0"
+                "        OR positionCaseInsensitive(e.content_excerpt, j) > 0, 1.0, 0.0), "
+                "    {score_tokens:Array(String)}, {score_tokens_json:Array(String)}"
+                f"  )) / {n_tokens}"
+            )
+        else:
+            content_arm = (
+                f"arraySum(arrayMap("
+                "    t -> if(positionCaseInsensitive(e.content_excerpt, t) > 0, 1.0, 0.0), "
+                "    {score_tokens:Array(String)}"
+                f"  )) / {n_tokens}"
+            )
         key_arm = (
             f"arraySum(arrayMap("
             "    t -> if(positionCaseInsensitive(e.memory_key, t) > 0, 1.0, 0.0), "
@@ -143,7 +177,7 @@ async def _bm25_precursor(ch: _CHClient, q: SearchQuery) -> SearchQuery:
         # df there, would take the maximum IDF, and its substring tf matches
         # almost every row.
         _lemmas = _bm25.floor_tokens(_lt(q.query_text) or [])
-        # Raw tokenization mirroring the MV's splitByNonAlpha, which keeps
+        # Raw tokenization mirroring the MV's words (`bm25.words`), which keep
         # digits: a run id, a commit hash or a version is a term there, and
         # the rarest one a templated report carries.
         _raw = _bm25.query_tokens(q.query_text, min_len=_bm25.MIN_TERM_LEN)

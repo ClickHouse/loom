@@ -6,7 +6,7 @@ import ast
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from symtable import SymbolTable, symtable
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.domain.extract.edges_treesitter import Edge, _caller_spans, _CallResolver
 from server.code.domain.extract.lang_python import (
@@ -214,6 +214,93 @@ def _from_imports(nodes: list[ast.AST]) -> dict[str, tuple[str, str] | None]:
             if imports.setdefault(local, binding) != binding:
                 imports[local] = None
     return imports
+
+
+class CallBindings(NamedTuple):
+    imports: dict[str, tuple[str, str]]
+    definitions: frozenset[str]
+
+
+def _binding_nodes(tree: ast.Module) -> list[ast.AST]:
+    """Visit expressions evaluated in the module, including defaults and bases."""
+    nodes: list[ast.AST] = list(tree.body)
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            nodes.extend(n for n in ast.iter_child_nodes(node) if not isinstance(n, ast.stmt))
+        elif isinstance(node, ast.Lambda):
+            nodes.append(node.args)
+        elif isinstance(node, ast.comprehension):
+            # The iteration target belongs to the comprehension.
+            nodes.extend((node.iter, *node.ifs))
+        else:
+            nodes.extend(ast.iter_child_nodes(node))
+    return nodes
+
+
+def _definitions(
+    statements: list[ast.AST], module: SymbolTable, children: list[SymbolTable],
+) -> frozenset[str]:
+    """A declaration can be hidden by a later module binding of the same name."""
+    counts = Counter(
+        n.name for n in statements
+        if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    )
+    assigned = _global_rebindings(children)
+    for node in statements:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            assigned.add(node.id)
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            assigned.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            assigned.add(node.rest)
+    return frozenset(
+        name for name, count in counts.items()
+        if count == 1 and name not in assigned and name in module.get_identifiers()
+        and not module.lookup(name).is_imported()
+    )
+
+
+def call_bindings(path: str, source: str | bytes) -> CallBindings:
+    """Keep unshadowed imports and the declarations they can resolve to."""
+    try:
+        text = source.decode("utf-8") if isinstance(source, bytes) else source
+        module = symtable(text, path, "exec")
+        tree = ast.parse(text)
+        statements = _binding_nodes(tree)
+    except (SyntaxError, UnicodeDecodeError, RecursionError):
+        return CallBindings({}, frozenset())
+    bindings = _from_imports(statements)
+    if "*" in bindings:
+        return CallBindings({}, frozenset())
+    rebound = {
+        item.asname or item.name.partition(".")[0]
+        for statement in statements
+        if isinstance(statement, ast.Import)
+        for item in statement.names
+    }
+    # Inlined comprehensions can hide a target from the symbol table.
+    rebound.update(
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    )
+    # A file shares one candidate table across its scopes.
+    children = _child_scopes(module)
+    for scope in children:
+        for row in scope.get_symbols():
+            if row.is_local() or row.is_free() or row.is_imported() or row.is_assigned():
+                rebound.add(row.get_name())
+    has_class = any(scope.get_type() == "class" for scope in children)
+    imports = {
+        local: binding
+        for row in module.get_symbols()
+        if (binding := bindings.get(local := row.get_name())) is not None
+        and row.is_imported()
+        and not row.is_assigned()
+        and local not in rebound
+        and not (has_class and local.startswith("__") and not local.endswith("__"))
+    }
+    return CallBindings(imports, _definitions(statements, module, children))
 
 
 def _simple_type(text: str) -> str:

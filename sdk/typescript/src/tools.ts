@@ -21,7 +21,7 @@ import type { Agent, Scope } from "./agent.js";
 import type { OpInput } from "./client.js";
 import { CODE_TOOL_SPEC, type CodeOp, codeRequest, fitCodeResult } from "./code-tools.js";
 import { LoomError } from "./errors.js";
-import type { MemorySearchOutput } from "./generated/ops.js";
+import type { MemorySearchHit, MemorySearchOutput } from "./generated/ops.js";
 import { hasIdentityWhitespace } from "./whitespace.js";
 
 const MEMORY_INSUFFICIENT = JSON.stringify({
@@ -69,6 +69,18 @@ const RECALL_HIT_FIELDS = [
   "derived_from",
   "event",
 ] as const;
+// How far a memory holds. Kept only when set, as most memories have none of them.
+const RECALL_MARK_FIELDS = [
+  "code_changed_since",
+  "upstream_changed",
+  "names_replaced",
+  "contradicted_by_user",
+  "protected",
+  "fact_scope_label",
+  "fact_branch",
+  "fact_scope_ended",
+  "private",
+] as const;
 // Who said a memory and its stage ride only on an undecided one, the one that asks something
 // of the reader, as on MCP.
 const UNDECIDED_HIT_FIELDS = ["said_by", "stage"] as const;
@@ -79,15 +91,43 @@ function present(source: object, fields: readonly string[]): Record<string, unkn
   );
 }
 
+/** The `fields` of `source` that hold something: not null, false or empty. */
+function filled(source: object, fields: readonly string[]): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(present(source, fields)).filter(([, v]) => (Array.isArray(v) ? v.length > 0 : Boolean(v))),
+  );
+}
+
+/**
+ * The hits of a search in the server's order, with the caller's own private notes among
+ * them by similarity: each before the first hit less similar than it. A governed definition
+ * keeps its place: the query names its term, whatever its similarity.
+ */
+function withPrivateNotes(r: MemorySearchOutput): MemorySearchHit[] {
+  const hits = [...(r.results ?? [])];
+  const row = (h: MemorySearchHit) => JSON.stringify([h.namespace, h.memory_key]);
+  const rank = (h: MemorySearchHit) => h.similarity ?? Number.NEGATIVE_INFINITY;
+  const listed = new Set(hits.map(row));
+  for (const note of r.private_results ?? []) {
+    if (listed.has(row(note))) continue;
+    listed.add(row(note));
+    const at = hits.findIndex((h) => !h.governed && rank(h) < rank(note));
+    hits.splice(at < 0 ? hits.length : at, 0, { ...note, private: true });
+  }
+  return hits;
+}
+
 function recallResult(r: MemorySearchOutput) {
   return {
     ...present(r, RECALL_FIELDS),
-    memories: (r.results ?? []).map((h) => ({
+    ...filled(r, ["searched"]),
+    memories: withPrivateNotes(r).map((h) => ({
       ...present(h, RECALL_HIT_FIELDS),
+      ...filled(h, RECALL_MARK_FIELDS),
       ...(h.stage === "undecided" ? present(h, UNDECIDED_HIT_FIELDS) : {}),
       memory_key: h.memory_key,
       content: h.content_excerpt,
-      similarity: Number(h.similarity.toFixed(3)),
+      similarity: Number((h.similarity ?? 0).toFixed(3)),
     })),
   };
 }
@@ -113,10 +153,11 @@ export interface JsonSchema {
   readonly additionalProperties?: false;
 }
 
-export interface ToolSpec<N extends string = string> {
+/** A tool in the generic shape: its name, description and the JSON Schema of its arguments. */
+export interface ToolSpec<N extends string = string, S = JsonSchema> {
   readonly name: N;
   readonly description: string;
-  readonly parameters: JsonSchema;
+  readonly parameters: S;
 }
 
 const SPECS = [
@@ -146,6 +187,12 @@ const SPECS = [
           description: "Classification and repository tags for this fact.",
         },
         source_resource_id: { type: "string", description: "Supporting source path, document identifier or URL." },
+        labels: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Namespaces the fact came from that this run did not read; [] for text from outside Loom, such as the user's words.",
+        },
       },
       required: ["memory_key", "value"],
       additionalProperties: false,
@@ -154,7 +201,7 @@ const SPECS = [
   {
     name: "loom_recall",
     description:
-      "Search stored memories by meaning. Returns the closest facts with a similarity score; call before answering anything the user may have told you earlier. A result too long to return leaves out its lowest-ranked memories and counts them in omitted. Respect abstention, below_threshold, code_state and provenance; verified requires attestation. retrieval_risk and retrieval_confidence apply only to non-governed hits. A memory with stage undecided was put forward and never decided: ask the user before acting on it. A memory with an event names as unfinished a PR or issue that has since merged or closed: ask the user before relying on it, and never change one whose event.writer is set.",
+      "Search stored memories by meaning. Returns the closest facts with a similarity score; call before answering anything the user may have told you earlier. A result too long to return leaves out its lowest-ranked memories and counts them in omitted. Respect abstention, below_threshold, code_state and provenance; verified requires attestation. retrieval_risk and retrieval_confidence apply only to non-governed hits. A memory with stage undecided was put forward and never decided: ask the user before acting on it. A memory with an event names as unfinished a PR or issue that has since merged or closed: ask the user before relying on it, and never change one whose event.writer is set. A memory with `fact_scope_label` holds only there, and a `private` one is this person's own: do not copy it into a team note.",
     parameters: {
       type: "object",
       properties: {
@@ -213,7 +260,15 @@ const SPECS = [
       "Append a line to the working notes that are loaded at the start of every turn: the current plan, an open question, a decision taken.",
     parameters: {
       type: "object",
-      properties: { addition: { type: "string", description: "The line to add" } },
+      properties: {
+        addition: { type: "string", description: "The line to add" },
+        labels: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Namespaces the line came from that this run did not read; [] for text from outside Loom, such as the user's words.",
+        },
+      },
       required: ["addition"],
       additionalProperties: false,
     },
@@ -240,23 +295,38 @@ export type ToolName = (typeof SPECS)[number]["name"] | typeof CODE_TOOL_SPEC.na
 
 export const LOOM_TOOL_SPECS: readonly ToolSpec<ToolName>[] = Object.freeze(SPECS);
 
-export interface AnthropicToolDefinition {
-  name: ToolName;
+export interface AnthropicToolDefinition<N extends string = ToolName, S = JsonSchema> {
+  name: N;
   description: string;
-  input_schema: JsonSchema;
+  input_schema: S;
 }
 
-export interface OpenAIToolDefinition {
+export interface OpenAIToolDefinition<N extends string = ToolName, S = JsonSchema> {
   type: "function";
-  function: { name: ToolName; description: string; parameters: JsonSchema; strict: false };
+  function: { name: N; description: string; parameters: S; strict: false };
 }
 
-/** A tool definition in the shape `format` names. */
-export type ToolDefinition<F extends ToolFormat = ToolFormat> = F extends "anthropic"
-  ? AnthropicToolDefinition
+/** A tool definition in the shape `format` names; `N` and `S` type its name and schema. */
+export type ToolDefinition<
+  F extends ToolFormat = ToolFormat,
+  N extends string = ToolName,
+  S = JsonSchema,
+> = F extends "anthropic"
+  ? AnthropicToolDefinition<N, S>
   : F extends "openai"
-    ? OpenAIToolDefinition
-    : ToolSpec<ToolName>;
+    ? OpenAIToolDefinition<N, S>
+    : ToolSpec<N, S>;
+
+/**
+ * What a framework integration reads tools from: `AgentTools`, or a loaded `ToolsetTools`
+ * that lists a server's MCP toolset.
+ */
+export interface ToolSource {
+  definitions<F extends ToolFormat = "generic">(format?: F): ToolDefinition<F, string, object>[];
+  has(name: string): boolean;
+  /** Run one tool call; the string is what the model reads. */
+  execute(name: string, args: unknown): Promise<string>;
+}
 
 /** Tool definitions in a provider's shape. */
 export function toolDefinitions<F extends ToolFormat = "generic">(
@@ -264,11 +334,21 @@ export function toolDefinitions<F extends ToolFormat = "generic">(
   only?: readonly ToolName[],
 ): ToolDefinition<F>[] {
   const available = only ? [CODE_TOOL_SPEC, UPDATE_TOOL_SPEC, ...LOOM_TOOL_SPECS] : LOOM_TOOL_SPECS;
-  const specs = available.filter((s) => !only || only.includes(s.name));
-  return specs.map((s) => definition(format ?? "generic", s)) as ToolDefinition<F>[];
+  return shaped<F, ToolName, JsonSchema>(
+    format,
+    available.filter((s) => !only || only.includes(s.name)),
+  );
 }
 
-function definition(format: ToolFormat, s: ToolSpec<ToolName>): ToolDefinition {
+/** Generic `specs` in the shape `format` names, each part passed through as it is. */
+export function shaped<F extends ToolFormat, N extends string, S>(
+  format: F | undefined,
+  specs: readonly ToolSpec<N, S>[],
+): ToolDefinition<F, N, S>[] {
+  return specs.map((s) => definition(format ?? "generic", s)) as ToolDefinition<F, N, S>[];
+}
+
+function definition<N extends string, S>(format: ToolFormat, s: ToolSpec<N, S>): ToolDefinition<ToolFormat, N, S> {
   switch (format) {
     case "anthropic":
       return { name: s.name, description: s.description, input_schema: s.parameters };
@@ -290,8 +370,18 @@ export interface AgentToolsOptions {
   maxResultChars?: number;
 }
 
+/** A framework integration's `loomTools` options: Loom's verbs, or `tools` in their place. */
+export interface LoomToolsOptions extends AgentToolsOptions {
+  /**
+   * Tools built elsewhere in place of Loom's verbs, such as a loaded
+   * `agent.tools(scope, { toolset: "context" })`, which carries its own scope and limits:
+   * a scope, `only`, `maxResultChars` or `codeNamespace` beside it throws.
+   */
+  tools?: ToolSource;
+}
+
 /** The tools bound to one Agent and scope. */
-export class AgentTools {
+export class AgentTools implements ToolSource {
   private readonly names: ReadonlySet<ToolName>;
   private readonly maxResultChars: number;
   private readonly codeNamespace: string | undefined;
@@ -352,7 +442,11 @@ export class AgentTools {
       });
       const input = { ...this.agent.identity(this.scope), ...body, namespace: this.codeNamespace } as OpInput<CodeOp>;
       // A code op's input declares no run_id: the header is what names the scope's run.
-      const response = await this.agent.client.callWithResponse(op, input, { runId: this.scope.runId });
+      const response = await this.agent.client.callWithResponse(
+        op,
+        input,
+        this.agent.callOptions({ runId: this.scope.runId }),
+      );
       return fitCodeResult(
         {
           op,
@@ -394,9 +488,11 @@ export class AgentTools {
         const source = optText(a, "source_resource_id");
         const r = await this.agent.remember(text(a, "memory_key"), text(a, "value"), {
           ...this.scope,
+          wait_for_verdict: true, // a model acts on the receipt and reads no row again
           ...(memoryType ? { memory_type: memoryType } : {}),
           ...(Array.isArray(a.files) ? { files: a.files } : {}),
           ...(Array.isArray(a.tags) ? { tags: a.tags } : {}),
+          ...(Array.isArray(a.labels) ? { labels: a.labels } : {}),
           ...(source ? { source_resource_id: source } : {}),
         });
         return {
@@ -422,7 +518,7 @@ export class AgentTools {
             value: text(a, "value"),
             ...(expected ? { if_match_sha256: expected } : {}),
           },
-          { runId: this.scope.runId },
+          this.agent.callOptions({ runId: this.scope.runId }),
         );
       }
       case "loom_recall": {
@@ -430,7 +526,7 @@ export class AgentTools {
         const r = await this.agent.recall(text(a, "query"), {
           ...this.scope,
           ...(topK !== undefined ? { top_k: topK } : {}),
-          // Unpinned, a large top_k serves excerpts (above 15 by default) and drops each hit's explanation.
+          // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
           bodies: "full",
           explain: false,
         });
@@ -465,7 +561,12 @@ export class AgentTools {
         return { content: r.content ?? "", next_offset: r.next_offset ?? -1, matched_lines: r.matched_lines };
       }
       case "loom_note": {
-        const r = await this.agent.call("working_memory.append", { addition: text(a, "addition") }, this.scope);
+        const labels = Array.isArray(a.labels) ? { labels: a.labels } : {};
+        const r = await this.agent.call(
+          "working_memory.append",
+          { addition: text(a, "addition"), ...labels },
+          this.scope,
+        );
         return { noted: true, version: r.version, fill_ratio: r.fill_ratio };
       }
       default: {
@@ -474,6 +575,21 @@ export class AgentTools {
       }
     }
   }
+}
+
+/**
+ * The tools a framework integration serves: `opts.tools` as given, else Loom's verbs bound
+ * to `scope`. `opts.tools` carries its own scope and limits, so naming one beside it throws
+ * rather than being dropped.
+ */
+export function frameworkTools(agent: Agent, scope: Scope, opts: LoomToolsOptions): ToolSource {
+  const { tools, ...verbs } = opts;
+  if (!tools) return new AgentTools(agent, scope, verbs);
+  if ([...Object.values(scope), ...Object.values(verbs)].some((v) => v !== undefined))
+    throw new LoomError(
+      "a scope, only, maxResultChars and codeNamespace apply to Loom's verbs; tools carries its own scope and limits",
+    );
+  return tools;
 }
 
 function namedCorrectionUserId(value: unknown): string {
@@ -521,7 +637,8 @@ function checkArgs(spec: ToolSpec, raw: unknown): Args {
   return out;
 }
 
-function parseArgs(args: unknown): Record<string, unknown> {
+/** Tool call arguments as an object: a JSON string parsed, none as `{}`. */
+export function parseArgs(args: unknown): Record<string, unknown> {
   let v = args;
   if (typeof args === "string") {
     try {

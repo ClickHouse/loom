@@ -472,7 +472,7 @@ def namespaces(monkeypatch: pytest.MonkeyPatch) -> _Namespaces:
         return identity
 
     monkeypatch.setattr(login, "verify_password_off_loop", verify)
-    monkeypatch.setattr(login, "_with_restricted_grants", as_is)
+    monkeypatch.setattr(login, "_with_org_admin", as_is)
     return fake
 
 
@@ -893,6 +893,7 @@ CENSUS = {
     "server/auth/oauth.py:own_issuer": "c",
     "server/auth/oauth.py:issuer": "b",
     "server/auth/oauth.py:idp_return_issuer": "b",
+    "server/auth/oauth.py:authorize_form": "a",
     "server/auth/oauth.py:authorize_submit": "b",
     "server/auth/oauth.py:connect_approve": "b",
     "server/auth/oauth.py:as_metadata": "b",
@@ -903,7 +904,10 @@ CENSUS = {
     "server/auth/platform_signin.py:_offer_choice": "c",
     "server/auth/platform_signin.py:_cell_origin": "c",
     "server/auth/oauth.py:token": "b",
+    "server/auth/consent.py:page_origin": "b",
     "server/auth/device.py:device_authorization": "b",
+    "server/auth/client_metadata.py:deployment_issuer": "c",
+    "server/auth/dpop.py:targets": "a",
     "server/auth/public_url.py:public_base_url": "c",
     "server/auth/public_url.py:own_origin": "b",
     "server/auth/public_url.py:on_own_host": "c",
@@ -929,12 +933,15 @@ CENSUS = {
     "server/knowledge/app/connections.py:connect_url": "c",
     "server/knowledge/app/connected_accounts.py:client": "c",
     "server/knowledge/app/drafts.py:dashboard_origin": "b",
+    "server/knowledge/app/composites.py:composite_origins": "c",
     "server/identity/app/admin_account_routes.py:sso_password_link": "b",
     "server/identity/app/me_service_accounts.py:_create_token": "b",
     "server/identity/app/dashboard_routes.py:_from_own_origin": "a",
     "server/identity/app/dashboard_routes.py:dashboard_page": "c",
     "server/identity/app/mail.py:link_base": "c",
-    "server/identity/app/orgs.py:_claim_url": "c",
+    "server/identity/app/orgs.py:claim_url": "c",
+    "server/insights/app/security_canary.py:_precheck": "d",
+    "server/insights/app/security_canary.py:_round": "c",
     "server/observability/problems.py:_exposure_problems": "d",
     "server/settings/__init__.py:inference_issuer": "c",
     "server/settings/__init__.py:_check_inference_identity": "d",

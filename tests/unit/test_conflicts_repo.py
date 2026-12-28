@@ -83,7 +83,7 @@ async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
     assert "startsWith(m.actor, 'process:'), 'agent_written'" in sql
     # The vector side reads the conflicted rows' keys alone, not the namespace.
     assert "AND (agent, user_id, session_id, memory_key) IN (" in sql
-    assert params == {"org": "o", "ns": "n"}
+    assert params == {"org": "o", "ls_t0": "n", "lk_n": ["n"]}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -138,7 +138,13 @@ async def test_conflict_backlog_applies_narrow_read_scope() -> None:
     )
     sql, params = ch.query_all_calls[0]
     assert "user_id = {scope_uid:String} AND session_id = {scope_sid:String}" in sql
-    assert params == {"org": "o", "ns": "n", "scope_uid": "u1", "scope_sid": "s1"}
+    assert params == {
+        "org": "o",
+        "ls_t0": "n",
+        "lk_n": ["n"],
+        "scope_uid": "u1",
+        "scope_sid": "s1",
+    }
 
 
 @pytest.mark.asyncio
@@ -194,7 +200,9 @@ async def test_ids_in_scope_of_no_id_sends_no_statement() -> None:
 async def test_lookup_target_returns_none_when_missing() -> None:
     ch = StubCH()
     ch.query_one_returns.append(None)
-    out = await lookup_target("clickhouse", "ns", "11111111-2222-3333-4444-555555555555", ch=ch)
+    out = await lookup_target(
+        "clickhouse", "ns", "11111111-2222-3333-4444-555555555555", scope=WHOLE_NAMESPACE, ch=ch
+    )
     assert out is None
     sql, _ = ch.query_one_calls[0]
     assert "tombstoned_at IS NULL" in sql
@@ -274,7 +282,7 @@ async def test_activation_settlement_guards_reviewed_heads(
     async def mirror(*args, **kwargs):
         pass
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", read)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", read)
     monkeypatch.setattr(lifecycle, "insert_versions_over_heads", commit)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     ids = ["winner", "peer"] if activate_both else ["winner"]
@@ -319,7 +327,16 @@ async def test_settle_writes_rmt_versions(
     captured: dict[str, Any] = {}
 
     async def fake_write_versions_by_ids(
-        org, memory_ids, update, *, ch=None, namespace=None, skip=None, strong=False, **flags
+        org,
+        memory_ids,
+        update,
+        *,
+        ch=None,
+        namespace=None,
+        skip=None,
+        strong=False,
+        skip_on=None,
+        **flags,
     ):
         captured["flags"] = flags
         row = memory_repo.MemoryRow(

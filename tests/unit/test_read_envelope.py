@@ -29,6 +29,8 @@ from server.core.read_envelope import (
     LIVE_LEG_WORDS,
     NARROWING_REASONS,
     REASON_WORDS,
+    RERANK_CALL_SKIPS,
+    RERANK_SKIP_WORDS,
     SUMMARY_NAMES_MAX,
     SUMMARY_VIEW_MAX_CHARS,
     Coverage,
@@ -36,6 +38,8 @@ from server.core.read_envelope import (
     LegCoverage,
     LegState,
     NoteReason,
+    RerankLeg,
+    RerankSkip,
     SourceCoverage,
     SourceNote,
     SourceState,
@@ -49,6 +53,7 @@ from server.core.read_envelope import (
     present_coverage,
     principal_set_digest,
     recheck_words,
+    rerank_leg,
     selected_legs,
     summary_sentence,
 )
@@ -118,6 +123,21 @@ RULES: list[tuple[str, Coverage, dict[str, Any], bool]] = [
     ("a withheld copy", _block([_leg("knowledge")], withheld={"unverified_copy": 1}), {}, False),
     ("a trim alone", _block([_leg("knowledge")], trimmed={"answer_first": 3}), {}, True),
     ("past time incomplete", _block([_leg("memory")]), {"past_complete": False}, False),
+    (
+        "a composite part whose input found nothing",
+        _block([_leg("part:a"), _leg("part:b", "skipped", "input_empty")]),
+        {},
+        True,
+    ),
+    (
+        "a composite part whose input did not answer",
+        _block(
+            [_leg("part:a", "cut_off", "deadline"), _leg("part:b", "skipped", "input_unavailable")]
+        ),
+        {},
+        False,
+    ),
+    ("a part a policy refused", _block([_leg("part:a", "refused", "policy")]), {}, False),
     ("no legs and no sources", _block(), {}, True),
 ]
 
@@ -265,11 +285,16 @@ def _sources_three_not_current() -> list[SourceCoverage]:
     return [_source(f"source-{i:03d}", states[i] if i < 3 else "current") for i in range(100)]
 
 
+# The longest rerank leg a knowledge leg carries: a skip with its sentence.
+_RERANK_SKIPPED = rerank_leg("builtin:local:jina-v1-turbo", "skipped", "unavailable")
+
+
 def _search_legs_worst_case() -> Coverage:
     """The bound's case (`SUMMARY_VIEW_MAX_CHARS`): eight legs with their counts and
     timings, the three read per namespace cut by the fan-out limit over 200 namespaces,
-    and 100 sources of which 3 are not current."""
+    the knowledge leg's reranker skipped, and 100 sources of which 3 are not current."""
     legs = [_fanned_out(name) for name in ("memory", "knowledge", "conversations")]
+    legs[1].rerank = _RERANK_SKIPPED
     searched = ("profile", "tracker", "catalog", "live", "live:status-page")
     legs += [_timed(_leg(name)) for name in searched]
     return _block(legs, sources=_sources_three_not_current())
@@ -278,11 +303,15 @@ def _search_legs_worst_case() -> Coverage:
 @pytest.mark.parametrize("empty", [False, True])
 def test_the_summary_view_fits_its_bound(empty: bool) -> None:
     """The summary view of the bound's case holds `SUMMARY_VIEW_MAX_CHARS` while every
-    name it leaves out is counted and every leg but a live source searched keeps its
-    state and reason; the full view keeps every leg, name, count and timing."""
+    name it leaves out is counted, every leg but a live source searched keeps its state
+    and reason, and the knowledge leg its reranker (the ledger and the clients read it
+    there); the full view keeps every leg, name, count and timing."""
     cov = _search_legs_worst_case()
     short = finish_coverage(cov, empty=empty, view="summary", vector_method="hnsw")
     assert len(json.dumps(short.model_dump(mode="json"))) <= SUMMARY_VIEW_MAX_CHARS
+    # the last cut leaves the skip its reason, without the sentence that words it
+    unworded = _RERANK_SKIPPED.model_copy(update={"words": None})
+    assert [leg.rerank for leg in short.legs[:3]] == [None, unworded, None]
     assert short.sources_current == 97
     assert short.sources_current + len(short.sources) + (short.sources_more or 0) == 100
     assert [(leg.leg, leg.state, leg.reason) for leg in short.legs] == [
@@ -298,6 +327,21 @@ def test_the_summary_view_fits_its_bound(empty: bool) -> None:
     assert sum(len(leg.vector or []) for leg in full.legs) == 600
     assert all(leg.hits == 250 and leg.ms == 1500 for leg in full.legs)
     assert full.summary == short.summary
+
+
+def test_a_leg_cut_to_its_codes_keeps_its_reranker() -> None:
+    """Fails when the summary view's cut of each leg to its codes drops the knowledge
+    leg's reranker, which the ledger's rerank columns, the CLI's ranking line and the
+    dashboard read from the coverage as presented."""
+    skipped = [
+        VectorLeg(namespace=f"team-{i:02d}", method="hnsw", skipped="building") for i in range(30)
+    ]
+    leg = _timed(_leg("knowledge")).model_copy(
+        update={"vector": skipped, "rerank": _RERANK_SKIPPED}
+    )
+    short = finish_coverage(_block([leg]), empty=False, view="summary", vector_method="hnsw")
+    assert short.legs[0].vector is None and short.legs[0].hits is None  # cut to its codes
+    assert short.legs[0].rerank == _RERANK_SKIPPED
 
 
 def _live_search(cut: int = 0) -> Coverage:
@@ -731,3 +775,30 @@ def test_a_source_note_carries_a_name_and_a_link_and_nothing_else() -> None:
     assert cov.model_dump(mode="json")["source_withheld"] == [
         {"name": "Handbook", "namespace": "team"}
     ]
+
+
+@pytest.mark.parametrize(
+    ("reason", "words"),
+    [
+        ("timeout", "Rerank skipped: timed out."),
+        ("error", "Rerank skipped: the endpoint failed."),
+        ("unavailable", "Rerank skipped: the reranker was unavailable."),
+        ("too_few", "Rerank skipped: too few candidates."),
+        ("not_configured", "Rerank skipped: endpoint not configured."),
+        ("order_recent", "Rerank skipped: not used when ordering by date."),
+        ("a reason this build has no words for", "Rerank skipped."),
+    ],
+)
+def test_a_skipped_reranker_carries_its_one_sentence(reason: str, words: str) -> None:
+    """Fails when a skip's sentence, the one wording every client prints as sent, is not
+    built from its reason, or an applied reranker carries a reason or words."""
+    assert rerank_leg("fixture", "skipped", reason) == RerankLeg(
+        endpoint="fixture", state="skipped", reason=reason, words=words
+    )
+    assert rerank_leg("fixture", "applied", None).model_dump() == {
+        "endpoint": "fixture",
+        "state": "applied",
+    }
+    # Every reason a rerank skips for has its words, and so does a search ordered by date.
+    assert set(RERANK_SKIP_WORDS) == {*get_args(RerankSkip), "order_recent"}
+    assert RERANK_CALL_SKIPS == {"timeout", "error"}

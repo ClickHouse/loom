@@ -17,6 +17,8 @@ export const AUTO_RESOLVE_REASON_TEXT: Record<AutoResolveReason, string> = {
   value_update: "Replaced by an updated value",
   kept_in_review: "Replaced by a session memory kept in review",
   decision_supersedes: "Replaced by a decision that supersedes it",
+  clean_up_misleading: "Reported as misleading more often than used",
+  clean_up_unused: "Served and never used",
 };
 
 /** The reason's wording; null for an unknown reason. */

@@ -173,7 +173,7 @@ async def test_a_gate_that_cannot_read_its_rules_names_the_error_kind_only(monke
 
 
 @pytest.mark.asyncio
-async def test_enforce_fails_open_for_reads_but_reports(monkeypatch):
+async def test_enforce_fails_open_for_reads_but_reports_unless_asked_as_a_write(monkeypatch):
     from server.identity.store import policy as repo
 
     async def fake_list(org: str, ns: str, *, include_disabled: bool = True, ch: Any = None):
@@ -199,8 +199,13 @@ async def test_enforce_fails_open_for_reads_but_reports(monkeypatch):
     _mode(monkeypatch, "enforce")
     d = await G.gate(READ_OP, IDENTITY, {}, ch=FakeCH(fail=True))
     assert d is not None and d.decision == "allow" and d.errors
+    # A write a handler makes on the call's behalf is judged as one, whatever the op's role.
+    with pytest.raises(G.PolicyForbiddenError) as ei:
+        await G.gate(READ_OP, IDENTITY, {}, ch=FakeCH(fail=True), as_write=True)
+    assert "writes fail closed" in ei.value.message
     await _drain()
-    assert recorded and recorded[0]["errors"]
+    assert [row["enforced"] for row in recorded] == [False, True]
+    assert all(row["errors"] for row in recorded)
     P.invalidate()
 
 
@@ -383,6 +388,62 @@ async def test_a_dry_run_binds_a_breadth_leaf_to_the_label_the_transports_gate_b
     recorded = ["", "-"] if sent == "" else [sent]
     assert judged == {_PINS[key]: sent or "-", "p_recorded": recorded}
     assert dry == judged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [{}, {"session_id": "s1"}], ids=["names none", "names one"])
+async def test_a_session_rule_counts_the_declared_session(monkeypatch, rules, sent):
+    """Fails when a leaf keyed by session counts, for a call that names no session, under
+    another label than the conversation its client declared, which the call's ledger row
+    is filed under; or when the declared one replaces the session a call names."""
+    from types import SimpleNamespace
+
+    from server.core import ch as ch_core
+    from server.observability import events, invocation
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+    from server.transport._common import ledger_identity
+
+    leaf = {
+        "op": "count_within",
+        "within": "1h",
+        "operation": ["memory.search"],
+        "cmp": "gte",
+        "value": 1,
+        "key": "session",
+    }
+
+    async def keyed(org: str, ns: str, *, include_disabled: bool = True, ch: Any = None):
+        return [
+            {
+                "policy_id": "few-searches",
+                "effect": "forbid",
+                "actions": ["memory.search"],
+                "condition": json.dumps(leaf),
+                "description": "",
+                "enabled": True,
+            }
+        ]
+
+    async def flush_now() -> None:
+        return None
+
+    monkeypatch.setattr(policy_repo, "list_rules", keyed)
+    _mode(monkeypatch, "shadow")
+    trace = _Trace()
+    monkeypatch.setattr(ch_core, "get_client", lambda: trace)
+    monkeypatch.setattr(events, "get_emitter", lambda: SimpleNamespace(flush_now=flush_now))
+    search = OPERATIONS_BY_NAME["memory.search"]
+    target = gates.Target(
+        org="acme", namespace="team", named_namespace="team", register_namespace="team"
+    )
+    body = {"org": "acme", "namespace": "team", **sent}
+    with invocation.bind({"conversation_id": "conv-7"}):
+        payload = search.input_model.model_construct(**sent)
+        await gates.policy(search, target, payload, body, request_id="r")
+        filed = ledger_identity("memory.search", body)["session_id"]
+    await _drain()
+    assert [b["p_session"] for b in trace.bound] == [filed] == [sent.get("session_id", "conv-7")]
 
 
 def test_write_shaped_is_role_based():

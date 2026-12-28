@@ -4,10 +4,12 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -26,6 +28,7 @@ import { UpstreamBadge } from "../components/UpstreamBadge";
 import { IconButton } from "../components/IconButton";
 import { Alert, ListRow, Loading, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
 import { MemoryScopeMissing } from "../components/MemoryScopeMissing";
+import { BusyButton } from "../components/ui/BusyButton";
 import { ListPager, usePageSize } from "../components/ui/ListPager";
 import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ListState } from "../components/ui/ListState";
@@ -46,12 +49,14 @@ import { ScopeBadge } from "../components/ScopeBadge";
 import { NamespaceGuideButton } from "../components/NamespaceGuideButton";
 import { Unavailable } from "../components/ui";
 import { cascadeKind } from "../lib/deletedDocuments";
-import { DeletedMemoryFooter, useDocumentsOfDecisions } from "./recent/DeletedMemoryFooter";
-import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { NONE_DELETED } from "../lib/deletedMemories";
+import { DeletedMemoryFooter, useDocumentsOfDecisions, useRetiredDecisionIds } from "./recent/DeletedMemoryFooter";
+import { roleOnNamespace } from "../lib/namespaceRole";
+import { useRoleRead } from "../lib/useGrantRows";
 import { isMemoryNamespace } from "../lib/namespace";
-import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
-import { canCall } from "../lib/canCall";
+import { type GatedNamespaceOp, callReason, canCallPage, codeMember, needsLine } from "../lib/callReason";
 import {
+  hasWriterTuple,
   parseSearchQuery,
   type SearchQuery,
   namesWriter,
@@ -59,11 +64,13 @@ import {
   rowIdOf,
   toggleQueryToken,
 } from "../lib/memoriesSearch";
+import { isBeside, NOT_INCLUDED, notesBetween, withNotes } from "../lib/privateNotes";
 import { inFile } from "../lib/instructionRefs";
 import { factScopeOf } from "../lib/factScope";
 import { narrowedToken } from "../lib/readScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
+import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
@@ -80,6 +87,15 @@ import { CHANGED_SINCE, MemoriesChanged } from "../components/ChangeList";
 import { useUrlParam } from "../lib/useUrlParam";
 import { MemoriesAtTime } from "./MemoriesAtTime";
 import { OutOfDateChip, OutOfDateList, useOutOfDate } from "./OutOfDateMemories";
+import { useEntityTypes } from "./explorer/useEntityTypes";
+import {
+  EntityTypeReadState,
+  EntityTypeSelect,
+  TYPE_IGNORED,
+  TYPE_PAST_TIME,
+  typeCheckLines,
+  typeRefusedLine,
+} from "./recent/EntityTypeSelect";
 
 /** No time chosen: the live list. */
 const NO_TIME: PastTime = { knownAsOf: null, asOf: null };
@@ -88,6 +104,9 @@ const NARROWED_DELETE =
   "This token is narrowed to one user or session, and Delete here needs one that reads the whole namespace. Open the memory to delete it.";
 const NARROWED_EXPIRE =
   "This token is narrowed to one user or session, and Expire here needs one that reads the whole namespace. Open the memory to change its expiry.";
+
+/** A row of Recently deleted: deleted, or past its expiry with the deletion still to come. */
+const isGone = (e: MemoryListEntry) => !!e.tombstoned_at || !!e.expired;
 
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
 // Its chunk loads on the first open, so the page's first load does not carry it.
@@ -101,8 +120,8 @@ const ApplyReview = lazy(() => import("../flows/ApplyReview").then((m) => ({ def
 const FIRST_SCREEN_CARDS = 12; // A screen shows eight or nine
 
 /** What the Status select shows. Pinned, Conflicted, Undecided, the two instruction-file
- *  statuses and the four "Applies to" statuses are server filters; Verified reads the
- *  newest 1,000 and keeps the matching rows.
+ *  statuses, the four "Applies to" statuses and Kept for you are server filters; Verified
+ *  reads the newest 1,000 and keeps the matching rows.
  *  "Verified by another person" is the search's filter: the list is read as Live, and the
  *  rows shown are a search's hits. */
 type Status =
@@ -118,6 +137,7 @@ type Status =
   | "branch_only"
   | "person_only"
   | "scope_ended"
+  | "kept"
   | "deleted";
 const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "live", label: "Live" },
@@ -132,6 +152,7 @@ const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "branch_only", label: "Applies to: branch-only" },
   { value: "person_only", label: "Applies to: one person" },
   { value: "scope_ended", label: "Applies to: ended" },
+  { value: "kept", label: "Kept for you" },
   { value: "deleted", label: "Recently deleted" },
 ];
 /** How the note on a list cut short names a status's rows, where its label does not read
@@ -143,7 +164,25 @@ const STATUS_ROWS: Partial<Record<Status, string>> = {
   branch_only: "memories kept for one branch",
   person_only: "memories kept for one person",
   scope_ended: "memories whose session or branch ended",
+  kept: "memories kept for you",
 };
+/** What the list says in place of rows under a status only the server can tell, when the
+ *  server, a release behind, did not apply it. */
+const NEEDS_NEWER_SERVER: Partial<Record<Status, { title: string; description: string }>> = {
+  scope_ended: {
+    title: "Ended memories need a newer server",
+    description: "This server cannot tell which session or branch memories ended. Try again after the upgrade.",
+  },
+  kept: {
+    title: "Kept memories need a newer server",
+    description: "This server cannot tell which memories are kept for you. Try again after the upgrade.",
+  },
+};
+/** The Status a link sets: `stage=proposed` is Undecided and `status=kept` Kept for you. */
+function linkedStatus(): Status | null {
+  if (urlParam("stage") === "proposed") return "undecided";
+  return urlParam("status") === "kept" ? "kept" : null;
+}
 const EVERY_AGENT = "*";
 /** Why a search's passage hit (`chunk:` key) opens no drawer: it is a piece of a conversation,
  *  with no writer and no revision, so the drawer has no row to read or act on. */
@@ -219,6 +258,52 @@ function InsightsButton() {
   );
 }
 
+const SEARCH_HELP = "Search by keyword, filter with tag:work or agent:name, or paste a loom: marker.";
+
+// The count and filters share this row. The field can shrink as a filter moves
+// into the toolbar, even when the page grows.
+function MemorySearch({
+  inputRef,
+  value,
+  onChange,
+}: {
+  inputRef: RefObject<HTMLInputElement>;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const help = useId();
+  const [hint, setHint] = useState("Search");
+  useEffect(() => {
+    const field = inputRef.current;
+    if (!field || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      if (width >= 360) setHint("Keyword, tag:work, agent:name, or a loom: marker");
+      else if (width >= 256) setHint("Keyword, tag:work or agent:name");
+      else if (width >= 140) setHint("Search or tag:work");
+      else setHint("Search");
+    });
+    observer.observe(field);
+    return () => observer.disconnect();
+  }, [inputRef]);
+  return (
+    <ListToolbarSearch>
+      <SearchField
+        ref={inputRef}
+        value={value}
+        onChange={onChange}
+        placeholder={hint}
+        aria-label="Search memories"
+        aria-describedby={help}
+        title={SEARCH_HELP}
+      />
+      <span className="sr-only" id={help}>
+        {SEARCH_HELP}
+      </span>
+    </ListToolbarSearch>
+  );
+}
+
 function MemoryList({
   listIdentity,
   repository,
@@ -238,7 +323,9 @@ function MemoryList({
   // Add memory stays in view for a role that cannot write, unavailable with why. A role known
   // to fall short (`needsLine`) reads the viewer's empty state. The checklist, which adds a
   // memory itself, shows only where Add memory is available, so it never shows and then goes.
-  const roleRead = useNamespaceRoleRead(identity.namespace);
+  // On a repository's trunk the role is the repository's own, as its Access tab reads it: an
+  // org or platform admin's own reach covers no repository.
+  const roleRead = useRoleRead(identity.org, identity.namespace, !!repository);
   const role = roleRead.role;
   const whoami = useStore((s) => s.whoami);
   const why = (op: GatedNamespaceOp) => callReason(op, roleRead, whoami, identity.namespace);
@@ -295,15 +382,30 @@ function MemoryList({
   // FIRST_SCREEN_CARDS).
   const [firstScreenOnly, setFirstScreenOnly] = useState(true);
   const [busy, setBusy] = useState(false);
-  // A link opens on Undecided with `stage=proposed`, and the address names Undecided while it
-  // is picked, so a reload keeps what the page shows.
-  const [status, setStatus] = useState<Status>(() => (urlParam("stage") === "proposed" ? "undecided" : "live"));
-  useEffect(() => setViewParam("stage", status === "undecided" ? "proposed" : null), [status]);
-  // Surfaces tombstoned rows + a Restore action in the 14-day grace window.
+  // A link opens on Undecided with `stage=proposed` and on Kept for you with `status=kept`,
+  // and the address names either while it is picked, so a reload keeps what the page shows.
+  const [status, setStatus] = useState<Status>(() => linkedStatus() ?? "live");
+  useEffect(() => {
+    setViewParam("stage", status === "undecided" ? "proposed" : null);
+    setViewParam("status", status === "kept" ? "kept" : null);
+  }, [status]);
+  // Lists the tombstoned rows, each with a Restore: it brings the row back within 14 days,
+  // unless the row's text is refused.
   const showDeleted = status === "deleted";
   // Only the server's search applies this rule, before it cuts the page: a listed row
   // names no writer's actor, so the page judges none itself.
   const reviewedOnly = status === "reviewed";
+  // The Entity type select ("" is any type), which only the search applies too. The address
+  // names it (`entity_type`), so a reload keeps what the page shows.
+  const [entityType, setEntityType] = useState(() => urlParam("entity_type") ?? "");
+  useEffect(() => setViewParam("entity_type", entityType || null), [entityType]);
+  const typeOn = entityType !== "";
+  // The filters no list read applies: with either, the rows are the search's hits alone.
+  const searchOnly = reviewedOnly || typeOn;
+  // The accepted types the select offers, read when it first opens.
+  const [typesOpened, setTypesOpened] = useState(false);
+  const types = useEntityTypes(identity, typesOpened, { counts: false });
+  const typeRefusalId = useId();
   // Tag filter from the global store — set by clicking a tag chip in the
   // Inspector; it joins the search as a `tag:` token.
   const memoryTagFilter = useStore((s) => s.memoryTagFilter);
@@ -339,6 +441,7 @@ function MemoryList({
     setExpireOpen(false);
     setReview(null);
     setOutOfDateOn(false);
+    setEntityType("");
   }
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -390,19 +493,21 @@ function MemoryList({
     applyQuery(`${query} tag:${memoryTagFilter}`.trim());
   }, [memoryTagFilter, setMemoryTagFilter, query, typedNow, applyQuery]);
   // A link followed (a navigation, a second Review click) or an entry reached by Back or
-  // Forward sets Status and the tag filter from the address: Undecided with `stage=proposed`
-  // and Live in its place without it; the link's `tag:` token, the last link's leaving once
-  // the address names it no more. The page's own address writes (setViewParam) are not
-  // navigations and are not followed: an effect keyed on the address's values would see each
-  // one a render late and, after two quick toggles, flip Status back and forth.
+  // Forward sets Status and the tag filter from the address: Undecided with `stage=proposed`,
+  // Kept for you with `status=kept`, and Live in place of either without its key; the link's
+  // `tag:` token, the last link's leaving once the address names it no more. The page's own
+  // address writes (setViewParam) are not navigations and are not followed: an effect keyed
+  // on the address's values would see each one a render late and, after two quick toggles,
+  // flip Status back and forth.
   const linkedTag = useRef(urlParam("tag"));
   const navSeq = useStore((s) => s.navSeq);
   useEffect(() => {
     const follow = () => {
       // Back to another page's entry is that page's to read.
       if (pathnameView() !== "memories") return;
-      const proposed = urlParam("stage") === "proposed";
-      setStatus((s) => (proposed ? "undecided" : s === "undecided" ? "live" : s));
+      const linked = linkedStatus();
+      setStatus((s) => linked ?? (s === "undecided" || s === "kept" ? "live" : s));
+      setEntityType(urlParam("entity_type") ?? "");
       const tag = urlParam("tag");
       const left = linkedTag.current;
       linkedTag.current = tag;
@@ -486,6 +591,9 @@ function MemoryList({
     browsedTotal,
     filterRead,
     listedIn,
+    notes: own,
+    showAllNotes,
+    readingAllNotes,
     retry,
   } = useMemoryListRead({
     identity: listIdentity,
@@ -497,6 +605,9 @@ function MemoryList({
     memoriesVersion,
   });
   const browsedCurrent = entriesAt.size === pageSize;
+  // The rows read and the reader's own private notes beside them: a search and the page's
+  // filters judge both alike.
+  const held = useMemo(() => (own.rows.length > 0 ? [...(entries ?? []), ...own.rows] : entries), [entries, own.rows]);
 
   // The first-run checklist (components/GettingStarted). Every signal it takes comes from
   // this list's one read: the unfiltered, live first page, read in this namespace for the
@@ -547,37 +658,45 @@ function MemoryList({
     rankedError,
     searchNotes,
     keywordTotal,
+    keywordShown,
     keywordKeys,
     keywordFor,
     searching,
     ranking,
     reviewFilter,
+    typeFilter,
+    typeCheck,
     markerMissing,
     retry: retrySearch,
-  } = useMemorySearch(listIdentity, rawQuery, searchFilter, entries, memoriesVersion, reviewedOnly);
-  // The filter runs on a search: with none typed the choice shows no row.
-  const reviewedUnsearched = reviewedOnly && rawQuery.trim().length < 2;
-  const conflictsReadable = canCall("conflicts.list", role, whoami);
+  } = useMemorySearch(listIdentity, rawQuery, searchFilter, held, memoriesVersion, reviewedOnly, entityType);
+  // Why the search refused the type, said under the select; null for any other answer.
+  const typeRefusal = typeFilter === "ignored" ? null : typeFilter;
+  // The search left this namespace out, as the type is not accepted here while another
+  // namespace it read accepts it: a line says so (`typeCheckLines`), not the empty state.
+  const typeSkipped = typeOn && (typeCheck?.skipped.includes(identity.namespace) ?? false);
+  // A search-only filter runs on a search: with none typed the choice shows no row.
+  const unsearched = rawQuery.trim().length < 2;
+  const reviewedUnsearched = reviewedOnly && unsearched;
+  const typeUnsearched = typeOn && unsearched;
+  const conflictsReadable = canCallPage("conflicts.list", role);
 
-  const flatList = useMemo(() => {
-    // Under "Verified by another person" the rows are a filtered search's hits and nothing
-    // else: no listed row stands in while the search is on its way or was not filtered.
-    if (reviewedOnly && (searchHits == null || reviewFilter != null)) return [];
-    let all = entries ?? [];
+  // The namespace's rows and the private notes that pass the filters, a search's by rank.
+  const listed = useMemo(() => {
+    // Under "Verified by another person" or a type the rows are a filtered search's hits and
+    // nothing else: no listed row stands in while the search is on its way or was not filtered.
+    if (searchOnly && (searchHits == null || reviewFilter != null || typeFilter != null)) return [];
+    let all = held ?? [];
     // Fold in search hits fetched from outside the preloaded window so the
-    // same filters + ranking below apply to them uniformly.
-    if (searchHits != null && searchExtra.size > 0) {
+    // same filters + ranking below apply to them uniformly. Under Kept for you only the
+    // server's list tells a kept row, so a hit from outside it is not one.
+    if (searchHits != null && searchExtra.size > 0 && status !== "kept") {
       const have = new Set(all.map((e) => rowIdOf(identity.namespace, e)));
       const extras = [...searchExtra.values()].filter((e) => !have.has(rowIdOf(identity.namespace, e)));
       if (extras.length > 0) all = [...all, ...extras];
     }
-    // When "Recently deleted" is on, show only tombstoned rows; otherwise
+    // When "Recently deleted" is on, show only the deleted and the expired rows; otherwise
     // only live rows (defensive against polling overlap carrying both).
-    if (showDeleted) {
-      all = all.filter((e) => !!e.tombstoned_at);
-    } else {
-      all = all.filter((e) => !e.tombstoned_at);
-    }
+    all = all.filter((e) => isGone(e) === showDeleted);
     if (status === "pinned") all = all.filter((e) => e.pinned);
     // A row's own status: another agent's or user's row under a conflicted key is not
     // conflicted.
@@ -595,6 +714,8 @@ function MemoryList({
     else if (status === "scope_ended") all = all.filter((e) => e.fact_scope_ended);
     // By each row's scope, or its tags from a server a release behind, which lists every row.
     else if (APPLIES[status] !== undefined) all = all.filter((e) => factScopeOf(e) === APPLIES[status]);
+    // The rows of the server's Kept read alone: one a release behind lists every row.
+    else if (status === "kept" && !(statusServed && filterRead)) all = [];
     // The agent chip and the `agent:` / `tag:` query syntax. What was typed keeps its case,
     // so a typed tag or agent and the rows' compare lowercased (humans and agents both
     // write tags).
@@ -619,18 +740,24 @@ function MemoryList({
     }
     return all;
   }, [
-    entries,
+    held,
     searchHits,
     searchExtra,
     status,
+    statusServed,
+    filterRead,
     showDeleted,
-    reviewedOnly,
+    searchOnly,
     reviewFilter,
+    typeFilter,
     agentFilter,
     typed.agent,
     activeTags,
     identity.namespace,
   ]);
+  // The namespace's rows alone: what the pager counts and a bulk action takes.
+  const flatList = useMemo(() => listed.filter((e) => !isBeside(identity.namespace, e)), [listed, identity.namespace]);
+  const notes = useMemo(() => listed.filter((e) => isBeside(identity.namespace, e)), [listed, identity.namespace]);
 
   // Each row's scores and "Why this result", made when the results or the rows change rather
   // than in every render: an element made in render is a new prop each time, and every
@@ -642,7 +769,7 @@ function MemoryList({
     const scores = new Map<string, ReactNode>();
     const asides = new Map<string, ReactNode>();
     const rank = new Map((searchHits ?? []).map((id, i) => [id, i + 1] as const));
-    for (const row of searchHits ? flatList : []) {
+    for (const row of searchHits ? listed : []) {
       const id = rowIdOf(identity.namespace, row);
       const hit = searchWhy.get(id);
       const at = rank.get(id);
@@ -669,7 +796,7 @@ function MemoryList({
       } else if (keywordKeys.has(id)) asides.set(id, <SearchWhy contains={keywordFor} />);
     }
     return { searchScores: scores, searchAsides: asides };
-  }, [searchHits, searchWhy, keywordKeys, keywordFor, flatList, identity.namespace]);
+  }, [searchHits, searchWhy, keywordKeys, keywordFor, listed, identity.namespace]);
 
   // The agents the namespace's rows were written by, gathered as pages and filters load
   // (sentinels "*" and "-" are not writers); a new namespace starts again.
@@ -686,11 +813,11 @@ function MemoryList({
   // A listed row's tuple is exact, a namespace-wide definition's `-/-/-` included; only a
   // preview that resolved to no row (`namesWriter`'s placeholders) has no writer to act as.
   const actionIdentity = (e: MemoryListEntry) =>
-    e.agent && e.agent !== "*" && e.agent !== "_shared" && e.user_id && e.session_id
+    hasWriterTuple(e) && e.agent !== "_shared"
       ? {
           ...identity,
           namespace: e.namespace || identity.namespace,
-          agent: e.agent ?? "",
+          agent: e.agent,
           user_id: e.user_id,
           session_id: e.session_id,
         }
@@ -786,10 +913,27 @@ function MemoryList({
 
   // A filtered list is one read of its newest 1,000 matches, paged here.
   const searchActive = searchHits != null;
-  const pageList = useMemo(
+  const teamPage = useMemo(
     () => (listFiltered && !searchActive ? flatList.slice(page * pageSize, (page + 1) * pageSize) : flatList),
     [flatList, listFiltered, searchActive, page, pageSize],
   );
+  // A private note stands on the page its date falls on; the deleted view is one page.
+  const pageList = useMemo(() => {
+    if (searchActive) return listed;
+    if (showDeleted) return withNotes(teamPage, notes);
+    const at = listFiltered
+      ? { page, first: teamPage[0] ?? null, next: flatList[(page + 1) * pageSize] ?? null }
+      : entriesAt;
+    return withNotes(teamPage, notesBetween(notes, at.page === 0 ? null : at.first, at.next));
+  }, [searchActive, showDeleted, listFiltered, listed, notes, flatList, teamPage, entriesAt, page, pageSize]);
+  // "Show all your private notes" leaves with its last note read.
+  const olderNotes = own.total > own.rows.length;
+  const handOffFocus = useLastPageFocus({
+    loading: readingAllNotes,
+    more: olderNotes,
+    rows: () => [], // the notes it adds stand at their dates, on this page or another
+    fallback: () => document.getElementById("memories-list-top"),
+  });
   // A decision the cascade retired with its document maps to that document while it can
   // still bring the decision back: read once, when one is listed and Restore is open.
   const decisionDocs = useDocumentsOfDecisions(
@@ -798,14 +942,35 @@ function MemoryList({
     showDeleted &&
       !repository &&
       restoreReason === null &&
-      pageList.some((e) => cascadeKind(e.source_trace) === "retired"),
+      teamPage.some((e) => cascadeKind(e.source_trace) === "retired"),
+    memoriesVersion,
+  );
+  // Their ids, by which those documents name them, read once one of the documents can bring
+  // a decision back: one read for each trace the retired decisions on the page carry, over
+  // the writers the list reads.
+  const retiredTraces = useMemo(
+    () =>
+      showDeleted
+        ? [
+            ...new Set(
+              teamPage.flatMap((e) => (cascadeKind(e.source_trace) === "retired" ? [e.source_trace ?? ""] : [])),
+            ),
+          ].sort()
+        : [],
+    [showDeleted, teamPage],
+  );
+  const decisionIds = useRetiredDecisionIds(
+    listIdentity,
+    retiredTraces,
+    (decisionDocs?.size ?? 0) > 0,
     memoriesVersion,
   );
   // A checkbox names a row by its whole identity, not its key: two rows of a key are two boxes.
-  // A search's chunk preview has no writer or revision to act on, so it has no box.
+  // A search's chunk preview has no writer or revision to act on, so it has no box, and a
+  // bulk action is the namespace's, so a private note has none.
   const pageKeys = useMemo(
-    () => pageList.filter((e) => !e.memory_key.startsWith("chunk:")).map((e) => rowIdOf(identity.namespace, e)),
-    [pageList, identity.namespace],
+    () => teamPage.filter((e) => !e.memory_key.startsWith("chunk:")).map((e) => rowIdOf(identity.namespace, e)),
+    [teamPage, identity.namespace],
   );
   // Checkboxes: one row, a Shift-click range, every row on the page; Escape clears them
   // while the drawer is closed (it owns Escape while open).
@@ -816,7 +981,7 @@ function MemoryList({
   const selecting = selectable && selected.size > 0;
   const openCard = useCallback(
     (e: MemoryListEntry) => {
-      if (selecting) return toggleSelect(rowIdOf(identity.namespace, e));
+      if (selecting && !isBeside(identity.namespace, e)) return toggleSelect(rowIdOf(identity.namespace, e));
       // Every row opens in the namespace it was read in. One that names its writer is held to
       // that writer; a namespace-wide or shared row names none, and opens by its key there.
       const namespace = e.namespace || identity.namespace;
@@ -833,7 +998,7 @@ function MemoryList({
   // Keyboard nav, active when no inspector is open and not typing: the list is one tab
   // stop, the arrows move the focus from card to card, Enter opens the focused
   // card (its button), Space selects it, and the inspector returns focus to it on close.
-  const listNav = useRowNav({ enabled: !inspectedKey && flatList.length > 0 && !outOfDateShown });
+  const listNav = useRowNav({ enabled: !inspectedKey && pageList.length > 0 && !outOfDateShown });
 
   // The namespace is empty only when the read worked and no filter narrowed it; a filter
   // that matches nothing keeps the toolbar and says so below.
@@ -842,14 +1007,15 @@ function MemoryList({
   const emptyNamespace =
     entries !== null &&
     entries.length === 0 &&
+    own.total === 0 &&
     !browsedTotal &&
     !loadError &&
     !listFiltered &&
     !filterPending &&
     !showDeleted;
-  // A server a release behind ignored or refused "Applies to: ended": it cannot tell which
-  // memories ended.
-  const endedUnknown = status === "scope_ended" && filterRead && !filterPending && !statusServed;
+  // A server a release behind ignored or refused "Applies to: ended" or Kept for you: it
+  // cannot tell which memories ended, or which are kept for the reader.
+  const statusUnknown = filterRead && !filterPending && !statusServed ? NEEDS_NEWER_SERVER[status] : undefined;
   useEffect(() => {
     if (readEmpty && checklist) setChecklistOpenFor(namespaceKey);
   }, [readEmpty, checklist, namespaceKey]);
@@ -859,7 +1025,7 @@ function MemoryList({
   // A tag or an agent narrows any status; a status but Live is a filter too.
   // Built from the debounced filter the cards follow, so a half-typed `tag:` changes none of it.
   const narrowed = typed.tags.length > 0 || !!typed.agent || agentFilter != null;
-  const filtering = narrowed || status !== "live" || outOfDateShown;
+  const filtering = narrowed || status !== "live" || outOfDateShown || typeOn;
   // The filters in force, as they read in the toolbar ("tag:api, agent:bot, Pinned").
   const filterNames = [
     ...typed.tags.map((t) => `tag:${t}`),
@@ -885,6 +1051,7 @@ function MemoryList({
     setStatus("live");
     setAgentFilter(null);
     setOutOfDateOn(false);
+    setEntityType("");
   };
   const mountedList = firstScreenOnly ? pageList.slice(0, FIRST_SCREEN_CARDS) : pageList;
   const byDay = new Map<string, MemoryListEntry[]>();
@@ -897,23 +1064,32 @@ function MemoryList({
   // The deleted view is fetched in one shot: the namespace's live total has nothing to do
   // with the deleted count. A filtered list counts its matches.
   const listTotal = showDeleted || listFiltered ? flatList.length : (browsedTotal ?? entries?.length ?? 0);
-  const pageRows = pageList.length + hiddenProfiles;
+  const pageRows = teamPage.length + hiddenProfiles;
   const rangeStart = pageRows === 0 ? 0 : (showDeleted ? 0 : page * pageSize) + 1;
   const rangeEnd = (showDeleted ? 0 : page * pageSize) + pageRows;
   // One count, at the end of the toolbar: the range while browsing, the
   // matches for a search or a filter, the last one while a read is in flight, nothing on an
-  // error or before the first read.
+  // error or before the first read. A reader's private notes are counted after it, the ones
+  // not read yet too while the server alone filtered them (it takes no agent for them and
+  // knows no Verified); beside them the browse says its total, as the pager holds the range.
   const matches = (n: number) => `${n.toLocaleString()} match${n === 1 ? "" : "es"}`;
-  // "Verified by another person" before its search has answered (none typed, or one on its
-  // way): no row is shown, so no count is, neither the browse range nor an earlier search's.
-  const reviewedUnanswered = reviewedUnsearched || (reviewedOnly && !searchActive);
+  const filteredHere = listFilter.agent !== "" || listFilter.status === "verified" || notes.length < own.rows.length;
+  const privateCount = searchActive || showDeleted || filteredHere ? notes.length : own.total;
+  const andPrivate = privateCount > 0 ? `, ${privateCount.toLocaleString()} private to you` : "";
+  // The server's "no strong match" is of the namespace's rows: nothing where only notes show.
+  const weak = searchAbstain !== null && (flatList.length > 0 || notes.length === 0);
+  // "Verified by another person" or a type before its search has answered (none typed, or
+  // one on its way): no row is shown, so no count is, neither the browse range nor an
+  // earlier search's.
+  const searchUnanswered = searchOnly && (unsearched || !searchActive);
+  const withheld = searchUnanswered || reviewFilter != null || typeFilter != null;
   const countText =
-    entries === null || failed || reviewedUnanswered || reviewFilter != null
+    entries === null || failed || withheld
       ? ""
       : searchActive
         ? // What a search covers: the newest rows holding the word, when there are more.
           // With no strong match (the low-confidence note), the rows shown are the nearest.
-          `${searchAbstain ? `0 matches · ${flatList.length.toLocaleString()} nearest` : matches(flatList.length)}${keywordTotal > keywordKeys.size ? ` · the newest ${keywordKeys.size.toLocaleString()} of ${keywordTotal.toLocaleString()} holding "${keywordFor}"` : ""}${ranking ? " · finding related…" : ""}`
+          `${weak ? `0 matches · ${flatList.length.toLocaleString()} nearest` : matches(flatList.length)}${andPrivate}${keywordTotal > keywordShown ? ` · the newest ${keywordShown.toLocaleString()} of ${keywordTotal.toLocaleString()} holding "${keywordFor}"` : ""}${ranking ? " · finding related…" : ""}`
         : showDeleted || listFiltered
           ? // A tag or agent filter, Pinned, Conflicted, Undecided and the instruction-file
             // statuses are matched on the server, whose total is exact; Verified counts the
@@ -927,28 +1103,44 @@ function MemoryList({
                 !filterPending
                 ? serverMatches
                 : flatList.length,
-            )
-          : `${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()} of ${listTotal.toLocaleString()}`;
+            ) + andPrivate
+          : andPrivate
+            ? `${listTotal.toLocaleString()} ${listTotal === 1 ? "memory" : "memories"}${andPrivate}`
+            : `${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()} of ${listTotal.toLocaleString()}`;
   const lastCount = useRef("");
-  // "Verified by another person" keeps no earlier count for its next search before its first
-  // answer or failure, or after an answer whose rows are withheld (`reviewFilter`).
-  if (reviewedUnanswered || reviewFilter != null) lastCount.current = "";
+  // A search-only filter keeps no earlier count for its next search before its first answer
+  // or failure, or after an answer whose rows are withheld (`reviewFilter`, `typeFilter`).
+  if (withheld) lastCount.current = "";
   else if (countText && !(searching || refreshing)) lastCount.current = countText;
   const countShown = searching || refreshing ? lastCount.current : countText;
   const busyList = refreshing || searching || ranking;
 
   // Opens the time fields. The toolbar draws it on a page of 960 px or more, and a narrower
-  // page in the row its Filters button opens: its toolbar has room for the search only.
+  // page in the row its Filters button opens: its toolbar has room for the search only. A
+  // search at another time takes no type, so it waits for the type to be cleared.
   const timeButton = (className: string) => (
-    <Button
-      type="empty"
-      htmlType="button"
+    <Unavailable reason={typeOn ? TYPE_PAST_TIME : null}>
+      <Button
+        type="empty"
+        htmlType="button"
+        className={className}
+        aria-expanded={timeOpen && !typeOn}
+        onClick={() => setTimeOpen((v) => !v)}
+      >
+        Another time
+      </Button>
+    </Unavailable>
+  );
+  const typeSelect = (className: string) => (
+    <EntityTypeSelect
+      types={types}
+      opened={typesOpened}
+      onOpen={() => setTypesOpened(true)}
+      value={entityType}
+      onChange={setEntityType}
       className={className}
-      aria-expanded={timeOpen}
-      onClick={() => setTimeOpen((v) => !v)}
-    >
-      Another time
-    </Button>
+      describedBy={typeRefusal ? typeRefusalId : undefined}
+    />
   );
   const statusSelect = (className: string) => (
     <Select
@@ -1106,6 +1298,7 @@ function MemoryList({
             ? {
                 count: selected.size,
                 onClear: selection.clear,
+                note: notes.length > 0 ? NOT_INCLUDED : undefined,
                 all: { total: pageKeys.length, checked: selection.allSelected, onToggle: selection.toggleAll },
                 actions: [
                   { label: "Pin", icon: "pin", disabled: busy, onClick: bulkPin },
@@ -1136,28 +1329,34 @@ function MemoryList({
             : null
         }
       >
-        <ListToolbarSearch>
-          <SearchField
-            ref={searchInputRef}
-            value={query}
-            onChange={(value) => setQuery(value)}
-            // A phone's field holds the short form only; the desktop one fits beside the
-            // filters on a page of 1052 px, and beside the Filters button below 960 px.
-            placeholder={phone ? "Search, or tag:work" : "Keyword, tag:work, agent:name, or a loom: marker"}
-            aria-label="Search memories"
-          />
-        </ListToolbarSearch>
+        <MemorySearch inputRef={searchInputRef} value={query} onChange={setQuery} />
         {/* The filters stand in the bar on a page of 960 px or more: two 176 px selects, Out
             of date, Clear filters, Another time, the count and the search at its 160 px
-            least. A narrower page, a phone's or one beside the Ask AI dock, folds them
-            behind Filters. */}
+            least; the third 176 px select, Entity type, from 1,140 px. A narrower page, a
+            phone's or one beside the Ask AI dock, folds what the bar does not hold behind
+            Filters. */}
         <span className="@min-[960px]/memories:hidden">
           <IconButton
             icon="filter"
-            // Filled (Click UI's secondary) while a status, an agent or Out of date is picked.
-            type={status !== "live" || agentFilter != null || outOfDateShown ? "secondary" : "ghost"}
-            label={status !== "live" || agentFilter != null || outOfDateShown ? "Filters, some in force" : "Filters"}
-            tooltip="Status and agent"
+            // Filled (Click UI's secondary) while a status, an agent, Out of date or a type
+            // is picked.
+            type={status !== "live" || agentFilter != null || outOfDateShown || typeOn ? "secondary" : "ghost"}
+            label={
+              status !== "live" || agentFilter != null || outOfDateShown || typeOn
+                ? "Filters, some in force"
+                : "Filters"
+            }
+            tooltip="Status, agent and entity type"
+            aria-expanded={phoneFilters}
+            onClick={() => setPhoneFilters((v) => !v)}
+          />
+        </span>
+        <span className="hidden @min-[960px]/memories:inline @min-[1140px]/memories:hidden">
+          <IconButton
+            icon="filter"
+            type={typeOn ? "secondary" : "ghost"}
+            label={typeOn ? "Filters, some in force" : "Filters"}
+            tooltip="Entity type"
             aria-expanded={phoneFilters}
             onClick={() => setPhoneFilters((v) => !v)}
           />
@@ -1165,6 +1364,7 @@ function MemoryList({
         {statusSelect("hidden w-44 shrink-0 @min-[960px]/memories:block")}
         {outOfDateToggle("hidden shrink-0 @min-[960px]/memories:inline-flex")}
         {agentSelect("hidden w-44 shrink-0 @min-[960px]/memories:block")}
+        {typeSelect("hidden w-44 shrink-0 @min-[1140px]/memories:block")}
         {filtering && (
           <Button
             type="empty"
@@ -1178,38 +1378,51 @@ function MemoryList({
         {timeButton("hidden shrink-0 @min-[960px]/memories:inline-flex")}
       </ListToolbar>
       {/* A narrow page's toolbar has room for the search only; the filters open under it,
-          and Another time on a line of its own, which leaves the two selects their width. */}
+          and Entity type and Another time on lines of their own, which leaves the two
+          selects their width. From 960 px the bar holds all but Entity type. */}
       {phoneFilters && (
-        <div className="-mt-1 mb-3 flex flex-col items-start gap-2 @min-[960px]/memories:hidden">
-          <div className="flex w-full items-center gap-2">
-            {statusSelect("min-w-0 flex-1")}
-            {outOfDateToggle("inline-flex shrink-0")}
-            {agentSelect("min-w-0 flex-1")}
-            {filtering && (
-              <Button type="empty" htmlType="button" onClick={clearFilters} aria-label="Clear filters">
-                Clear
-              </Button>
-            )}
+        <>
+          <div className="-mt-1 mb-3 flex flex-col items-start gap-2 @min-[960px]/memories:hidden">
+            <div className="flex w-full items-center gap-2">
+              {statusSelect("min-w-0 flex-1")}
+              {outOfDateToggle("inline-flex shrink-0")}
+              {agentSelect("min-w-0 flex-1")}
+              {filtering && (
+                <Button type="empty" htmlType="button" onClick={clearFilters} aria-label="Clear filters">
+                  Clear
+                </Button>
+              )}
+            </div>
+            {typeSelect("w-44")}
+            {timeButton("shrink-0")}
           </div>
-          {timeButton("shrink-0")}
-        </div>
+          <div className="-mt-1 mb-3 hidden @min-[960px]/memories:block @min-[1140px]/memories:hidden">
+            {typeSelect("w-44")}
+          </div>
+        </>
       )}
       {/* Under the phone's row, so the fields open below the button that opened them. */}
-      {timeOpen && (
+      {timeOpen && !typeOn && (
         <div className="mb-3">
           <PastTimeControl time={NO_TIME} onChange={onTime} />
         </div>
       )}
-      {reviewedOnly && !reviewedUnsearched && (
+      <EntityTypeReadState types={types} />
+      {typeRefusal && (
+        <p id={typeRefusalId} role="alert" className="mb-3 text-xs text-danger">
+          {typeRefusedLine(entityType, identity.namespace, typeRefusal)}
+        </p>
+      )}
+      {searchOnly && !unsearched && (
         <p className="mb-3 text-xs text-text-muted">Keyword matches are hidden while this filter is on</p>
       )}
       {!searching && !ranking && rankedError && (
         <p role="status" className="mb-3 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
-          {flatList.length > 0
+          {listed.length > 0
             ? `Ranked search failed (${rankedError}); showing the keyword matches only.`
             : `Search failed (${rankedError}).`}
           {/* The filtered list has no keyword rows to fall back on: the search runs again. */}
-          {reviewedOnly && (
+          {searchOnly && (
             <Button type="empty" htmlType="button" onClick={retrySearch}>
               Retry
             </Button>
@@ -1238,7 +1451,29 @@ function MemoryList({
           </Button>
         </div>
       )}
-      {!searching && !ranking && searchAbstain && (
+      {typeFilter === "ignored" && (
+        <Alert
+          role="status"
+          state="warning"
+          size="small"
+          className="mb-3"
+          text={
+            <span className="flex flex-wrap items-center gap-x-3">
+              {TYPE_IGNORED}
+              <Button type="empty" htmlType="button" onClick={retrySearch}>
+                Retry
+              </Button>
+            </span>
+          }
+        />
+      )}
+      {typeOn &&
+        typeCheckLines(typeCheck, entityType, identity.namespace).map((line) => (
+          <p key={line} role="status" className="mb-3 text-xs text-text-muted">
+            {line}
+          </p>
+        ))}
+      {!searching && !ranking && weak && (
         <Alert
           role="status"
           state="warning"
@@ -1246,8 +1481,9 @@ function MemoryList({
           className="mb-3"
           text={
             <>
-              <strong>Low confidence.</strong> No strong match for "{keywordFor}" — these are best-effort results; treat
-              them as weak.
+              <strong>Low confidence.</strong> No strong match for "{keywordFor}"{" "}
+              {notes.length > 0 ? `in ${identity.namespace}: the memories not marked Private` : "— these"} are
+              best-effort results; treat them as weak.
             </>
           }
         />
@@ -1368,6 +1604,44 @@ function MemoryList({
               description="This filter is applied by the search."
             />
           )}
+          {/* A type with no search: the filter is the search's. */}
+          {entries !== null && !failed && !emptyNamespace && typeUnsearched && !reviewedOnly && (
+            <ListState
+              kind="empty"
+              icon="search"
+              title={`Search to see memories naming an entity of type ${entityType}`}
+              description="This filter is applied by the search."
+            />
+          )}
+          {/* A typed search that found nothing; an answer that was not filtered says so above. */}
+          {entries !== null &&
+            !failed &&
+            !emptyNamespace &&
+            typeOn &&
+            !reviewedOnly &&
+            !typeUnsearched &&
+            searchActive &&
+            listed.length === 0 &&
+            !searching &&
+            !ranking &&
+            !rankedError &&
+            typeFilter == null &&
+            !typeSkipped &&
+            searchNotes.length === 0 &&
+            !filterPending && (
+              <ListState
+                kind="empty"
+                icon="search"
+                title={`No memory here names an entity of type ${entityType}`}
+                action={{
+                  label: "Clear filter",
+                  onClick: () => {
+                    searchInputRef.current?.focus();
+                    setEntityType("");
+                  },
+                }}
+              />
+            )}
           {/* A filtered search that found nothing; an answer that was not filtered says so above. */}
           {entries !== null &&
             !failed &&
@@ -1375,11 +1649,12 @@ function MemoryList({
             reviewedOnly &&
             !reviewedUnsearched &&
             searchActive &&
-            flatList.length === 0 &&
+            listed.length === 0 &&
             !searching &&
             !ranking &&
             !rankedError &&
             reviewFilter == null &&
+            typeFilter == null &&
             // A partial answer is not an empty one: its notes stand under the count.
             searchNotes.length === 0 &&
             !filterPending && (
@@ -1405,22 +1680,17 @@ function MemoryList({
               description="It may be in another namespace you can read; switch namespace and paste the marker again."
             />
           )}
-          {entries !== null && !failed && !emptyNamespace && endedUnknown && (
-            <ListState
-              kind="empty"
-              icon="search"
-              title="Ended memories need a newer server"
-              description="This server cannot tell which session or branch memories ended. Try again after the upgrade."
-            />
+          {entries !== null && !failed && !emptyNamespace && statusUnknown && (
+            <ListState kind="empty" icon="search" title={statusUnknown.title} description={statusUnknown.description} />
           )}
           {entries !== null &&
             !failed &&
             !emptyNamespace &&
             !hiddenProfiles &&
-            !reviewedOnly &&
+            !searchOnly &&
             !markerMissing &&
-            !endedUnknown &&
-            flatList.length === 0 &&
+            !statusUnknown &&
+            listed.length === 0 &&
             !searching &&
             !ranking &&
             !rankedError &&
@@ -1443,7 +1713,7 @@ function MemoryList({
           {entries !== null &&
             !failed &&
             showDeleted &&
-            flatList.length === 0 &&
+            listed.length === 0 &&
             !narrowed &&
             searchNotes.length === 0 &&
             filterRead && (
@@ -1451,7 +1721,7 @@ function MemoryList({
                 kind="empty"
                 icon="trash"
                 title="No recently deleted memories"
-                description="Deleted memories stay here for 14 days so you can restore them — nothing has been deleted recently."
+                description={NONE_DELETED}
                 action={{ label: "Show live memories", onClick: () => setStatus("live") }}
               />
             )}
@@ -1461,6 +1731,27 @@ function MemoryList({
               {listFilter.tags.length > 0 || listFilter.agent || statusServed
                 ? "Showing the newest matches. Add a tag or a search word to narrow them."
                 : `Showing the ${STATUS_ROWS[status] ?? `${filterNames.toLowerCase()} memories`} among the newest ones read.`}
+            </p>
+          )}
+          {own.unread && (
+            <p role="status" className="mb-3 text-xs text-text-muted">
+              Your private notes could not be read just now.
+            </p>
+          )}
+          {!searchActive && olderNotes && (
+            <p className="mb-3 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
+              Older private notes of yours are not in this list.
+              <BusyButton
+                type="empty"
+                htmlType="button"
+                busy={readingAllNotes}
+                onClick={() => {
+                  handOffFocus([]);
+                  showAllNotes();
+                }}
+              >
+                Show all your private notes
+              </BusyButton>
             </p>
           )}
           {/* Where a page change takes the reader: a heading a screen reader announces. */}
@@ -1476,12 +1767,14 @@ function MemoryList({
                     const rowId = rowIdOf(identity.namespace, e);
                     const isNew = newRows.has(rowId);
                     const isSelected = selected.has(rowId);
-                    const isTombstoned = !!e.tombstoned_at;
+                    const deleted = isGone(e);
+                    const beside = isBeside(identity.namespace, e);
                     // The open row is the one opened, not another row of its key.
                     const isActive =
                       inspectedKey === e.memory_key &&
                       (e.namespace || identity.namespace) === (inspectedScope?.namespace || identity.namespace) &&
-                      (!inspectedAgent || inspectedAgent === "*" || inspectedAgent === e.agent) &&
+                      (inspectedAgent === e.agent ||
+                        (!inspectedScope?.exact && (!inspectedAgent || inspectedAgent === "*"))) &&
                       (inspectedOwner
                         ? inspectedOwner.user_id === (e.user_id || "-") &&
                           inspectedOwner.session_id === (e.session_id || "-")
@@ -1494,10 +1787,11 @@ function MemoryList({
                         data-focus-key={`memory:${rowId}`}
                         checked={isSelected}
                         active={isActive}
-                        deleted={isTombstoned}
+                        deleted={deleted}
                         className={isNew ? "animate-fade-in" : ""}
                         leading={
                           selectable &&
+                          !beside &&
                           !e.memory_key.startsWith("chunk:") && (
                             <Checkbox
                               checked={isSelected}
@@ -1527,13 +1821,14 @@ function MemoryList({
                           meta={searchScores.get(rowId)}
                           aside={searchAsides.get(rowId)}
                         />
-                        {isTombstoned && (
+                        {deleted && (
                           <DeletedMemoryFooter
                             entry={e}
-                            place={identity}
-                            restoreReason={restoreReason}
+                            place={{ ...identity, namespace: e.namespace || identity.namespace }}
+                            restoreReason={beside ? rowReason("memory.restore", e) : restoreReason}
                             restores={!repository}
                             docs={decisionDocs}
+                            memoryId={decisionIds?.get(rowId)}
                             onRestored={bumpMemoriesVersion}
                           />
                         )}
@@ -1547,7 +1842,7 @@ function MemoryList({
 
           {/* A filtered list is paged here, so its page is the page asked for; a browsed one is
               read a page at a time, so the pager pages from the rows' page. */}
-          {!searchActive && !showDeleted && !reviewedOnly && !failed && entries !== null && (
+          {!searchActive && !showDeleted && !searchOnly && !failed && entries !== null && (
             <ListPager
               label="Memories pages"
               page={!listFiltered && browsedCurrent ? entriesAt.page : page}

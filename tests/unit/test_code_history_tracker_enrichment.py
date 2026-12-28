@@ -39,7 +39,7 @@ class _Repo:
     async def prs_by_number(self, org, ns, nums, **k):
         return {}
 
-    async def prs_linking_issue(self, org, ns, nums, **k):
+    async def prs_among(self, org, ns, nums, **k):
         return []
 
 

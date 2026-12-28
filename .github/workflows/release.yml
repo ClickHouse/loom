@@ -124,9 +124,10 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "Releasing v$VERSION (prerelease: $PRERELEASE, dry run: $DRY_RUN)"
-      # Every version file names the tag's final, the candidate order holds, and the
-      # chart's own version moved (release-process.md); check-tag skips off the tag's
-      # commit in a dry run. `previous` is the final the release body's generated list
+      # Every version file names the tag's final, not below a client's entry, the
+      # candidate order holds, and the chart's own version moved (release-process.md); in
+      # a dry run a version below an entry is a notice, and check-tag skips off the tag's
+      # commit. `previous` is the final the release body's generated list
       # starts from (release_body.sh) and, as `previous_version`, the release the outside
       # check upgrades from.
       - name: Version files, the candidate order and the chart
@@ -137,7 +138,7 @@ jobs:
         run: |
           dry_run=()
           [ "$DRY_RUN" != true ] || dry_run=(--dry-run)
-          python3 scripts/release/prepare.py check "$VERSION"
+          python3 scripts/release/prepare.py check "${dry_run[@]}" "$VERSION"
           python3 scripts/release/prepare.py check-tag "${dry_run[@]}" "$VERSION"
           python3 scripts/release/prepare.py check-chart "$VERSION"
           previous=$(python3 scripts/release/prepare.py previous "$VERSION")
@@ -178,10 +179,10 @@ jobs:
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
           MODE: ${{ inputs.dry_run && 'report' || 'strict' }}
         run: bash scripts/release/preflight.sh "$MODE"
-      # A warning only, as lite's own: until the release Lite pins is on PyPI, no Lite is
-      # published.
-      - name: Is the chDB engine Loom Lite pins on PyPI
-        run: python3 scripts/gates/lite_engine.py --report
+      # A warning only, as lite's own: until the Pillow release Lite pins is on PyPI, no
+      # Lite is published.
+      - name: Check the Pillow release Loom Lite pins on PyPI
+        run: python3 scripts/gates/lite_pillow.py
       # A repeat run reuses published images. An uncached rebuild would move
       # the version's tags onto other bytes.
       - name: Are this version's images published
@@ -1033,10 +1034,10 @@ jobs:
     name: PyPI (clickhouse-loom-server, clickhouse-loom-lite)
     # After the release is out, as the SDK: a tag whose run fails before then publishes
     # nothing. A final only: a candidate's version is not the one the wheels carry. And
-    # only once the chdb-core release Lite pins is on PyPI, so every Lite published installs.
+    # only once the Pillow release Lite pins is on PyPI, so every Lite published installs.
     if: >-
       ${{ !cancelled() && needs.release-check.result == 'success' && needs.lite.result == 'success'
-      && needs.version.outputs.prerelease != 'true' && needs.lite.outputs.engine_published == 'true' }}
+      && needs.version.outputs.prerelease != 'true' && needs.lite.outputs.pillow_published == 'true' }}
     needs: [version, release-check, lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1069,12 +1070,12 @@ jobs:
     # published, docker and docker-tag upstream are skipped, and this still runs.
     # A final's SDK runs Loom Lite through uvx at its own version, so it waits until
     # pypi-lite published that Lite; a candidate's runs the newest final and does not.
-    # While PyPI says the chdb-core release Lite pins is not there, no Lite is published
-    # and the SDK goes out without waiting; when PyPI did not answer, it waits.
+    # While PyPI lacks the Pillow release Lite pins, no Lite is published and the SDK goes
+    # out without waiting; when PyPI did not answer, it waits.
     if: >-
       ${{ !cancelled() && needs.release-check.result == 'success'
       && (needs.pypi-lite.result == 'success' || needs.version.outputs.prerelease == 'true'
-      || needs.lite.outputs.engine_published == 'false') }}
+      || needs.lite.outputs.pillow_published == 'false') }}
     needs: [version, release-check, lite, pypi-lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15

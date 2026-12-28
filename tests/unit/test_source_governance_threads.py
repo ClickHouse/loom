@@ -11,15 +11,17 @@ when a visit ends first. A visit purges its rewrites at once, a call of at most
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeUpsertOutput
 from server.knowledge.app import document_state, speaker_documents
@@ -33,6 +35,7 @@ from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.slack import Person
 from server.knowledge.domain.source_controls import Thread
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
+from server.knowledge.domain.unfurl import Sections, append
 from server.knowledge.store import document_purge
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import source_governance as gov_store
@@ -41,6 +44,8 @@ from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
 from server.workers import pass_context
 from tests.unit.source_governance_fake import ORG, GovWorld
+from tests.unit.test_privacy_remove_heads import _head_read, _unread_heads
+from tests.unit.test_source_governance import _no_head_read
 
 NS = "legal"
 CID = "C0123ABCD"
@@ -80,11 +85,14 @@ class Chat:
     the purges a pass asks for."""
 
     w: GovWorld
+    journal_path: Callable[[], str]  # the `journal_path` fixture
     heads: dict[str, LoadedDoc] = field(default_factory=dict)
     messages: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     writes: list[dict[str, Any]] = field(default_factory=list)
     audited: list[dict[str, Any]] = field(default_factory=list)
     purges: list[dict[str, Any]] = field(default_factory=list)
+    # The journal path each purge ran inside.
+    paths: list[str] = field(default_factory=list)
     # The heads whose delivery to ClickHouse is owed: committed, not published yet.
     unpublished: set[str] = field(default_factory=set)
     purge_fails: BaseException | None = None
@@ -217,6 +225,7 @@ class Chat:
             if len(uris) > document_purge.MAX_ADDRESSES:  # as the real one refuses them
                 raise ValueError("a purge takes at most MAX_ADDRESSES addresses a call")
             c.purges.append({"uris": list(uris), **kw})
+            c.paths.append(c.journal_path())
             if c.purge_fails is not None and len(c.purges) > c.purge_fails_after:
                 raise c.purge_fails
             return PurgeResult(done=list(uris), left=[], statements=1)
@@ -255,8 +264,8 @@ def w(monkeypatch: pytest.MonkeyPatch) -> GovWorld:
 
 
 @pytest.fixture
-def chat(w: GovWorld, monkeypatch: pytest.MonkeyPatch) -> Chat:
-    return Chat(w).install(monkeypatch)
+def chat(w: GovWorld, monkeypatch: pytest.MonkeyPatch, journal_path: Callable[[], str]) -> Chat:
+    return Chat(w, journal_path).install(monkeypatch)
 
 
 def _pass() -> tuple[gov.Tally, pass_context.PassContext]:
@@ -272,6 +281,15 @@ def _source(w: GovWorld, days: int = 30) -> KnowledgeSource:
     src = w.source("design-chat", kind="slack")
     w.retention(src, days)
     return src
+
+
+def _two_threads(chat: Chat, src: KnowledgeSource) -> tuple[str, str]:
+    """Two threads with messages past retention, the second's head at revision 4, so the
+    revision a purge goes below is each thread's own."""
+    first, second = chat.thread(src, 1, [40, 2]), chat.thread(src, 2, [40, 2])
+    d = chat.heads[second]
+    chat.heads[second] = replace(d, row=d.row.model_copy(update={"revision": 4}))
+    return first, second
 
 
 def test_a_long_lived_thread_loses_its_messages_past_retention_and_every_earlier_version(
@@ -296,6 +314,7 @@ def test_a_long_lived_thread_loses_its_messages_past_retention_and_every_earlier
     assert write["read_version"] == 10 and write["review_route"] == "internal:retention"
     # Every version below the new head, its chunks and vectors, now.
     assert chat.purges == [{"uris": [uri], "below_revision": {uri: 2}, "vectors": "now"}]
+    assert chat.paths == ["knowledge.rewrite_purge"]
     (row,) = chat.audited
     assert row["event"] == "knowledge.document.rewritten"
     # Ben's one message was past retention: he leaves the participant list.
@@ -327,6 +346,51 @@ def test_a_participant_with_no_message_left_leaves_the_map(w: GovWorld, chat: Ch
     (other,) = [u for u in chat.heads if u != uri]
     assert [p.store_id for p in chat.heads[other].turn_map.participants] == [BEN]
     assert sorted(r["participants"] for r in chat.audited) == [0, 1]
+
+
+PLAN = "https://plans.example.com/export"
+AGENDA = "https://plans.example.com/demo"
+
+
+def _quoting(chat: Chat, uri: str, links: Sequence[str]) -> tuple[str, Sections]:
+    """The thread at `uri` with its i-th message ending in `links[i]` and its head quoting
+    each linked page after its text, as a source that unfurls writes it: the stored text
+    and its sections."""
+    messages = [
+        {**m, "text": f"{m['text']} {link}"}
+        for m, link in zip(chat.messages[uri], links, strict=True)
+    ]
+    r = _rendered(messages, messages[0]["ts"])
+    pages = [(PLAN, chat.w.now, "The export plan."), (AGENDA, chat.w.now, "The demo agenda.")]
+    content, sections = append(r.text, pages, item_sha256="item", skipped={})
+    d = chat.heads[uri]
+    row = d.row.model_copy(
+        update={"content": content, "unfurl_json": sections.json(row_sha256="row")}
+    )
+    chat.heads[uri] = replace(d, row=row, text=content, turn_map=r.turn_map)
+    chat.messages[uri] = messages
+    return content, sections
+
+
+def test_a_cut_takes_the_page_only_a_cut_message_linked_and_its_url(
+    w: GovWorld, chat: Chat
+) -> None:
+    """Fails when a retention cut stores the page quoted for a link only a cut message
+    stated, or that link, in its text or in the sections it hands the write, or loses the
+    page a kept message links: the cut gives the head's sections to its rewrite."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [40, 2])
+    content, sections = _quoting(chat, uri, [PLAN, AGENDA])
+    tally, _ = _pass()
+    assert tally.shortened == 1
+    (write,) = chat.writes
+    text = write["body"].content
+    assert PLAN not in text and "The export plan." not in text
+    stored = write["unfurled"]
+    assert isinstance(stored, Sections) and [s.url for s in stored.sections] == [AGENDA]
+    (s,) = stored.sections
+    assert text[s.start : s.end] == content[sections.sections[1].start :]
+    assert stored.content_sha256 == sha256_text(text)
 
 
 def test_a_starter_with_no_message_left_takes_the_author_and_its_tag(
@@ -565,6 +629,120 @@ def test_a_purge_owed_for_a_write_that_never_committed_is_settled_and_written_ag
     assert "purge_owed" not in w.detail(src)
 
 
+ONE = "doc://made-up/one"
+# The forms of an owed purge a visit settles with nothing purged: its address holds no
+# row, or a row below the owed revision (`stored`).
+UNPURGED = pytest.mark.parametrize(
+    "stored", [False, True], ids=["no row", "a row below its revision"]
+)
+
+
+def _owed_at_2(w: GovWorld, chat: Chat, stored: bool) -> tuple[KnowledgeSource, str, int]:
+    """A source that owes one purge below revision 2, at a thread within retention whose
+    head is at revision 1 (`stored`) or at an address with no row: the source, the
+    address and the version of the row the facts read answers, 0 with no row."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [20, 2]) if stored else ONE
+    w.row(src, purge_owed={uri: 2})
+    return src, uri, int(stored)
+
+
+# Fails when the visit drops the entry of one before it asks about the head of that
+# address with the version of the row it read.
+@UNPURGED
+def test_the_owed_purges_are_refused_before_one_is_settled_with_nothing_purged_whose_address_has_a_head_above_the_row_it_read(
+    w: GovWorld, chat: Chat, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    src, uri, version = _owed_at_2(w, chat, stored)
+    read = _head_read(monkeypatch, uri, (ORG, NS))
+    _, ctx = _pass()
+    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadUnpublished")]
+    assert w.detail(src)["purge_owed"] == {uri: 2} and chat.purges == []
+    assert read.reads == [{uri: version}]
+
+
+# Fails when a refused visit purges a due entry, drops any entry, or asks about an
+# address whose purge is due.
+def test_a_refused_visit_keeps_every_owed_purge_and_sends_none(
+    w: GovWorld, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _source(w)
+    below, due = chat.thread(src, 1, [20, 2]), chat.thread(src, 2, [20, 2])
+    w.row(src, purge_owed={below: 2, due: 1})
+    before = copy.deepcopy(w.detail(src))
+    read = _head_read(monkeypatch, below, (ORG, NS))
+    _, ctx = _pass()
+    assert [f[:2] for f in ctx.failures] == [("source governance", "HeadUnpublished")]
+    assert w.detail(src) == before
+    assert chat.purges == [] and chat.writes == []
+    assert read.reads == [{below: 1}]
+    # The head as ClickHouse holds it once published: the next pass purges both.
+    d = chat.heads[below]
+    chat.heads[below] = replace(d, row=d.row.model_copy(update={"revision": 2}))
+    read.kept = None
+    _pass()
+    assert chat.purges == [
+        {"uris": sorted([below, due]), "below_revision": {below: 2, due: 1}, "vectors": "now"}
+    ]
+    assert "purge_owed" not in w.detail(src)
+
+
+# Fails when a head read that fails is taken as no head: the entry stays owed.
+def test_the_owed_purges_settle_nothing_when_their_head_read_fails(
+    w: GovWorld, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, uri, _ = _owed_at_2(w, chat, stored=True)
+    _unread_heads(monkeypatch)
+    _, ctx = _pass()
+    assert [f[:2] for f in ctx.failures] == [("source governance", "Unread")]
+    assert w.detail(src)["purge_owed"] == {uri: 2} and chat.purges == []
+
+
+# Fails when the visit settles a document gone whole or a write that never committed
+# without the question, or asks once for each address.
+def test_under_the_postgres_authority_owed_purges_with_nothing_to_purge_are_settled_after_one_question(
+    w: GovWorld, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _source(w)
+    uri = chat.thread(src, 1, [20, 2])
+    w.row(src, purge_owed={ONE: 2, uri: 2})
+    read = _head_read(monkeypatch, None, (ORG, NS))
+    _, ctx = _pass()
+    assert ctx.failures == [] and chat.purges == []
+    assert "purge_owed" not in w.detail(src)
+    # One read names both addresses, each with the version of the row the facts read answered.
+    assert read.reads == [{ONE: 0, uri: 1}]
+
+
+# Fails when the step reads a head under the ClickHouse authority.
+@UNPURGED
+def test_under_the_clickhouse_authority_the_owed_purges_send_no_head_read(
+    w: GovWorld, chat: Chat, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    src, _, _ = _owed_at_2(w, chat, stored)
+    _no_head_read(monkeypatch)
+    _, ctx = _pass()
+    assert ctx.failures == [] and chat.purges == []
+    assert "purge_owed" not in w.detail(src)
+
+
+# Fails when the visit asks about an address whose purge is due, whose delivery is owed
+# or that a hold covers: none of them is settled with nothing purged.
+def test_a_visit_that_settles_no_owed_purge_with_nothing_purged_asks_about_no_head(
+    w: GovWorld, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _source(w)
+    due, undelivered, held = (chat.thread(src, n, [20, 2]) for n in (1, 2, 3))
+    w.row(src, purge_owed={due: 1, undelivered: 1, held: 1})
+    chat.unpublished.add(undelivered)
+    w.held[NS] = HeldSet({}, {held: (7,)})
+    read = _head_read(monkeypatch, due, (ORG, NS))
+    _, ctx = _pass()
+    assert ctx.failures == [] and read.reads == []
+    assert chat.purges == [{"uris": [due], "below_revision": {due: 1}, "vectors": "now"}]
+    assert w.detail(src)["purge_owed"] == {undelivered: 1, held: 1}
+
+
 def test_threads_the_leg_cannot_rewrite_hold_no_place_ahead_of_the_rest(
     w: GovWorld, chat: Chat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -707,3 +885,150 @@ def test_a_recording_source_reads_no_thread(w: GovWorld, chat: Chat) -> None:
     w.docs_of(src, 2, days_old=40)
     _pass()
     assert w.count("thread page") == 0 and chat.writes == []
+
+
+def test_a_hold_placed_after_the_pass_read_its_holds_keeps_the_thread_as_it_is(
+    w: GovWorld, chat: Chat
+) -> None:
+    """The thread leg reads the holds by address beside each chunk of threads it is about
+    to rewrite: a thread a hold covers at that read is left as it is, with no purge owed."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [40, 35, 2])
+    # Placed once the pass has read the namespace's holds and the page of threads.
+    w.before["load current"] = lambda: w.held.__setitem__(NS, HeldSet({}, {uri: (7,)}))
+    tally, _ = _pass()
+    assert tally.shortened == 0
+    assert chat.writes == [] and chat.purges == []
+    assert "message 1.0" in chat.heads[uri].text
+    assert "purge_owed" not in w.detail(src)
+    assert w.count("held set") == 2  # the pass's own read, then the one beside the chunk
+
+
+def test_a_hold_placed_on_one_thread_of_a_chunk_leaves_the_other_rewritten_and_purged(
+    w: GovWorld, chat: Chat
+) -> None:
+    """The read beside a chunk takes the threads a hold covers out of it, and the rest of
+    the chunk goes on: the other thread is rewritten and purged below its own new
+    revision, and the held one is neither written nor owed."""
+    src = _source(w)
+    held, free = _two_threads(chat, src)
+    # Placed once the pass has read the namespace's holds and the page of threads.
+    w.before["load current"] = lambda: w.held.__setitem__(NS, HeldSet({}, {held: (7,)}))
+    tally, _ = _pass()
+    assert tally.shortened == 1
+    assert [write["body"].source_uri for write in chat.writes] == [free]
+    assert chat.purges == [{"uris": [free], "below_revision": {free: 5}, "vectors": "now"}]
+    assert "message 1.0" in chat.heads[held].text
+    assert "purge_owed" not in w.detail(src)
+
+
+def test_a_hold_placed_while_a_thread_is_written_keeps_its_earlier_versions(
+    w: GovWorld, chat: Chat
+) -> None:
+    """Each purge call of the pass reads the holds by address before it: an address a hold
+    covers at that read keeps every version below its head, its purge stays owed in the
+    governance row, and the visit after the hold is gone runs it."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [40, 2])
+    # Placed after the read beside the chunk, while the thread is written.
+    w.before["upsert"] = lambda: w.held.__setitem__(NS, HeldSet({}, {uri: (7,)}))
+    _, ctx = _pass()
+    assert len(chat.writes) == 1 and chat.purges == []
+    assert w.detail(src)["purge_owed"] == {uri: 2}
+    assert ctx.failures == []
+    # The pass's own read, the one beside the chunk, the one beside the purge.
+    assert w.count("held set") == 3
+    w.held[NS] = HeldSet({}, {})
+    w.now += gov.RECHECK_AFTER
+    _pass()
+    assert chat.purges == [{"uris": [uri], "below_revision": {uri: 2}, "vectors": "now"}]
+    assert "purge_owed" not in w.detail(src) and len(chat.writes) == 1
+
+
+def test_a_hold_placed_on_one_address_of_a_purge_call_leaves_the_other_purged(
+    w: GovWorld, chat: Chat
+) -> None:
+    """The read before a purge call takes the addresses a hold covers out of it, and the
+    rest of the call goes on: the purge names the other address alone, below its own
+    revision, and the held one stays owed in the governance row."""
+    src = _source(w)
+    held, free = _two_threads(chat, src)
+    # Placed after the read beside the chunk, while its threads are written.
+    w.before["upsert"] = lambda: w.held.__setitem__(NS, HeldSet({}, {held: (7,)}))
+    _, ctx = _pass()
+    assert len(chat.writes) == 2
+    assert chat.purges == [{"uris": [free], "below_revision": {free: 5}, "vectors": "now"}]
+    assert w.detail(src)["purge_owed"] == {held: 2}
+    assert ctx.failures == []
+
+
+def test_a_hold_placed_after_the_pass_read_its_holds_keeps_an_owed_purge_waiting(
+    w: GovWorld, chat: Chat
+) -> None:
+    """A purge an earlier visit owes reads the holds by address before its call too: an
+    address a hold covers at that read is not purged and stays owed."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [20, 2])  # within retention: only the owed purge is left
+    w.row(src, purge_owed={uri: 1})
+
+    def place() -> None:
+        w.held[NS] = HeldSet({}, {uri: (7,)})
+
+    # Placed before the owed purge's head read, once the pass has read the holds.
+    w.before["held set"] = lambda: w.before.__setitem__("head facts", place)
+    _pass()
+    assert w.held[NS] == HeldSet({}, {uri: (7,)})
+    assert chat.purges == []
+    assert w.detail(src)["purge_owed"] == {uri: 1}
+    assert w.count("held set") == 2  # the pass's own read, then the one beside the purge
+
+
+def test_each_purge_call_of_a_visit_reads_the_holds_before_it(
+    w: GovWorld, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holds are read before each purge call of a visit, not once for all of them: an
+    address a hold covers once the first call has begun is not purged by the second, and
+    stays owed."""
+    src = _source(w)
+    # Within retention: only the purges owed from earlier visits are left to run.
+    first, second = sorted(chat.thread(src, n, [20, 2]) for n in (1, 2))
+    w.row(src, purge_owed={first: 1, second: 1})
+    monkeypatch.setattr(document_purge, "MAX_ADDRESSES", 1)  # one address a call
+    # Placed while the first call runs.
+    w.before["purge"] = lambda: w.held.__setitem__(NS, HeldSet({}, {second: (7,)}))
+    _, ctx = _pass()
+    assert chat.purges == [{"uris": [first], "below_revision": {first: 1}, "vectors": "now"}]
+    assert w.detail(src)["purge_owed"] == {second: 1}
+    assert ctx.failures == []
+    # The pass's own read, then one before each of the two calls.
+    reads_and_purges = [s for s, _ in w.sent if s in ("held set", "purge")]
+    assert reads_and_purges == ["held set", "held set", "purge", "held set"]
+
+
+def test_holds_unread_beside_a_page_rewrite_nothing(w: GovWorld, chat: Chat) -> None:
+    """Holds that cannot be read beside a chunk of threads rewrite none of it and owe no
+    purge: the visit ends as a failed one, noted on the pass."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [40, 2])
+    w.before["load current"] = lambda: w.held.__setitem__(NS, None)
+    _, ctx = _pass()
+    assert chat.writes == [] and chat.purges == []
+    assert "message 1.0" in chat.heads[uri].text
+    assert "purge_owed" not in w.detail(src)
+    assert [(what, kind) for what, kind, _ in ctx.failures] == [
+        ("source governance", "HoldsUnreadable")
+    ]
+
+
+def test_holds_unread_beside_a_purge_keep_it_owed(w: GovWorld, chat: Chat) -> None:
+    """Holds that cannot be read beside a purge call purge none of its addresses: each
+    stays owed in the governance row, and the failure is noted on the pass."""
+    src = _source(w)
+    uri = chat.thread(src, 1, [40, 2])
+    w.before["upsert"] = lambda: w.held.__setitem__(NS, None)
+    _, ctx = _pass()
+    assert len(chat.writes) == 1 and chat.purges == []
+    assert w.detail(src)["purge_owed"] == {uri: 2}
+    assert [(what, kind) for what, kind, _ in ctx.failures] == [
+        ("source governance thread purge", "HoldsUnreadable")
+    ]

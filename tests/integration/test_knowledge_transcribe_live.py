@@ -152,7 +152,7 @@ async def _queue(org: str, ns: str, upload_id: str, uri: str) -> str:
         source_uri=uri,
         transcription={"participants": [{"name": "Ana Silva", "email": "ana@example.com"}]},
     )
-    out = await ingest._queue_media(input, upload, authorship(input), "audio")
+    out = await ingest._queue_media(input, upload, authorship(input), "audio", "person")
     assert out.state == "pending", out
     return out.ingestion_id
 

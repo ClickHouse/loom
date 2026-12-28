@@ -119,7 +119,7 @@ const FORKED: SkillForkResponse = {
 const items = () => [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].map((el) => el.dataset.value);
 const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
 async function pick(value: string) {
-  await userEvent.click(screen.getByRole("button", { name: "Namespace to fork into" }));
+  await userEvent.click(screen.getByRole("button", { name: "Destination namespace" }));
   await waitFor(() => expect(item(value)).not.toBeNull());
   await userEvent.click(item(value) as HTMLElement);
 }
@@ -132,12 +132,12 @@ async function open() {
       <ToastViewport />
     </>,
   );
-  await userEvent.click(screen.getByRole("button", { name: "Fork to another namespace…" }));
-  const dialog = await screen.findByRole("dialog", { name: "Fork deploy-notes to another namespace" });
+  await userEvent.click(screen.getByRole("button", { name: "Copy to namespace…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Copy deploy-notes to another namespace" });
   return { dialog, ...rendered };
 }
 
-const fork = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Fork" });
+const fork = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Copy" });
 /** Waits until Fork is live: both reads of the original and the read of the target answered. */
 const live = (dialog: HTMLElement) => waitFor(() => expect(fork(dialog)).not.toHaveAttribute("aria-disabled"));
 
@@ -180,10 +180,10 @@ describe("Fork a skill", () => {
 
     const { dialog, container } = await open();
     expect(dialog).toHaveTextContent(
-      "A fork is a copy of the published text of platform/deploy-notes, saved as a draft in the namespace you pick. It records where it came from.",
+      "Copy the published files of platform/deploy-notes as a draft in the namespace you pick. The original stays in place. Later changes are separate.",
     );
-    expect(fork(dialog)).toHaveAccessibleDescription("Pick the namespace to fork into.");
-    await userEvent.click(screen.getByRole("button", { name: "Namespace to fork into" }));
+    expect(fork(dialog)).toHaveAccessibleDescription("Choose a destination namespace.");
+    await userEvent.click(screen.getByRole("button", { name: "Destination namespace" }));
     await waitFor(() => expect(items()).toEqual(["team-b", "apps"]));
     await userEvent.keyboard("{Escape}");
     expect(await axeViolations(container)).toEqual([]);
@@ -197,12 +197,14 @@ describe("Fork a skill", () => {
     const read = { role: null, loading: false, rows: MINE };
     const published = { kind: "team" as const, state: "published" as const };
     expect(forkReason({ kind: "builtin" }, read, whoami, ["apps"])).toBe(
-      "A built-in skill is not forked: add a skill of your own beside it.",
+      "Built-in skills are already available across namespaces.",
     );
     expect(forkReason({ kind: "team", state: "unpublished" }, read, whoami, ["apps"])).toBe(
-      "Only a published skill is forked.",
+      "Only published skills can be copied here. For a draft, switch namespaces and import its folder.",
     );
-    expect(forkReason({ kind: "team", state: "archived" }, read, whoami, [])).toBe("Only a published skill is forked.");
+    expect(forkReason({ kind: "team", state: "archived" }, read, whoami, [])).toBe(
+      "Only published skills can be copied here. For a draft, switch namespaces and import its folder.",
+    );
     expect(forkReason(published, { ...read, loading: true, rows: null }, whoami, [])).toBe(
       "Your namespaces are still loading.",
     );
@@ -218,7 +220,7 @@ describe("Fork a skill", () => {
     const { dialog } = await open();
     await pick("apps");
     expect(await within(dialog).findByTestId("fork-target")).toHaveTextContent(
-      "The revision becomes visible to the writers of apps. It is served once an administrator of apps, signed in as a person, publishes it.",
+      "Writers in apps can review the draft. An administrator can publish it or approve it so you can publish it yourself.",
     );
     // The namespace's skill of that name is read at its latest revision, in the namespace picked.
     expect(vi.mocked(getLatestSkill).mock.calls[0].slice(0, 2)).toEqual([
@@ -228,7 +230,7 @@ describe("Fork a skill", () => {
     await live(dialog);
     // A namespace that holds no such skill adds nothing to that line.
     expect(within(dialog).getByTestId("fork-target").textContent).toBe(
-      "The revision becomes visible to the writers of apps. It is served once an administrator of apps, signed in as a person, publishes it.",
+      "Writers in apps can review the draft. An administrator can publish it or approve it so you can publish it yourself.",
     );
   });
 
@@ -241,7 +243,7 @@ describe("Fork a skill", () => {
     await live(dialog);
     const said = within(dialog).getByTestId("fork-target").textContent ?? "";
     expect(said).toMatch(
-      /apps already holds deploy-notes: the fork becomes its next draft and replaces revision 2 by ana, saved .+\. Lines apps added are removed; add them back in the draft before review\./,
+      /apps already holds deploy-notes: the copy becomes its next draft and replaces revision 2 by ana, saved .+\. Lines apps added are removed; add them back in the draft before review\./,
     );
   });
 
@@ -363,9 +365,11 @@ describe("Fork a skill", () => {
     await userEvent.click(fork(dialog));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const address = new URLSearchParams(window.location.search);
+    expect(useStore.getState().identity?.namespace).toBe("apps");
+    expect(address.get("namespace")).toBe("apps");
     expect(address.get("skill")).toBe("apps/deploy-notes");
     expect(address.get("revision")).toBe("4");
-    expect(await screen.findByText("Forked deploy-notes into apps as a draft, not served yet.")).toBeInTheDocument();
+    expect(await screen.findByText("Copied deploy-notes into apps as a draft, not served yet.")).toBeInTheDocument();
   });
 
   // Fails if a conflict is sent again unasked, if the target is not read again, or if the
@@ -390,7 +394,7 @@ describe("Fork a skill", () => {
     await live(dialog);
     await userEvent.click(fork(dialog));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "apps/deploy-notes is at revision 3 now, and this fork was made from revision 2. Nothing was saved.",
+      "apps/deploy-notes is at revision 3 now, and this copy was made from revision 2. Nothing was saved.",
     );
     await waitFor(() => expect(vi.mocked(getLatestSkill)).toHaveBeenCalledTimes(2));
     await waitFor(() =>
@@ -419,7 +423,7 @@ describe("Fork a skill", () => {
     await live(dialog);
     await userEvent.click(fork(dialog));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "The fork was not saved. apps holds 200 skills, the most it takes.",
+      "The copy was not saved. apps holds 200 skills, the most it takes.",
     );
     await userEvent.click(fork(dialog));
     await waitFor(() =>
@@ -487,7 +491,7 @@ describe("Fork a skill", () => {
   // says nothing of what the note is for.
   it("sends the note with the fork", async () => {
     const { dialog } = await open();
-    expect(noteField()).toHaveAccessibleDescription("What the fork is for.");
+    expect(noteField()).toHaveAccessibleDescription("What the copy is for.");
     fireEvent.change(noteField(), { target: { value: "  For the apps team's deploys. " } });
     // The note is the person's own: a change of the namespace picked keeps it.
     await pick("team-b");

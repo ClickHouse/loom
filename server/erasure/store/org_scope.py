@@ -23,16 +23,25 @@ from collections.abc import Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
-from server.core import ch_names, object_store, pg, pg_code_repos, pg_mirrors
+from server.core import (
+    ch_names,
+    content_keys,
+    object_store,
+    pg,
+    pg_code_repos,
+    pg_mirrors,
+)
 from server.core.cell_ch import databases
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.store import key_tables, removal_markers
 from server.erasure.store.mutations import (
     LIGHTWEIGHT_PURGE_TABLES,
     run_keeper_delete,
     run_lightweight_delete,
     run_mutation,
 )
+from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.settings import settings
 
 # The org-keyed ClickHouse tables whose rows the deletion keeps, and why.
@@ -97,9 +106,18 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.usage_acted_credits": ("expiry", "hashes of credited write/read pairs; 3-day TTL."),
     "loom.analysis_secrets": ("deployment", "insights.query's sealed key and password."),
     "loom.knowledge_hold_key": ("deployment", "the key held document values are keyed under."),
+    "loom.entity_hash_key": ("deployment", "the key entity records' match keys are keyed under."),
     "loom.assistant_service": ("deployment", "the assistant service's own configuration."),
-    "loom.audit_checkpoints": ("deployment", "hash-chain checkpoints over the audit log."),
+    "loom.audit_checkpoints": (
+        "deployment",
+        "hash-chain checkpoints over the audit log and the read receipts.",
+    ),
+    "loom.audit_removal_markers": (
+        "deployment",
+        "the audit chain's removal markers: stream, record time and hash, reason, removal id.",
+    ),
     "loom.authority_copy": ("deployment", "whether a pre-copy of the authority exists."),
+    "loom.backup_points": ("deployment", "each native backup attempt of a table group."),
     "loom.blacklist_version": ("deployment", "the blacklist cache's version counter."),
     "loom.carry_acks": ("deployment", "each process's column-list fingerprints; 1-day TTL."),
     "loom.cell_heartbeats": ("deployment", "each process's heartbeat on a cell."),
@@ -126,7 +144,17 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
         "SCIM users keyed by a uuid of the email, so no row says which org it belongs to.",
     ),
     "loom.signing_keys": ("deployment", "the deployment's token signing keys."),
+    "loom.audit_keys": ("deployment", "the deployment's audit note signing keys."),
     "loom.storage_authority": ("deployment", "the deployment's memory authority and epoch."),
+    "loom.deployment_moves": (
+        "deployment",
+        "the deployment moves and absorbs this store took part in.",
+    ),
+    "loom.move_partitions": (
+        "deployment",
+        "the partitions or whole tables a deployment move or an absorb copied here, and an "
+        "absorb's claim and record of its orgs and its abandon mark.",
+    ),
     "loom.worker_status": ("deployment", "each worker pass's outcome and counts."),
     "loom.namespace_write_keys": (
         "dropped",
@@ -146,11 +174,9 @@ class Batch:
 
 
 # In the order the job walks them: the deliveries first, each one's lease and audit row left
-# behind (`delete_pg_batch`), then the revisions an older build wrote, which hold the audit
-# row of a delivery that points at no journal row.
+# behind (`delete_pg_batch`), before the journal rows that hold their audit rows.
 PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.memory_deliveries", (("namespace", "text"), ("seq", "bigint")), leased=True),
-    Batch("loom.memory_revisions", (("namespace", "text"), ("seq", "bigint"))),
     Batch("loom.memory_unconfirmed", (("namespace", "text"), ("id", "bigint"))),
     Batch(
         "loom.memory_current",
@@ -173,6 +199,15 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         leased=True,
     ),
     Batch("loom.knowledge_heads", (("namespace", "text"), ("source_uri", "text"))),
+    Batch(
+        "loom.knowledge_published",
+        (
+            ("namespace", "text"),
+            ("source_uri", "text"),
+            ("version", "bigint"),
+            ("published_at", "timestamptz"),
+        ),
+    ),
     Batch("loom.knowledge_jobs", (("namespace", "text"), ("ingestion_id", "text"))),
     Batch("loom.knowledge_uploads", (("namespace", "text"), ("upload_id", "uuid"))),
     Batch(
@@ -186,6 +221,21 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     Batch("loom.knowledge_reports", (("namespace", "text"), ("report_id", "text"))),
     Batch("loom.corrections", (("namespace", "text"), ("correction_id", "text"))),
+    Batch("loom.label_sets", (("namespace", "text"), ("label_set_id", "bigint"))),
+    Batch(
+        "loom.label_item_sets",
+        (("item_set_id", "bigint"), ("mirror", "text"), ("source_uri", "text")),
+    ),
+    Batch(
+        "loom.label_removals",
+        (
+            ("namespace", "text"),
+            ("removed_namespace", "text"),
+            ("incarnation", "bigint"),
+            ("rule", "text"),
+        ),
+    ),
+    Batch("loom.publication_requests", (("request_id", "text"),)),
     Batch(
         "loom.knowledge_datasets",
         (
@@ -230,10 +280,14 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     Batch("loom.idempotency", (("key_hash", "text"),)),
     Batch("loom.idempotency_fences", ()),
+    # After the answers sealed under them, as the content keys' batch below.
+    Batch("loom.answer_keys", (("day", "date"),)),
     # A job's part hash rows first, in batches of their own: an upload job may hold
     # hundreds, which the jobs batch would otherwise cascade in one transaction. No upload
     # records a part meanwhile: the gate refuses the org's writes.
     Batch("loom.job_part_hashes", (("job_id", "uuid"), ("seq", "integer"))),
+    # A shipped index's header row, up to a few hundred KB: in batches of their own too.
+    Batch("loom.job_headers", (("job_id", "uuid"),)),
     # A job's index rows go with it (ON DELETE CASCADE). A run in flight ends within the
     # stop wait: no claim takes a refused org's jobs.
     Batch("loom.jobs", (("id", "uuid"),)),
@@ -249,8 +303,6 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         ),
     ),
     Batch("loom.learning_candidates", (("namespace", "text"), ("candidate_id", "uuid"))),
-    # After every table a sealed row lives in.
-    Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
     Batch("loom.org_admins", (("subject", "text"),)),
     Batch("loom.org_oidc_connections", (("connection_id", "uuid"),)),
     Batch("loom.org_token_issuers", (("issuer", "text"),)),
@@ -366,6 +418,22 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.shared_sources",
         tuple((c, "text") for c in ("user_id", "namespace", "memory_key", "entry")),
     ),
+    # After every table a row sealed under a content key lives in (`boot.sealed_tables`): a
+    # deletion cancelled before this batch leaves no sealed row without its key.
+    Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
+    # The content shards' keys, under the same wraps: gone before them, so none outlives its
+    # wrap to open as other bytes under a first wrap made again.
+    Batch(
+        "loom.content_source_keys",
+        (("namespace", "text"), ("source_id", "uuid"), ("key_no", "smallint")),
+    ),
+    Batch("loom.content_speaker_keys", ()),
+    # Then the retirement row, and with it the org's wraps (ON DELETE CASCADE), every key
+    # under them gone: a claim racing the deletion either took the row first, and the
+    # cascade deletes the generation it made, or finds none and makes none.
+    Batch("loom.content_key_retirements", ()),
+    # Emptied by the retirement row's cascade above: its batch finds nothing.
+    Batch("loom.content_key_wraps", (("generation", "integer"),)),
     # The document-source registry, its retirement queue and exclusion lists, with no
     # ClickHouse mirror.
     Batch("loom.knowledge_sources", (("namespace", "text"), ("name", "text"))),
@@ -376,6 +444,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.context_offloads", (("namespace", "text"), ("blob_key", "text"))),
     # The record schemas, with no ClickHouse mirror.
     Batch("loom.record_schemas", (("namespace", "text"), ("name", "text"))),
+    # The record of the legal holds; the org's ClickHouse delete removes the holds.
+    Batch("loom.legal_holds", (("namespace", "text"), ("hold_no", "integer"))),
     # The record heads; a head's field rows go with it (ON DELETE CASCADE).
     Batch(
         "loom.records",
@@ -389,6 +459,37 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
     Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),
+    # The cursor carries `subjects` as text, like every key: an array's text form reads back
+    # as the same array.
+    Batch(
+        "loom.run_reads",
+        (
+            ("run_key", "text"),
+            ("kind", "text"),
+            ("namespace", "text"),
+            ("incarnation", "bigint"),
+            ("audience", "text"),
+            ("session_namespace", "text"),
+            ("session_id", "text"),
+            ("subjects", "text[]"),
+        ),
+    ),
+    Batch(
+        "loom.run_read_items",
+        (
+            ("run_key", "text"),
+            ("kind", "text"),
+            ("namespace", "text"),
+            ("item", "text"),
+            ("reader_person", "text"),
+            ("delegator", "text"),
+            ("incarnation", "bigint"),
+            ("audience", "text"),
+            ("session_namespace", "text"),
+            ("session_id", "text"),
+            ("subjects", "text[]"),
+        ),
+    ),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
@@ -409,6 +510,7 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.erased_documents": "deletion evidence, no content; swept to its window.",
     "loom.erased_messages": "deletion evidence, no content; goes with its erasure_ledger row.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",
+    "loom.cell_move_units": "a move's units: counts and hashes, deleted at the move's end.",
     "loom.org_deletions": "the deletion's own record, kept with the tombstone.",
     "loom.code_repos_changes": (
         "the repository registry's last change number per org, no content; kept so a "
@@ -418,10 +520,34 @@ PG_ORG_KEPT: dict[str, str] = {
         "the governance records of removals, the org's deletion among them, which a restore "
         "replays to take the rows out again; no content."
     ),
+    # The content directory names the rows the org's content shards hold by id: deleting
+    # it before those rows are gone would leave them unreachable.
+    "loom.content_namespaces": (
+        "a namespace's numeric id and shard, no content; kept while the org's content shard "
+        "rows it names remain."
+    ),
+    "loom.content_orgs": (
+        "the org's numeric id, no content; kept while the org's content shard rows remain."
+    ),
+    "loom.content_shards": (
+        "a dedicated content shard's registry row, no content; kept while its database remains."
+    ),
 }
+
+# The batches of keys under the org's wraps: a transaction that deletes some marks the org
+# owed a retirement.
+_UNDER_WRAPS = {"loom.content_keys", *(t.table for t in content_keys.RETIRED_KEY_TABLES)}
 
 # Published to loom.audit_log by the job itself, then counted with the batches.
 PG_ORG_PUBLISHED = "loom.audit_outbox"
+
+# The batches whose deletes a table of keys counts for its rewrite: a retirement row's
+# delete deletes the org's wraps.
+_REWRITTEN = {
+    "loom.content_key_retirements": key_tables.WRAPS,
+    key_tables.WRAPS: key_tables.WRAPS,
+    key_tables.ANSWER_KEYS: key_tables.ANSWER_KEYS,
+}
 
 # The org-keyed ClickHouse tables of the live schema, as `org_in_use` lists them, with their
 # engines. A provider transition's copies are left out: they hold only rows copied from a
@@ -492,10 +618,13 @@ async def delete_orgs(
     (`LIGHTWEIGHT_PURGE_TABLES`), a key drop for a KeeperMap table, else a mutation, waited
     for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A security
     mirror's rows go too: org deletion is one of the writers `pg_mirrors.publishing` lets
-    reach it."""
+    reach it. A receipt table's erased markers are written first
+    (`removal_markers.mark_erased`)."""
     ch = ch or _default_client()
     where = f"org IN {{orgs:Array(String)}} AND {_MARK}"
     params = {"orgs": list(orgs)}
+    if table in RECEIPT_TABLES:
+        await removal_markers.mark_erased(table, where, params, ch=ch)
     with pg_mirrors.publishing():
         if engine == "KeeperMap":
             await run_keeper_delete(table, where=where, params=params, ch=ch)
@@ -589,8 +718,8 @@ def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
     """The statement that deletes the next rows of one org ($1, at most $2) in `batch`'s
     table, past the key `after` ($3...), and answers how many, the largest lease left of a
     delivery among them, and the last key, as text. A memory delivery owing its audit row
-    moves the row, read from the journal row it points at or else the revision an older
-    build wrote, to the outbox ($B, the insert bound), as an erasure does."""
+    moves the row, read from the journal row it points at, to the outbox ($B, the insert
+    bound), as an erasure does."""
     keys = [k for k, _ in batch.keys]
     if not keys:
         return (
@@ -610,11 +739,9 @@ def _batch_sql(batch: Batch, after: Sequence[str] | None) -> str:
             f"gone AS (DELETE FROM loom.memory_deliveries d USING batch b WHERE d.org = $1 "
             f"AND {joined} RETURNING d.org, d.namespace, d.seq, d.committed_at, d.targets, "
             f"{pg.LEASE_LEFT_S} AS left_s), "
-            "held AS (SELECT gone.*, coalesce(j.payload->'audit', r.audit) AS audit FROM gone "
+            "held AS (SELECT gone.*, j.payload->'audit' AS audit FROM gone "
             "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) "
-            "= (gone.org, gone.namespace, gone.seq, gone.committed_at) "
-            "LEFT JOIN loom.memory_revisions r "
-            "ON (r.org, r.namespace, r.seq) = (gone.org, gone.namespace, gone.seq)), "
+            "= (gone.org, gone.namespace, gone.seq, gone.committed_at)), "
             "outbox AS (INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
             "SELECT org, namespace, audit->>'row_hash', audit, "
             f"now() + make_interval(secs => greatest(left_s, 0) + {bound}) FROM held "
@@ -660,6 +787,11 @@ async def delete_pg_batch(
     if row["n"] and batch.table == pg_code_repos.TABLE:
         # Marked, so every process drops the org's entries and tokens at its next read.
         await pg_code_repos.mark(conn, org)
+    if row["n"] and batch.table in _UNDER_WRAPS:
+        await content_keys.mark_deleted(conn, org)
+    if row["n"] and batch.table in _REWRITTEN:
+        # The table owes a rewrite, which drops the org's rows from its file.
+        await key_tables.count_delete(conn, _REWRITTEN[batch.table])
     left = None if row["left_s"] is None else float(row["left_s"])
     last = None if row["last"] is None else [str(v) for v in row["last"]]
     return int(row["n"]), left, last

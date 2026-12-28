@@ -30,12 +30,12 @@ from server.identity.app.caller_home import (
     default_and_readable,
     home_subject,
 )
+from server.observability.assistant_call import assistant_call
 from server.operations.base import Operation, Role
 from server.transport import gates
 from server.transport._common import row_takes
 from server.transport.arg_check import names_an_org
-from server.transport.assistant_call import assistant_call
-from server.transport.mcp_config import _DEFAULT_MCP_AGENT
+from server.transport.mcp_config import _DEFAULT_MCP_AGENT, META_CLIENT_INFO
 from server.transport.mcp_runs import CallerSession
 
 # A caller's session -> agent, kept while the session is in use. A session the cap or its
@@ -59,8 +59,12 @@ _holder_of = operator.attrgetter("org", "holder", "pinned_user")
 # A client whose MCP `clientInfo.name` differs from the agent id its own hooks
 # write under: Codex's MCP client says `codex-mcp-client`, its
 # plugin hooks say `codex`. One agent per client keeps a key the model saved
-# over MCP and the facts its hooks captured under the same identity.
-_CLIENT_AGENT_ALIASES = {"codex-mcp-client": "codex"}
+# over MCP and the facts its hooks captured under the same identity. The SDKs'
+# generated op tables carry it as `MCP_AGENT_ALIASES`.
+CLIENT_AGENT_ALIASES = {"codex-mcp-client": "codex"}
+# not a setting: the longest agent id an MCP client name is cut to, which the SDKs'
+# generated op tables carry as `MCP_AGENT_MAX_CHARS`.
+AGENT_MAX_CHARS = 64
 
 
 def _client_name_to_agent(client_name: str | None) -> str:
@@ -68,8 +72,8 @@ def _client_name_to_agent(client_name: str | None) -> str:
     ``_DEFAULT_MCP_AGENT`` when absent or empty."""
     if not client_name:
         return _DEFAULT_MCP_AGENT
-    slug = slugify(client_name, max_len=64) or _DEFAULT_MCP_AGENT
-    return _CLIENT_AGENT_ALIASES.get(slug, slug)
+    slug = slugify(client_name, max_len=AGENT_MAX_CHARS) or _DEFAULT_MCP_AGENT
+    return CLIENT_AGENT_ALIASES.get(slug, slug)
 
 
 def _remember_client_for_session(session: CallerSession, client_name: str | None) -> None:
@@ -114,7 +118,7 @@ def _agent_from_session_id(session_id: str) -> str | None:
         return None
     if any(c not in "0123456789abcdef" for c in head):
         return None
-    return slug if slugify(slug, max_len=64) == slug else None
+    return slug if slugify(slug, max_len=AGENT_MAX_CHARS) == slug else None
 
 
 def session_id_of(header: str | None) -> str | None:
@@ -129,14 +133,38 @@ def session_id_of(header: str | None) -> str | None:
 
 
 def client_name_of(payload: Any) -> str | None:
-    """The client a request's `params.clientInfo.name` names: the name when it is a string
-    that can be listed (`shown_name`) and is not blank. None for any other value, which is
-    read as no name."""
+    """The client a request's `params.clientInfo` names (`_info_name`)."""
     params = payload.get("params") if isinstance(payload, dict) else None
-    info = params.get("clientInfo") if isinstance(params, dict) else None
+    return _info_name(params.get("clientInfo") if isinstance(params, dict) else None)
+
+
+def _info_name(info: Any) -> str | None:
+    """The `name` of a clientInfo object: the name when it is a string that can be listed
+    (`shown_name`) and is not blank. None for any other value, which is read as no name."""
     # Bounded first, so a blank test or a slug never walks a name past the bound.
     name = shown_name(info.get("name")) if isinstance(info, dict) else None
     return name if name is not None and name.strip() else None
+
+
+# The client a stateless request that names none is filed under.
+UNNAMED_MODERN_CLIENT = "unknown"
+# not a setting: the longest client version a ledger row keeps
+CLIENT_VERSION_MAX_CHARS = 64
+
+
+def modern_client_of(payload: Any) -> tuple[str, str]:
+    """The client a stateless request names in its own `_meta`, as (name, version): the
+    name as `_info_name` reads it, else `UNNAMED_MODERN_CLIENT`; the version when it
+    is visible ASCII, cut at `CLIENT_VERSION_MAX_CHARS`, else ''. Never a session's: a
+    stateless request has none, and a stale header would name another client."""
+    params = payload.get("params") if isinstance(payload, dict) else None
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    info = meta.get(META_CLIENT_INFO) if isinstance(meta, dict) else None
+    name = _info_name(info) or UNNAMED_MODERN_CLIENT
+    version = info.get("version") if isinstance(info, dict) else None
+    if not (isinstance(version, str) and version.isascii() and version.isprintable()):
+        return name, ""
+    return name, version[:CLIENT_VERSION_MAX_CHARS]
 
 
 def _resolve_client_name(payload: Any, session: CallerSession) -> str | None:

@@ -511,6 +511,16 @@ def _input(org: str = "o", query: str = "q") -> MemorySearchInput:
     )
 
 
+async def _settled(input: MemorySearchInput) -> tuple[MemorySearchInput, int]:
+    """`past_time._settled`: the request as sent, under a `top_k` ceiling of 100."""
+    return input, 100
+
+
+def _constant_score(q: Any, params: dict[str, Any], *, stored_json: bool = False) -> str:
+    """`_lexical_score_expr` with a constant score: the words leg's statement is a stand-in."""
+    return "1"
+
+
 async def _search(inp: MemorySearchInput) -> Any:
     from server.memory.app.search import handle_memory_search
 
@@ -590,7 +600,7 @@ async def test_a_search_with_a_time_field_answers_429_before_embedding(
     async def embedded(*args: Any) -> Any:
         pytest.fail("the query was embedded")
 
-    monkeypatch.setattr(past_time, "_settled", lambda inp: (inp, 100))
+    monkeypatch.setattr(past_time, "_settled", _settled)
     monkeypatch.setattr(pg_validation, "admit", admitted)
     monkeypatch.setattr(past_time, "_query_vector", embedded)
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # the org's share is in use
@@ -615,7 +625,7 @@ async def test_a_search_with_a_time_field_scans_its_vectors_on_the_requests_slot
 
     store = past_time.store
     monkeypatch.setattr(store, "as_of_set", lambda *args, **kwargs: "as_of")
-    monkeypatch.setattr(store, "vector_leg", lambda *args: ("SELECT 1", {}))
+    monkeypatch.setattr(store, "vector_leg", lambda *args, **kwargs: ("SELECT 1", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "candidates", candidates)
     inp = _input().model_copy(update={"search_mode": "semantic"})
@@ -642,7 +652,7 @@ async def test_a_search_with_a_time_field_scans_the_shared_vectors_on_the_reques
         return ""
 
     store = past_time.store
-    monkeypatch.setattr(store, "shared_vector_leg", lambda *args: ("SELECT 1", {}))
+    monkeypatch.setattr(store, "shared_vector_leg", lambda *args, **kwargs: ("SELECT 1", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "shared_candidates", candidates)
     inp = _input().model_copy(update={"search_mode": "semantic"})
@@ -669,7 +679,7 @@ async def test_a_words_only_search_with_a_time_field_is_not_refused(
     async def no_vector(*args: Any) -> None:
         raise _Searched
 
-    monkeypatch.setattr(past_time, "_settled", lambda inp: (inp, 100))
+    monkeypatch.setattr(past_time, "_settled", _settled)
     monkeypatch.setattr(pg_validation, "admit", admitted)
     monkeypatch.setattr(past_time, "_query_vector", no_vector)
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # the org's share is in use
@@ -701,11 +711,11 @@ async def test_a_refused_time_field_vector_leg_stops_its_words_leg(
 
     store = past_time.store
     monkeypatch.setattr(store, "as_of_set", lambda *args, **kwargs: "as_of")
-    monkeypatch.setattr(store, "vector_leg", lambda *args: ("SELECT 1", {}))
-    monkeypatch.setattr(store, "words_leg", lambda *args: ("SELECT 2", {}))
+    monkeypatch.setattr(store, "vector_leg", lambda *args, **kwargs: ("SELECT 1", {}))
+    monkeypatch.setattr(store, "words_leg", lambda *args, **kwargs: ("SELECT 2", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "candidates", candidates)
-    monkeypatch.setattr(past_time, "_lexical_score_expr", lambda q, params: "1")
+    monkeypatch.setattr(past_time, "_lexical_score_expr", _constant_score)
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # filled since the check
     instants = SimpleNamespace(world=None, record_ns=0)
     with tenant_slots.hold("o"), pytest.raises(RateLimitedError):
@@ -736,11 +746,11 @@ async def test_a_refused_time_field_shared_vector_leg_stops_its_words_leg(
         return ""
 
     store = past_time.store
-    monkeypatch.setattr(store, "shared_vector_leg", lambda *args: ("SELECT 1", {}))
+    monkeypatch.setattr(store, "shared_vector_leg", lambda *args, **kwargs: ("SELECT 1", {}))
     monkeypatch.setattr(store, "shared_words_leg", lambda *args: ("SELECT 2", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "shared_candidates", candidates)
-    monkeypatch.setattr(past_time, "_lexical_score_expr", lambda q, params: "1")
+    monkeypatch.setattr(past_time, "_lexical_score_expr", _constant_score)
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # filled since the check
     search = SimpleNamespace(memory_type=None, excluded_types=())
     shared = history.SharedSet({"k": history.SharedCopy("k", 300, "current", None)}, 100)
@@ -961,6 +971,7 @@ async def test_the_anchor_and_key_match_pools_scan_on_the_requests_slot(
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -1008,7 +1019,7 @@ async def test_a_refused_pool_read_drops_its_namespace_alone(
                 return [{"any_key": 1}]
             for _ in range(5):  # a sibling's failure would cancel the read here
                 await asyncio.sleep(0)
-            finished.append(params["ns"])
+            finished.append(params["ls_t0"])
             return []
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _Ch())
@@ -1030,6 +1041,7 @@ async def test_a_refused_pool_read_drops_its_namespace_alone(
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -1091,6 +1103,7 @@ async def test_digest_descent_scans_on_the_slot_and_the_key_component_pass_does_
         namespaces=["n"],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
         endpoint=None,
         query_shape="",
     )
@@ -1255,6 +1268,7 @@ async def test_a_failing_fact_leg_stops_the_legs_beside_it(
     """The fact leg fails: the chunk, lexical and record legs beside it are cancelled before
     the slot goes back, so no scan runs on uncounted."""
     from server.memory.app.retrieval import search as retrieval_search
+    from server.memory.app.retrieval.pool import SetRowsAhead
     from server.memory.domain.search_types import SearchQuery
 
     stopped = asyncio.Event()
@@ -1282,8 +1296,9 @@ async def test_a_failing_fact_leg_stops_the_legs_beside_it(
         execution_planes=("fact", "chunk"),
     )
     monkeypatch.setattr(retrieval_search, "_search_memory_chunks", chunks)
+    no_ch: Any = None  # every leg that would read is replaced or fails first
     with pytest.raises(RuntimeError, match="fact leg failed"):
-        await retrieval_search._gather_legs(None, q, {}, failing())  # type: ignore[arg-type]
+        await retrieval_search._gather_legs(no_ch, q, {}, failing(), SetRowsAhead())
     assert stopped.is_set()
 
 
@@ -1587,14 +1602,14 @@ async def test_bulk_set_flags_its_namespace_when_it_stores_a_row(
         conflict_check_cap=3,
         reinforce=False,
         strict_append=True,
-        entity_types={"k": {"billing api": "service"}},
+        chunk_long_values=True,
     )
     assert passed[-1] == {
         "dry_run": True,
         "conflict_check_cap": 3,
         "reinforce": False,
         "strict_append": True,
-        "entity_types": {"k": {"billing api": "service"}},
+        "chunk_long_values": True,
     }
 
 
@@ -2183,15 +2198,15 @@ async def test_search_query_drops_its_memory_leg_on_a_refusal_and_names_it(
     from server.memory.api.models_search import MemorySearchOutput
     from server.memory.app.loom_search import fanout
 
-    async def resolve(inp: Any) -> knowledge_search.SearchRequest:
+    async def resolve(inp: Any, *, scope: Any = None) -> knowledge_search.SearchRequest:
         return knowledge_search.SearchRequest(inp.model_copy(deep=True), (inp.namespace,), ())
 
-    kept: list[bool] = []
+    kept: list[tuple[bool, bool]] = []
 
     async def prepare(
-        org: str, namespaces: Any, *, keeps_stale: bool = False
+        org: str, namespaces: Any, *, keeps_stale: bool = False, counts_left_out: bool = False
     ) -> source_access.ReadPlan:
-        kept.append(keeps_stale)
+        kept.append((keeps_stale, counts_left_out))
         return source_access.ReadPlan(org, keeps_stale=keeps_stale)
 
     async def leaf(request: Any, plan: Any) -> knowledge_search.CheckedSearch:
@@ -2253,5 +2268,7 @@ async def test_search_query_drops_its_memory_leg_on_a_refusal_and_names_it(
     assert payload["memory"]["results"] == []
     assert payload["memory"]["error"].startswith("RATE_LIMITED")
     assert payload["knowledge"]["results"] == [] and "error" not in payload["knowledge"]
-    assert kept == [True]  # the knowledge section counts the copies a stale list holds back
+    # The knowledge section counts the copies a stale list holds back, and those the
+    # request's per-item scope leaves out.
+    assert kept == [(True, True)]
     assert any("loom_search: memory_leg_dropped" in d for d in degradations.current())

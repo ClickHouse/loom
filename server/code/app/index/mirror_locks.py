@@ -12,7 +12,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 
-from server.code.app.index.repo_modes import lock_file_mode, prepare_lock_file
+from server.code.app.index.repo_modes import lock_file_mode, open_lock_file, prepare_lock_file
 from server.core.file_lock import lock_exclusive
 
 # A clone's temp tree beside its mirror: `<mirror>.partial-<pid>-<monotonic ns>`.
@@ -33,7 +33,7 @@ def partial_mirror(path: str) -> str | None:
 def try_lock(path: str) -> int | None:
     """An fd holding an exclusive lock on `path`, None when another process holds it."""
     try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, lock_file_mode(path))
+        fd = open_lock_file(path, lock_file_mode(path))
     except OSError:
         return None
     try:
@@ -50,7 +50,7 @@ async def lock_file(path: str) -> int:
     mode = await asyncio.to_thread(prepare_lock_file, path)
     # On the loop, as entry_lock opens its own: an open in a thread a cancellation
     # abandons would leak its fd.
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, mode)
+    fd = open_lock_file(path, mode)
     try:
         while True:
             try:

@@ -9,16 +9,17 @@
  *     const { text } = await generateText({ model, tools: loomTools(bot, { userId: "alice" }), prompt });
  *
  * The tools are `AgentTools` (the same names, schemas and results as
- * `agent.tools()`), bound to one scope. `ai` is an optional peer dependency.
+ * `agent.tools()`), bound to one scope, or `opts.tools` in their place, such as a loaded
+ * `agent.tools(scope, { toolset: "context" })`. `ai` is an optional peer dependency.
  */
 
 import { jsonSchema, type ToolSet, tool } from "ai";
 import type { Agent, Scope } from "../agent.js";
-import { AgentTools, type AgentToolsOptions } from "../tools.js";
+import { frameworkTools, type LoomToolsOptions } from "../tools.js";
 
 /** Loom's agent verbs as an AI SDK `ToolSet`, bound to one user, session or run. */
-export function loomTools(agent: Agent, scope: Scope = {}, opts: AgentToolsOptions = {}): ToolSet {
-  const tools = new AgentTools(agent, scope, opts);
+export function loomTools(agent: Agent, scope: Scope = {}, opts: LoomToolsOptions = {}): ToolSet {
+  const tools = frameworkTools(agent, scope, opts);
   return Object.fromEntries(
     tools.definitions().map((spec) => [
       spec.name,

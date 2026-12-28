@@ -15,6 +15,7 @@ pass (a request awaiting `run_pass`, a test) the call is a debug line.
 
 from __future__ import annotations
 
+import bisect
 import contextvars
 import json
 import logging
@@ -27,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.core import election_fence, org_registry
+from server.core.ch import decision_reads_var
 
 log = logging.getLogger(__name__)
 
@@ -125,11 +127,14 @@ def begin(worker: str, *, resume_cursor: str = "", sharded: bool = False) -> Pas
     election's term as it stands now: the pass's leader-only Postgres writes carry it to
     the end (`server.core.election_fence`), its threads included, never a later term's.
     With no lease set (a CLI or bench process) it binds nothing: such a process runs no
-    term, and a fenced write there matches nothing."""
+    term, and a fenced write there matches nothing. A statement term that marked the
+    task's statements as decision statements in an earlier pass
+    (`copy_freshness.Withheld.sql`) marks none of this one's."""
     ctx = PassContext(
         worker=worker, resume_cursor=str(resume_cursor or "")[:MAX_CURSOR], sharded=sharded
     )
     _current.set(ctx)
+    decision_reads_var.set(False)
     org_registry.begin_pass(worker)
     from server.workers import leader
 
@@ -235,6 +240,16 @@ def resume_pair() -> tuple[str, str] | None:
     if not isinstance(cursor, list) or len(cursor) != 2:
         return None
     return str(cursor[0]), str(cursor[1])
+
+
+def walk_from(pairs: list[tuple[str, str]], after: tuple[str, str] | None) -> list[tuple[str, str]]:
+    """Sorted `pairs` past `after` to the end, or all of them when none is past it: a new
+    walk. A namespace no longer selected still places the start: the next one in order."""
+    if after is not None:
+        rest = pairs[bisect.bisect_right(pairs, after) :]
+        if rest:
+            return rest
+    return pairs
 
 
 def resume_key(key: str) -> Any:

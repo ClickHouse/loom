@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a Slack source's propose item (`SLACK_NAME_RULES_MIGRATION` in
+-- server/knowledge/domain/sources.py) and the entries of the channels it offers, whose
+-- `follow` is `proposed` or `awaiting_member`. knowledge.source.add and update store such
+-- an item only once every live process runs this version (`machines.fleet_at`): an older
+-- build's sync lists no public channel, drops those entries and retires the copies of the
+-- channels the item read.

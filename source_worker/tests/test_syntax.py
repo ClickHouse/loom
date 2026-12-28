@@ -4,6 +4,7 @@ from loom_source_worker._syntax import (
     https_origin,
     loads_once,
     loopback_http_origin,
+    utf8_size,
     visible_ascii,
 )
 
@@ -14,6 +15,12 @@ def test_visible_ascii_bounds_length_and_characters() -> None:
     assert not visible_ascii("a" * 9, 8)
     assert not visible_ascii("a b", 8)
     assert not visible_ascii("a\x7f", 8)
+
+
+def test_utf8_size_counts_bytes_and_refuses_half_of_a_surrogate_pair() -> None:
+    assert (utf8_size(""), utf8_size("a\u00e9\U0001f600")) == (0, 7)
+    assert utf8_size("half \ud800 of a pair") is None
+    assert utf8_size("\udfff") is None
 
 
 @pytest.mark.parametrize(
@@ -72,11 +79,17 @@ def test_a_plain_text_origin_elsewhere_is_refused(origin: str) -> None:
         ('{"a": [{"b": 1}, {"c": 1, "c": "cnry-7d1e"}]}', "a[1].c"),
         ('{"a": {"b c": 1, "b c": 2}}', "a['b c']"),
         ('[{"b c": 1, "b c": 2}]', "[0]['b c']"),
+        ('{"fields": {"redact": {"a.cnry-7d1e": 1, "a.cnry-7d1e": 2}}}', "fields.redact"),
+        ('{"fields": {"keep": [{"cnry-7d1e": 1, "cnry-7d1e": 2}]}}', "fields.keep"),
+        ('{"fields": {"cnry-7d1e": 1, "cnry-7d1e": 2}}', "fields"),
+        ('{"a": {"fields": {"b": 1, "b": 2}}}', "a.fields.b"),
     ],
 )
 def test_a_key_written_twice_is_named_by_its_key_path(raw: str, where: str) -> None:
     """Fails when a key written twice at any depth, even with one value, is read, or
-    is named otherwise than by its key path, or with a value."""
+    is named otherwise than by its key path, or with a value. Under the field profile at
+    the root, `fields`, the key path stops at the object that holds the key, since a key
+    there is a path of the upstream record."""
     with pytest.raises(WrittenTwice) as refused:
         loads_once(raw)
     assert (refused.value.where, str(refused.value)) == (where, f"a key written twice at {where}")

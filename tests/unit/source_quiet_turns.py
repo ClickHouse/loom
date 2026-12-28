@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from server.clients import gdrive, linear, notion, slack
+from server.clients import gdrive, github_issues, linear, notion, slack
 from server.knowledge.app import source_sync
 from server.settings import Settings
 
@@ -48,9 +48,14 @@ KINDS = (
     Kind("notion", 3, 74, 1 / notion.DOCUMENTED.rps, False, SHARED_QUOTA),
     Kind("linear", 2, 100, linear.PAGE_PACE_S, False, SHARED_QUOTA),
     Kind("recording", 2, 150, 0.0, False, SHARED_QUOTA),  # its client keeps no pace
+    # A recording source read by scope, three people: the token and one listing each.
+    Kind("recording_users", 4, 75, 0.0, False, SHARED_QUOTA),
     # The token check draws at the unknown-limit rate; the list of the app's channels and
     # leg 1's history page at one documented rate.
     Kind("slack", 3, 45, 1 / slack._DOCUMENTED["conversations.history"].rps, False, SHARED_QUOTA),
+    # Two repositories: the installation's token, which draws at the unknown-limit rate,
+    # then the repositories it reaches and one listing of issues each at the REST rate.
+    Kind("github", 4, 43, 1 / github_issues._DOCUMENTED["rest"].rps, False, SHARED_QUOTA),
     Kind("crawl", 15, 5, gdrive.PAGE_PACE_S, True, SHARED_QUOTA),
     Kind("snapshot", 2, 75, 0.0, True, CONNECTED_QUOTA),  # the worker channel keeps no pace
     # Its two refreshes, and the one call that asks which resources the server named.

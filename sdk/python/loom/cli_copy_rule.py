@@ -147,6 +147,8 @@ _REASON_WORDS = {
     "changed": "changed while the rule ran, the next run looks again",
     "blacklisted": "blocked by a guardrail of this namespace",
     "held": "the key here is locked",
+    "label_too_wide": "its copy's label would name too many namespaces",
+    "derived_from_mirror": "its copy's label would name an access mirror",
 }
 # `--every`: a whole number of hours or days.
 _EVERY = re.compile(r"([1-9][0-9]*)([hd])")

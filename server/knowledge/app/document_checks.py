@@ -326,9 +326,11 @@ def after_key(code: str, cursor: str) -> Key:
     return key
 
 
-# Whether a report names nothing at an address: a copy of an assigned source nobody
-# verified within the bound. The namespace's counts still count it.
-Hides = Callable[[str], Awaitable[bool]]
+# The addresses, of those given and in their order, a report names: none of a copy of
+# an assigned source nobody verified within the bound, or of a document of a native
+# source withheld past its deletion bound. The namespace's counts still count them. One
+# call judges a whole list (`copy_freshness.kept`).
+Named = Callable[[Sequence[str]], Awaitable[list[str]]]
 
 
 class _Run:
@@ -337,7 +339,7 @@ class _Run:
         org: str,
         namespace: str,
         source_uri: str,
-        hides: Hides,
+        named: Named,
         mark_namespaces: marks_read.MarkNamespaces,
         budgets: Budgets = rules.DEFAULT_BUDGETS,
         *,
@@ -346,7 +348,7 @@ class _Run:
         self.org = org
         self.namespace = namespace
         self.source_uri = source_uri
-        self.hides = hides
+        self.named = named
         self.mark_namespaces = mark_namespaces
         self.budgets = budgets
         self.full = full  # the report of one finding: the near-duplicate rule's wider bound
@@ -506,15 +508,20 @@ class _Run:
         found = await near_duplicates.find(
             self.org, self.namespace, source_uri=self.source_uri, full=self.full
         )
+        # The documents a group's details may name, judged once for every group.
+        uris = dict.fromkeys(n[0] for group in found.groups for n in group.nodes)
+        shown = set(await self.named(list(uris))) if uris else set()
         places: list[Place] = []
         for group in found.groups:
-            places += await self._group_places(group, found.addresses)
+            places += self._group_places(group, found.addresses, shown)
         return _Result(self.coverage["live"], places, partial=found.partial, notes=found.notes)
 
-    async def _group_places(self, group: Group, addresses: dict[Node, str]) -> list[Place]:
+    def _group_places(
+        self, group: Group, addresses: dict[Node, str], shown: set[str]
+    ) -> list[Place]:
         """The places of one group (in a report of one document, of that document's
         sections): shared boilerplate's first BOILERPLATE_LISTED, else each with the
-        section of another document it is closest to."""
+        section of another document it is closest to among the documents `shown`."""
         own = [n for n in group.nodes if not self.source_uri or n[0] == self.source_uri]
         if group.boilerplate:
             detail = (
@@ -524,23 +531,23 @@ class _Run:
             return [_group_place(group, n, addresses, detail) for n in own[:BOILERPLATE_LISTED]]
         best = partners(group)
         return [
-            _group_place(group, n, addresses, await self._partner(best.get(n, []), addresses))
+            _group_place(group, n, addresses, self._partner(best.get(n, []), addresses, shown))
             for n in own
         ]
 
-    async def _partner(
-        self, found: list[tuple[Node, float | None]], addresses: dict[Node, str]
+    def _partner(
+        self, found: list[tuple[Node, float | None]], addresses: dict[Node, str], shown: set[str]
     ) -> str:
         """The detail of one section of a group: the first of `found`, the sections it pairs
-        with, best first, that the bound does not withhold."""
+        with, best first, whose document is `shown`."""
         for other, cosine in found:
-            if await self.hides(other[0]):
+            if other[0] not in shown:
                 continue
             where = addresses.get(other, "")
-            named = f"`{other[0]}` › {where}" if where else f"`{other[0]}`"
+            section = f"`{other[0]}` › {where}" if where else f"`{other[0]}`"
             if cosine is None:
-                return f"the same text as {named}"
-            return f"near-identical to {named} (cosine {cosine:.2f})"
+                return f"the same text as {section}"
+            return f"near-identical to {section} (cosine {cosine:.2f})"
         return "near-identical to a section of a document not named here"
 
     async def over_budget_rows(self, after: Key | None) -> list[parses.OverBudgetRow]:
@@ -712,7 +719,7 @@ def _anchor_detail(row: dict[str, object]) -> str:
 
 async def _missing_for_caller(org: str, links: list[parses.MdLinkRow]) -> list[parses.MdLinkRow]:
     """The links into other namespaces whose target the caller cannot know of (an
-    unreadable namespace, a withheld copy) or that holds no live document: alike."""
+    unreadable namespace, a withheld document) or that holds no live document: alike."""
     live = await _live_for_caller(org, {(r["target_namespace"], r["target_uri"]) for r in links})
     return [r for r in links if (r["target_namespace"], r["target_uri"]) not in live]
 
@@ -727,7 +734,7 @@ async def _live(org: str, targets: Collection[Address]) -> set[Address]:
 
 async def _live_for_caller(org: str, targets: Collection[Address]) -> set[Address]:
     """The targets that hold a live document the caller may know of: one in a namespace
-    the caller cannot read, or a withheld copy, reads as missing."""
+    the caller cannot read, or a withheld document, reads as missing."""
     if not targets:
         return set()
     return await _live(org, await link_targets.readable(org, targets))
@@ -806,7 +813,7 @@ async def run_checks(
     *,
     codes: Collection[str],
     sample_limit: int,
-    hides: Hides,
+    named: Named,
     mark_namespaces: marks_read.MarkNamespaces,
     source_uri: str = "",
     after: Key | None = None,
@@ -815,19 +822,19 @@ async def run_checks(
 ) -> DocumentChecks:
     """Run `codes` (in `check_rules.CODES` order) over the namespace's live documents, or
     over the one at `source_uri`. `after` (from one code's `after_key`) resumes that one
-    code's places. `hides` and `mark_namespaces` are the caller's, so a request reads the
-    withheld copies and each repository's mark namespaces once. `budgets` are the size
-    budgets; `full` (the report of one finding) widens the near-duplicate rule's bound.
-    Reads only; a rule whose read fails is skipped by name."""
-    run = _Run(org, namespace, source_uri, hides, mark_namespaces, budgets, full=full)
+    code's places. `named` and `mark_namespaces` are the caller's, so a request reads what
+    is withheld and each repository's mark namespaces once, and `named` is called once a
+    list. `budgets` are the size budgets; `full` (the report of one finding) widens the
+    near-duplicate rule's bound. Reads only; a rule whose read fails is skipped by name."""
+    run = _Run(org, namespace, source_uri, named, mark_namespaces, budgets, full=full)
     out = DocumentChecks()
     wanted = [c for c in rules.CODES if c in codes]
     if source_uri and "anchor_precision_low" in wanted:
         wanted.remove("anchor_precision_low")
         out.inapplicable["anchor_precision_low"] = _ONE_DOCUMENT
         out.skipped.append(f"anchor_precision_low: {_ONE_DOCUMENT}")
-    if source_uri and await run.hides(source_uri):
-        # a copy the bound withholds answers as an address that holds nothing
+    if source_uri and not await run.named([source_uri]):
+        # a document a read withholds answers as an address that holds nothing
         results: list[_Result | None] = [_Result(0) for _ in wanted]
     else:
         if not _COVERED.isdisjoint(wanted):
@@ -867,14 +874,18 @@ async def _page(
 ) -> _Page:
     """The places of one rule a report counts and lists. A read may hold a few at or
     before the cursor (a document's warnings, the links into other namespaces): only those
-    after it count. Those of a copy the bound withholds are counted and never named. A
-    page of near duplicates never splits a group. A report that asks for no samples serves
-    no cursor: the next page starts where it did."""
+    after it count. Those of a document a read withholds are counted and never named,
+    judged in one `named` call for the places after the cursor. A page of near duplicates
+    never splits a group. A report that asks for no samples serves no cursor: the next
+    page starts where it did."""
     ahead = [p for p in result.places if after is None or p.key > after]
-    named = [p for p in ahead if not await run.hides(p.source_uri)] if sample_limit else []
+    listable: list[Place] = []
+    if sample_limit and ahead:
+        shown = set(await run.named(list(dict.fromkeys(p.source_uri for p in ahead))))
+        listable = [p for p in ahead if p.source_uri in shown]
     whole_groups = code == "near_duplicate_sections"
-    listed, next_key = rules.page(named, limit=sample_limit, whole_groups=whole_groups)
-    if sample_limit and next_key is None and len(listed) == len(named):
+    listed, next_key = rules.page(listable, limit=sample_limit, whole_groups=whole_groups)
+    if sample_limit and next_key is None and len(listed) == len(listable):
         next_key = result.resume
     version = CHECKS[code].contract.version
     cursor = None if next_key is None else rules.encode_cursor(code, version, next_key)

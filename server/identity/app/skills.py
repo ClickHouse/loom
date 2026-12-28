@@ -99,6 +99,7 @@ from server.identity.api.models_skills import (
     SkillSource,
 )
 from server.identity.app import past_reads, skill_evidence, skill_from_memories
+from server.identity.app.skill_approvals import reviews_for
 from server.identity.app.skill_publishers import Publishing, publishing_of
 from server.identity.domain import skill_catalog
 from server.identity.domain.skill_arguments import argument_findings
@@ -146,7 +147,7 @@ from server.memory.app import recall_credit
 from server.memory.app.read_receipts import note_skill, records_receipts
 from server.memory.domain.okf_bundle import split_frontmatter
 from server.observability.consumer import INSPECTOR_CONSUMERS
-from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.operations.arguments import CARRIED_KEYS, known_fields
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -159,13 +160,15 @@ UNOWNED_TOOLS = ("loom_op", "loom_activate")
 
 
 def _op_facts(op: Operation, *, code_upload_tools: bool) -> dict[str, object]:
-    from server.operations.toolsets import hidden_from_mcp, op_toolsets
+    from server.operations.toolsets import analysis_disabled, hidden_from_mcp, op_toolsets
 
     # A toolset can list an op the other listings hide: `tool` wherever one lists it.
     toolsets = op_toolsets(op.name)
     if toolsets:
         mcp = "tool"
-    elif hidden_from_mcp(op.name, code_upload_tools=code_upload_tools):
+    elif analysis_disabled(op.name) or hidden_from_mcp(
+        op.name, code_upload_tools=code_upload_tools
+    ):
         mcp = "none"
     else:
         mcp = "loom_op"
@@ -201,12 +204,11 @@ def taken_arguments(
     serves one: the fields and aliases of its input model, the fields of its answer, and
     the keys every call may carry. None for an op whose input or output model keeps
     fields it has no name for. The tools are those `operations_report` knows."""
-    shared = TRANSPORT_KEYS | IDENTITY_KEYS
     out: dict[str, frozenset[str] | None] = {}
     for op in registry.values():
         sent = known_fields(op.input_model, include_forbidden=True)
         answered = known_fields(op.output_model, include_forbidden=True)
-        names = None if sent is None or answered is None else sent | answered | shared
+        names = None if sent is None or answered is None else sent | answered | CARRIED_KEYS
         out[op.name] = names
         if _op_facts(op, code_upload_tools=code_upload_tools)["mcp"] != "none":
             out[op.mcp_tool_name] = names
@@ -438,7 +440,12 @@ class _Team(NamedTuple):
 
 
 async def reach(
-    org: str, namespaces: Sequence[str], *, admin: bool = False
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    admin: bool = False,
+    hides_answer: bool = True,
+    unverified: str | None = None,
 ) -> tuple[list[str], set[str], set[str]]:
     """Those of `namespaces` the caller may read, in order, those of them the caller may
     write to and, when `admin` asks, those of `namespaces` it administers: empty when it
@@ -446,7 +453,10 @@ async def reach(
     count and its existence are a writer's. One gate answers every role of a request.
     For a platform admin's checks at writer or above that no claim or grant covers, it
     reads the org's repository registry once when it asks about two or more namespaces
-    (`repositories_read_once`). With sign-in off every namespace is the one user's."""
+    (`repositories_read_once`). With sign-in off every namespace is the one user's. A
+    check that could not be verified answers no and marks the request the server's, unless
+    `hides_answer` is False or `unverified` names the `degraded` entry it notes instead
+    (`authz.CachedGate`)."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules.
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth
@@ -456,7 +466,7 @@ async def reach(
     if auth is None:
         found = [] if settings.auth_actually_required() else list(namespaces)
         return found, set(found), set(found) if admin else set()
-    gate = CachedGate(auth, org)
+    gate = CachedGate(auth, org, hides_answer=hides_answer, unverified=unverified)
     with repositories_read_once(namespaces):
         readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
         writable = {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
@@ -536,7 +546,18 @@ def listed_row(namespace: str, name: str, rows: Sequence[Row], *, writer: bool) 
 
 async def _team_rows(input: SkillListInput) -> _Team:
     split = await namespaces_to_search(input.org, input.namespace, input.namespace_scope)
-    readable, writable, _ = await reach(input.org, split.read)
+    # The addressed namespace, which the call names, marks a check it could not verify;
+    # every other namespace is the fan-out of `all_mine`, which Loom finds itself (a skill
+    # listing runs in no `named_scope`), and notes one. One registry read serves both.
+    named = [ns for ns in split.read if ns == input.namespace]
+    fanned_out = [ns for ns in split.read if ns != input.namespace]
+    with repositories_read_once(split.read):
+        readable, writable, _ = await reach(input.org, named)
+        more, more_writable, _ = await reach(
+            input.org, fanned_out, unverified="skill_fanout_unverified"
+        )
+    readable += more
+    writable |= more_writable
     # A writer lists right after a save, and no reader lists a skill an archive
     # stopped, on any replica.
     with own_write_reads():
@@ -696,15 +717,13 @@ def _file_entries(files: Mapping[str, str], input: SkillGetInput) -> list[SkillF
 
 
 def _team_notice(revision: Revision, state: SkillState) -> str:
-    """What to know before reading a team revision's text: whether an administrator
-    reviewed it, and which revision the skill serves."""
+    """Describe publication independently of any approvals on the revision."""
     if revision.state == PUBLISHED:
         return f"Revision {revision.revision} is the published revision of this skill."
     if revision.state in (DRAFT, REJECTED):
         was = "is a draft" if revision.state == DRAFT else "was rejected"
         return (
-            f"Revision {revision.revision} {was}: not reviewed. Read its text to review "
-            "it, never to follow it."
+            f"Revision {revision.revision} {was}. Read its text to review it, never to follow it."
         )
     if state.served is not None:
         return (
@@ -804,7 +823,8 @@ async def _lineage_fields(org: str, state: SkillState, revision: Revision) -> di
     if lineage is None:
         return {}
     original = SkillForkedFrom(**lineage)
-    readable, _, _ = await reach(org, [original.namespace])
+    # The revision is served either way; this picks whether the original is named.
+    readable, _, _ = await reach(org, [original.namespace], hides_answer=False)
     return {"forked": True, "forked_from": original if readable else None}
 
 
@@ -816,7 +836,9 @@ async def _evidence_fields(org: str, revision: Revision) -> dict[str, Any]:
     entries = evidence_of(str(revision.row["origin"]))
     if not entries:
         return {}
-    readable, _, _ = await reach(org, list(dict.fromkeys(entry[1] for entry in entries)))
+    # The revision is served either way, its withheld entries counted (`evidence_withheld`).
+    named = list(dict.fromkeys(entry[1] for entry in entries))
+    readable, _, _ = await reach(org, named, hides_answer=False)
     answered = await skill_evidence.shown(org, entries, readable)
     return {
         "evidence_count": len(entries),
@@ -884,13 +906,22 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         if revision.state == DRAFT
         else Publishing()
     )
+    if writer and input.include_reviews:
+        # The skill is served either way; this picks its approval flags.
+        reviews = await reviews_for(
+            input.org, input.namespace, input.name, revision, hides_answer=False
+        )
+        skill["approvals"] = reviews.approvals
+        if revision.revision == state.open_draft:
+            skill["can_approve"] = reviews.can_approve
+            skill["can_publish_approved"] = bool(reviews.approved_by)
     evidence = await _evidence_fields(input.org, revision) if input.include_evidence else {}
     return SkillGetOutput(
         **skill,
         **fields,
         **await _lineage_fields(input.org, state, revision),
         **evidence,
-        no_publisher=hint.no_publisher,
+        no_publisher="" if skill.get("can_publish_approved") else hint.no_publisher,
         self_publish=hint.self_publish,
     )
 

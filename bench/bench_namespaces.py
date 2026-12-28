@@ -43,7 +43,8 @@ from typing import Any, Literal
 
 log = logging.getLogger(__name__)
 
-BENCH_OWNER_EMAIL = "bench@loom.local"
+# Who the erasure requests name as asking.
+BENCH_REQUESTER = "bench@loom.local"
 BENCH_KIND = "bench"
 
 AsyncPost = Callable[[str, dict[str, Any]], Awaitable[Any]]
@@ -83,7 +84,9 @@ def register_body(
     body: dict[str, Any] = {
         "org": org,
         "namespace": namespace,
-        "owner_email": BENCH_OWNER_EMAIL,
+        # No owner: the token that registers it is its admin, and a server that requires a
+        # token refuses an owner who is nobody in the org.
+        "owner_email": "",
         "description": description,
         "kind": "memory" if keep else BENCH_KIND,
         "traffic_class": BENCH_KIND,
@@ -185,7 +188,7 @@ def erasure_bodies(
     namespaces: list[str],
     *,
     batch: int = ERASURE_BATCH,
-    requester: str = BENCH_OWNER_EMAIL,
+    requester: str = BENCH_REQUESTER,
     scope: ErasureScope = "namespace_list",
 ) -> list[dict[str, Any]]:
     """The `erasure.request` bodies that erase `namespaces`, `batch` per request.
@@ -248,7 +251,7 @@ async def erase_bench_namespaces(
     org: str,
     namespaces: list[str] | None = None,
     batch: int = ERASURE_BATCH,
-    requester: str = BENCH_OWNER_EMAIL,
+    requester: str = BENCH_REQUESTER,
     scope: ErasureScope = "namespace_list",
 ) -> int:
     """Erase this run's namespaces (or `namespaces`) through the harness's own
@@ -276,11 +279,14 @@ def erase_bench_namespaces_sync(
     org: str,
     namespaces: list[str] | None = None,
     batch: int = ERASURE_BATCH,
-    requester: str = BENCH_OWNER_EMAIL,
+    requester: str = BENCH_REQUESTER,
+    scope: ErasureScope = "namespace_list",
 ) -> int:
     """`erase_bench_namespaces` for a harness with a synchronous POST helper."""
     submitted = 0
-    for body in erasure_bodies(org, _names(org, namespaces), batch=batch, requester=requester):
+    for body in erasure_bodies(
+        org, _names(org, namespaces), batch=batch, requester=requester, scope=scope
+    ):
         chunk = _chunk_of(body)
         try:
             post("/v1/erasure.request", body)
@@ -288,7 +294,7 @@ def erase_bench_namespaces_sync(
         except Exception as e:  # noqa: BLE001 — cleanup, never the measurement
             _log_refusal(org, chunk, e)
     if submitted:
-        log.info("erased %d bench namespace(s) in %s", submitted, org)
+        log.info("erased %d bench namespace(s) in %s (scope=%s)", submitted, org, scope)
     return submitted
 
 
@@ -316,11 +322,15 @@ async def erase_on_exit(
 
 
 @contextlib.contextmanager
-def erase_on_exit_sync(post: SyncPost, *, org: str, keep: bool = False) -> Iterator[None]:
+def erase_on_exit_sync(
+    post: SyncPost, *, org: str, keep: bool = False, scope: ErasureScope = "namespace_list"
+) -> Iterator[None]:
     """`erase_on_exit` for a harness with a synchronous POST helper."""
     before = set(_MINTED)
     try:
         yield
     finally:
         if not keep:
-            erase_bench_namespaces_sync(post, org=org, namespaces=_minted_since(before, org))
+            erase_bench_namespaces_sync(
+                post, org=org, namespaces=_minted_since(before, org), scope=scope
+            )

@@ -128,8 +128,8 @@ def test_read_back_sentence_cap_wordings() -> None:
     head = "Reads the description of each PR merged from now on with the namespace's model ("
     tail = (
         ") and writes the decisions it finds as undecided decisions on acme/shop, citing the "
-        "PR; coding agents are shown them before editing the PR's files, labelled undecided "
-        "until a maintainer decides them; deleting one stops it; nothing is written to the forge."
+        "PR; coding agents are shown one before editing the PR's files only once a maintainer "
+        "decides it; deleting one stops it; nothing is written to the forge."
     )
     for capped, limits in (
         (True, "at most 200 PRs a day, within acme/shop's daily cost cap"),

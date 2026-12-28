@@ -1,7 +1,7 @@
 """Repository groups for the code ops: an org's group list, the groups holding a
-namespace, the authorization every op given `repo_group` runs before any work, the
-members such a read runs on and the one it leads with, and the members an edit's audit
-row names to its reader.
+namespace, the authorization every op given `repo_group` runs before any work, and the
+members such a read runs on and the one it leads with. The members an edit's audit row
+names to its reader are server/code/app/audit_names.py's.
 
 These read the list from a 30-second process cache that an edit on this replica drops.
 `code.repo_group.list` reads the table instead, since an edit sends back the version it
@@ -12,15 +12,15 @@ caller reads, with `repos.listing_gates`, the gate `code.repos` lists each repos
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable
 from typing import Any
 
 from server.auth.authz import scope_refusal
 from server.auth.context import current_auth
 from server.code.app.search_fanout import fanout_cap
-from server.code.domain.repo_groups import EDIT_OPS, GroupRecord, audit_members, refusal_text
+from server.code.domain.repo_groups import GroupRecord, refusal_text
 from server.code.domain.scope import current_code_scope
 from server.code.store import repo_groups as store
+from server.core import request_work
 from server.core.errors import NotFoundError, ValidationError
 from server.core.ttl_cache import TtlCache
 from server.operations.base import Role
@@ -89,7 +89,8 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
     read is refused (403): the refusal names each member `code.repos` lists to the caller
     as request-only and counts the ones it hides. Members no longer indexed are skipped.
     A gate that cannot decide lists its member request-only or hides it, so the group is
-    refused: this path fails closed."""
+    refused: this path fails closed. Each member returned counts as one the reply serves
+    from (`request_work.note_served`)."""
     from server.code.app.repos import listing_gates
 
     rec = await resolve(org, group)
@@ -110,6 +111,8 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
         err = await scope_refusal(text, Role.VIEWER, org, *refused)
         err.extra.update(repo_group=rec.repo_group, request_access=named, hidden_members=hidden)
         raise err
+    for member in configured:
+        request_work.note_served(member)
     return configured
 
 
@@ -142,17 +145,3 @@ async def scope_of(inp: Any, *, op: str) -> tuple[str, list[str]]:
     if lead := lead_of(org, inp.repo_group, members, inp.named_namespace, op=op):
         return org, [lead, *(m for m in members if m != lead)]
     return org, members
-
-
-async def listed_members(org: str, rows: Iterable[tuple[str, str]]) -> frozenset[str]:
-    """The members, among those the group edit rows of `rows` name, that `code.repos`
-    lists to the caller, readable or request-only: the ones `caller_audit_subject`
-    names to it. `rows` are `(event_type, subject)` pairs of one audit answer in `org`.
-    Rows of other events cost no read."""
-    from server.code.app.repos import listing_gates
-
-    named = {m for event, subject in rows if event in EDIT_OPS for m in audit_members(subject)}
-    if not named:
-        return frozenset()
-    gates = await listing_gates(current_auth(), org, named)
-    return frozenset(m for m, gate in gates.items() if gate is not None)

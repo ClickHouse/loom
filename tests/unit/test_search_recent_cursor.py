@@ -11,13 +11,14 @@ import asyncio
 import base64
 import json
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.auth.fanout import Fanout
 from server.core import errors
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import parse_iso_dt
@@ -28,6 +29,7 @@ from server.knowledge.app import search as search_app
 from server.knowledge.app.search import answered_before, recent_page
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain import search_cursor
+from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.search_cursor import PageEdge, cut_page
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import pg_documents
@@ -120,8 +122,8 @@ class _Corpus:
 def _paged(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> tuple[RecordingCH, Any]:
     """The handler over `rows` (`_Corpus`), reading the namespaces `n` and `m`."""
 
-    async def fan_out(*_a: Any, **_k: Any) -> tuple[list[str], list[str]]:
-        return ["n", "m"], []
+    async def fan_out(org: str, *_a: Any, **_k: Any) -> Fanout:
+        return Fanout(org=org, namespaces=("n", "m"), cap=8)
 
     async def named(org: str, namespace: str, names: list[str]) -> list[str]:
         return list(dict.fromkeys([namespace, *names]))
@@ -135,7 +137,7 @@ def _paged(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> tuple
     monkeypatch.setattr(search_app, "_default_client", lambda: ch)
     monkeypatch.setattr(ks, "get_embedder", _Embedder)
     monkeypatch.setattr(ks, "readable_namespaces", named)
-    monkeypatch.setattr(ks, "namespaces_to_search", fan_out)
+    monkeypatch.setattr(ks.fanout, "resolve_fanout", fan_out)
     monkeypatch.setattr(ks.gaps_app, "record_miss", lambda **_k: None)
     return ch, corpus
 
@@ -225,6 +227,36 @@ async def test_a_cursor_from_other_filters_is_refused(monkeypatch: pytest.Monkey
     assert [h.source_uri for h in out.results] == ["doc-1", "doc-2", "doc-3"]
 
 
+async def test_a_cursor_from_other_facets_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cursor made under facet conditions holds for those conditions alone: sent with
+    another value, another field or none, it is refused before a read, and a value set
+    listed in another order is the same filter. Fails when a page continues from a
+    position read under other facets, which skips the items before it unsaid."""
+    ch, _corpus = _paged(monkeypatch, [_page_row(f"doc-{n}", 9 - n) for n in range(4)])
+
+    async def declared(org: str, namespaces: Any, **_: Any) -> dict[str, DeclaredField]:
+        return {"component": DeclaredField(frozenset({"keyword"}))}
+
+    monkeypatch.setattr(ks.facet_reads, "declared", declared)
+    first = await ks.handle_knowledge_search(
+        _input(namespaces=[], top_k=1, facets={"component": ["A", "B"]})
+    )
+    assert first.next_cursor
+    ch.calls.clear()
+    for facets in ({"component": ["A"]}, {"component": "B"}, {"severity": "high"}, None):
+        with pytest.raises(errors.CursorFiltersChangedError):
+            await ks.handle_knowledge_search(
+                _input(namespaces=[], top_k=1, facets=facets, cursor=first.next_cursor)
+            )
+    assert ch.calls == []
+    out = await ks.handle_knowledge_search(
+        _input(namespaces=[], top_k=1, facets={"component": ["B", "A"]}, cursor=first.next_cursor)
+    )
+    assert [h.source_uri for h in out.results] == ["doc-1"]
+    # A request without facets digests as a build without the field digests it.
+    assert ks._cursor_digest(_input(facets={})) == ks._cursor_digest(_input())
+
+
 async def test_a_cursor_without_recent_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a cursor beside relevance order is ignored and a ranked first page is
     served as the continuation, or when relevance order answers a `next_cursor`."""
@@ -238,7 +270,8 @@ async def test_a_cursor_without_recent_is_refused(monkeypatch: pytest.MonkeyPatc
         assert refused.value.status_code == 422
         assert refused.value.message.startswith('Set order to "recent" to page a search.')
     assert ch.calls == []
-    assert ks._page(_input(order="relevance", top_k=1), [object(), object()], PageEdge())[1] is None  # type: ignore[list-item]
+    hits = [SimpleNamespace(author_kind=""), SimpleNamespace(author_kind="")]
+    assert ks._page(_input(order="relevance", top_k=1), hits, PageEdge())[1] is None  # type: ignore[arg-type]
 
 
 async def test_an_undecodable_cursor_is_refused_not_served_as_a_first_page(
@@ -319,7 +352,7 @@ async def test_the_cursor_holds_no_namespace_list(monkeypatch: pytest.MonkeyPatc
     ch.calls.clear()
     out = await ks.handle_knowledge_search(_input(namespaces=[], top_k=5, cursor=forged))
     [order] = ch.statements(CUT)
-    assert order.params["nss"] == ["n", "m"]
+    assert sorted(order.params["nss"]) == ["m", "n"]  # the scope's names, read as a set
     assert (order.params["c_ns"], order.params["c_uri"]) == ("other", "secret")
     assert [(h.namespace, h.source_uri) for h in out.results] == [("n", "a"), ("n", "c")]
 
@@ -680,6 +713,35 @@ def test_a_copy_older_than_the_ordinary_stop_waits_for_its_page() -> None:
     assert cut_page([between], 3, both, lambda h: h) == ([], stop)
 
 
+def test_a_page_a_later_step_left_hits_of_continues_from_no_hit_it_left_out() -> None:
+    """A permission recheck took hits off a cut page: the page continues from the last
+    hit it serves, and a page left with none from a boundary between two seconds, above
+    its last hit's second when its first hit is newer, else below it. Fails when the
+    position names a hit left out, moves past a row the next page must read again, or,
+    every hit of the page sharing one second, stays where the next page reads the same
+    hits again."""
+
+    def at(hour: int) -> datetime:
+        return datetime(2024, 3, 1, hour)
+
+    new, mid, old = (at(11), "n", "c", 1), (at(10), "n", "b", 1), (at(9), "n", "a", 1)
+    page = [new, mid, old]
+    cut = old
+
+    def through(served: list[Any], hits: list[Any] = page) -> Any:
+        return search_cursor.served_through(hits, served, cut, lambda h: h)
+
+    assert through(page) == old
+    assert through([new, old]) == old
+    assert through([new, mid]) == mid
+    assert through([]) == (at(9).replace(second=1), "", "", 0)
+    one_second = [(at(9), "n", "c", 1), (at(9), "n", "b", 1)]
+    assert through([], one_second) == (at(9), "", "", 0)
+    # No document follows, or the page held none: the position `cut_page` gave stands.
+    assert search_cursor.served_through(page, [], None, lambda h: h) is None
+    assert search_cursor.served_through([], [], cut, lambda h: h) == cut
+
+
 async def test_the_mirrored_pass_continues_after_the_position(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -721,15 +783,18 @@ async def test_the_mirrored_pass_continues_after_the_position(
 
         yield rows()
 
-    async def check(batch: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:
+    async def check(
+        batch: list[dict[str, Any]], *, chunks: bool, live: bool = True
+    ) -> list[Admitted]:
         return [Admitted("docs", row, {"version": 1}) for row in batch]
 
     monkeypatch.setattr(source_search.store, "candidates", candidates)
-    monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+    monkeypatch.setattr("server.core.pg.enabled", lambda: False)
     plan: Any = SimpleNamespace(
         org="o",
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
         check=check,
@@ -788,31 +853,42 @@ def _mirrored(
 
         yield rows()
 
-    async def check(batch: list[dict[str, Any]], *, chunks: bool = False) -> list[Admitted]:
+    async def check(
+        batch: list[dict[str, Any]], *, chunks: bool = False, live: bool = True
+    ) -> list[Admitted]:
         return [Admitted("n", row, {"version": 1}) for row in batch]
+
+    async def confirm(items: list[Admitted]) -> list[Admitted]:
+        return items  # no source sets a recheck age
 
     plan = SimpleNamespace(
         org="o",
         marked=True,
         discovery_sources={(MIRROR, SID): "n"},
         stale_sources={},
+        left_out_sources={},
         searched_sources={(MIRROR, SID): "n"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
         check=check,
+        confirm=confirm,
         current=lambda _item: True,
         discoverable=lambda _item: True,
+        counting=nullcontext,
     )
 
-    async def prepare(org: str, namespaces: list[str], *, keeps_stale: bool = False) -> Any:
+    async def prepare(
+        org: str, namespaces: list[str], *, keeps_stale: bool = False, counts_left_out: bool = False
+    ) -> Any:
         return plan
 
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(source_search_passes, "SearchProofs", _Proofs)
     monkeypatch.setattr(source_search.store, "candidates", candidates)
     monkeypatch.setattr(source_search.store, "get_client", lambda: ch)  # the keyed read
-    monkeypatch.setattr(source_search.pg, "enabled", lambda: False)
+    monkeypatch.setattr("server.core.pg.enabled", lambda: False)
 
 
 def _copy_row(uri: str, day: int, *, version: int = 1) -> dict[str, Any]:

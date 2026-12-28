@@ -80,9 +80,8 @@ class CodeHistoryReads(SourceBase):
         it shares with the draft (`hit_paths`). One array-membership scan of
         the PR table (121 ms live on 65k rows); the fix a PR names is read
         from the graph by the caller."""
-        repos = self.repos()
         wanted = [str(x).strip() for x in paths if str(x).strip()][:40]
-        if not repos or not wanted:
+        if not wanted or not (repos := await self.repos()):
             return []
         lim = max(1, min(int(limit), 100))
         wall = "AND created_at < {before:DateTime64(3)}" if before else ""
@@ -135,8 +134,7 @@ class CodeHistoryReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """Merged PRs of the window whose file list has a path under
         `path_prefix`, newest first — "what changed here lately"."""
-        repos = self.repos()
-        if not repos or not path_prefix:
+        if not path_prefix or not (repos := await self.repos()):
             return []
         sql = f"""
             SELECT source_id, pr_number, url, title, author, primary_component, has_test,
@@ -204,7 +202,6 @@ class CodeHistoryReads(SourceBase):
         header: the change lands inside that function). Ranked coarsely upstream — frames,
         then the IDF weight of the patterns added (`pattern_weights`, 1.0 each when absent)
         — and the caller re-ranks."""
-        repos = self.repos()
         want_paths = sorted({str(p) for p in paths if p})[:64]
         want_versions = sorted({str(v) for v in versions if v})[:24]
         names = sorted({str(x) for x in (symbols or []) if x})[:32]
@@ -212,7 +209,11 @@ class CodeHistoryReads(SourceBase):
         want_dirs = sorted({str(d) for d in (dirs or []) if d})[:16]
         scope_pats = sorted({str(x) for x in (scope_patterns or []) if x})[:12]
         bounded = bool(want_versions or before)
-        if not repos or not bounded or not (want_paths or want_dirs or scope_pats):
+        if (
+            not bounded
+            or not (want_paths or want_dirs or scope_pats)
+            or not (repos := await self.repos())
+        ):
             return []
         # Releases bound the scan when the caller has them;
         # otherwise merge time does.
@@ -351,9 +352,8 @@ class CodeHistoryReads(SourceBase):
         time, files, the changelog line and the body head (
         the fusion's corpus, 6,878 rows / 0.2–0.3 s live for six minors).
         Releases bound it when given, else the merge-time window."""
-        repos = self.repos()
         want_versions = sorted({str(v) for v in versions if v})[:24]
-        if not repos or not (want_versions or before):
+        if not (want_versions or before) or not (repos := await self.repos()):
             return []
         conds = [
             "is_merged = 1",
@@ -425,9 +425,8 @@ class CodeHistoryReads(SourceBase):
         directory every PR touches says nothing). `[{dir, prs, lift}]`, most
         touched first, at most `limit`; one aggregate per component, kept
         `LOOM_TRACKER_BISECT_COMPONENT_TTL_S`."""
-        repos = self.repos()
         comp = str(component or "").strip()
-        if not repos or not comp:
+        if not comp or not (repos := await self.repos()):
             return []
         pred = self._trunk_pr_pred() + " AND closed_at >= now() - INTERVAL {days:UInt32} DAY"
         hit = "(primary_component = {c:String} OR has(src_components, {c:String}))"
@@ -493,7 +492,7 @@ class CodeHistoryReads(SourceBase):
         keyed reads on `edges`' first key column, each beside the ids of the
         PRs or issues the namespace reads. A pass-time read for the weekly
         refit, budgeted as a scan."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         span = max(1, min(int(months), 36))

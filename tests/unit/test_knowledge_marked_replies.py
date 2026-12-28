@@ -138,7 +138,7 @@ def _hit(uri: str, similarity: float, *, lowered: bool) -> _SearchHit:
         section_path=["Auth"],
     )
     if lowered:
-        hit_marks.apply([hit], {(NS, uri): _row(uri)}, _page(uri), order="relevance")
+        hit_marks.apply([hit], {(NS, uri): _row(uri)}, _page(uri), order="relevance", fenced=False)
     return hit
 
 

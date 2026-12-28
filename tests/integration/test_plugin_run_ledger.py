@@ -34,6 +34,10 @@ from server.code.domain.index.remote import repo_id_of
 from tests.integration._eventually import wait_until
 from tests.integration._resources import auth_on_sync, ch_client_from_env, ch_target, unique_org
 
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
+
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "integrations/claude-code-plugin/tests/e2e/run-ledger-session.mjs"
 ORIGIN = "https://github.com/loom-e2e/app.git"
@@ -256,12 +260,12 @@ def questions(
         roles=["org_admin", "admin", "writer"],
         ttl_seconds=900,
     )
-    # A team namespace someone else owns, whose recording nobody turned on.
+    # A team namespace the admin owns, whose recording nobody turned on.
     _call(
         control_plane_url,
         admin,
         "namespace.register",
-        {"org": org, "namespace": TEAM, "owner_email": "owner@loom.test"},
+        {"org": org, "namespace": TEAM, "owner_email": "ci-admin"},
     )
     maya = person(MAYA)
     _ask_from_a_run(control_plane_url, maya, org, MAYA, 2)

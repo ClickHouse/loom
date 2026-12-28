@@ -16,7 +16,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, ClassVar, Final, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
 
 import httpx
 
@@ -26,8 +26,12 @@ from server.clients._retry import unavailable_after_retries
 from server.core.provider_keys import provider_key
 from server.llm import customer, gateway, traits
 from server.llm._retry import retrying
+from server.llm.billing import Billed, Usage
 from server.llm.client import LLMResult
 from server.llm.json_text import strip_code_fence
+
+if TYPE_CHECKING:
+    from server.observability.genai import ProviderCall
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +52,6 @@ CacheTtl = Literal["5m", "1h"]
 # A 400 naming a `ttl` that was sent refuses it for the model, like a field above:
 # the call is re-sent on the default.
 _DEFAULT_TTL: Final = "5m"
-_TTL = "cache_control.ttl"
 _SPLIT_KEYS = frozenset({"ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"})
 _cache_ttl: ContextVar[CacheTtl] = ContextVar("loom_anthropic_cache_ttl", default=_DEFAULT_TTL)
 
@@ -116,14 +119,54 @@ def _split_cache_writes(
     return one_hour, max(0, total_write - one_hour)
 
 
+def _usage(data: dict[str, Any], asked_one_hour: bool) -> Usage:
+    """A reply's usage; `asked_one_hour` is whether its request asked for 1-hour writes.
+    Anthropic reports cached prefix tokens outside `input_tokens`: `cache_read` was served
+    from the cache and the writes went to it on this request."""
+    usage = data.get("usage") or {}
+    cache_write = max(0, int(usage.get("cache_creation_input_tokens", 0) or 0))
+    cache_write_1h, cache_write_5m = _split_cache_writes(usage, cache_write, asked_one_hour)
+    return Usage(
+        input=int(usage.get("input_tokens", 0)),
+        output=int(usage.get("output_tokens", 0)),
+        cache_read=max(0, int(usage.get("cache_read_input_tokens", 0) or 0)),
+        cache_write_5m=cache_write_5m,
+        cache_write_1h=cache_write_1h,
+        reasoning=_thinking_tokens(data),
+    )
+
+
+def _thought(data: dict[str, Any]) -> bool:
+    """The reply showed reasoning: it carries a thinking block."""
+    return any(b.get("type") == "thinking" for b in data.get("content") or [])
+
+
 def _thinking_starved(data: dict[str, Any]) -> bool:
     """The reply hit max_tokens with thinking blocks and no visible text."""
     blocks = data.get("content") or []
     return (
         data.get("stop_reason") == "max_tokens"
-        and any(b.get("type") == "thinking" for b in blocks)
+        and _thought(data)
         and not any(str(b.get("text") or "").strip() for b in blocks if b.get("type") == "text")
     )
+
+
+def _note(model: str, data: dict[str, Any]) -> None:
+    """What the reply teaches the model's reserve (`traits.note_reply`)."""
+    traits.note_reply(
+        model, _thinking_tokens(data), starved=_thinking_starved(data), reasoned=_thought(data)
+    )
+
+
+def _resend_cut(
+    model: str, cap: int, data: dict[str, Any], payload: dict[str, Any]
+) -> dict[str, Any] | None:
+    """The request to re-send when `data`, the answer to `payload`, was thinking-starved:
+    `payload` at `traits.resend_payload`'s `max_tokens` from `cap`, the caller's own. None
+    for any other answer, or when `payload` already had the room."""
+    if not _thinking_starved(data):
+        return None
+    return traits.resend_payload(model, cap, payload, "max_tokens")
 
 
 def _payload(
@@ -162,7 +205,7 @@ def _payload(
         # five minutes from its last use unless the caller's scope asks
         # for longer (`cache_ttl`).
         cache_control = {"type": "ephemeral"}
-        if _cache_ttl.get() != _DEFAULT_TTL and _TTL not in t.refused:
+        if _cache_ttl.get() != _DEFAULT_TTL and traits.CACHE_TTL_FIELD not in t.refused:
             cache_control["ttl"] = _cache_ttl.get()
         payload["system"] = [{"type": "text", "text": system, "cache_control": cache_control}]
     if temperature is not None and "temperature" not in t.refused:
@@ -196,15 +239,12 @@ def _refusal(model: str, r: httpx.Response, payload: dict[str, Any]) -> str | No
         return _SCHEMA_REJECTED
     if traits.learn_output_limit(model, body):
         return _LEARNED
-    name = traits.refused_key(body, payload, "output_config") or traits.refused_field(
-        body, payload, _OPTIONAL
-    )
-    if name is None and _asked_one_hour(payload) and traits.names(body, "ttl"):
-        name = _TTL
-    if name is None:
-        return None
-    traits.traits(model).refused.add(name)
-    return _LEARNED
+    if traits.learn_refusal(model, body, payload, _OPTIONAL):
+        return _LEARNED
+    if _asked_one_hour(payload) and traits.names(body, "ttl"):
+        traits.traits(model).refused.add(traits.CACHE_TTL_FIELD)
+        return _LEARNED
+    return None
 
 
 def _thinking_tokens(data: dict[str, Any]) -> int:
@@ -238,7 +278,7 @@ async def _post(
 
 class AnthropicLLMClient:
     # The module that reports this client's usage (usage meter).
-    usage_reporter: ClassVar[str] = "server.llm.anthropic"
+    usage_reporter: ClassVar[str] = "server.llm.billing"
     provider = "anthropic"
 
     def __init__(self, model: str, *, api_key: str | None = None) -> None:
@@ -261,53 +301,24 @@ class AnthropicLLMClient:
         # Before the gateway token and outside `recording`: a call naming no
         # customer is the caller's to fix, not a provider failure.
         who = await customer.require()
-        client = _http_client()
-        data: dict[str, Any] = {}
-        system, schema, json_mode = _json_request(system, response_format)
-        payload = _payload(self.model, system, user, max_tokens, temperature, schema)
-        from server.observability.genai import generation_span
+        from server.observability.cost_accumulator import named_price
+        from server.observability.genai import provider_call
         from server.observability.provider_health import recording
-        from server.settings import settings
 
-        # Span covers the WHOLE retry loop: only the last attempt's usage is
-        # returned, so timing a single attempt would under-report latency.
-
-        with generation_span(provider=self.provider, model=self.model) as _gen:
+        system, schema, json_mode = _json_request(system, response_format)
+        # The `llm.<stage>` span covers the WHOLE retry loop, so its duration is
+        # the latency the caller paid; each request sent is a span of its own under it.
+        with provider_call(provider=self.provider, model=self.model) as gen:
+            billed = Billed(named_price(self.provider, self.model), gen)
             # Retries exhausted or non-retryable: health reports a
             # configured-but-failing provider. Cancellation is not recorded.
             with (
                 unavailable_after_retries(self.provider, self.model),
                 recording("anthropic:messages"),
             ):
-                root = settings.anthropic_base_url.rstrip("/")
-                key = await gateway.bearer(self._api_key, root)  # an outage is the provider's
-                async for attempt in retrying(self.provider):
-                    with attempt:
-                        _gen.note_attempt()
-                        r = await _post(client, self.model, key, payload, who)
-                        for _ in range(traits.MAX_NEGOTIATION):
-                            # A refused field: re-send without it.
-                            refused = _refusal(self.model, r, payload)
-                            if refused is None:
-                                break
-                            if refused == _SCHEMA_REJECTED:
-                                schema = None  # the directive still names it
-                            payload = _payload(
-                                self.model, system, user, max_tokens, temperature, schema
-                            )
-                            r = await _post(client, self.model, key, payload, who)
-                        _raise_for_status(r, "anthropic:messages")
-                        data = r.json()
-                        hidden = _thinking_tokens(data)
-                        traits.note_hidden(self.model, hidden)
-                        if _thinking_starved(data):
-                            # Thinking used the whole cap: once more with room.
-                            payload["max_tokens"] = traits.starved_cap(
-                                self.model, int(payload["max_tokens"]), hidden
-                            )
-                            r = await _post(client, self.model, key, payload, who)
-                            _raise_for_status(r, "anthropic:messages")
-                            data = r.json()
+                data = await self._send(
+                    system, user, max_tokens, temperature, schema, who, gen, billed
+                )
             text = "".join(
                 str(block.get("text", ""))
                 for block in (data.get("content") or [])
@@ -315,63 +326,76 @@ class AnthropicLLMClient:
             )
             if json_mode:
                 text = strip_code_fence(text)
-            usage = data.get("usage") or {}
-            uncached_in = int(usage.get("input_tokens", 0))
-            tokens_out = int(usage.get("output_tokens", 0))
-            # Anthropic reports cached prefix tokens OUTSIDE input_tokens:
-            # input_tokens = uncached, cache_read_input_tokens = served from
-            # cache, cache_creation_input_tokens = written to cache this call
-            # (split by TTL under `cache_creation` when the API sends it).
-            # The token total folds all of them so `LLMResult.tokens_in`, the
-            # ledger's input_tokens and the prompt_cache_hit_ratio gauge see
-            # the same shape the OpenAI client reports (total prompt, cached
-            # subset); the DOLLARS are computed from the split, at the cache
-            # rates of `cost_accumulator.turn_cost_usd`.
-            cache_read = max(0, int(usage.get("cache_read_input_tokens", 0) or 0))
-            cache_write = max(0, int(usage.get("cache_creation_input_tokens", 0) or 0))
-            cache_write_1h, cache_write_5m = _split_cache_writes(
-                usage, cache_write, _asked_one_hour(payload)
-            )
-            tokens_in = uncached_in + cache_read + cache_write
-            # Attribute cost to the active op; fail-quiet so it never breaks completion.
-            try:
-                from server.observability.cost_accumulator import (
-                    is_priced,
-                    named_price,
-                    report_llm,
-                )
-
-                price = named_price(self.provider, self.model)
-                report_llm(
-                    price,
-                    uncached_in,
-                    tokens_out,
-                    cache_read=cache_read,
-                    cache_write_5m=cache_write_5m,
-                    cache_write_1h=cache_write_1h,
-                )
-                _gen.record_usage(
-                    tokens_in,
-                    tokens_out,
-                    priced=is_priced(price),
-                    cached_input_tokens=min(cache_read, tokens_in),
-                    cache_write_5m_tokens=cache_write_5m,
-                    cache_write_1h_tokens=cache_write_1h,
-                )
-                # Bounded prompt + completion, and the prompt-version link. Here
-                # rather than at the call sites because this is the only place
-                # that holds the system prompt, the user prompt AND the model's
-                # reply together — and it covers every caller by construction.
-                _gen.record_content(system=system, user=user, output=text or "")
-            except Exception:  # noqa: BLE001 — content capture must not fail the call
-                pass
+            total = billed.total()  # tokens_in counts the cache shares in: Usage.total_input
+            # Bounded prompt + completion, and the prompt-version link. Here
+            # rather than at the call sites because this is the only place
+            # that holds the system prompt, the user prompt AND the model's
+            # reply together — and it covers every caller by construction.
+            gen.record_content(system=system, user=user, output=text or "")
         return LLMResult(
             text=text or "",
-            tokens_in=tokens_in,
-            tokens_out=tokens_out,
+            tokens_in=total.total_input,
+            tokens_out=total.output,
             provider=self.provider,
             model=self.model,
-            cached_input_tokens=min(cache_read, tokens_in),
-            cache_write_input_tokens=min(cache_write, tokens_in),
+            cached_input_tokens=total.cache_read,
+            cache_write_input_tokens=total.cache_write_5m + total.cache_write_1h,
             stop_reason=str(data.get("stop_reason") or ""),
         )
+
+    async def _send(
+        self,
+        system: str,
+        user: str,
+        max_tokens: int,
+        temperature: float | None,
+        schema: dict[str, Any] | None,
+        who: customer.Customer,
+        gen: ProviderCall,
+        billed: Billed,
+    ) -> dict[str, Any]:
+        """The body of the call's last reply, each reply it reads, retries included, added
+        to `billed`. A refusal and a starved reply are re-sent by the rules in
+        server/llm/traits.py. Each request goes through `gen.send`, which gives it its own
+        span."""
+        from server.settings import settings
+
+        client = _http_client()
+        # Kept across the retries, so a retry sends the cap a re-send raised.
+        payload = _payload(self.model, system, user, max_tokens, temperature, schema)
+        root = settings.anthropic_base_url.rstrip("/")
+        key = await gateway.bearer(self._api_key, root)  # an outage is the provider's
+        async for attempt in retrying(self.provider):
+            with attempt:
+                r = await gen.send(_post(client, self.model, key, payload, who))
+                # Each answer but the last may be re-sent (a refusal rebuilt, a
+                # thinking-starved reply with room): at most traits.MAX_RESENDS per attempt,
+                # of any kind.
+                for _ in range(traits.MAX_RESENDS):
+                    refused = _refusal(self.model, r, payload)
+                    if refused is None:
+                        data = self._read(r, payload, billed)
+                        again = _resend_cut(self.model, max_tokens, data, payload)
+                        if again is None:
+                            return data
+                        payload = again
+                    else:
+                        if refused == _SCHEMA_REJECTED:
+                            schema = None  # the directive still names it
+                        # Without what it refused, at a first send's cap.
+                        payload = _payload(
+                            self.model, system, user, max_tokens, temperature, schema
+                        )
+                    r = await gen.send(_post(client, self.model, key, payload, who))
+                return self._read(r, payload, billed)
+        raise RuntimeError("LLM retry loop exited without result")
+
+    def _read(self, r: httpx.Response, payload: dict[str, Any], billed: Billed) -> dict[str, Any]:
+        """The body of an answer that is no HTTP error to `payload`. Every reply read is
+        billed and teaches the model's reserve, so it is added to `billed`, which records it
+        on its request's span, and noted (`_note`) here."""
+        _raise_for_status(r, "anthropic:messages")
+        data: dict[str, Any] = r.json()
+        billed.add(_usage(data, _asked_one_hour(payload)))
+        _note(self.model, data)
+        return data

@@ -180,14 +180,19 @@ bound. A file `knowledge.ingest` stored is skipped and its address printed, sinc
 windows come from the file's extracted artifact: only a new ingest of its original cuts
 or embeds it again.
 
-The run pages the documents newest first, reading only their addresses and write times,
-so a rewritten document moves above the page and is not read again. Before the first page,
+The run pages the documents newest first by the time their text was written, reading
+only their addresses and those times. A rewrite keeps that time, so a rewritten document
+keeps its place, at or above the page's last address, and no later page reads it again.
+Before the first page,
 and before each page that follows one that spent, it flushes the spend it booked and reads
 the daily spend cap of the namespace the documents live in, failing closed: over the cap,
 or with the cap unread, it stops and exits 3, past the cap by at most one page's spend.
 The spend of a mirror's documents goes to the private ledger, as every private pass's
 does, and is held at the mirror's cap, which falls back to `default_daily_cost_cap_usd`
-as any namespace's does. A run on a mirror writes only its end row in
+as any namespace's does. A `--source` run is one turn of that source
+(`source_context.for_source`), as a sync turn is: its ledger rows carry the source's id
+and its statements the turn's, so the source's spend and `cost.summary`'s `source`
+dimension count it. A run on a mirror writes only its end row in
 `loom.worker_status`, which carries the state alone; any other writes a row as it starts,
 one about every minute and its end. A run that raises ends its row as `failed`, or
 `cancelled` when interrupted, with its counts and spend as they stood then.

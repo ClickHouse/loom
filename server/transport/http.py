@@ -3,13 +3,17 @@
 Each request flow:
     1. Extract + verify bearer JWT if present (required when auth_required=True)
     2. Parse body, then draw the early rate charge (the token's org and credential
-       buckets) and one of the org's in-flight slots, before any gate reads a store
-    3. On a single-user server, for a call with no token, fill the install's
-       identity (`gates.with_single_user_identity`); validate the body
-       (Pydantic via op.input_model)
-    4. Authz: role + namespace ACL check (if auth present + payload has identity),
-       then the namespace rate tier, then the audit row and first-write registration
-    5. Run handler
+       buckets) and, for a token that names an org, one of the org's in-flight
+       slots, before any gate reads a store
+    3. Session protection and the body checks; on a single-user server, for a call
+       with no token, fill the install's identity
+       (`gates.with_single_user_identity`); resolve a `<repository>@<branch>`
+       namespace and address a private save; validate the body (Pydantic via
+       op.input_model); resolve `@me`
+    4. The audience, then authz (role + namespace ACL check), the org's in-flight
+       slot for a token that names no org, the namespace rate tier, the bot's daily
+       cost, the audit row and first-write registration, then read scope and policy
+    5. Serve an idempotency replay, or run the handler
     6. Emit one row to loom.agent_events (success or failure)
     7. Return response with X-Request-Id / X-Schema-Version / Server-Timing
 
@@ -31,6 +35,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
+from server.auth import bot_flags, reach
 from server.auth.authz import ActedForRefused
 from server.auth.bearer import missing_bearer, refused_acting_for, verify_bearer_header
 from server.auth.fail_closed import answered_unverified
@@ -50,6 +55,7 @@ from server.core import (
 )
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     IdentityIncompleteError,
     LoomServerError,
     RateLimitedError,
@@ -64,20 +70,23 @@ from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
 from server.identity.app.namespace_autoregister import NewNameRefused
 from server.identity.app.request_scope import request_narrowed
-from server.memory.app import read_receipts
+from server.memory.app import private_notes, read_receipts
+from server.memory.app.receipt_commit import ReceiptsUnavailable
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
     set_request_lineage,
     set_request_repo,
+    set_request_repos,
 )
-from server.observability import capture_consent, genai, invocation, otel
+from server.observability import capture_consent, genai, inflight, invocation, otel
 from server.observability.consumer import (
     bind_current_consumer,
     explicit_consumer,
     set_current_consumer,
 )
 from server.observability.ledger import (
+    acting_party,
     current_trace_id,
     emit_agent_event,
     required_call_exit,
@@ -98,21 +107,29 @@ from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
     errors_more,
+    http_exception_note,
     ledger_arguments,
     ledger_identity,
     ledger_keeps_error_message,
     ledger_keeps_result_names,
+    log_server_refusal,
     op_audit_actor,
     sli_columns,
     validation_errors,
     validation_note,
 )
 from server.transport.arg_check import header_value as arg_header_value
-from server.transport.arg_check import ignored_block, named_argument_error, unservable_name
+from server.transport.arg_check import (
+    ignored_block,
+    named_argument_error,
+    response_notes,
+    unservable_name,
+)
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
-from server.transport.reply_budget import HTTP_MEASURE, fit_answer, reply_budget
+from server.transport.reply_budget import HTTP_MEASURE, fit_answer, parked_refs, reply_budget
+from server.transport.reply_shaping import shaped, shaped_measure
 
 SENTINEL = "-"
 
@@ -176,9 +193,15 @@ async def _extract_auth(request: Request) -> AuthInfo | None:
     (`server.auth.unmapped_person`) once the identity is known, a 422 for a value a
     trusted caller may send but malformed.
     """
-    # Counts its own refusals; an end-user token is served here.
+    # Counts its own refusals; an end-user token, a grants-only bot and a delegation token
+    # are served here, each judged per op by the gate.
     auth = await verify_bearer_header(
-        request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
+        request.headers.get("Authorization"),
+        acts_for_end_users=True,
+        surface="op",
+        op_gate=True,
+        serves_delegation=True,
+        audience="route",
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer(surface="op")
@@ -235,18 +258,20 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None, *, narr
     work bag summed from every statement's summary, with the statement count and bytes
     read in its description; `pg` is the time of the statements on pooled Postgres
     connections, with their count. Absent bag → `app` (and `handler`) alone. `narrowed`
-    leaves `ch` and `pg` out: the two store parts go to a request that reads the whole
-    namespace. Never raises."""
+    leaves `ch` and `pg` out, and so does the mark of a request that touched a mirror, on
+    the bound bag or on the HTTP request's owner: the two store parts go to a request that
+    reads the whole namespace and carries no mark. The mark is read before either store
+    part is built, so a build that raises there answers neither. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     if handler_ms is not None:
         parts.append(f"handler;dur={int(handler_ms)}")
     try:
-        from server.core.request_work import current
+        from server.core.request_work import current, http_mirror_marked, mirror_marked
 
         bag = current()
         if bag is not None and bag.provider_wait_ms:
             parts.append(f"provider;dur={bag.provider_wait_ms:.1f}")
-        if narrowed:
+        if narrowed or mirror_marked() or http_mirror_marked():
             return ", ".join(parts)
         if bag is not None and bag.ch_statements:
             mb = bag.ch_read_bytes / 1e6
@@ -304,6 +329,7 @@ def _begin_request(op: Operation, request: Request, response: Response) -> str:
     if trace_id:
         response.headers["X-Trace-Id"] = trace_id
     bind_request(op.name, request_id)
+    inflight.note_request(request_id)
 
     # Fresh per-op cost accumulator so one op's spend doesn't leak into
     # another's tally; _emit_event drains it at op end.
@@ -318,6 +344,27 @@ def _begin_request(op: Operation, request: Request, response: Response) -> str:
     set_current_consumer("")
     set_current_traffic_class("")
     return request_id
+
+
+def _bind_token_identity(
+    op: Operation, request: Request, auth: AuthInfo | None, request_id: str
+) -> None:
+    """Bind who the verified token names before the body is read, as MCP binds it before
+    validation: a refusal's ledger row reads the token's org and pins from it. The token's
+    org then takes over what the request holds in the process's pools
+    (`admission.identify`): 429 SERVER_BUSY when a pool's tenant reserve refuses it."""
+    from server.auth.context import set_current_auth
+    from server.auth.single_user import bind_http_peer
+
+    set_current_auth(auth)
+    # The peer as uvicorn reports it, after the X-Forwarded-For of a trusted proxy
+    # (`single_user.reachable_only_locally`): whether the single user decides here.
+    bind_http_peer(request.client.host if request.client else "")
+    otel.stamp_token_identity(auth, op.name, request_id)
+    bind_claimed_class(auth)
+    # The token's org holds the request's slot and its body's bytes from here, so a
+    # process pool's tenant reserve refuses a heavy org before its body is read.
+    admission.identify(ratelimit.caller_org(auth))
 
 
 async def _parse_body(op: Operation, request: Request, request_id: str) -> Any:
@@ -395,7 +442,9 @@ async def _idempotency_gate(
     """The replay decision (`gates.idempotency_check`) for the call's
     Idempotency-Key, rendered: a key reused with another body is a 409, one
     whose first request still runs a retryable 503; a stored answer replays
-    with its headers. A store that cannot answer refuses the call as raised."""
+    with its headers. A refusal raised here (a store that cannot answer, a pool that sheds
+    the replay's reads) refuses the call as raised, a 5xx one with its `op.refused` line
+    (`log_server_refusal`), as over MCP."""
     request_id, raw_body = call.request_id, call.raw_body
     try:
         replay = await gates.idempotency_check(
@@ -407,6 +456,8 @@ async def _idempotency_gate(
             transport="http",
         )
     except LoomServerError as e:
+        waited_ms = request_work.ms_since(request_work.request_began())
+        log_server_refusal(log, op.name, call.identity["namespace"], request_id, e, waited_ms)
         _emit_event(op, request_id, raw_body, 0, success=False, error_code=e.code, error=e)
         raise
     if replay.conflict:
@@ -520,6 +571,15 @@ async def _resolve_branch_name(
         raise
 
 
+async def _address_private(op: Operation, call: _HttpCall, args: dict[str, Any]) -> None:
+    """A private save addressed to the person's own namespace, in `args`
+    (`private_notes.address`), or its refusal."""
+    try:
+        await private_notes.address(op.name, args, call.auth)
+    except LoomServerError as e:
+        raise _refuse_error(op, call, e) from e
+
+
 def _refuse(
     op: Operation,
     call: _HttpCall,
@@ -547,32 +607,40 @@ def _budget_headers(rl: ratelimit.CheckResult) -> dict[str, str]:
     }
 
 
+def _refuse_error(
+    op: Operation, call: _HttpCall, e: LoomServerError, headers: dict[str, str] | None = None
+) -> HTTPException:
+    """`_refuse` for a gate's LoomServerError: its status, code, detail and retry hint."""
+    return _refuse(
+        op,
+        call,
+        e.status_code,
+        error_code=e.code,
+        e=e,
+        detail=e.to_detail(),
+        headers={**(e.headers() or {}), **(headers or {})},
+    )
+
+
 def _charge(
     op: Operation, response: Response, call: _HttpCall, body: Any
 ) -> ratelimit.CallerCharge:
     """The early rate charge (`gates.charge_call`), from the token and the parsed body
-    alone: a 429 when the org's or the credential's bucket is empty, ledgered with an
-    empty body before session protection or any other gate reads a store."""
-    charge = gates.charge_call(op.name, call.auth, body)
+    alone: a 429 when the org's, the credential's or the bot's own bucket is empty, or a
+    503 when the limiter failed and `ratelimit_on_error` refuses, ledgered with an empty
+    body before session protection or any other gate reads a store."""
+    try:
+        charge = gates.charge_call(op.name, call.auth, body)
+    except BackendUnavailableError as e:  # the limiter failed and its setting refuses
+        raise _refuse_error(op, call, e) from e
     call.early = rl = charge.result
     if rl is None:
         return charge
     headers = _budget_headers(rl)
     response.headers.update(headers)
     if charge.refused:
-        wait = charge.retry_after_s
-        raise _refuse(
-            op,
-            call,
-            429,
-            error_code="RATE_LIMITED",
-            detail={
-                "message": f"{op.name} rate limit exceeded",
-                "retry_after_s": wait,
-                "tier": charge.tier,
-            },
-            headers={"Retry-After": str(wait), **headers},
-        )
+        refused = charge.refusal(f"{op.name} rate limit exceeded")
+        raise _refuse_error(op, call, refused, headers)
     return charge
 
 
@@ -580,10 +648,11 @@ def _hold_tenant_slot(
     op: Operation, call: _HttpCall, target: gates.Target | None, slots: ExitStack
 ) -> None:
     """One of the org's in-flight slots (`gates.tenant_slot`), held in `slots` until the
-    call ends; a 429 when the org's share is all in use."""
+    call ends; a 429 when the org's share is all in use (`RATE_LIMITED`), or when a
+    process pool's tenant reserve refuses the org what the request holds (`SERVER_BUSY`)."""
     try:
         slots.enter_context(gates.tenant_slot(call.auth, target))
-    except RateLimitedError as e:
+    except (RateLimitedError, admission.ServerBusyError) as e:
         wait = int(e.extra.get("retry_after_s") or 1)
         raise _refuse(
             op,
@@ -594,6 +663,43 @@ def _hold_tenant_slot(
             detail=e.to_detail(),
             headers={"Retry-After": str(wait)},
         ) from e
+
+
+async def _token_org_admitted(
+    op: Operation, request: Request, call: _HttpCall, slots: ExitStack
+) -> str | None:
+    """The org the call's token acts in (`ratelimit.caller_org`), with one of its in-flight
+    slots held in `slots`, and the call's idempotency key noted with that org's label
+    state read (`gates.key_sent`). The parse, the charge and the slot keep no argument;
+    every later refusal row keeps the call's, so a keyed resend's keeps none until its key
+    is read. None for a token that names no org, whose slot waits for its target."""
+    token_org = ratelimit.caller_org(call.auth)
+    if token_org:
+        _hold_tenant_slot(op, call, None, slots)
+    await gates.key_sent(op, request.headers.get("Idempotency-Key") or "", token_org)
+    return token_org
+
+
+async def _audience(
+    op: Operation, request: Request, call: _HttpCall, payload: Any
+) -> tuple[reach.Reach, str | None]:
+    """The call's reach and its coverage's `delegation` (`gates.audience`): the body's
+    `audience`, the `X-Loom-Audience` header or the token's claim. A refusal (400, 403,
+    422, or 503 for a bot row that cannot be read) is recorded on the ledger and answered
+    as raised."""
+    try:
+        return await gates.audience(
+            op,
+            call.auth,
+            payload,
+            request.headers.get(reach.AUDIENCE_HEADER),
+            transport="http",
+        )
+    except LoomServerError as e:
+        _emit_event(
+            op, call.request_id, call.raw_body, 0, success=False, error_code=e.code, error=e
+        )
+        raise
 
 
 async def _authorize(
@@ -612,6 +718,7 @@ async def _authorize(
             org=getattr(payload, "org", None),
             namespace=getattr(payload, "namespace", None),
             auth=auth,
+            payload=payload,
         )
         identity["org"] = target.org or SENTINEL
         identity["namespace"] = target.register_namespace or SENTINEL
@@ -622,15 +729,16 @@ async def _authorize(
         raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e, detail=e.extra) from e
     except PermissionError as e:
         # A code/tracker index says why, as MCP's refusal does; a subject a trusted
-        # caller may not act for is not an index's refusal.
+        # caller may not act for, and a grants-only bot's op, are not an index's refusal.
         ns = target.namespace
-        indexed = ar.is_plane_op(op.name) and not isinstance(e, ActedForRefused)
+        said = e.reason if isinstance(e, ActedForRefused) else bot_flags.said_reason(e)
+        indexed = ar.is_plane_op(op.name) and said is None
         unverified = bool(getattr(e, "unverified", False))
         why: dict[str, object] = (
             ar.reason_fields(ns, unverified=unverified)
             if ns and indexed
-            else {"reason": e.reason}
-            if isinstance(e, ActedForRefused)
+            else {"reason": said}
+            if said
             else unverified_class(gates.ROLE_REFUSAL_CODE, unverified)
         )
         raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e, detail=why) from e
@@ -652,8 +760,11 @@ def _rate_limit(op: Operation, response: Response, call: _HttpCall, target: gate
     """The per-namespace and actor buckets (and the org's, when the early charge did not
     draw it), after authorization and before anything an admitted call leaves — a 429
     when one is empty. A request that names no namespace skips this tier; a limiter that
-    fails admits the call (gates.rate_limit)."""
-    rl = gates.rate_limit(op, call.auth, target, current_traffic_class())
+    fails answers 503 when `ratelimit_on_error` refuses the call (gates.rate_limit)."""
+    try:
+        rl = gates.rate_limit(op, call.auth, target, current_traffic_class())
+    except BackendUnavailableError as e:  # the limiter failed and its setting refuses
+        raise _refuse_error(op, call, e) from e
     if rl is None:
         return
     # The headers show the bucket with the least room left: this tier's, or the early one's.
@@ -683,12 +794,22 @@ def _fill(rl: ratelimit.CheckResult) -> float:
     return rl.remaining / max(rl.limit, 1)
 
 
+async def _bot_cost(op: Operation, call: _HttpCall, target: gates.Target) -> None:
+    """The daily cost of the bot behind the call (`gates.bot_cost`), after the namespace
+    tier: a 429 at or past its bound, a 503 when its spend cannot be read."""
+    try:
+        await gates.bot_cost(call.auth, target)
+    except (RateLimitedError, BackendUnavailableError) as e:
+        raise _refuse_error(op, call, e) from e
+
+
 async def _bind_context_and_policy(
     op: Operation, request: Request, call: _HttpCall, target: gates.Target, payload: Any
 ) -> Any:
     """The verified caller on `request.state` and the ambient run id,
-    then the read scope, then the history policy gate (a structured 403 when
-    it denies) on the scoped input. Returns the input the handler runs with."""
+    then the read scope and the per-item scope, then the history policy gate (a
+    structured 403 when it denies) on the scoped input. Returns the input the handler
+    runs with."""
     request_id, raw_body, auth = call.request_id, call.raw_body, call.auth
     # For handlers that take Request; the ContextVar is bound at verification.
     request.state.auth = auth
@@ -709,15 +830,25 @@ async def _bind_context_and_policy(
     # the automatic surfaces only on that line.
     set_request_lineage(request.headers.get("X-Loom-Lineage"))
     set_request_branch(request.headers.get("X-Loom-Branch"))
+    # Every repository the checkout answers to: another's memories are not served there.
+    set_request_repos(request.headers.get("X-Loom-Repo-Ids"))
 
     # Read scope first: a body naming another user than the token's pin is refused
     # before any rule is evaluated for that user, and the policy sees the pinned input.
     try:
         payload = gates.read_scope(op, auth, payload)
-    except IdentityIncompleteError as e:
-        raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e) from e
-    except AuthInsufficientError as e:
-        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e) from e
+    except (IdentityIncompleteError, AuthInsufficientError) as e:
+        # An audience refusal's `reason` goes in the body, as MCP answers it.
+        raise _refuse_error(op, call, e) from e
+    # The client names its build and marks a read it makes on its own.
+    gates.per_item(
+        op,
+        auth,
+        payload,
+        transport="http",
+        sdk=request.headers.get("X-Loom-SDK"),
+        read=request.headers.get("X-Loom-Read"),
+    )
     # History policy: after the role check, before the
     # handler. No-op when LOOM_POLICY_MODE=off or no rule applies; in
     # shadow it only records; in enforce a denial is a structured 403
@@ -817,14 +948,15 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
             error_code="HANDLER_HTTP_ERROR",
             # The row names the status and the detail's code, so a refused
             # request is not a mute row.
-            error=_http_exception_note(he),
+            error=http_exception_note(he),
             answered=he,
         )
         detail = handler_failure_detail(he.detail, he.status_code, op.idempotent)
         raise HTTPException(he.status_code, detail=detail, headers=he.headers) from he
     except LoomServerError as le:
-        le = await gates.handler_refusal(op, le, call.auth)
+        le = await gates.handler_refusal(op, le, call.auth, transport="http")
         elapsed_ms = request_work.ms_since(began)
+        log_server_refusal(log, op.name, identity["namespace"], request_id, le, elapsed_ms)
         _emit_event(
             op,
             request_id,
@@ -882,8 +1014,10 @@ async def _finish_success(
     post-handler rows, which keep its full shape; the body fitted to the call's reply
     budget and the receipts of what it carries; then the ledger row (which ticks the
     request metrics and records the cut), the retrieval-quality metrics and the op.ok log
-    line. A body that does not fit its budget is refused with its ledger row. Returns the
-    response body."""
+    line. A body that does not fit its budget is refused with its ledger row, and so is a
+    read whose receipts must be committed before the reply and were not. Either row's time
+    counts the commit of the receipts the call held (`held_commit_ms`), as a direct read's
+    counts the commit inside its handler. Returns the response body."""
     request_id, raw_body, auth, identity = call.request_id, call.raw_body, call.auth, call.identity
     from server.observability import metrics as _metrics
 
@@ -907,22 +1041,35 @@ async def _finish_success(
     )
     try:
         fitted = await fit_answer(
-            op, result, response_body, input_obj=payload, auth=auth, measure=HTTP_MEASURE
+            op,
+            result,
+            response_body,
+            input_obj=payload,
+            auth=auth,
+            measure=shaped_measure(HTTP_MEASURE, op.name, payload),
         )
-    except ReplyBudgetTooSmallError as refused:
+        # Before the reply: a read that must commit its receipts first is refused when
+        # they cannot be committed.
+        await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=fitted.kept)
+    except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as refused:
+        refused_ms = elapsed_ms + read_receipts.held_commit_ms()
+        log_server_refusal(log, op.name, identity["namespace"], request_id, refused, refused_ms)
         _emit_event(
             op,
             request_id,
             raw_body,
-            elapsed_ms,
+            refused_ms,
             success=False,
             error_code=refused.code,
             error=refused,
         )
         detail = handler_failure_detail(refused.to_detail(), refused.status_code, op.idempotent)
-        raise HTTPException(refused.status_code, detail=detail) from refused
-    response_body = fitted.payload
-    read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
+        raise HTTPException(
+            refused.status_code, detail=detail, headers=refused.headers()
+        ) from refused
+    elapsed_ms += read_receipts.held_commit_ms()
+    # Shaped last: the receipts above follow each kept hit whole.
+    response_body = shaped(fitted.payload, op.name, payload)
 
     _emit_event(
         op,
@@ -1007,26 +1154,40 @@ async def _handled_within_budget(
     op: Operation, response: Response, call: _HttpCall, payload: Any, replay: gates.Replay
 ) -> Any:
     """The handler and its answer under the call's reply budget, which binds the handler,
-    the fit and the receipts, which wait for the fitted reply. Returns the response body."""
-    budget = reply_budget(getattr(payload, "reply_chars", None), None, mcp=False)
-    with read_envelope.bind_budget(budget), read_receipts.deferring():
+    the fit and the receipts, which wait for the fitted reply. Returns the response body,
+    noted served for the bound reach (`reach.note_served`) once it is built."""
+
+    # Optional declarations must fit beside the notes before any file can carry them.
+    def added(answer: dict[str, Any]) -> dict[str, Any]:
+        return response_notes(answer, ignored_block(op, call.raw_body))
+
+    budget = reply_budget(
+        getattr(payload, "reply_chars", None),
+        None,
+        mcp=False,
+        sent_adds=added if getattr(payload, "include_declarations", False) else None,
+    )
+    with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
         _success_headers(response, elapsed_ms, handler_ms, op, call.raw_body, result)
-        return await _finish_success(
+        body = await _finish_success(
             op, call, payload, result, elapsed_ms, (replay.scope, replay.body_hash)
         )
+    reach.note_served()
+    return body
 
 
 def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any]]:
     async def endpoint(request: Request, response: Response) -> Any:
         # The phases run in this order and each refusal raises its own HTTP
-        # error: token, body parse, early rate charge and the org's in-flight slot,
-        # session protection, body checks, validation, authorization, namespace rate
-        # tier, what an admitted call leaves, read scope and policy, idempotency replay,
-        # then the handler. Nothing after a gate runs when it refuses; a replay is served
-        # only to an admitted caller who holds each role its stored answer records, and
-        # that of a call by a row's id only to one who also holds the op's role on the
-        # namespace it records.
+        # error: token, body parse, early rate charge and an org token's in-flight slot,
+        # session protection, body checks, single-user identity, branch and private-save
+        # addressing, validation, `@me`, audience, authorization, the slot of a token that
+        # names no org, namespace rate tier, the bot's daily cost, what an admitted call
+        # leaves, read scope and policy, idempotency replay, then the handler. Nothing
+        # after a gate runs when it refuses; a replay is served only to an admitted caller
+        # who holds each role its stored answer records, and that of a call by a row's id
+        # only to one who also holds the op's role on the namespace it records.
         call = _HttpCall(request_id=_begin_request(op, request, response))
         request_id = call.request_id
 
@@ -1036,41 +1197,34 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # learns no field errors, and never touches a tenant's rate-limit
         # bucket by naming its namespace.
         call.auth = auth = await _extract_auth(request)
-        # Bound before the body is read, as MCP binds it before validation:
-        # a refusal's ledger row reads the token's org and pins from it.
-        from server.auth.context import set_current_auth
-        from server.auth.single_user import bind_http_peer
-
-        set_current_auth(auth)
-        # The peer as uvicorn reports it, after the X-Forwarded-For of a trusted proxy
-        # (`single_user.reachable_only_locally`): whether the single user decides here.
-        bind_http_peer(request.client.host if request.client else "")
-        otel.stamp_token_identity(auth, op.name, request_id)
-        bind_claimed_class(auth)
-        # The token's org holds the request's slot and its body's bytes from here, so a
-        # process pool's tenant reserve refuses a heavy org before its body is read.
-        admission.identify(ratelimit.caller_org(auth))
+        _bind_token_identity(op, request, auth, request_id)
         # The parse runs before the charge: the body carries the class hint, so a bench
         # sweep draws the bench bucket. Nothing before the charge reads a store.
         body = await _parse_body(op, request, request_id)
         with ExitStack() as slots:
             slots.callback(request_work.drop_policy_call)  # the call ends with this block
             slots.enter_context(ratelimit.charged(_charge(op, response, call, body)))
-            token_org = ratelimit.caller_org(auth)
-            if token_org:
-                _hold_tenant_slot(op, call, None, slots)
-            await gates.session_content(op, auth)
+            token_org = await _token_org_admitted(op, request, call, slots)
+            await gates.session_content(op, auth, body)
+            if isinstance(body, dict):  # before a check of the body leaves a row
+                private_notes.file_apart(op.name, body, auth)
             body = _checked_body(op, request_id, body)
             call.raw_body = raw_body = await gates.with_single_user_identity(op, body, auth)
 
             call.raw_body = raw_body = await _resolve_branch_name(op, call, raw_body)
             resolved = gates.with_resolved_org(op, raw_body, auth, fill_missing=True)
+            await _address_private(op, call, resolved)
+            if private_notes.addressed():
+                call.raw_body = raw_body = resolved
             payload = _validate_payload(op, request_id, resolved)
             payload, raw_body = _resolve_personal(op, call, payload, raw_body, auth)
             call.raw_body = raw_body
 
             # The token is verified: its `consumer` claim, else the body's field, else its class.
             bind_current_consumer(raw_body, auth)
+            # The audience the call reads for, bound from the gate to the response.
+            bound, delegation = await _audience(op, request, call, payload)
+            slots.enter_context(reach.bound(bound, delegation=delegation))
 
             # The shared admission sequence (server/transport/gates.py): authorization,
             # the namespace tier, what an admitted call leaves, read scope, policy.
@@ -1081,6 +1235,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             tenant_slots.hold_long_poll(op, payload)  # once the org's slot is held
             payload = gates.with_target(op, payload, target)
             _rate_limit(op, response, call, target)
+            await _bot_cost(op, call, target)
             try:
                 await gates.admitted(op, auth, target, transport="http")
             except NewNameRefused as e:  # a first write into a new name of another alphabet
@@ -1103,7 +1258,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
                     ledger_arguments(op.name, raw_body, failed=True),
                     op.input_model.model_fields,
                 ),
-                impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
+                impersonated_by=acting_party(auth),
                 **sli_columns(op.name, "http"),
             ):
                 return await _handled_within_budget(op, response, call, payload, replay)
@@ -1132,7 +1287,8 @@ def _success_headers(
     if request_work.replayed():
         response.headers["X-Loom-Idempotent-Replay"] = "committed"
         response.headers["X-Idempotent-Replay"] = "true"
-    _mentor_headers(op, raw_body, result, response)
+    # The hint's code is in the ledger row.
+    _mentor_headers(op, raw_body, private_notes.team_part(result), response)
     ignored = arg_header_value(op, raw_body, result)
     if ignored:
         response.headers["X-Loom-Ignored-Args"] = ignored
@@ -1171,19 +1327,6 @@ def _mentor_headers(
         pass
 
 
-def _http_exception_note(he: HTTPException) -> HTTPException:
-    """The ledger's copy of a handler's HTTPException: same class and
-    status, the detail reduced to its `code` (or its first 80 characters) so
-    `bounded_error` keeps a readable `403: AUTH_INSUFFICIENT` instead of a
-    redacted dict."""
-    detail = he.detail
-    code = detail.get("code") if isinstance(detail, dict) else None
-    text = str(code) if code else " ".join(str(detail or "").split())[:80]
-    note = HTTPException(status_code=he.status_code, detail=text)
-    note.__cause__ = he  # status_class reads an unverified refusal through the chain
-    return note
-
-
 def _emit_event(
     op: Operation,
     request_id: str,
@@ -1204,8 +1347,6 @@ def _emit_event(
     memory_key = filed.get("memory_key", "")
     from server.auth.context import current_auth as _current_auth
 
-    auth = _current_auth()
-    impersonated_by = auth.impersonated_by or "" if auth is not None else ""
     emit_agent_event(
         op_name=op.name,
         identity=identity,
@@ -1214,9 +1355,9 @@ def _emit_event(
         success=success,
         error_code=error_code,
         memory_key=memory_key,
-        impersonated_by=impersonated_by,
+        impersonated_by=acting_party(_current_auth()),
         raw_args=filed,
-        result=result,
+        result=private_notes.team_part(result),
         error=error,
         keep_error_message=ledger_keeps_error_message(op.name),
         keep_result_names=ledger_keeps_result_names(op.name),

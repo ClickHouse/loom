@@ -35,7 +35,7 @@ async def read(org: str, namespace: str, names: Sequence[str]) -> list[Any]:
 async def write(org: str, namespace: str, name: str, *, source_id: str, detail: str) -> None:
     values = (org, namespace, name, source_id, detail)
     pg.refuse_unstorable(dict(zip(_COLUMNS, values, strict=True)))
-    await pg.execute(
+    await pg.execute_in_transaction(
         f"INSERT INTO {TABLE} ({', '.join(_COLUMNS)}) VALUES ($1, $2, $3, $4, $5) "
         "ON CONFLICT (org, namespace, name) DO UPDATE SET source_id = EXCLUDED.source_id, "
         "detail = EXCLUDED.detail, updated_at = now()",

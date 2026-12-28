@@ -20,6 +20,8 @@ export interface ChoiceGroupProps<V extends string> {
   disabled?: boolean;
   inline?: boolean;
   error?: ReactNode;
+  /** A fixed line under the group that describes it (`aria-describedby`); no tooltip. */
+  description?: string;
 }
 
 /**
@@ -36,10 +38,13 @@ export function ChoiceGroup<V extends string>({
   disabled,
   inline = false,
   error,
+  description,
 }: ChoiceGroupProps<V>) {
   const labelId = useId();
   const errorId = useId();
-  return (
+  const descriptionId = useId();
+  const describedBy = [error ? errorId : "", description ? descriptionId : ""].filter(Boolean).join(" ");
+  const group = (
     <RadioGroup
       value={value}
       onValueChange={(v) => {
@@ -52,12 +57,26 @@ export function ChoiceGroup<V extends string>({
       label={<span id={labelId}>{label}</span>}
       aria-labelledby={labelId}
       aria-invalid={error ? true : undefined}
-      aria-describedby={error ? errorId : undefined}
+      aria-describedby={describedBy || undefined}
     >
       {options.map((o) => (
         <Choice key={o.value} option={o} />
       ))}
     </RadioGroup>
+  );
+  // One tree with or without a description, so a description that comes or goes (a switch
+  // of scope) keeps the radios, and the focus in one, mounted. With none, the wrapper is a
+  // full-width block, the box the group's own root draws, so a parent's spacing and flex
+  // sizing apply to it.
+  return (
+    <div className={description ? "min-w-0" : "w-full"}>
+      {group}
+      {description && (
+        <p id={descriptionId} className="mt-1 text-xs text-text-muted">
+          {description}
+        </p>
+      )}
+    </div>
   );
 }
 

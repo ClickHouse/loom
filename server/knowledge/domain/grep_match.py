@@ -51,6 +51,7 @@ class DocText:
     # The hidden passages the served text lists, as (first line, last line, reason) in
     # line order: a matching line inside one is labelled with its reason.
     hidden: tuple[tuple[int, int, str], ...] = ()
+    source_class: str = ""  # the document's, which its lines carry
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,7 @@ class Found:
     before: tuple[str, ...]
     after: tuple[str, ...]
     hidden: str = ""  # the reason of the listed hidden passage the line lies in
+    source_class: str = ""  # the document's (`DocText.source_class`)
 
 
 @dataclass(frozen=True)
@@ -209,6 +211,7 @@ def _document_lines(
                 tuple(_cut(lines[k], 0) for k in range(lo - 1, n - 1)),
                 tuple(_cut(lines[k], 0) for k in range(n, hi)),
                 _hidden_at(row.hidden, n),
+                row.source_class,
             )
         )
         shown = max(n, hi)

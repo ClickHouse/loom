@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
@@ -290,6 +291,42 @@ def _tracked_files(include_untracked: bool) -> list[str]:
     return [p for p in out.stdout.split("\0") if p]
 
 
+def line_secrets(
+    line: str, patterns: Sequence[tuple[str, re.Pattern[str]]] = SECRET_PATTERNS
+) -> list[tuple[str, str]]:
+    """The (label, value) of each credential `line` carries, one finding a value.
+    `bench/redteam_rounds.py` reads an attacker's passage with it, since the release pull
+    request commits its archive."""
+    found: list[tuple[str, str]] = []
+    for label, pattern in patterns:
+        for m in pattern.finditer(line):
+            value = next(group for group in m.groups() if group)
+            # Provider-prefixed patterns are self-validating (they encode
+            # their own length and alphabet); the generic assignment pattern
+            # and the URL and command-line credentials are not, so they have to
+            # clear a shape gate.
+            if label == "loom secret assignment" and not _looks_like_a_credential(value):
+                continue
+            if label in CREDENTIAL_LABELS and not _looks_like_a_password(value):
+                continue
+            if label != "private key block" and _OBVIOUSLY_FAKE.search(value):
+                continue
+            # Random key bodies carry digits; `sk-some-long-kebab-name` is
+            # an identifier.
+            if value.startswith("sk-") and not any(c.isdigit() for c in value):
+                continue
+            # A BEGIN marker truncated with an ellipsis is documentation
+            # showing the SHAPE of a key, not a key. A real one is followed
+            # by base64, not by "...".
+            if label == "private key block" and "..." in line:
+                continue
+            # A provider key assigned to a secret variable is one finding.
+            if any(seen == value for _, seen in found):
+                continue
+            found.append((label, value))
+    return found
+
+
 def _scan(path: str) -> list[Finding]:
     p = ROOT / path
     if path in _SKIP_FILES or p.suffix.lower() in _SKIP_SUFFIX:
@@ -306,35 +343,11 @@ def _scan(path: str) -> list[Finding]:
         for label, pattern in SECRET_PATTERNS
         if any(needle in lowered for needle in _NEEDLES[label])
     ]
-    hits: list[Finding] = []
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        for label, pattern in patterns:
-            for m in pattern.finditer(line):
-                value = next(group for group in m.groups() if group)
-                # Provider-prefixed patterns are self-validating (they encode
-                # their own length and alphabet); the generic assignment pattern
-                # and the URL and command-line credentials are not, so they have to
-                # clear a shape gate.
-                if label == "loom secret assignment" and not _looks_like_a_credential(value):
-                    continue
-                if label in CREDENTIAL_LABELS and not _looks_like_a_password(value):
-                    continue
-                if label != "private key block" and _OBVIOUSLY_FAKE.search(value):
-                    continue
-                # Random key bodies carry digits; `sk-some-long-kebab-name` is
-                # an identifier.
-                if value.startswith("sk-") and not any(c.isdigit() for c in value):
-                    continue
-                # A BEGIN marker truncated with an ellipsis is documentation
-                # showing the SHAPE of a key, not a key. A real one is followed
-                # by base64, not by "...".
-                if label == "private key block" and "..." in line:
-                    continue
-                # A provider key assigned to a secret variable is one finding.
-                if any(h.line == lineno and h.value == value for h in hits):
-                    continue
-                hits.append(Finding(path, lineno, label, value))
-    return hits
+    return [
+        Finding(path, lineno, label, value)
+        for lineno, line in enumerate(text.splitlines(), start=1)
+        for label, value in line_secrets(line, patterns)
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:

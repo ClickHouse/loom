@@ -3,10 +3,14 @@ row (wire models in server/memory/api/models_crud.py)."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
+from server.core.shielded import finish_cleanup
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
 from server.memory.api.models_crud import MemorySweepExpiredInput, MemorySweepExpiredOutput
+from server.memory.domain import protection
+from server.memory.store import protection_gate
 
 
 async def handle_memory_sweep_expired(inp: MemorySweepExpiredInput) -> MemorySweepExpiredOutput:
@@ -28,8 +32,9 @@ async def handle_memory_sweep_expired(inp: MemorySweepExpiredInput) -> MemorySwe
 
 def apply_audit_subject(input: MemoryApplyInput, response: Any) -> dict[str, Any]:
     """What a memory.apply's audit row records: the input as the default subject shapes
-    it, with `target.rows` kept as sent (each key and its version as decimal text). The
-    default hashes a list of objects whole, which would name no row."""
+    it, a search target's query as its length alone, with `target.rows` kept as sent (each
+    key and its version as decimal text). The default keeps a list of objects as its length
+    whole, which would name no row."""
     from server.observability import audit
 
     subject = audit.input_subject(input)
@@ -41,9 +46,16 @@ def apply_audit_subject(input: MemoryApplyInput, response: Any) -> dict[str, Any
 
 
 async def handle_memory_apply(inp: MemoryApplyInput) -> MemoryApplyOutput:
-    from server.memory.app.apply import apply_named, apply_one, resolve
+    from server.memory.app.apply import PROTECTED_FROM, apply_named, apply_one, resolve
+    from server.memory.app.expiry import FailedMirrors
 
     rows, truncated = await resolve(inp)
+    change = PROTECTED_FROM.get(inp.action)
+    leaves: Callable[[Any], bool] = (
+        await protection_gate.skipper(inp.org, inp.namespace, change)
+        if change
+        else lambda _row: False
+    )
     out = MemoryApplyOutput(
         action=inp.action,
         dry_run=inp.dry_run,
@@ -51,14 +63,21 @@ async def handle_memory_apply(inp: MemoryApplyInput) -> MemoryApplyOutput:
         matched=len(rows),
         truncated=truncated,
     )
-    if inp.target.rows:
-        # Every row named, in the order sent, a key with no live head included.
-        heads = {row.memory_key: row for row in rows}
-        for ref in inp.target.rows:
-            out.rows.append(await apply_named(heads.get(ref.memory_key), ref, inp))
-    else:
-        for row in rows:
-            out.rows.append(await apply_one(row, inp))
+    # The rows' failed search mirrors, recorded once for the call, to its end through a
+    # cancellation (anyio cancels again at each await of a cancelled call).
+    failed = FailedMirrors("memory.apply")
+    try:
+        if inp.target.rows:
+            # Every row named, in the order sent, a key with no live head included.
+            heads = {row.memory_key: row for row in rows}
+            for ref in inp.target.rows:
+                head = heads.get(ref.memory_key)
+                out.rows.append(await apply_named(head, ref, inp, leaves=leaves, failed=failed))
+        else:
+            for row in rows:
+                out.rows.append(await apply_one(row, inp, leaves=leaves, failed=failed))
+    finally:
+        await finish_cleanup(failed.record(), name="memory.apply.mirror_failures")
     for r in out.rows:
         if r.status == "applied":
             out.applied += 1
@@ -66,6 +85,7 @@ async def handle_memory_apply(inp: MemoryApplyInput) -> MemoryApplyOutput:
             out.would_apply += 1
         elif r.status == "refused":
             out.refused += 1
+            out.skipped_protected += r.detail == protection.REASON
         elif r.status == "noop":
             out.noop += 1
         else:

@@ -15,6 +15,7 @@ from server.knowledge.app import source_search_passes as app
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.app.source_search import Hydrated
+from tests.unit.fusion_fake import DEFAULT_FUSION
 
 
 def mirror(namespace):
@@ -83,6 +84,7 @@ def world(monkeypatch):
                 legs=("semantic",),
                 fallback=[hit],
                 top_k=1,
+                fusion=DEFAULT_FUSION,
             )
             is None
         )

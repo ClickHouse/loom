@@ -408,7 +408,10 @@ async def test_a_new_spelling_joins_and_every_row_keeps_its_name_as_written(
     org, ns = "test-org", agent.namespace
     scope = {"org": org, "ns": ns}
     await agent.memory.set(
-        "one", "billing_service bills acme", entities=["billing_service", "acme"]
+        "one",
+        "billing_service bills acme",
+        entities=["billing_service", "acme"],
+        wait_for_verdict=True,
     )
     await _write(agent, ("two", ["billing service", "ledger"], []))
     await _write(agent, ("three", ["billing_service", "ledger"], []))

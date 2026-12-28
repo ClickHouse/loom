@@ -72,14 +72,28 @@ def env(monkeypatch: pytest.MonkeyPatch):
     async def row_reach(org, namespace, role):
         return state["admin"]  # None: the grant read failed
 
-    async def directory(org, subject, ch, *, verified=True, conn=None):
+    async def directory(
+        org, subject, ch, *, verified=True, conn=None, with_aliases=False, active_only=True
+    ):
+        # The active accounts alone: an alias row, or a deactivated account's, would widen
+        # whose labels a writer cancels.
+        assert not with_aliases and active_only
         if isinstance(state["directory"], Exception):
             raise state["directory"]
         return state["directory"]
 
     async def retract(org, namespace, **kw):
         calls.append({"org": org, "namespace": namespace, **kw})
-        return CreditRetraction(used=2, evidence=1, harm=0, events_written=3, more=False)
+        return CreditRetraction(
+            memories=0,
+            used=2,
+            evidence=1,
+            harm=0,
+            misled=0,
+            likely_used=0,
+            events_written=3,
+            more=False,
+        )
 
     monkeypatch.setattr(runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(authz, "row_reach", row_reach)
@@ -196,6 +210,8 @@ async def test_a_callers_spellings_that_could_not_be_read_refuse_with_a_503(env,
     with pytest.raises(BackendUnavailableError) as refused:
         await h.handle_run_retract_credit(inp)
     assert refused.value.message == "the caller's spellings could not be read; retry"
+    # The directory's own failure, not a fake the reader could not call.
+    assert refused.value.__cause__ is state["directory"]
     assert calls == []
 
 
@@ -209,7 +225,7 @@ async def test_a_label_posted_under_one_case_is_the_callers_own_in_another(monke
     from server.tasks.app import run as h
     from tests.unit.principals import acting_as, principal
 
-    async def directory(org, subject, ch, *, verified=True, conn=None):
+    async def directory(org, subject, ch, **_):
         return [{"owner_email": "Alice", "contact_email": "Alice@Example.test"}]
 
     monkeypatch.setattr(aliases, "_rows", directory)
@@ -236,7 +252,7 @@ async def test_the_callers_directory_read_takes_the_tokens_own_spelling(monkeypa
     def ascii_lower(s: str) -> str:
         return "".join(c.lower() if c.isascii() else c for c in s)
 
-    async def directory(org, subject, ch, *, verified=True, conn=None):
+    async def directory(org, subject, ch, **_):
         spellings = {ascii_lower(stored["owner_email"]), ascii_lower(stored["contact_email"])}
         return [stored] if ascii_lower(subject) in spellings else []
 
@@ -266,7 +282,7 @@ async def test_a_label_is_among_the_principals_its_users_erasure_and_retraction_
     from server.tasks.app import run as h
     from tests.unit.principals import acting_as, principal
 
-    async def directory(org, subject, ch, *, verified=True, conn=None):
+    async def directory(org, subject, ch, **_):
         return []
 
     monkeypatch.setattr(aliases, "_rows", directory)
@@ -293,7 +309,7 @@ async def test_a_label_a_trusted_caller_posts_for_a_person_is_the_persons_to_era
     from server.tasks.app import run as h
     from tests.unit.principals import acting_as, principal
 
-    async def directory(org, subject, ch, *, verified=True, conn=None):
+    async def directory(org, subject, ch, **_):
         return []
 
     monkeypatch.setattr(aliases, "_rows", directory)
@@ -327,7 +343,16 @@ async def test_an_admin_finds_a_run_with_no_row_missing_only_without_labels(
 
     async def retract(org, namespace, **kw):
         calls.append(kw)
-        return CreditRetraction(used=0, evidence=0, harm=0, events_written=0, more=False)
+        return CreditRetraction(
+            memories=0,
+            used=0,
+            evidence=0,
+            harm=0,
+            misled=0,
+            likely_used=0,
+            events_written=0,
+            more=False,
+        )
 
     async def run_has_labels(org, namespace, run_id, *, ch=None):
         return labelled
@@ -1035,8 +1060,8 @@ _IDS = {"shown": "id-a", "also-shown": "id-b", "capped": "id-c"}
 
 async def _complete(labels, monkeypatch: pytest.MonkeyPatch, **body: Any) -> Any:
     """run.complete over a fake store; the key lookup records the keys it was asked."""
+    from server.memory.store import usage as usage_store
     from server.tasks.app import run as h
-    from server.tasks.store import runs as runs_store
 
     fake, _ = labels
     fake.one.append(_run_row())
@@ -1046,7 +1071,7 @@ async def _complete(labels, monkeypatch: pytest.MonkeyPatch, **body: Any) -> Any
         asked.append(list(keys))
         return [{"memory_id": _IDS[k], "memory_key": k} for k in keys if k in _IDS]
 
-    monkeypatch.setattr(runs_store, "live_memories_by_key", live_memories_by_key)
+    monkeypatch.setattr(usage_store, "live_memories_by_key", live_memories_by_key)
     with patch.object(h, "get_client", return_value=fake):
         out = await h.handle_run_complete(
             RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed", **body)

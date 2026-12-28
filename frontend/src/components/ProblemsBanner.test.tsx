@@ -89,8 +89,7 @@ describe("ProblemsBanner", () => {
   });
 
   // Fails when an outage the page loaded during stays on screen after ClickHouse answers
-  // again, or when the banner keeps reading health once it has: it reads once a minute
-  // while it says degraded, and only then.
+  // again, or when the banner keeps reading health once it draws nothing.
   it("leads a ClickHouse outage's 503 with it, and clears once health answers again", async () => {
     vi.useFakeTimers();
     const fetch = vi.fn(async () => new Response(JSON.stringify({ status: "ok", problems: [] })));
@@ -111,9 +110,33 @@ describe("ProblemsBanner", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  // Fails when the poll runs where nothing armed it: a degraded banner the reader
-  // dismissed, or an answer that is not degraded.
-  it("reads health once when the degraded banner is dismissed, or the status is ok", async () => {
+  // Fails when a warning whose fix is in force stays on screen until the page is loaded again.
+  it("reads a warning it draws again each minute, and clears once health lists none", async () => {
+    vi.useFakeTimers();
+    const fetch = health({ status: "ok", problems: [] });
+    const warned = async () => new Response(JSON.stringify({ status: "ok", problems: [fakeLlm] }));
+    fetch.mockImplementationOnce(warned).mockImplementationOnce(warned);
+    vi.stubGlobal("fetch", fetch);
+    await act(async () => {
+      render(<ProblemsBanner />);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(screen.getByText(/Loom is running with warnings — 1 problem/)).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(screen.queryByTestId("problems-banner")).not.toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  // Fails when the poll runs where nothing armed it: a banner the reader dismissed, or an
+  // answer the banner draws nothing of.
+  it("reads health once when it is dismissed, or draws nothing while the status is ok", async () => {
     vi.useFakeTimers();
     const outage = vi.fn(async () => new Response(JSON.stringify(down), { status: 503 }));
     vi.stubGlobal("fetch", outage);
@@ -125,18 +148,24 @@ describe("ProblemsBanner", () => {
     expect(outage).toHaveBeenCalledTimes(1);
     first.unmount();
 
-    sessionStorage.clear();
-    invalidateShared();
-    const ok = health({ status: "ok", problems: [fakeLlm] });
-    vi.stubGlobal("fetch", ok);
-    await act(async () => {
-      render(<ProblemsBanner />);
-    });
-    expect(screen.getByText(/Loom is running with warnings — 1 problem/)).toBeInTheDocument();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(120_000);
-    });
-    expect(ok).toHaveBeenCalledTimes(1);
+    const drawsNothing = [
+      { whoami: { authenticated: false }, problem: { ...fakeLlm, severity: "info" } },
+      { whoami: member(["VIEWER"]), problem: fakeLlm },
+    ];
+    for (const { whoami, problem } of drawsNothing) {
+      sessionStorage.clear();
+      invalidateShared();
+      useStore.setState({ whoami });
+      const ok = health({ status: "ok", problems: [problem] });
+      vi.stubGlobal("fetch", ok);
+      const { unmount } = await act(async () => render(<ProblemsBanner />));
+      expect(screen.queryByTestId("problems-banner")).not.toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(ok).toHaveBeenCalledTimes(1);
+      unmount();
+    }
   });
 
   it("renders each warn/error problem with its fix, errors first, and hides info", async () => {

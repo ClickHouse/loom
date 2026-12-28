@@ -12,6 +12,9 @@
           },
           "top_k": {
             "type": "integer"
+          },
+          "live": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -46,17 +49,30 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "source": {
-            "type": "string"
+          "calls": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "query": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source",
+                "query"
+              ]
+            }
           },
-          "query": {
+          "handle": {
             "type": "string"
           }
-        },
-        "required": [
-          "source",
-          "query"
-        ]
+        }
       }
     },
     {

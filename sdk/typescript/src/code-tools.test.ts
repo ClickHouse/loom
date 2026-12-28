@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
+import { fitCodeResult } from "./code-tools.js";
 import { Transport } from "./transport.js";
 
 function harness(data: unknown, status = 200) {
@@ -186,5 +187,27 @@ describe("opt-in code tools", () => {
     expect(small.length).toBeLessThanOrEqual(256);
     expect(JSON.parse(small)).toMatchObject({ client_truncation: { insufficient: true, metadata_omitted: true } });
     expect(JSON.parse(small)).not.toHaveProperty("data");
+  });
+
+  it("keeps the transport reply intact for reuse", () => {
+    const results = [
+      { path: "a.py", body: "α", elided: false },
+      { path: "b.py", body: "😀".repeat(400) },
+    ];
+    const data = {
+      results,
+      has_more: true,
+      next_cursor: "p".repeat(99),
+      retrieval_work: { stage_ms_vector: 16, vector_leg_failed: 1 },
+    };
+    const reply = { op: "code.search", data };
+    const wire = JSON.stringify(reply);
+    const cut = JSON.parse(fitCodeResult(reply, 640));
+    expect(cut.data).toEqual({ ...data, results: [results[0], { ...results[1], body: "", elided: true }] });
+    expect(cut.client_truncation.omitted_bodies).toBe(1);
+    const narrow = JSON.parse(fitCodeResult(reply, 360));
+    expect(narrow.client_truncation.omitted_rows.results).toBeGreaterThan(0);
+    expect(fitCodeResult(reply, 8000)).toBe(wire);
+    expect(JSON.stringify(reply)).toBe(wire);
   });
 });

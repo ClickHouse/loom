@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from collections.abc import Sequence
 from typing import Any
 
 from server.memory.domain.decision_schema import SCHEMA_FIELDS, SCHEMA_NAME, Stage
 from server.memory.domain.decision_statement import alternatives, collapse_ws
+from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.files import detect_value_files
+from server.memory.domain.triples_follow_rows import named_in
 
 MAX_ALTERNATIVES = 10
 ALTERNATIVE_CHARS = 300
@@ -134,8 +137,8 @@ def label_fields(payload: dict[str, Any]) -> list[str]:
 
 def blacklist_fields(payload: dict[str, Any]) -> list[str]:
     """Every caller-written field of the decision as the record stores it: what the
-    blacklist reads, the label fields plus `decision_maker` and `run_id`."""
-    extra = [str(payload.get(f) or "") for f in ("decision_maker", "run_id")]
+    blacklist reads, the label fields plus `decision_maker`, `owner` and `run_id`."""
+    extra = [str(payload.get(f) or "") for f in ("decision_maker", "owner", "run_id")]
     return label_fields(payload) + [t for t in extra if t.strip()]
 
 
@@ -144,6 +147,17 @@ def decision_files(payload: dict[str, Any]) -> list[str] | None:
     outcome's); None when it names none, so a re-record keeps the row's files."""
     texts = [str(payload.get(f) or "") for f in _TEXT_FIELDS] + alternatives(payload)
     return detect_value_files("\n".join(texts)) or None
+
+
+def kept_names(stored: Sequence[str], before: Sequence[str], after: Sequence[str]) -> list[str]:
+    """The names on a decision's row (`stored`) that a rewrite of its texts from `before` to
+    `after` keeps: each one except those `before` writes and `after` no longer does, by the
+    name test a revision keeps a row's entities by (`named_in`). A name neither side
+    writes stays: one a quote the rewrite leaves alone writes, or one the entity extractor
+    read into the text."""
+    names = public_entities(stored)
+    gone = set(named_in("\n".join(before), names)) - set(named_in("\n".join(after), names))
+    return [n for n in names if n not in gone]
 
 
 def has_outcome(record: dict[str, Any]) -> bool:

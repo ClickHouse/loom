@@ -337,6 +337,26 @@ async def test_a_token_whose_claim_reaches_the_repository_writes_as_a_member(
     assert cmw.admitted_as_code_member() is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", sorted(cmw.CODE_MEMBER_WRITE_OPS))
+async def test_a_read_only_bot_writes_no_team_row_where_it_is_a_member(op: str) -> None:
+    """Fails when a read-only bot's token, capped at viewer on a repository its subject
+    holds a grant on (an agent lent one), is admitted as a member's write there: the
+    ordinary gate's refusal stands."""
+    from server.auth.bot_flags import BotFlags
+
+    auth = _token(
+        namespaces=("code-clickhouse",),
+        ns_roles=(("code-clickhouse", "viewer"),),
+        bot_flags=BotFlags(read_only=True),
+    )
+    set_current_auth(auth)
+    with pytest.raises(PermissionError) as refused:
+        await cmw.authorize_op(auth, OPERATIONS_BY_NAME[op], org=ORG, namespace="code-clickhouse")
+    assert not re.search(_MEMBER_REFUSAL, str(refused.value))
+    assert cmw.admitted_as_code_member() is False
+
+
 # --- the handlers' own-row check -----------------------------------------------------
 
 
@@ -418,6 +438,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, existing: memory_repo.MemoryRow | Non
         return existing
 
     monkeypatch.setattr("server.memory.store.get_by_key", _existing)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _existing)
     monkeypatch.setattr("server.memory.store.get_by_id", _existing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(_bl, "get_client", lambda: ch, raising=False)

@@ -114,12 +114,14 @@ async def test_search_as_of_filters_hits(agent) -> None:
         "Deploy on Tuesday only.",
         memory_type="preference",
         valid_at=datetime(2023, 1, 1),
+        wait_for_verdict=True,  # the searches below read it
     )
     await agent.memory.set(
         "deploy_window_new",
         "Deploy on Tuesday or Thursday.",
         memory_type="preference",
         valid_at=datetime(2026, 1, 1),
+        wait_for_verdict=True,
     )
 
     # Without as_of, both rows are candidates

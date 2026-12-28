@@ -80,12 +80,15 @@ function linked(call: Record<string, unknown>, rows: Entry[]) {
   };
 }
 
-/** namespace.worklist's count of the changed upstreams, as the Review queue's counts read it:
- *  `groups` upstreams, or a kind the server does not know (null). */
-const counted = (groups: number | null, capped = false) =>
-  groups === null
-    ? { kinds: [], unknown_kinds: [KIND] }
-    : { kinds: [{ kind: KIND, total: groups, groups_total: groups, capped, settle_role: "writer" }] };
+/** namespace.worklist's counts of the tab's two kinds, as the Review queue's counts read them:
+ *  `groups` changed upstreams, or a kind the server does not know (null), and no replaced
+ *  decision that a memory still names. */
+const counted = (groups: number | null, capped = false) => {
+  const named = { kind: "names_replaced", total: 0, groups_total: 0, capped: false, settle_role: "writer" };
+  return groups === null
+    ? { kinds: [named], unknown_kinds: [KIND] }
+    : { kinds: [{ ...named, kind: KIND, total: groups, groups_total: groups, capped }, named] };
+};
 
 /** Each read of the tab's list answers `list(n, body)` with n counting those reads from 1,
  *  and memory.link settles what `rows` lists. The bodies of both are recorded. The Review
@@ -140,9 +143,65 @@ for (const [when, answer, query, shown] of PROBES) {
     }
     await expect(tab).toBeVisible();
     // Named by the address, it opens even with nothing to settle, and says so.
-    if (query) await expect(panelOf(page).getByText("Nothing here rests on a change any more")).toBeVisible();
+    if (query) await expect(panelOf(page).getByText("No memory here waits on a change any more")).toBeVisible();
   });
 }
+
+test("a reader can repeat an incomplete check for earlier decisions without losing the other list", async ({
+  page,
+}) => {
+  await installApi(page);
+  const { reads } = await serveTab(page, () => worklist([entry("decisions/db")]), []);
+  let checks = 0;
+  await page.route("**/v1/namespace.worklist", (r) => {
+    const body = posted(r);
+    if (body.count_only || !Array.isArray(body.kinds) || !body.kinds.includes("names_replaced")) return r.fallback();
+    const capped = ++checks === 1;
+    return r.fulfill({
+      json: {
+        kinds: [{ kind: "names_replaced", total: capped ? 0 : 1, capped }],
+        entries: capped
+          ? []
+          : [
+              {
+                kind: "names_replaced",
+                ref: "setup-row",
+                target_key: "setup/tests",
+                agent: "team",
+                user_id: "-",
+                session_id: "-",
+                replaced: {
+                  name: "CACHE_URL",
+                  about: "the cache",
+                  change: "replaced",
+                  changed_at: "2026-12-12T14:05:00Z",
+                  namespace: NAMESPACE,
+                  memory_key: "decisions/cache",
+                  memory_id: "next-cache",
+                  agent: "planner",
+                  user_id: "-",
+                  session_id: "-",
+                  text: "",
+                },
+              },
+            ],
+      },
+    });
+  });
+  await page.goto(TAB);
+  const panel = panelOf(page);
+  const held = panel.getByRole("button", { name: "Open decisions/db", exact: true });
+  const retry = panel.getByRole("button", { name: "Check again" });
+  await expect(held).toBeVisible();
+  await expect(panel.getByText(/could not finish checking/)).toBeVisible();
+  await retry.click();
+  await expect(panel.getByRole("button", { name: "Open setup/tests" })).toBeVisible();
+  await expect(held).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await expect(panel.getByRole("region", { name: "Memories about earlier decisions" })).toBeFocused();
+  expect(checks).toBe(2);
+  expect(reads).toHaveLength(1);
+});
 
 test("a settle removes its row at once and puts the focus on the next row's Open; a re-list that started before a settle does not bring its row back", async ({
   page,
@@ -206,7 +265,7 @@ test("a settle removes its row at once and puts the focus on the next row's Open
   await panel
     .getByRole("button", { name: "Still holds after this change: decisions/cache, upstream assumption/pg" })
     .click();
-  await expect(panel.getByText("Nothing here rests on a change any more")).toBeFocused();
+  await expect(panel.getByText("No memory here waits on a change any more")).toBeFocused();
   expect(links.map((l) => l.from_key)).toEqual(["decisions/db", "decisions/cache"]);
 
   // The re-list answers with both settled rows; neither comes back, and the row flagged since

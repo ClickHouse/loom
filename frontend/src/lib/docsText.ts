@@ -113,6 +113,7 @@ export const DOCS_TEXT = {
   // An anchor's or a part's state, and a part's change kind.
   "ui.state.fresh": "Current",
   "ui.state.moved": "Moved",
+  "ui.state.renamed": "Renamed",
   "ui.state.changed": "Changed",
   "ui.state.missing": "Missing",
   "ui.state.pending": "Waiting for a check",
@@ -123,13 +124,16 @@ export const DOCS_TEXT = {
   "ui.state.gone": "Source unavailable",
   "ui.change.signature": "signature change",
   "ui.change.body": "body change",
+  // A vocabulary code ref's change; a body edit is never one.
+  "ui.change.members": "member change",
+  "ui.change.columns": "column change",
   "ui.channel.frontmatter": "Frontmatter",
   "ui.channel.inline": "Inline",
   "ui.channel.automatic": "Automatic",
   // The Library's filters and their empty views.
   "ui.filter.mine": "Assigned to me",
-  "ui.mine.empty": "Nothing here is assigned to you; set stewards with Stewardship…",
-  "ui.mine.stewardship": "Stewardship…",
+  "ui.mine.empty": "Nothing is assigned to you. Open Owners & review dates…",
+  "ui.mine.stewardship": "Owners & review dates…",
   "ui.not_supported": "This server does not support {field}; nothing was listed.",
   // A write an older server answered without applying a field it sent; `stored` when the
   // write stands without it.
@@ -164,6 +168,9 @@ export const DOCS_TEXT = {
   // The worklist's kind of sections with an open mark, and Stewardship's count of them.
   "ui.worklist.stale_section": "Possibly stale sections",
   "ui.worklist.open_section": "Open {section} of {uri} in Documents",
+  // The worklist's kind of team vocabulary terms whose code changed.
+  "ui.worklist.stale_term": "Possibly stale terms",
+  "ui.worklist.open_term": "Open {term} in Structure",
   "ui.stewardship.open_marks": "Open marks: {n}",
   "ui.trend.title": "Open marks, last 30 days",
   "ui.trend.table": "As a table",
@@ -233,6 +240,10 @@ export const DOCS_TEXT = {
   "ui.settings.body_marks": "Body-only code changes",
   "ui.settings.body_demote": "Demote",
   "ui.settings.body_label": "Label: listed and labelled, not demoted",
+  // A source's deletion action, in its Contract section: the words of the server field's
+  // description (tests/unit/test_frontend_card_mirrors.py).
+  "ui.contract.deletion_lag_action.help":
+    "What reads do once the source's deletion clock is past its bound. Flag (the default) shows the clock behind. Withhold leaves the source's documents out of every read, and searches of its namespace scan instead of reading the vector index, which costs more CPU for each search. A mirrored source or a worker copy always withholds, so Flag is refused for it.",
   // A shared source's repository, in the source dialog.
   "ui.source.repo": "Repository its documents describe",
   "ui.source.repo_hint":
@@ -314,6 +325,18 @@ export const DOCS_TEXT = {
   "ui.links.value": "Value",
   // After a text write: the frontmatter values not served as properties, each `key: why`.
   "ui.links.properties_skipped": "Stored; not served as properties: {skipped}.",
+  // The Properties panel's Facets block, and where each value came from with Explain on.
+  "ui.facets.title": "Facets",
+  "ui.facets.field": "Field",
+  "ui.facets.values": "Values",
+  "ui.facets.explain": "Explain",
+  "ui.facets.explain_loading": "Reading where each value came from…",
+  "ui.facets.explain_retry": "Retry",
+  "ui.facets.explain_unserved": "This server does not explain facets yet.",
+  "ui.facets.from": "{rule} · {input}",
+  "ui.facets.entry": "map entry {n}",
+  "ui.facets.generation": "template {generation}",
+  "ui.facets.inputs": "from {inputs}",
   "ui.links.replaced_by": "Replaced by {title}",
   "ui.links.replaced_by_unreadable": "Replaced by a document you can't read",
   "ui.links.replaces": "Replaces…",
@@ -336,6 +359,70 @@ export const DOCS_TEXT = {
   "ui.links.filter_max": "At most {n} property filters.",
   "ui.links.hide_replaced": "Hide replaced",
   "ui.links.none": "No document here matches these filters.",
+  // The document view's Links section: its controls, its rows by hop and the server's cuts.
+  "ui.item_links.heading": "Links",
+  "ui.item_links.depth": "Depth",
+  "ui.item_links.step_one": "1 step",
+  "ui.item_links.step_two": "2 steps",
+  "ui.item_links.direction": "Direction",
+  "ui.item_links.both": "Both",
+  "ui.item_links.outgoing": "Outgoing",
+  "ui.item_links.incoming": "Incoming",
+  "ui.item_links.leads": "Show leads",
+  "ui.item_links.relations": "Relations",
+  "ui.item_links.all_relations": "All relations",
+  "ui.item_links.hop_direct": "Directly linked",
+  "ui.item_links.hop_two": "Two steps away",
+  "ui.item_links.hop_more": "{n} steps away",
+  "ui.item_links.edge_out": "outgoing",
+  "ui.item_links.edge_in": "incoming",
+  "ui.item_links.asserter_count": "asserted by {n}",
+  "ui.item_links.lead_badge": "Lead",
+  "ui.item_links.state.revised": "Revised",
+  "ui.item_links.state.gone": "Deleted",
+  "ui.item_links.state.unresolved": "Not found",
+  "ui.item_links.moved_from": "moved from {address}",
+  "ui.item_links.node_cut": "More links",
+  "ui.item_links.hub": "Hub: {n} links, not expanded",
+  "ui.item_links.more": "Show more",
+  "ui.item_links.cut_nodes": "Stopped at the node limit.",
+  "ui.item_links.cut_reply": "Stopped at the reply size limit.",
+  "ui.item_links.depth_clamped": "Depth limited to {n} by this server.",
+  "ui.item_links.empty_strong": "No strong links.",
+  "ui.item_links.empty_all": "No links.",
+  "ui.item_links.empty_stored_strong": "No strong stored links.",
+  "ui.item_links.empty_stored_all": "No stored links.",
+  "ui.item_links.missing": "This document is not available.",
+  "ui.item_links.retry": "Retry",
+  // Include derived: the links the namespace's derived rules compute at read, listed apart.
+  "ui.item_links.derived.label": "Include derived",
+  "ui.item_links.derived.hint": "Links computed at read from this namespace's rules. Nothing is stored.",
+  "ui.item_links.derived.heading": "Derived",
+  "ui.item_links.derived.empty": "No derived links.",
+  "ui.item_links.derived.filtered":
+    "Derived links come only from the rules the Relations filter names. Clear it to apply every rule.",
+  "ui.item_links.derived.via": "via",
+  "ui.item_links.derived.field": "derived links",
+  "ui.item_links.derived.relation_retired": "{rule} answers nothing: its relation {relation} was retired.",
+  "ui.item_links.derived.nodes": "{rule} stopped at the node limit.",
+  "ui.item_links.derived.seeds": "{rule} stopped where one step reached too many items.",
+  "ui.item_links.derived.hub": "{rule} did not walk through an item with too many links.",
+  "ui.item_links.derived.rules_capped": "{rule} was not walked: this read reached its limit on rules.",
+  "ui.item_links.derived.rule_unreadable": "{rule} is stored in a form this server cannot read.",
+  "ui.item_links.derived.rule_too_long": "{rule} was skipped: its path is longer than this server allows.",
+  // A reason this build has no words for, shown by its code after the line.
+  "ui.item_links.derived.warning": "{rule} answered fewer links than it could:",
+  // An agent's finding among the links, and Confirm, which makes it a person's decision.
+  "ui.item_links.finding.chip": "Agent finding",
+  "ui.item_links.finding.by": "by {agents}",
+  "ui.item_links.finding.decided": "Decided",
+  "ui.item_links.finding.confirmed_by": "confirmed by {people}",
+  "ui.item_links.finding.confirm": "Confirm",
+  "ui.item_links.finding.confirm_title": "Confirm this finding?",
+  "ui.item_links.finding.confirm_message":
+    'It becomes a decided link between {item} and the finding "{record}", recorded as your decision. It stays until the finding\'s record is erased.',
+  "ui.item_links.finding.changed": "The finding changed since it was shown. The links were read again.",
+  "ui.item_links.finding.not_served": "This server does not confirm findings yet. Try again after the upgrade.",
   // Library › Checks: the document check of the namespace shown.
   "ui.checks.button": "Checks",
   "ui.checks.title": "Document checks",
@@ -575,18 +662,38 @@ export const DOCS_TEXT = {
   "ui.structure.status.pending": "Pending",
   "ui.structure.status.retired": "Retired",
   "ui.structure.status.rejected": "Rejected",
+  "ui.structure.status.hidden": "Hidden",
   "ui.structure.find": "Find a term",
   "ui.structure.find_none": "No term matches {text}.",
   "ui.structure.filter": "Show",
   "ui.structure.filter.live": "Accepted and pending",
-  "ui.structure.filter.retired": "Retired and rejected",
-  "ui.structure.empty": "No term yet. Add a term.",
-  "ui.structure.empty_viewer": "No term yet.",
-  "ui.structure.empty_retired": "No retired or rejected term.",
+  "ui.structure.filter.retired": "Retired, rejected and hidden",
+  // Origin filters rows by where a term comes from: the namespace's own or Loom's seed.
+  "ui.structure.origin": "Origin",
+  "ui.structure.origin.all": "All",
+  "ui.structure.origin.namespace": "Set in {namespace}",
+  "ui.structure.origin.org": "From org {org}",
+  // The org scope's own terms are the org's.
+  "ui.structure.origin.org_own": "Set in org {org}",
+  "ui.structure.origin.seed": "From the seed",
+  // The first-run block, shown while the namespace sets nothing: every namespace lists the seed.
+  "ui.structure.empty": "{namespace} has no terms of its own yet.",
+  "ui.structure.empty_live": "No accepted or pending term.",
+  "ui.structure.empty_origin.namespace": "No term set in {namespace}.",
+  "ui.structure.empty_origin.org": "No term from org {org}.",
+  "ui.structure.empty_origin.org_own": "No term set in org {org}.",
+  "ui.structure.empty_changed": "No term changed by org {org} in the last 7 days.",
+  "ui.structure.empty_org": "Org {org} has no terms of its own yet.",
+  "ui.structure.empty_origin.seed": "No term from the seed.",
+  "ui.structure.empty_retired": "No retired, rejected or hidden term.",
   "ui.structure.terms": "{n} terms",
   "ui.structure.terms_one": "1 term",
   "ui.structure.terms_shown": "{shown} of {n} terms",
   "ui.structure.add": "Add term",
+  "ui.structure.draft_from_code": "Draft from code",
+  "ui.structure.draft_from_code_tip":
+    "Drafts entity types from the domain types in this namespace's indexed repositories; no model call.",
+  "ui.structure.draft_from_code_answering": "An answer is still coming in.",
   "ui.structure.edit": "Edit {name}",
   "ui.structure.accept": "Accept",
   "ui.structure.accept_named": "Accept {name}",
@@ -603,17 +710,84 @@ export const DOCS_TEXT = {
   "ui.structure.restored": "Restored {name}.",
   "ui.structure.restored_pending": "Restored {name} as pending; accept it to use it.",
   "ui.structure.saved": "Saved {name}.",
+  // A save a server a release behind answered with `if_match_sha256` in `ignored_args`.
+  "ui.structure.saved_unchecked":
+    "Saved. The server that answered is older and did not check whether the term changed since you opened it.",
   "ui.structure.undo": "Undo",
+  // An Undo pressed while another write of its row runs: a row takes one write at a time.
+  // Its toast offers `undo_retry`, which sends the Undo again.
+  "ui.structure.undo_busy": "Another change to {name} is being saved; nothing was undone.",
+  // The action of an Undo that failed short of a refusal, or met another write of its row:
+  // the same Undo, since the Undo's own toast left as it ran.
+  "ui.structure.undo_retry": "Retry",
   "ui.structure.change_failed": "Couldn't change {name}",
+  // A row action or a save the term already stood as: nothing was written (`written: false`).
+  "ui.structure.unchanged": "{name} is already stored this way; nothing changed.",
+  // A save refused because the term changed after it was read (409 ontology_entry_moved).
+  "ui.structure.moved_row": "{by} changed {name} {ago}, after this list was read; try again on the updated row.",
+  "ui.structure.moved": "{by} changed this term {ago}, after you opened it.",
+  "ui.structure.moved_someone": "Someone",
+  // A tune draft's accept or reject refused because the namespace stored the name since.
+  "ui.tune.moved": "{by} changed {name} {ago}, after these drafts were read.",
+  "ui.structure.moved_checking": "Checking what changed…",
+  "ui.structure.moved_unread": "Couldn't read the term as it is now.",
+  "ui.structure.moved_unshown": "The change is to fields this dialog does not show, such as the entity kind.",
+  "ui.structure.moved_field": "Field",
+  "ui.structure.moved_none": "None",
+  "ui.structure.moved_yes": "Yes",
+  "ui.structure.moved_no": "No",
+  "ui.structure.moved_save_mine": "Save mine over it",
+  "ui.structure.moved_reload": "Reload",
   "ui.structure.row_aliases": "Aliases: {aliases}",
+  "ui.structure.row_parent": "a kind of {parent}",
   "ui.structure.row_notes": "Usage notes:",
   "ui.structure.refs_hidden": "+{n} in repositories you cannot read",
   "ui.structure.relation_seed": "Seed",
-  "ui.structure.relation_namespace": "Namespace",
+  // A seed relation whose relation fields the namespace set: later seed changes skip it.
+  "ui.structure.seed_copy": "{namespace}'s copy",
+  "ui.structure.memory_facts_used": "Used for memory facts",
+  "ui.structure.memory_facts_unused": "Used for links. Not used for memory facts.",
   "ui.structure.relation_inverse_shown": "inverse {inverse}",
-  "ui.structure.relation_updated": "updated",
-  "ui.structure.relation_by": "by {creator}",
+  // A row's last change, a link to the Audit log filtered to the term; on an inherited term it
+  // names the layer that made it.
+  "ui.structure.updated": "updated",
+  "ui.structure.updated_by": "by {who}",
+  "ui.structure.updated_org": "(org {org})",
+  "ui.structure.updated_own": "({namespace}'s code refs and aliases)",
+  "ui.structure.updated_named": "{updated} ({when}): Audit log of {name}",
   "ui.structure.relation_no_change": "—",
+  "ui.structure.entity_kind": "Entity kind",
+  "ui.structure.entity_add": "Add entity kind",
+  "ui.structure.entity_edit": "Edit entity kind",
+  "ui.structure.entity_name_invalid":
+    "Only a type named in lower-case letters, digits and underscores, starting with a letter, can be an entity kind.",
+  "ui.structure.entity_summary": "Key {pattern}",
+  "ui.structure.entity_match_keys": "match keys {keys}",
+  "ui.structure.entity_contact": "contact",
+  "ui.structure.entity_context": "context {context}",
+  // A decision relation's row, a namespace row of its name or of its inverse's that links
+  // no longer use, and a namespace relation that lists one of their spellings.
+  "ui.structure.relation_reserved": "Links under this name are written only by Loom, from decision lineage.",
+  "ui.structure.relation_shadowed":
+    "This namespace keeps its own copy of the {name} relation's fields, which links no longer use. Register it under another name, point source profiles and schemas at that name, then drop the copy from the row's menu.",
+  // The org scope's: the copy is the org layer's.
+  "ui.structure.relation_shadowed_org":
+    "Org {org} keeps its own copy of the {name} relation's fields, which links no longer use. Register it under another name, point source profiles and schemas at that name, then drop the copy from the row's menu.",
+  "ui.structure.relation_spelling_shadowed":
+    "Links no longer use this relation: {name} now spells one of Loom's decision relations. Register it under another name, point source profiles and schemas at that name, then retire this one.",
+  "ui.structure.relation_alias_shadowed":
+    "Links read {spellings} as one of Loom's decision relations, not as this one. Edit this relation to give it another inverse or alias.",
+  "ui.structure.relation_drop_copy": "Drop this namespace's copy",
+  // The org scope's: the copy is the org layer's.
+  "ui.structure.relation_drop_copy_org": "Drop org {org}'s copy",
+  "ui.structure.relation_drop_copy_title": "Drop this namespace's copy of {name}?",
+  "ui.structure.relation_drop_copy_body":
+    "Links already ignore it. The copy's description and memory-facts use stay in this namespace.",
+  // The org scope's, read above the reach of the follow that drops the org's copy.
+  "ui.structure.relation_drop_copy_body_org":
+    "Links already ignore it. The copy's description and memory-facts use stay in org {org}.",
+  "ui.structure.relation_dropped_copy": "Dropped this namespace's copy of {name}",
+  "ui.structure.relation_dropped_copy_org": "Dropped org {org}'s copy of {name}",
   "ui.structure.title_add": "Add term",
   "ui.structure.title_edit": "{kind} {name}",
   "ui.structure.kind": "Kind",
@@ -622,6 +796,7 @@ export const DOCS_TEXT = {
   "ui.structure.taken": "{name} is already {kind} ({status}).",
   "ui.structure.taken_fold": "{name} matches the same words as {kind} {other} ({status}).",
   "ui.structure.taken_alias": "{name} is an alias of {kind} {other} ({status}).",
+  "ui.structure.taken_inverse": "{name} is the inverse of {kind} {other} ({status}).",
   "ui.structure.taken_open": "Open {other}",
   "ui.structure.taken_reason": "Change the name, or open {other}.",
   "ui.structure.agents_see": "What agents see",
@@ -637,7 +812,18 @@ export const DOCS_TEXT = {
   "ui.structure.notes_left_ten": "10 characters left",
   "ui.structure.notes_limit": "At the limit",
   "ui.structure.aliases": "Aliases",
-  "ui.structure.aliases_help_entity": "Other names of this type, separated by commas. At most 16.",
+  "ui.structure.aliases_help_entity":
+    "Other names for this type, separated by commas; delivery, extraction and filters accept them. At most 16.",
+  "ui.structure.parent_type": "Parent type",
+  "ui.structure.parent_none": "None (a top-level type)",
+  // An entity type as the Parent type select and a subtype's row name it.
+  "ui.structure.parent_option": "{name}, a kind of {parent}",
+  "ui.structure.parent_help":
+    "Relations whose endpoint types name the parent type take this type too, and agents read it as a kind of the parent type.",
+  "ui.structure.parent_empty": "No other accepted entity type to pick.",
+  // A save a server a release behind answered with `parent_type` in `ignored_args`.
+  "ui.structure.parent_not_saved":
+    "Saved without the parent type: this server does not support parent types yet; try again after its upgrade.",
   "ui.structure.aliases_help_relation": "Upstream spellings stored under this name, separated by commas. At most 16.",
   "ui.structure.aliases_max": "At most 16 aliases.",
   "ui.structure.aliases_older_server":
@@ -652,6 +838,8 @@ export const DOCS_TEXT = {
   "ui.structure.ref_add": "Add code ref",
   "ui.structure.refs_max": "At most 8 code refs.",
   "ui.structure.refs_max_hidden": "At most 8 code refs; {h} more are in repositories you cannot read.",
+  "ui.structure.refs_unread":
+    "Code refs can't be changed now: the server could not read every ref this term stores, and a change could drop the ones it hid. Reload the page to try again.",
   "ui.structure.ref.empty": "Write <repo>:<path>#<Symbol>, or remove this ref.",
   "ui.structure.ref.no_path": "Name a file: <repo>:<path>#<Symbol>.",
   "ui.structure.ref.colon_in_path": "A path cannot hold ':'. Write <repo>:<path>#<Symbol>.",
@@ -703,10 +891,559 @@ export const DOCS_TEXT = {
   "ui.structure.relation_cardinality_one": "One",
   "ui.structure.relation_cardinality_many": "Many",
   "ui.structure.relation_seed_copy":
-    "Saving a change to the inverse, direction, authority, endpoint types, attributes or aliases makes a namespace copy of this seed relation. This namespace then uses the copy's fields, not later changes to the seed.",
+    "Saving a change to the inverse, direction, authority, endpoint types, attributes or aliases makes a copy for {namespace}; {namespace} then uses the copy's fields, not later changes to the seed.",
   "ui.structure.relation_follow_seed": "Follow the seed",
   "ui.structure.relation_follow_seed_confirm":
-    "The inverse, direction, authority, endpoint types, attributes and aliases set for {name} here are cleared, and the seed relation's fields apply again.",
+    "The inverse, direction, authority, endpoint types, attributes and aliases set for {name} here are cleared, and the seed relation's fields apply again. Memory-facts use does not change.",
+  // A seed term in the term dialog, and the live text beside Save from the line preview's
+  // `layer_effect`.
+  "ui.structure.seed_line": "From the seed; hide it in {namespace} from the row menu.",
+  "ui.structure.layer_follows": "Saves {namespace}'s own fields; {namespace} keeps following the seed.",
+  "ui.structure.layer_copies": "Makes a copy for {namespace}.",
+  // A new name that a seed term applying here folds as its name or alias, which a hide here frees.
+  "ui.structure.taken_reason_inherited":
+    "Change the name, or hide {other} in {namespace} from its row menu if {namespace} does not use it.",
+  "ui.structure.taken_reason_reserved": "Change the name: {other} is one of Loom's decision relations.",
+  // What a row does with a seed term (`namespace.set_inherited_ontology`), and its toasts.
+  "ui.structure.inherited.follow": "Follow the seed",
+  "ui.structure.inherited.follow_org": "Follow the org",
+  "ui.structure.inherited.hide": "Hide in {namespace}",
+  "ui.structure.inherited.show": "Show again",
+  "ui.structure.inherited.use_for_memory_facts": "Use for memory facts",
+  "ui.structure.inherited.stop_using_for_memory_facts": "Stop using for memory facts",
+  // Offered only while the org layer is in play (`inheritedActions`).
+  "ui.structure.inherited.inherit_memory_facts": "Inherit memory-facts use from org {org}",
+  "ui.structure.inherited_show_named": "Show {name} again",
+  "ui.structure.inherited_done.follow": "{name} follows the seed again in {namespace}.",
+  "ui.structure.inherited_done.follow_org": "{name} follows the org again in {namespace}.",
+  "ui.structure.inherited_done.hide": "{name} is hidden in {namespace}.",
+  "ui.structure.inherited_done.show": "{name} applies in {namespace} again.",
+  "ui.structure.inherited_done.show_pending": "{name} is pending in {namespace} again; accept it to use it.",
+  "ui.structure.inherited_done.use_for_memory_facts": "{name} is used for memory facts in {namespace}.",
+  "ui.structure.inherited_done.stop_using_for_memory_facts":
+    "{name} is no longer used for memory facts in {namespace}.",
+  "ui.structure.inherited_done.inherit_memory_facts": "{name} takes the seed's memory-facts use in {namespace} again.",
+  // While the org layer is in play, what is inherited is the org's use.
+  "ui.structure.inherited_done.inherit_memory_facts_org":
+    "{namespace} inherits {name}'s memory-facts use from org {org} again.",
+  "ui.structure.inherited_done.copy": "{name} keeps its copy in {namespace} again.",
+  "ui.structure.inherited_unsupported":
+    "This server does not support hiding, showing or following inherited terms yet; try again after its upgrade.",
+  "ui.structure.memory_facts_unsupported":
+    "This server does not support choosing the relations memory facts use yet; try again after its upgrade.",
+  "ui.structure.memory_facts_title": "Use {name} for memory facts in {namespace}?",
+  "ui.structure.memory_facts_check_failed": "Could not check what using {name} changes. Nothing was saved.",
+  // The verbs facts store that the vocabulary does not hold (`namespace.ontology_verbs`).
+  "ui.structure.verbs.heading": "Verbs in facts but not in the vocabulary",
+  "ui.structure.verbs.loading": "Loading…",
+  "ui.structure.verbs.failed": "Could not read the verbs in facts.",
+  "ui.structure.verbs.retry": "Retry",
+  "ui.structure.verbs.row": "{stored}: {n} facts in {memories} memories",
+  "ui.structure.verbs.row_one": "{stored}: 1 fact in {memories} memories",
+  "ui.structure.verbs.add_named": "Add a term for {stored}",
+  "ui.structure.verbs.more": "More verbs are outside the vocabulary.",
+  "ui.structure.verbs.stored_as": "Facts store this verb as {stored}; write it as people say it.",
+  "ui.structure.verbs.stored_other":
+    "Stored as {form}, not {stored}; facts stored as {stored} would stay outside the vocabulary.",
+  // The toolbar's More menu, and Export vocabulary (`namespace.export_ontology`): its dialog
+  // and the status line's sentence.
+  "ui.structure.more": "More",
+  "ui.structure.export.open": "Export vocabulary",
+  "ui.structure.export.title": "Export vocabulary",
+  "ui.structure.export.format": "Format",
+  "ui.structure.export.yaml": "YAML",
+  "ui.structure.export.json": "JSON",
+  "ui.structure.export.with_meta": "Include Loom's version of each term",
+  "ui.structure.export.with_meta_help":
+    "Leave this off for a file you keep in a repository: these lines change with every write to a term in Loom.",
+  "ui.structure.export.submit": "Export",
+  "ui.structure.export.busy": "Exporting the vocabulary…",
+  "ui.structure.export.failed": "Could not export the vocabulary.",
+  "ui.structure.export.retry": "Retry",
+  "ui.structure.export.done": "Exported {n} terms.",
+  "ui.structure.export.done_one": "Exported 1 term.",
+  "ui.structure.export.refs_hidden": "{n} code refs in repositories you cannot read were left out.",
+  "ui.structure.export.refs_hidden_one": "1 code ref in a repository you cannot read was left out.",
+  "ui.structure.export.unreadable": "{n} terms this server cannot read were left out ({names}).",
+  "ui.structure.export.unreadable_one": "1 term this server cannot read was left out ({names}).",
+  "ui.structure.export.past_plan": "The file is {size} MiB, past the {limit} MiB a plan reads: apply it in parts.",
+  "ui.structure.files_unsupported": "This server does not support ontology files yet; try again after its upgrade.",
+  // Apply file (`namespace.plan_ontology`, then `namespace.apply_ontology`): its dialog, the
+  // review table, the status line's sentence and the multi-term actions' toasts.
+  "ui.structure.review.open": "Apply file",
+  "ui.structure.review.open_first": "Apply a file",
+  "ui.structure.review.preview_first": "Preview a file",
+  "ui.structure.review.title": "Apply file",
+  "ui.structure.review.upload": "loom-ontology/1 file",
+  "ui.structure.review.upload_help":
+    "A file exported with Loom's version of each term is compared term by term with what Loom held at export, so edits made here since then are kept.",
+  "ui.structure.review.base_label": "Compare with an earlier version of the file",
+  "ui.structure.review.base_picked": "Compared with {file}",
+  "ui.structure.review.base_remove": "Remove",
+  "ui.structure.review.base_remove_named": "Remove the earlier version {file}",
+  "ui.structure.review.base_format":
+    "{file} is {format}, and the file is {expected}: pick the earlier version in {expected}.",
+  "ui.structure.review.mode": "Mode",
+  "ui.structure.review.mode_update": "Create and update",
+  "ui.structure.review.mode_create": "Create only: never change a term Loom holds",
+  "ui.structure.review.prune": "Also retire terms not in the file",
+  "ui.structure.review.prune_title": "Retire {n} terms not in the file?",
+  "ui.structure.review.prune_title_one": "Retire 1 term not in the file?",
+  "ui.structure.review.prune_base":
+    "Only terms the earlier version held are retired; a term added in Loom since stays.",
+  "ui.structure.review.prune_no_base":
+    "With no earlier version to compare with, every term not in the file is retired, terms added in Loom included.",
+  "ui.structure.review.prune_names": "Retires {names}.",
+  "ui.structure.review.prune_names_more": "Retires {names} and {n} more.",
+  "ui.structure.review.prune_confirm": "Retire them",
+  "ui.structure.review.retarget": "Apply to {namespace} anyway",
+  "ui.structure.review.reading": "Reading the file…",
+  "ui.structure.review.checking": "Checking {file}…",
+  "ui.structure.review.nothing": "Nothing to change: every term in the file matches {namespace}.",
+  "ui.structure.review.too_large":
+    "{file} is {size} MiB; the limit is {limit} MiB. Split it into parts and apply each without retiring terms not in the file, or each with its own earlier version.",
+  "ui.structure.review.base_too_large":
+    "{file} is {size} MiB; the limit is {limit} MiB. Pick an earlier version that holds only the terms the file holds.",
+  "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s.",
+  "ui.structure.review.file_busy": "Too many file checks in {namespace} right now; try again in {s} s",
+  "ui.structure.review.plan_failed": "Could not check the file.",
+  // After a re-plan that failed, following the sentence of the plan still shown: the controls
+  // show that plan's options again.
+  "ui.structure.review.plan_kept": "The options are back to those of this preview.",
+  "ui.structure.review.apply_failed": "Could not apply the file.",
+  "ui.structure.review.retry": "Retry",
+  "ui.structure.review.changed_since": "{n} terms changed in Loom after this preview.",
+  "ui.structure.review.changed_since_one": "1 term changed in Loom after this preview.",
+  "ui.structure.review.applied": "Applied {n} changes.",
+  "ui.structure.review.applied_one": "Applied 1 change.",
+  "ui.structure.review.applied_used": "Extraction uses the new terms within a minute.",
+  "ui.structure.review.applied_used_notes":
+    "Extraction uses the new terms within a minute; {n} terms with usage notes reach agents in new sessions.",
+  "ui.structure.review.applied_used_notes_one":
+    "Extraction uses the new terms within a minute; 1 term with usage notes reaches agents in new sessions.",
+  "ui.structure.review.applied_notes": "{n} terms with usage notes reach agents in new sessions.",
+  "ui.structure.review.applied_notes_one": "1 term with usage notes reaches agents in new sessions.",
+  "ui.structure.review.applied_skipped": "Applied {n}; skipped {skipped} refused: {names}.",
+  "ui.structure.review.apply": "Apply {n} changes",
+  "ui.structure.review.apply_one": "Apply 1 change",
+  // An org plan's reach, above its review table and in the confirm its primary opens.
+  "ui.structure.review.reach": "Reaches {n} namespaces.",
+  "ui.structure.review.reach_one": "Reaches 1 namespace.",
+  "ui.structure.review.reach_title": "Apply {n} changes for {reached}?",
+  "ui.structure.review.reach_title_one": "Apply 1 change for {reached}?",
+  "ui.structure.review.reach_checking": "Checking where the changes reach…",
+  "ui.structure.review.reach_failed": "Could not check where the changes reach. Nothing was applied.",
+  "ui.structure.review.conflicts_open": "{n} conflicts to resolve: show them",
+  "ui.structure.review.conflicts_open_one": "1 conflict to resolve: show it",
+  "ui.structure.review.refused_open": "{n} refused: show them",
+  "ui.structure.review.refused_open_one": "1 refused: show it",
+  "ui.structure.review.skip_refused": "Skip refused and apply",
+  "ui.structure.review.filter": "Show rows",
+  "ui.structure.review.terms": "terms",
+  "ui.structure.review.action.add": "Add",
+  "ui.structure.review.action.change": "Change",
+  "ui.structure.review.action.conflict": "Conflict",
+  "ui.structure.review.action.kept": "Kept",
+  "ui.structure.review.action.retire": "Retire",
+  "ui.structure.review.action.follow": "Follow",
+  "ui.structure.review.action.hide": "Hide",
+  "ui.structure.review.action.show": "Show",
+  "ui.structure.review.action.refused": "Refused",
+  "ui.structure.review.action.untouched": "Untouched",
+  "ui.structure.review.action.same": "Same",
+  "ui.structure.review.col.action": "Action",
+  "ui.structure.review.col.name": "Name",
+  "ui.structure.review.col.kind": "Kind",
+  "ui.structure.review.col.change": "Change",
+  "ui.structure.review.col.consequence": "Consequence",
+  "ui.structure.review.field_base": "Base: {value}",
+  "ui.structure.review.field_loom": "Loom: {value}",
+  "ui.structure.review.field_file": "File: {value}",
+  "ui.structure.review.none": "none",
+  "ui.structure.review.conflict_group": "{name}: {fields}",
+  "ui.structure.review.conflict_help": "Applies to every listed field.",
+  "ui.structure.review.keep_loom": "Keep Loom's",
+  "ui.structure.review.keep_loom_named": "Keep Loom's {name}",
+  "ui.structure.review.take_file": "Use the file's",
+  "ui.structure.review.cause.changed_in_loom": "{fields} changed in Loom by {by} {ago}, and this file changes it too",
+  "ui.structure.review.cause.both_added": "Added in Loom by {by} {ago} and in this file",
+  "ui.structure.review.cause.changed_since_preview": "Changed in Loom by {by} {ago}, after this preview",
+  // The {by} of a cause line whose term names no author.
+  "ui.structure.review.cause.someone": "someone",
+  "ui.structure.review.last_changed": "Last changed in Loom by {by} {ago}",
+  "ui.structure.review.types_warning":
+    "After this, {namespace} accepts {n} types; extraction offers {offered} per input, those the input names first.",
+  "ui.structure.review.more": "Show {n} more rows",
+  "ui.structure.review.changed_row": "{name} changed after this list was read; try again on the updated row.",
+  "ui.structure.review.changes_busy":
+    "Too many vocabulary changes in {namespace} right now; try again in {s} s. Nothing was changed.",
+  "ui.structure.review.lease_busy":
+    "Another change to {namespace}'s vocabulary is being saved; try again shortly. Nothing was changed.",
+  "ui.structure.review.entries_max":
+    "{namespace} holds {n} live terms, the limit; retire terms first, or ask an operator to raise the limit.",
+  // Add starter vocabulary (`namespace.list_ontology_starters`, then a plan and an apply
+  // with `starter`), and the bulk Accept of a starter's pending terms.
+  "ui.structure.starter.open": "Add starter vocabulary",
+  "ui.structure.starter.open_first": "Add a starter vocabulary",
+  "ui.structure.starter.preview_first": "Preview a starter vocabulary",
+  "ui.structure.starter.title": "Add starter vocabulary",
+  "ui.structure.starter.loading": "Loading starter vocabularies…",
+  "ui.structure.starter.load_failed": "Could not read the starter vocabularies.",
+  "ui.structure.starters_unsupported":
+    "This server does not support starter vocabularies yet; try again after its upgrade.",
+  "ui.structure.starter.pick": "Starter vocabulary",
+  "ui.structure.starter.option": "{title}: {summary} ({n} terms)",
+  "ui.structure.starter.newer": "{starter} is available: {n} new terms",
+  "ui.structure.starter.newer_one": "{starter} is available: 1 new term",
+  "ui.structure.starter.add_as": "Add as",
+  "ui.structure.starter.accepted": "Accepted (extraction uses them within a minute)",
+  "ui.structure.starter.pending": "Pending (extraction uses them once accepted)",
+  "ui.structure.starter.checking": "Checking {starter}…",
+  "ui.structure.starter.nothing": "Nothing to add: {namespace} holds every term of {starter}.",
+  "ui.structure.starter.tick": "Add {name}",
+  "ui.structure.starter.apply": "Add {n} terms",
+  "ui.structure.starter.apply_one": "Add 1 term",
+  "ui.structure.starter.reach_title": "Add {n} terms for {reached}?",
+  "ui.structure.starter.reach_title_one": "Add 1 term for {reached}?",
+  "ui.structure.starter.reach_checking": "Checking where the terms reach…",
+  "ui.structure.starter.reach_failed": "Could not check where the terms reach. Nothing was added.",
+  "ui.structure.starter.plan_failed": "Could not check the starter vocabulary.",
+  "ui.structure.starter.apply_failed": "Could not add the starter vocabulary.",
+  "ui.structure.starter.busy_retrying": "Too many vocabulary checks in {namespace} right now; trying again in {s} s.",
+  "ui.structure.starter.busy": "Too many vocabulary checks in {namespace} right now; try again in {s} s",
+  "ui.structure.starter.added":
+    "Added {n} terms from {starter}. Extraction uses them within a minute; agents are told nothing new until a term has usage notes.",
+  "ui.structure.starter.added_one":
+    "Added 1 term from {starter}. Extraction uses it within a minute; agents are told nothing new until a term has usage notes.",
+  "ui.structure.starter.added_pending": "Added {n} terms from {starter}; extraction uses them once they are accepted.",
+  "ui.structure.starter.added_pending_one": "Added 1 term from {starter}; extraction uses it once it is accepted.",
+  // Under Pending, the seed relations a starter puts in use are written accepted.
+  "ui.structure.starter.added_some_pending":
+    "Added {written} terms from {starter}; {n} of them are pending, and extraction uses those once they are accepted.",
+  "ui.structure.starter.added_some_pending_one":
+    "Added {written} terms from {starter}; 1 of them is pending, and extraction uses it once it is accepted.",
+  "ui.structure.bulk.pending": "{n} terms from {starter} are pending.",
+  "ui.structure.bulk.pending_one": "1 term from {starter} is pending.",
+  "ui.structure.bulk.accept": "Accept all {n} terms from {starter}",
+  "ui.structure.bulk.accept_one": "Accept 1 term from {starter}",
+  "ui.structure.bulk.confirm_title": "Accept {n} terms from {starter}?",
+  "ui.structure.bulk.confirm_title_one": "Accept 1 term from {starter}?",
+  "ui.structure.bulk.confirm_body": "{names} are accepted in one change; extraction uses them within a minute.",
+  "ui.structure.bulk.confirm_body_one": "{names} is accepted; extraction uses it within a minute.",
+  "ui.structure.bulk.accepted": "Accepted {n} terms from {starter}.",
+  "ui.structure.bulk.accepted_one": "Accepted 1 term from {starter}.",
+  "ui.structure.bulk.nothing": "Nothing to accept: no term from {starter} is still pending in {namespace}.",
+  // A lead-in: the failure's words follow it after a colon, worded as a read when only the
+  // export or plan failed.
+  "ui.structure.bulk.failed": "Could not accept the terms from {starter}",
+  // An org Accept all whose export or plan, which read its reach, failed short of a refusal:
+  // only they were sent. The failure's words follow, worded as a read.
+  "ui.structure.bulk.reach_failed": "Could not check where the terms from {starter} reach. Nothing was accepted.",
+  // Where a file or a starter last set a term, on its row, and the latest file applied.
+  "ui.structure.source_file": "Applied from {source}",
+  "ui.structure.source_file_at": "Applied from {source} at {commit}",
+  "ui.structure.source_file_at_by": "Applied from {source} at {commit} by {by}",
+  "ui.structure.source_file_unnamed": "Applied from a file",
+  "ui.structure.source_starter": "From starter {starter}",
+  "ui.structure.file_notice": "Applied from {source} by {by}, {ago}.",
+  "ui.structure.file_notice_at": "Applied from {source} at {commit} by {by}, {ago}.",
+  // The next apply compares each field with the file's earlier version: a field edited here
+  // that the file leaves alone is kept, and one both changed is a conflict.
+  "ui.structure.file_edit_note":
+    "An edit here is kept until the file changes the same field; then the next apply reports a conflict.",
+  // A parent type and its subtypes, changed in one apply.
+  "ui.structure.accept_parent": "Accept {parent} too",
+  "ui.structure.accept_parent_named": "Accept {name} and its parent type {parent}",
+  "ui.structure.accept_parent_title": "Accept {parent} and {name}?",
+  "ui.structure.accept_parent_body": "Both are accepted in one change, {parent} first.",
+  "ui.structure.accepted_both": "Accepted {parent} and {name}.",
+  "ui.structure.subtypes.title": "Retire {name}?",
+  "ui.structure.subtypes.body": "{name} is the parent type of {children}.",
+  "ui.structure.subtypes.with": "Retire {name} and its {n} subtypes",
+  "ui.structure.subtypes.with_one": "Retire {name} and its subtype",
+  "ui.structure.subtypes.detach": "Make them top-level, then retire",
+  "ui.structure.subtypes.detach_one": "Make it top-level, then retire",
+  "ui.structure.subtypes.retired_with": "Retired {name} and its {n} subtypes.",
+  "ui.structure.subtypes.retired_with_one": "Retired {name} and its subtype.",
+  "ui.structure.subtypes.retired_detached": "Retired {name}; {children} are top-level now.",
+  "ui.structure.subtypes.retired_detached_one": "Retired {name}; {children} is top-level now.",
+  // A possibly stale term: its filter, row, "What changed" panel, confirmation and dialog notes.
+  "ui.structure.empty_stale": "No possibly stale term.",
+  "ui.structure.no_longer_stale": "{name} is no longer possibly stale.",
+  "ui.structure.not_listed": "{name} is not under {filter}.",
+  "ui.structure.last_confirmed": "Last confirmed by {who}, {when}",
+  "ui.structure.last_confirmed_note": "Last confirmed by {who}, {when}: {note}",
+  "ui.structure.ref_now": "now at",
+  "ui.structure.what_changed": "What changed",
+  "ui.structure.what_changed_named": "What changed in {name}",
+  "ui.structure.stale_refs": "Code refs to check",
+  "ui.structure.diff_before": "Before",
+  "ui.structure.diff_now": "Now",
+  "ui.structure.copy_commit": "Copy commit {c}",
+  "ui.structure.stale_hidden":
+    "A changed ref is in a repository you cannot read; an admin who can read it confirms it.",
+  "ui.structure.stale_missing": "Remove or replace code ref {n} first (Edit); its code was removed.",
+  "ui.structure.still_accurate_named": "Still accurate: {name}",
+  "ui.structure.confirm_note": "Why it still holds (optional)",
+  "ui.structure.confirm_named": "Confirm {name}",
+  "ui.structure.confirm_waiting": "Waiting for a check of {repo} to finish…",
+  "ui.structure.confirm_busy_retry": "A check of {repo} is running; trying again in {s} s.",
+  "ui.structure.confirm_busy": "A check of {repo} is running; try again in a few seconds.",
+  "ui.structure.confirm_busy_repo": "a repository this term refers to",
+  "ui.structure.confirm_unsupported": "This server does not support Still accurate yet; try again after its upgrade.",
+  "ui.structure.unseen": "{ref} changed at {commit}",
+  "ui.structure.confirmed": "Confirmed {name} ({n} refs).",
+  "ui.structure.confirmed_one": "Confirmed {name} (1 ref).",
+  "ui.structure.commits_read": "Commits read: {commits}",
+  "ui.structure.nothing_to_confirm": "{name} is not flagged any more; nothing to confirm.",
+  "ui.structure.saved_stale": "Saved {name}. Still possibly stale: confirm it with Still accurate.",
+  "ui.structure.ref_missing": "Remove or replace code ref {n}; its code was removed.",
+  "ui.structure.ref_renamed": "Renamed: its code is now {now}.",
+  "ui.structure.ref_changed": "{state}. Saving keeps this flag; after saving, use Still accurate to clear it.",
+  "ui.structure.ref_use_now": "Use new location",
+  "ui.structure.ref_use_now_named": "Use new location for code ref {n}",
+  // Delivery to agents: the list's notes, a row's word, the save and accept toasts, and why a
+  // term is not delivered (the try op's `why`, worded as the CLI words it).
+  "ui.structure.delivered": "Delivered to agents",
+  // The org admin's switch between the namespace's vocabulary and the org's.
+  "ui.structure.scope_label": "Vocabulary of",
+  "ui.structure.origin_org": "Org",
+  "ui.structure.org_copy": "{namespace}'s copy: later org changes do not reach it",
+  // A followed org term the namespace sets fields of its own on: it keeps following the org.
+  "ui.structure.org_own_fields": "+ {namespace}'s code refs and aliases",
+  "ui.structure.org_retired": "Retired at the org: it applies nowhere here",
+  "ui.structure.org_hidden": "Hidden at org {org}: it applies nowhere here",
+  "ui.structure.org_make_own": "Make it {namespace}'s own term",
+  "ui.structure.made_own": "{name} is {namespace}'s own term now.",
+  "ui.structure.scope_org": "Org {org}",
+  "ui.structure.scope_org_help":
+    "Every namespace of {org} inherits these terms; each namespace can follow, copy or hide them.",
+  // Said beside the org scope's help where other sections show (a memory namespace's).
+  "ui.structure.scope_org_others": "Other sections on this page are {namespace}'s.",
+  // A row whose org-scope dry run runs, on its menu button and in the status line: the
+  // confirm opens once the reach is in.
+  "ui.structure.reach_checking": "Checking reach…",
+  // That dry run failed short of a refusal: only it was sent. The failure's words follow,
+  // worded as a read; the control that asked is the retry, or for an Undo `undo_retry`.
+  "ui.structure.reach_failed_named": "Could not check where {name} reaches. Nothing was saved.",
+  // The status line after a switch of scope: the vocabulary listed now, and its terms.
+  "ui.structure.scope_listed": "{scope}: {n} terms",
+  "ui.structure.scope_listed_one": "{scope}: 1 term",
+  // A copy of a seed relation the org hides: the org's hide stops at the copy.
+  "ui.structure.org_hidden_copy": "Org {org} hides {name}; {namespace}'s copy keeps applying here.",
+  // A save, or its line, refused for dropping that copy (`not_inherited`).
+  "ui.structure.org_hidden_copy_dropped":
+    "Org {org} hides {name}, and {namespace}'s copy is the only way it applies here; keep a relation field that differs from the seed's, or hide it in {namespace} from the row menu.",
+  // An org-scope write's confirm, opened once its dry run said where the change reaches:
+  // the term dialog's Save, each row action, and each one's Undo.
+  "ui.structure.reach_title.save": "Save {name} for {n} namespaces?",
+  "ui.structure.reach_title.save_one": "Save {name} for 1 namespace?",
+  "ui.structure.reach_title.accept": "Accept {name} for {n} namespaces?",
+  "ui.structure.reach_title.accept_one": "Accept {name} for 1 namespace?",
+  "ui.structure.reach_title.reject": "Reject {name} for {n} namespaces?",
+  "ui.structure.reach_title.reject_one": "Reject {name} for 1 namespace?",
+  "ui.structure.reach_title.retire": "Retire {name} for {n} namespaces?",
+  "ui.structure.reach_title.retire_one": "Retire {name} for 1 namespace?",
+  "ui.structure.reach_title.restore": "Restore {name} for {n} namespaces?",
+  "ui.structure.reach_title.restore_one": "Restore {name} for 1 namespace?",
+  "ui.structure.reach_title.restore_pending": "Restore {name} as pending for {n} namespaces?",
+  "ui.structure.reach_title.restore_pending_one": "Restore {name} as pending for 1 namespace?",
+  "ui.structure.reach_title.hide": "Hide {name} for {n} namespaces?",
+  "ui.structure.reach_title.hide_one": "Hide {name} for 1 namespace?",
+  "ui.structure.reach_title.show": "Show {name} again for {n} namespaces?",
+  "ui.structure.reach_title.show_one": "Show {name} again for 1 namespace?",
+  "ui.structure.reach_title.follow": "Follow the seed's {name} for {n} namespaces?",
+  "ui.structure.reach_title.follow_one": "Follow the seed's {name} for 1 namespace?",
+  "ui.structure.reach_title.copy": "Restore the copy of {name} for {n} namespaces?",
+  "ui.structure.reach_title.copy_one": "Restore the copy of {name} for 1 namespace?",
+  "ui.structure.reach_title.use_for_memory_facts": "Use {name} for memory facts in {n} namespaces?",
+  "ui.structure.reach_title.use_for_memory_facts_one": "Use {name} for memory facts in 1 namespace?",
+  "ui.structure.reach_title.stop_using_for_memory_facts": "Stop using {name} for memory facts in {n} namespaces?",
+  "ui.structure.reach_title.stop_using_for_memory_facts_one": "Stop using {name} for memory facts in 1 namespace?",
+  "ui.structure.reach_none": "No namespace keeps a copy of it, hides it or holds one of its spellings.",
+  "ui.structure.reach_save": "Save for the org",
+  // The Undo of a follow at the org scope: the copy's fields registered again.
+  "ui.structure.reach_copy": "Restore the copy",
+  // The org-scope confirms of a multi-term apply, from the reach of its plan.
+  "ui.structure.subtypes.reach_with": "Retire {name} and its {n} subtypes for {reached}?",
+  "ui.structure.subtypes.reach_with_one": "Retire {name} and its subtype for {reached}?",
+  "ui.structure.subtypes.reach_detach": "Make {children} top-level, then retire {name}, for {reached}?",
+  "ui.structure.accept_parent_reach_title": "Accept {parent} and {name} for {reached}?",
+  // The export or plan of that reach failed short of a refusal: only they were sent. Each
+  // names every term the plan covers; the failure's words follow, worded as a read.
+  "ui.structure.subtypes.reach_failed": "Could not check where {name} and its {n} subtypes reach. Nothing was saved.",
+  "ui.structure.subtypes.reach_failed_one": "Could not check where {name} and its subtype reach. Nothing was saved.",
+  "ui.structure.accept_parent_reach_failed": "Could not check where {parent} and {name} reach. Nothing was saved.",
+  // The org scope's Show reach: each term the org layer holds a row of then counts the
+  // namespaces that copy, hide or shadow it.
+  "ui.structure.reach_show": "Show reach",
+  "ui.structure.reach_copied": "{n} copied",
+  "ui.structure.reach_hidden": "{n} hidden",
+  "ui.structure.reach_shadowed": "{n} shadowed",
+  "ui.structure.reach_counts_none": "No namespace copies, hides or shadows it",
+  "ui.structure.reach_shadow_unchecked":
+    "Shadowing is not counted: the namespaces hold too many distinct spellings to check.",
+  // What the org changed in its vocabulary in the last 7 days, as a namespace reads it.
+  "ui.structure.org_changes_label": "Changes by org {org}",
+  "ui.structure.org_changes": "Org {org} changed {n} terms in the last 7 days.",
+  "ui.structure.org_changes_one": "Org {org} changed 1 term in the last 7 days.",
+  "ui.structure.org_changes_more": "{n} more changes are not listed.",
+  "ui.structure.org_changes_more_one": "1 more change is not listed.",
+  "ui.structure.org_change.added": "Added {name}",
+  "ui.structure.org_change.changed": "Changed {name}",
+  "ui.structure.org_change.retired": "Retired {name}",
+  "ui.structure.org_change.hidden": "Hid {name}",
+  "ui.structure.org_change_by": "by {by}, {ago}",
+  // A tracker or code namespace's Structure tab.
+  "ui.structure.not_memory": "Structure is shown for a memory or tracker namespace.",
+  "ui.structure.not_memory_org": "Pick a memory or tracker namespace to edit {org}'s vocabulary.",
+  // The org notice's Show them, and the chip it sets above the list.
+  "ui.structure.org_changes_show": "Show them",
+  "ui.structure.org_changes_listed":
+    "{n} are listed; {m} were retired or hidden at org {org}, or are hidden in {namespace}.",
+  "ui.structure.org_changes_listed_one":
+    "1 is listed; {m} were retired or hidden at org {org}, or are hidden in {namespace}.",
+  "ui.structure.changed_chip": "Changed in the last 7 days",
+  "ui.structure.changed_chip_remove": "Remove filter: changed in the last 7 days",
+  // A seed relation's memory-facts use the namespace chose, while the org layer is in play.
+  "ui.structure.memory_facts_own_org": "Set in {namespace}; org changes to it do not reach {namespace}.",
+  // A copy of an org term the org changed after it, and its comparison.
+  "ui.structure.org_changed_copy": "The org changed {name} after this copy",
+  "ui.structure.org_changed_copy_by": "The org changed {name} after this copy (by {by})",
+  "ui.structure.org_change_review": "Review org change",
+  "ui.structure.org_change_review_named": "Review org change to {name}",
+  "ui.structure.org_change_title": "Org {org} changed {name}",
+  "ui.structure.org_change_body":
+    "{namespace} keeps its own copy of {name}, which the org's change does not reach. Follow the org to take the org's fields, or keep the copy.",
+  "ui.structure.org_change_field": "Field",
+  "ui.structure.org_change_mine": "This copy",
+  "ui.structure.org_change_org": "The org's",
+  "ui.structure.org_change_none": "none",
+  "ui.structure.org_change_yes": "yes",
+  "ui.structure.org_change_keep": "Keep this copy",
+  "ui.structure.org_change_kept": "Kept {namespace}'s copy of {name}.",
+  // The term dialog's line under an org term, and a former copy's.
+  "ui.structure.org_follows_line": "Follows org {org}; hide it in {namespace} from the row menu.",
+  "ui.structure.org_copy_line": "{namespace}'s copy of org {org}'s {name}; hide it in {namespace} from the row menu.",
+  "ui.structure.org_pending_line": "Pending at org {org}; an org admin accepts it.",
+  "ui.structure.org_off_line.retired": "Retired at org {org}.",
+  "ui.structure.org_off_line.hidden": "Hidden at org {org}; an org admin shows it.",
+  "ui.structure.follow_org_confirm":
+    "{namespace}'s description, aliases and usage notes for {name} are replaced by the org's. {namespace}'s code refs, entity kind and added aliases stay; memory-facts use does not change.",
+  "ui.structure.former_copy_line": "Copy of {name}, which org {org} retired; it keeps applying in {namespace}.",
+  "ui.structure.relation_seed_copy_org":
+    "Saving a change to the inverse, direction, authority, endpoint types, attributes or aliases makes a copy for org {org}; every namespace that follows it then uses the copy's fields, not later changes to the seed.",
+  // The org scope's bulk Accept: its confirm is the reach of the plan.
+  "ui.structure.bulk.reach_title": "Accept {n} terms from {starter} for {reached}?",
+  "ui.structure.bulk.reach_title_one": "Accept 1 term from {starter} for {reached}?",
+  "ui.structure.reach_namespaces": "{n} namespaces",
+  "ui.structure.reach_namespaces_one": "1 namespace",
+  "ui.structure.delivery_off":
+    "Delivery to agents is off on this server; an operator turns it on (vocabulary_section_tokens).",
+  "ui.structure.delivery_capped":
+    "{n} terms are past the delivery limit and not delivered; retire some, or ask an operator to raise the limit.",
+  "ui.structure.delivery_capped_one":
+    "1 term is past the delivery limit and not delivered; retire some, or ask an operator to raise the limit.",
+  "ui.structure.accepted_delivered": "Accepted {name}. Agents are told it when it comes up.",
+  "ui.structure.saved_delivered": "Saved {name}. Reaches new sessions within a minute.",
+  "ui.structure.saved_not_delivered": "Saved {name}. Not delivered to agents: {why}.",
+  "ui.structure.why.pending": "it is pending; accept it",
+  "ui.structure.why.retired": "it is retired",
+  "ui.structure.why.no_notes_or_refs": "it has no usage notes or code refs",
+  "ui.structure.why.delivery_off": "delivery is off on this server",
+  "ui.structure.why.over_cap": "it is past the delivery limit",
+  // How a prompt writes a common word as code, which the common-word guard lets match.
+  "ui.structure.code_forms": "`{key}`, {Key} mid-sentence, {key}.id",
+  // The term dialog's line: what an agent reads for the term as the form leaves it.
+  "ui.structure.preview.heading": "The line an agent reads",
+  "ui.structure.preview.no_name": "Write a name to see the line.",
+  "ui.structure.preview.rendering": "Rendering…",
+  "ui.structure.preview.updating": "Updating…",
+  // A refusal of the form as typed: its field, as a sentence names it ("code ref 2").
+  "ui.structure.preview.fix": "Fix {field} to update this.",
+  "ui.structure.preview.failed": "Couldn't render the preview: {error}",
+  "ui.structure.preview.tokens": "{tokens} of the {budget} tokens a prompt's block holds",
+  "ui.structure.preview.tokens_off": "{tokens} tokens",
+  "ui.structure.preview.count": "Its code refs do not fit; agents read 'Code: {n} refs' and look them up.",
+  "ui.structure.preview.count_one": "Its code ref does not fit; agents read 'Code: 1 ref' and look it up.",
+  "ui.structure.preview.file_line": "When an agent opens one of its files",
+  "ui.structure.preview.file_long":
+    "An agent opening one of its files is not told it: this line is over the {max}-token limit of a file's line.",
+  "ui.structure.preview.not_delivered": "Not delivered to agents: {why}.",
+  // A line too long for a prompt's block: the file line still reaches an agent when it fits.
+  "ui.structure.preview.over_budget":
+    "A prompt that names it does not deliver it: its line is longer than a prompt's block holds.",
+  "ui.structure.preview.over_budget_file":
+    "A prompt that names it does not deliver it: its line is longer than a prompt's block holds. An agent opening one of its files still gets the line above.",
+  // Said once as the line's refusal of a field lands on it: the field's label and its words.
+  "ui.structure.preview.checked": "{field}: {words}",
+  "ui.structure.code_only":
+    "{name} is a common word: agents get this line when a prompt writes it as code ({forms}) or the agent opens one of its files. To match it in plain prose, add an alias of two or more words.",
+  "ui.structure.code_only_no_refs":
+    "{name} is a common word: agents get this line when a prompt writes it as code ({forms}). To match it in plain prose, add an alias of two or more words.",
+  "ui.structure.code_only_attribute":
+    "{name} is a common word: agents get this line when a prompt writes it as code ({forms}) or the agent opens one of its files. To match it in plain prose, register it as an attribute named in two or more words.",
+  "ui.structure.code_only_attribute_no_refs":
+    "{name} is a common word: agents get this line when a prompt writes it as code ({forms}). To match it in plain prose, register it as an attribute named in two or more words.",
+  // Try a prompt: what agents would be told for a prompt, then for a file the agent opens.
+  "ui.structure.try.heading": "Try a prompt",
+  "ui.structure.try.prompt": "Prompt",
+  "ui.structure.try.prompt_count": "{n} / 2000 · Ctrl+Enter or Cmd+Enter tries it",
+  "ui.structure.try.path": "File path",
+  "ui.structure.try.path_hint": "A repository-relative path an agent opens",
+  "ui.structure.try.path_none": "No term has code refs yet.",
+  "ui.structure.try.path_hidden": "No term has code refs in a repository you can read.",
+  "ui.structure.try.path_unread": "The server could not read every term's code refs. Reload the page to try again.",
+  "ui.structure.try.repo": "Repository",
+  "ui.structure.try.repo_choose": "Choose a repository",
+  "ui.structure.try.repo_required": "Choose the repository of this file.",
+  "ui.structure.try.try": "Try",
+  "ui.structure.try.trying": "Trying…",
+  "ui.structure.try.empty": "Write a prompt or a file path.",
+  "ui.structure.try.matched": "{n} terms match: {names} ({tokens} of {budget} tokens)",
+  "ui.structure.try.matched_one": "1 term matches: {names} ({tokens} of {budget} tokens)",
+  "ui.structure.try.left_out": "{n} left out: {left}",
+  "ui.structure.try.none_delivered": "No term is delivered; {left_out}.",
+  "ui.structure.try.no_match": "No term matches this prompt.",
+  "ui.structure.try.adds": "Opening {path} then adds {n} terms: {names}.",
+  "ui.structure.try.adds_one": "Opening {path} then adds 1 term: {names}.",
+  "ui.structure.try.adds_none": "Opening {path} then adds no term.",
+  "ui.structure.try.points": "{n} terms point at {path}: {names}.",
+  "ui.structure.try.points_one": "1 term points at {path}: {names}.",
+  "ui.structure.try.points_none": "No term points at {path}.",
+  "ui.structure.try.off": "Delivery is off on this server.",
+  "ui.structure.try.off_detail": "Delivery is off on this server (vocabulary_section_tokens is 0).",
+  "ui.structure.try.no_terms": "This namespace delivers no term yet.",
+  "ui.structure.try.no_terms_detail":
+    "This namespace delivers no term yet: give an accepted term usage notes or code refs.",
+  "ui.structure.try.first_prompt": "As the first prompt of a session: nothing was delivered before it.",
+  "ui.structure.try.first_file": "As the first file an agent opens in a session: nothing was delivered before it.",
+  "ui.structure.try.after_prompt": "After this prompt",
+  "ui.structure.try.then_opens": "When the agent then opens {path}",
+  "ui.structure.try.opens": "When the agent opens {path}",
+  "ui.structure.try.reads": "What the agent reads ({tokens} of {budget} tokens)",
+  "ui.structure.try.reads_file": "What the agent reads ({tokens} tokens; at most 3 terms a file)",
+  "ui.structure.try.no_text": "Agents get no vocabulary text for this prompt.",
+  "ui.structure.try.no_file_text": "Agents get no vocabulary text for this file.",
+  "ui.structure.try.no_file_text_after": "Agents get no vocabulary text for this file beyond what the prompt gave.",
+  "ui.structure.try.by_name": "its name",
+  "ui.structure.try.by_alias": "its alias {alias}",
+  "ui.structure.try.by_file": "points at this file",
+  "ui.structure.try.term": "{name}: {how}, {tokens} tokens",
+  "ui.structure.try.left_out_heading": "Left out",
+  "ui.structure.try.reason.common_word_guard": "common word",
+  "ui.structure.try.reason.over_budget": "over the budget",
+  "ui.structure.try.reason.entry_cap": "past the 5-term limit",
+  "ui.structure.try.skip_over_budget": "{name}: over the {budget}-token budget of a prompt",
+  "ui.structure.try.skip_entry_cap": "{name}: past the 5-term limit of a prompt",
+  "ui.structure.try.skip_common":
+    "{key} is a common word: it matches only written as code ({forms}). To match {name} in plain prose, add an alias of two or more words.",
+  "ui.structure.try.skip_common_attribute":
+    "{key} is a common word: it matches only written as code ({forms}). To match {name} in plain prose, register it as an attribute named in two or more words.",
+  "ui.structure.try.skip_common_named":
+    "{key} is a common word: it matches only written as code ({forms}); in plain prose, a prompt names {name} by another of its names.",
+  "ui.structure.try.footnote":
+    "Governed definitions can win for a term without code refs; Try a prompt does not search memories. Loom does not record which terms a coding-agent plugin delivered on a person's machine; Try a prompt shows what it would deliver.",
 } as const;
 
 export type DocsTextKey = keyof typeof DOCS_TEXT;
@@ -719,9 +1456,10 @@ export function docsText(key: DocsTextKey, fields: Record<string, string> = {}):
 /** A key worded for a count, with an `_one` form for one thing. */
 type CountedKey = { [K in DocsTextKey]: `${K}_one` extends DocsTextKey ? K : never }[DocsTextKey];
 
-/** The string under `key` for `n` things: its `_one` form for one, else `key` with `{n}`. */
-export function docsCount(key: CountedKey, n: number): string {
-  return n === 1 ? docsText(`${key}_one` as DocsTextKey) : docsText(key, { n: fmtInt(n) });
+/** The string under `key` for `n` things: its `_one` form for one, else `key` with `{n}`;
+ *  `fields` fills the other names of both. */
+export function docsCount(key: CountedKey, n: number, fields: Record<string, string> = {}): string {
+  return n === 1 ? docsText(`${key}_one` as DocsTextKey, fields) : docsText(key, { ...fields, n: fmtInt(n) });
 }
 
 /** How many hex characters of a commit every surface prints. */

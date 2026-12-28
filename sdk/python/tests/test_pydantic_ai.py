@@ -11,6 +11,7 @@ import sys
 from typing import Any
 
 import pytest
+from _toolset_fake import LISTING, REPLY, loaded_toolset
 from loom import Agent, SyncAgent
 from loom.errors import LoomError
 from loom.integrations.pydantic_ai import loom_toolset
@@ -43,6 +44,18 @@ def test_every_verb_is_a_tool_with_looms_schema() -> None:
         tool = tools[spec["name"]]
         assert tool.description == spec["description"]
         assert tool.function_schema.json_schema == spec["parameters"]
+
+
+def test_a_loaded_toolset_helper_serves_its_listed_tools() -> None:
+    agent, helper, calls = loaded_toolset()
+    toolset = loom_toolset(agent, tools=helper)
+    tools = _tools(toolset)
+    assert list(tools) == [t["name"] for t in LISTING]
+    assert tools["loom_search"].function_schema.json_schema == LISTING[0]["inputSchema"]
+    model = TestModel(call_tools=["loom_search"])
+    result = PydanticAgent(model, toolsets=[toolset]).run_sync("Search the runbook.")
+    assert [c["name"] for c in calls] == ["loom_search"]
+    assert REPLY in result.output
 
 
 def test_only_keeps_a_subset() -> None:

@@ -20,11 +20,14 @@ export const PROMPT_TIMEOUT_MS = 2500;
 // background ends: nobody asked anything, and its words name scripts, not the task.
 const HOST_NOTICE = "<task-notification>";
 
+/** Whether the host wrote `prompt`, not the person. */
+export const hostNotice = (prompt) => prompt.trimStart().startsWith(HOST_NOTICE);
+
 /** Skip short prompts ("yes", "continue", "/compact"), slash commands and a host's own notice. */
 export function shouldAsk(prompt, minChars = MIN_PROMPT_CHARS) {
   const p = String(prompt || "").trim();
   if (p.length < minChars) return false;
-  if (p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
+  if (p.startsWith("/") || hostNotice(p)) return false;
   const query = searchQuery(p);
   if (
     SELF_CONTAINED_RE.test(query) ||
@@ -46,13 +49,54 @@ const LITERAL_QUERY_RE =
 const LOCAL_QUERY_RE =
   /^i (?:just )?(?:created|edited) (?:an? |the )?(?:untracked|uncommitted|unindexed)\b|^(?:review|inspect|read|use) (?:my|this|the) (?:uncommitted|untracked|unindexed|working[- ]tree)\b/i;
 const CHAT_RE = /^(?:thanks(?:,? that(?:'s| is) all)?|thank you|hello|hi|good morning)[.!\s]*$/i;
+const CONTINUATION_RE =
+  /^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)(?: (?:where you left off|(?:with )?the (?:same|current) task))?(?:,? (?:please|and let me know when done))?[.!]?$/i;
+
+// Match whole instructions. A second clause can name the bug or the change.
+const WORKFLOW_START =
+  /^(?:(?:ok(?:ay)?|yes|yeah|yep|thanks|thank you|sounds good|all right)[.,?!]? )?(?:(?:could|would|can|will) you |let's )?(?:please )?(?:just )?/;
+const WORKFLOW_END = /(?: (?:now|again|once more|when you're done))?(?:,? (?:please|thanks|for me))?[.?!]?$/;
+const WORKFLOW_ONLY = [
+  /^(?:what(?:'s| is) (?:the (?:current )?(?:status|progress)|(?:still )?(?:left(?: to do)?|pending))|what remains)$/,
+  /^(?:is (?:it|this|everything)|are we) (?:now )?(?:done|complete|finished)(?: yet)?$/,
+  /^(?:which|how many) (?:prs|pull requests) (?:are )?(?:still )?(?:open|left|pending|merged|closed|done)$/,
+  /^(?:any (?:updates?|progress)(?: on (?:this|that|it))?(?: yet)?|have you finished(?: yet)?|are you (?:done|still working on it))$/,
+  /^(?:how (?:did (?:the )?(?:tests|checks|test run) go|far along are we)|how's it going)$/,
+  /^show (?:me )?the (?:pr|pull request) (?:link|url)$/,
+  /^check (?:the )?ci status(?: of (?:this|the) (?:pr|pull request))?$/,
+  /^(?:is ci|are (?:all |the )?(?:checks|tests)) (?:passing|green)$/,
+  /^(?:did (?:the )?(?:tests|checks) pass|have (?:the )?(?:tests|checks) passed)$/,
+  /^check (?:whether|if) (?:the )?(?:tests|checks)(?: on (?:this|the current) (?:pr|pull request))? (?:passed|have passed)$/,
+  /^(?:check|show(?: me)?) (?:the )?git status$/,
+  /^(?:commit|push|commit and push) (?:the|my|these|all) changes$/,
+  /^commit(?: (?:the|my|these|all) changes)? and push$/,
+  /^push (?:this|the current) branch$/,
+  /^(?:(?:commit and )?push(?: and|,? then) )?(?:open|create) a (?:draft )?(?:pr|pull request)$/,
+  /^(?:squash and )?merge (?:(?:this|the) (?:pr|pull request)|(?:pr|pull request) #\d+)$/,
+  /^(?:run|rerun|re-run) (?:all )?(?:the )?(?:(?:full|whole|relevant) )?(?:tests|checks|test suite|suite)$/,
+  /^(?:continue|resume|proceed|carry on|keep going|go ahead|pick up)(?: (?:from )?where (?:we|you) (?:stopped|left off)| as planned| (?:with )?(?:it|that|the (?:rest|next step|remaining (?:work|tasks|items|steps))))?$/,
+  /^(?:go ahead and )?(?:finish|complete|do) (?:(?:it|this|that)(?: up| off)?|everything|the rest|the (?:current |remaining )?(?:task|work)|(?:all )?(?:the )?remaining (?:tasks|items|steps))$/,
+  /^(?:fix|resolve|investigate|diagnose|look into|test|retest|reproduce) (?:it|this|that|(?:this|that|the) (?:bug|issue|problem)|what went wrong)(?: there)?$/,
+  /^(?:find|identify|diagnose|investigate|analyze|analyse|look into) (?:(?:this|that|the) (?:bug|problem|issue|root cause)|what went wrong)(?: and fix (?:it|this|that|the (?:bug|problem|issue)))?$/,
+  /^(?:investigate|analyze|analyse|evaluate|figure out|find out)(?: deeply)? why(?: (?:it|this|that) (?:failed|happened|broke))? and fix(?: it| this| that)?$/,
+  /^(?:(?:any idea |explain |tell me )?what went wrong|why did(?:n't)? (?:it|this|that) (?:work|fail|happen))$/,
+  /^(?:that|it|this) (?:didn't work|is still broken|still fails|still doesn't work)$/,
+  /^(?:have you (?:tested|finished)|did you (?:test|finish)) (?:it|this|that)(?: yet)?$/,
+  /^(?:what do we have left|how far did you get|is (?:it|this) ready for review|still working on (?:it|this|that))$/,
+];
+
+function workflowOnly(text) {
+  if (text.length > 128) return false;
+  const line = text.toLowerCase().replaceAll("’", "'").replace(WORKFLOW_START, "").replace(WORKFLOW_END, "");
+  return WORKFLOW_ONLY.some((pattern) => pattern.test(line));
+}
 
 /** A local code task can still need saved context; supplied-only tasks cannot. */
 export function shouldRecall(prompt, asksMemory) {
   if (!asksMemory) return shouldAsk(prompt);
   const p = String(prompt || "").trim();
   const query = searchQuery(p);
-  if (p.length < MIN_PROMPT_CHARS || p.startsWith("/") || p.startsWith(HOST_NOTICE)) return false;
+  if (p.length < MIN_PROMPT_CHARS || p.startsWith("/") || hostNotice(p)) return false;
   return !SELF_CONTAINED_RE.test(query) && !CHAT_RE.test(query);
 }
 
@@ -108,10 +152,78 @@ const IMPACT_RES = [
   ),
 ];
 
+const CODE_WORD =
+  /\b(?:code|functions?|class|methods?|tests?|implementation|module|repo|repository|files?|symbols?|bug|errors?|failed|crash|regression|exception|traceback|panic|segfault|timeout|compiler|compile|stack trace)\b/i;
+const CODE_SHAPE = /[a-z][A-Z]|\w_\w|::|[\w-]+\.[A-Za-z]\w*/;
+const LOCATION = /^([A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z0-9_]+:[1-9]\d{0,8}$/;
+const FLOW = new RegExp(
+  "^(?:show|trace|find) (?:me )?(?:the )?(?:call (?:path|chain)|flow) from " + NAME + " to " + NAME + "[.?!]?$",
+  "i",
+);
+const IDENTIFIER = /^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/;
+const validName = (name, token) =>
+  typeof name === "string" && name.length <= 256 && IDENTIFIER.test(name) && redactSecrets(name, token) === name;
+
+export const bareEdit = (text) => /^(fix|edit|change|update) [\w./-]+:\d+[.!]?$/i.test(text);
+
+// Rechecks keep the ordinary ranking even when the question doesn't name a file.
+export function requestsRecheck(text) {
+  // A file named check.py is still an edit target.
+  if (bareEdit(text)) return false;
+  return /\b(?:verify|verification|confirm|check|validate|re-?(?:check|read|view|visit|verify|inspect)|read|inspect|again|repeat|independent(?:ly)?|(?:fresh|another|second) look)\b/i.test(
+    text,
+  );
+}
+
+const TEST_REQUEST =
+  /^(?:and|then) (?:find|show|locate|identify|suggest)(?: me)? (?:the |a |its )?(?:closest |nearest |relevant |related |covering )?tests?[.!?]?$/i;
+
+function compactLookup(prompt, query, token) {
+  if (/```|~~~/u.test(prompt) || historyCue(prompt) || memoryRequested(query)) return null;
+  const flow = FLOW.exec(query);
+  if (flow) {
+    const [, name, flowTo] = flow;
+    if (name === flowTo || !validName(name, token) || !validName(flowTo, token)) return null;
+    return { op: "code.edit_context", name, flowTo, compact: true };
+  }
+  // A filename in a traceback or an instruction may have nothing to do with the edit.
+  const target =
+    /^(?:please )?(?:fix|edit|change|inspect|explain|review|read|open|update|locate|verify|check|double[- ]check|re-?(?:read|check|visit|inspect|verify))(?: (?:the )?(?:code|bug|error|function))?(?: (?:in|at))? (`?[^\s`]+`?)(?:[.,!?]|$|\s)/i.exec(
+      query,
+    );
+  if (target) {
+    const name = target[1].replace(/^`|`$/g, "").replace(/[.,!?]$/, "");
+    if (name.length <= 256 && LOCATION.test(name)) {
+      if (redactSecrets(name, token) !== name) return null;
+      if (
+        /^(?:please )?(?:fix|edit|change|update) /i.test(query) &&
+        TEST_REQUEST.test(query.slice(target[0].length).trim())
+      )
+        return { op: "code.edit_context", name, localRead: true, compact: true };
+      return { op: "code.symbol", name, includeBody: false, compact: true };
+    }
+  }
+  return undefined;
+}
+
 /** Select only explicit named lookups; unclear code questions retain semantic search. */
-export function codeLookup(prompt, token) {
-  if (!shouldAsk(prompt)) return null;
-  const query = searchQuery(prompt).slice(0, 2000);
+export function codeLookup(prompt, token, { compact = false } = {}) {
+  if (!shouldAsk(prompt)) {
+    // A short file and line can still be an unambiguous edit or recheck.
+    const brief = String(prompt || "").trim();
+    if (compact && brief.length < MIN_PROMPT_CHARS && brief.includes(":"))
+      return compactLookup(brief, brief, token) ?? null;
+    return null;
+  }
+  // searchQuery can strip a second sentence that names the next task.
+  const whole = oneLine(prompt);
+  if (CONTINUATION_RE.test(whole) || workflowOnly(whole)) return null;
+  const text = searchQuery(prompt);
+  const query = text.slice(0, 2000);
+  if (compact) {
+    const direct = compactLookup(prompt, text, token);
+    if (direct !== undefined) return direct;
+  }
   if (/^what would (?:this change|these changes|it) (?:affect|impact)\b/i.test(query)) return null;
   for (const [op, patterns] of [
     ["code.symbol", DEFINITION_RES],
@@ -127,25 +239,45 @@ export function codeLookup(prompt, token) {
       if (op === "code.symbol") {
         const includeBody =
           pattern === DEFINITION_RES[1] || /\b(?:what does|how does|explain)\b/i.test(query.slice(match[0].length));
-        return { op, name, includeBody };
+        return compact ? { op, name, includeBody: false, compact } : { op, name, includeBody };
       }
-      return { op, name };
+      return compact ? { op, name, compact } : { op, name };
     }
   }
   if (memoryRequested(query)) return null;
+  if (compact) {
+    // Local conversation and formatting instructions have no high-precision lookup.
+    if (!CODE_WORD.test(query) && !CODE_SHAPE.test(query)) return null;
+    return { op: "code.search", prompt, compact };
+  }
   return { op: "code.search", prompt };
 }
 
 /** Typed requests carry only a validated identifier, identity and fixed bounds. */
 export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
-  if (lookup.op === "code.search") return searchBody(repo, lookup.prompt, { topK, token });
+  if (lookup.compact) topK = 1;
+  if (lookup.op === "code.search") {
+    const request = searchBody(repo, lookup.prompt, { topK, token });
+    if (lookup.compact) request.rerank = "none";
+    // Length alone can qualify a location question for a bug diagnosis.
+    // The server still checks the intent and the competing definitions.
+    if (
+      request.rerank === PICK &&
+      topK >= 2 &&
+      !request.report &&
+      !/[\r\n]/.test(lookup.prompt) &&
+      /^(?:where|which|find|locate|show)\s/i.test(request.query)
+    ) {
+      request.allow_source_pick = true;
+    }
+    return request;
+  }
   const name = String(lookup.name || "");
-  if (
-    !/^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/.test(name) ||
-    name.length > 256 ||
-    redactSecrets(name, token) !== name
-  )
-    return null;
+  const localRead = lookup.compact && lookup.op === "code.edit_context" && lookup.localRead;
+  const location =
+    lookup.compact && (lookup.op === "code.symbol" || localRead) && name.length <= 256 && LOCATION.test(name);
+  if (localRead && !location) return null;
+  if (!(location ? redactSecrets(name, token) === name : validName(name, token))) return null;
   const body = {
     org: repo.org,
     namespace: repo.namespace,
@@ -153,12 +285,16 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
     include_lessons: false,
     consumer: "claude-code-prompt-pack",
   };
+  if (localRead) return { ...body, source_mode: "local_read", token_budget: 600, include_related_source: false };
+  if (lookup.op === "code.edit_context" && lookup.compact && validName(lookup.flowTo, token))
+    return { ...body, flow_to: lookup.flowTo, token_budget: 900, include_related_source: false };
   if (lookup.op === "code.symbol")
     return {
       ...body,
       token_budget: 600,
-      include_body: lookup.includeBody === true,
+      include_body: !lookup.compact && lookup.includeBody === true,
       include_history: false,
+      include_relationships: false,
       include_examples: false,
       uses: false,
       uses_brief: false,
@@ -395,10 +531,12 @@ export function issueShaped(query) {
 }
 
 /** Whether a prompt's lookup (`codeLookup`) asks for the listwise pick: a search
- *  whose query reads as a bug report. It reads the prompt alone, so the hook
- *  knows the prompt's bound before it looks the repository up. */
+ *  not marked `compact` whose query reads as a bug report. It reads the lookup
+ *  alone, so the hook knows the prompt's bound before it looks the repository
+ *  up. The pointer hook marks every lookup under LOOM_PROMPT_PLAN=compact, so
+ *  none asks for the pick there. */
 export const pickAsked = (lookup, token) =>
-  lookup?.op === "code.search" && issueShaped(promptQuery(lookup.prompt, token));
+  !lookup?.compact && lookup?.op === "code.search" && issueShaped(promptQuery(lookup.prompt, token));
 
 // The server's bounds on `deadline_ms` (tests/fixtures/search-intent.json holds both
 // sides to them). It reads 1 to 199 as the smaller, 0 as no deadline, and refuses a
@@ -470,16 +608,12 @@ const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift|scala|sc)$/i;
 // directories and C++ test files only, and examples, fuzzers and benchmarks
 // with them.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
-// A document: the index's document suffixes, a change log, release notes or a
-// README by its name, and a text file of a documentation directory that is
-// not a build file. `changelog`, `release notes` and `readme` name one in any
-// letter case, as the index's ranking reads the first two. `CHANGES`,
-// `HISTORY` and `NEWS` name one as written here: in lower case each is also
-// the name of a script (`bin/history`), which the ranking reads as a change
-// log all the same.
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$/;
+// HTML outside a published documentation tree can be a template or an application page.
+// CHANGES, HISTORY and NEWS are case sensitive because bin/history can be a script.
 const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
+  /(?:^|\/)(?:_site|_build\/(?:dir)?html)\/.+\.html?$/i,
   /(?:^|\/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$/,
   /(?:^|\/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
@@ -580,11 +714,11 @@ const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Whether `text` names a unit's definition: the last segment of its name,
  *  four characters or more, is a whole word of the text. A shorter name is a
  *  word of too many prompts. */
-function namesDefinition(text, unit) {
+function namesDefinition(text, unit, minimum = 4) {
   const name = String(unit.symbol || "")
     .split(/::|\./)
     .pop();
-  return name.length >= 4 && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(text);
+  return name.length >= minimum && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(text);
 }
 
 /** Whether `text` names the file at `path`, as the path spells it: by the
@@ -762,6 +896,53 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
   return { text: `${lead}\n${lines.join("\n")}` };
 }
 
+// Compact search ordinarily asks for one candidate. A verified read
+// can move the second ahead only when both would be independent places.
+// Scale the five percent penalty by the fraction of distinct lines seen.
+function compactChoice(body, res, prompt, overlap) {
+  const [first, next] = res.results;
+  const revision = res.as_of;
+  if (
+    !first ||
+    !next ||
+    res.route !== "hybrid" ||
+    res.pick_confidence ||
+    res.partial ||
+    res.epistemic === "partial" ||
+    revision?.commit !== overlap.commit ||
+    revision.stale ||
+    revision.memo_stale ||
+    revision.page_stale ||
+    (revision.memo_commit != null && revision.memo_commit !== overlap.commit) ||
+    (revision.page_commit != null && revision.page_commit !== overlap.commit)
+  )
+    return first;
+  for (const unit of [first, next]) {
+    if (
+      !Number.isFinite(unit.score) ||
+      unit.score <= 0 ||
+      !Number.isSafeInteger(unit.start_line) ||
+      !Number.isSafeInteger(unit.end_line) ||
+      unit.start_line < 1 ||
+      unit.end_line < unit.start_line ||
+      typeof unit.path !== "string" ||
+      !unit.path ||
+      namesDefinition(prompt, unit, 1) ||
+      namesFile(prompt, unit.path)
+    )
+      return first;
+  }
+  if (places({ results: [first, next] }, { query: body.query, text: prompt, cap: 2 }).length !== 2) return first;
+  const adjusted = (unit) => {
+    let count = 0;
+    for (const n of overlap.spans.get(unit.path) || []) {
+      if (n >= unit.start_line && n <= unit.end_line) count++;
+    }
+    return unit.score * (1 - (0.05 * count) / lineCount(unit));
+  };
+  return next.score <= first.score && adjusted(next) > adjusted(first) ? next : first;
+}
+
 /**
  * The pointer block of a search answer for the prompt: `pointers`, the units
  * sent (none unless the answer passes the gates, then its places to edit),
@@ -797,17 +978,36 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
  * server that sends none, one longer than `CAUSE_MAX_CHARS` and any other
  * word leave the block as it is.
  */
-export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
+export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null, overlap } = {}) {
   const word = res?.pick_confidence;
   const picked = word === "high" || word === "medium";
   // the label holds the answer back: where it is sent, the model's word alone admits it
   const onWord = picked && !accept(res, minConfidence);
   const cap = picked ? Math.min(topK, onWord ? 1 : PICK_CAP) : topK;
+  if (overlap && topK === 1 && accept(res, minConfidence, picked)) {
+    res = { ...res, results: [compactChoice(body, res, prompt, overlap)] };
+  }
+  // A source pick carries no model confidence. Apply the usual checks
+  // only to the supported definitions, leaving the rest of the page out.
+  const n = res?.retrieval_work?.source_picks;
+  if (!word && body?.allow_source_pick === true && n === 2) {
+    const head = res.results?.slice(0, n);
+    // Keep the rest of the page if the hook hides both definitions.
+    if (
+      head?.length &&
+      head.every((unit) => unit.path === head[0].path) &&
+      head.some((unit) => isPlace(unit, { tests: false, docs: false }, prompt, false))
+    ) {
+      res = { ...res, results: head };
+    }
+  }
   const pointers =
     accept(res, minConfidence, picked) && word !== "low"
       ? places(res, { query: body.query, text: prompt, cap, picked })
       : [];
-  const said = word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
+  // A server that ignores the request option can still return a sentence.
+  const said =
+    !body?.omit_pick_cause && word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
   const cause = [...said].length <= CAUSE_MAX_CHARS ? said : "";
   return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length, cause }).text };
 }
@@ -825,6 +1025,61 @@ export function checkPointer(pointers, prompt) {
   const named = (pointers || []).find((unit) => namesDefinition(text, unit));
   const path = String(named?.path || "");
   return /\.py$/.test(path) && !TEST_PATH_RE.test(path) ? path : "";
+}
+
+// Only a local-read card can supply a range. An older server might
+// ignore source_mode and send a body. Never forward that response.
+export function editPointer(name, response, token) {
+  const [file, number] = name.split(":");
+  const line = Number(number);
+  const unit = response.definitions?.[0];
+  const plan = response.edit_budget;
+  const span = plan?.read_lines;
+  if (
+    response.definitions?.length !== 1 ||
+    response.ambiguous ||
+    response.partial ||
+    response.abstain ||
+    response.epistemic === "partial" ||
+    response.as_of?.stale ||
+    unit?.path !== file ||
+    unit?.granularity !== "card" ||
+    !unit.elided ||
+    unit.body ||
+    plan?.source_mode !== "local_read" ||
+    plan.source_unverified ||
+    !/^[a-f0-9]{40}$/.test(plan.indexed_commit) ||
+    !Array.isArray(span) ||
+    span.length !== 2 ||
+    !span.every(Number.isSafeInteger) ||
+    !Number.isSafeInteger(unit.start_line) ||
+    !Number.isSafeInteger(unit.end_line) ||
+    unit.start_line < 1 ||
+    span[0] < unit.start_line ||
+    span[1] > unit.end_line ||
+    span[0] > line ||
+    span[1] < line ||
+    span[1] - span[0] >= 7
+  )
+    return "";
+  const lead =
+    "Loom index pointers for this prompt, candidates: read locally and check against " +
+    plan.indexed_commit.slice(0, 12) +
+    ":\n- " +
+    file +
+    ":" +
+    span.join("-");
+  const test = unit.examples?.[0];
+  if (
+    typeof test?.path !== "string" ||
+    !Number.isSafeInteger(test.line) ||
+    test.line < 1 ||
+    !LOCATION.test(test.path + ":" + test.line) ||
+    redactSecrets(test.path, token) !== test.path
+  )
+    return lead + " (no test location returned)";
+  const withTest = lead + " (test candidate " + test.path + ":" + test.line + ")";
+  return Buffer.byteLength(withTest) <= 480 ? withTest : lead + " (test location omitted)";
 }
 
 export function packPayload(text) {

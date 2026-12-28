@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from bisect import bisect_right
 from collections.abc import Sequence
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from server.core.hashing import sha256_value
 from server.memory.domain.decision_schema import SCHEMA_NAME
@@ -26,11 +26,30 @@ from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.record_kinds import row_text
 
 REDACTED_VALUE = '"[REDACTED]"'  # a JSON string, as memory.set stores a string value
+# The reason a person erasure's scrub of a version of a decision it keeps stores.
+ERASURE_SCRUB_REASON: Final = "person erasure"
+# The reason the decision cascade's scrub of a version stores when a removal of one of the
+# decision's sources purges that version and keeps others.
+SOURCE_REMOVAL_SCRUB_REASON: Final = "source removal"
+# The reasons of the scrubs that judged each record of a decision by its own texts: their
+# replay after a restore purges only the records stating the version's text (`stated_only`
+# in `records_of_versions`), as the scrub did. A caller of `memory.redact` may send none
+# of them (`caller_redaction_reason`); a caller's redaction stored with one by an earlier
+# build, whose `memory.redact` took them, is replayed by that rule too.
+STATED_ONLY_REASONS: Final = (ERASURE_SCRUB_REASON, SOURCE_REMOVAL_SCRUB_REASON)
+
+
+def caller_redaction_reason(reason: str) -> str:
+    """`reason` when a caller of `memory.redact` may store it; raises otherwise."""
+    if reason in STATED_ONLY_REASONS:
+        raise ValueError(f"`reason` may not be {reason!r}: a scrub of an erasure step stores it")
+    return reason
 
 
 class Version(NamedTuple):
     version: int
     content_sha256: str
+    actor: str = ""  # who wrote it; '' where the read takes none
 
 
 def later_copies(history: Sequence[Version], version: int, *, live: int | None) -> list[int]:
@@ -74,6 +93,7 @@ def records_of_versions(
     records: Sequence[RecordStamp],
     *,
     live: int | None,
+    stated_only: bool = False,
 ) -> list[str]:
     """The ids of the `records` that belong to the `redacted` versions of a kind's key
     (the named version and its later copies). `history` holds every version of the key
@@ -96,8 +116,11 @@ def records_of_versions(
     so the head's record is one first written at or after the first version of the
     head's unbroken run of copies. It stays, unless it states a redacted version's text
     and not the head's: that one is an overlapping write's late record or a copy a
-    racing write left, never the head's own. The ids come back in the order of
-    `records`, each once."""
+    racing write left, never the head's own. With `stated_only` the second rule alone
+    counts: a person erasure judged each record by its own texts and keeps one that states
+    no redacted text, though stamped in a redacted version's span (the other of two
+    overlapping writes, or a record it emptied, whose rewrite stamps it again). The ids
+    come back in the order of `records`, each once."""
     seen: dict[int, str] = {}
     for v in history:
         seen.setdefault(v.version, v.content_sha256)
@@ -118,9 +141,13 @@ def records_of_versions(
             and not (states_redacted and is_content_hash(live_hash) and live_hash not in stated)
         ):
             continue  # the live head's record
-        written_with = not stated & kept and any(
-            low <= r.first_version and (high is None or r.first_version < high)
-            for low, high in spans
+        written_with = (
+            not stated_only
+            and not stated & kept
+            and any(
+                low <= r.first_version and (high is None or r.first_version < high)
+                for low, high in spans
+            )
         )
         if (written_with or states_redacted) and r.record_id not in out:
             out.append(r.record_id)

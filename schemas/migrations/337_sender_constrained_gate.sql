@@ -1,0 +1,5 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- checks a token bound to a proof key (SENDER_CONSTRAINED_MIGRATION in
+-- server/auth/dpop.py). The token endpoint binds a token to a bot's DPoP key only once
+-- every live process runs this version (machines.fleet_at): an older build ignores the
+-- token's `cnf` claim and would serve a bound token as a bearer token, without its proof.

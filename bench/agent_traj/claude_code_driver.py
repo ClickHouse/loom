@@ -441,6 +441,7 @@ def run_process_group(
     stderr: Any,
     timeout_s: float,
     grace_s: float = 10.0,
+    stdin: Any = subprocess.DEVNULL,
 ) -> tuple[int | None, bool]:
     """Run `argv` as the leader of its own process group and return
     (returncode, timed_out). The agent spawns hooks, MCP stdio servers and Bash
@@ -451,7 +452,7 @@ def run_process_group(
         argv,
         cwd=str(cwd),
         env=env,
-        stdin=subprocess.DEVNULL,
+        stdin=stdin,
         stdout=stdout,
         stderr=stderr,
         start_new_session=True,

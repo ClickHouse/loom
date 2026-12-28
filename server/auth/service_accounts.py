@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -30,17 +31,21 @@ from server.auth.fail_closed import note_unreadable
 from server.core import governance_journal, mode_steps, pg
 from server.core.datetimes import as_aware_utc
 from server.core.logging_config import log_value
+from server.core.principals import is_public
 from server.core.repo_base import _CHClient
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The `kind` of a person's own token for a coding agent, which reads as the person.
+PERSONAL_AGENT_KIND = "personal_agent"
+
 
 @dataclass(frozen=True, slots=True)
 class SACreator:
-    """The unrevoked service account's `created_by`, and whether the account
-    reads through that creator's grants."""
+    """The service account's `created_by`, and whether the account reads through that
+    creator's grants."""
 
     subject: str
     inherits: bool
@@ -84,12 +89,15 @@ class RegistryUnreadable(Exception):
     """The service-account registry could not be read."""
 
 
-async def read_sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> SACreator | None:
+async def read_sa_creator(
+    org: str, sa_subject: str, *, ch: Any | None = None, revoked: bool = False
+) -> SACreator | None:
     """The creator of the unrevoked service account `sa_subject` in `org`; None for a
     subject that is not one or a row with no creator. Raises `RegistryUnreadable` where
     the read fails, for a caller that must not take a failed read for an account with no
     creator. A found row is cached for the revocation refresh interval; a miss or a failed
-    read is not."""
+    read is not. `revoked` answers for a revoked account too, which is not cached: for
+    `writer_creator`, never for what the account may do."""
     if not sa_subject.startswith("sa:"):
         return None
     key = (org, sa_subject)
@@ -107,7 +115,8 @@ async def read_sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -
         )
         note_unreadable()
         raise RegistryUnreadable("the service-account registry could not be read") from e
-    if row is not None and row["revoked_at"] is not None:
+    gone = row is not None and row["revoked_at"] is not None
+    if gone and not revoked:
         return None
     creator = str((row or {}).get("created_by") or "")
     if not creator:
@@ -117,8 +126,39 @@ async def read_sa_creator(org: str, sa_subject: str, *, ch: Any | None = None) -
         inherits=bool((row or {}).get("inherit_creator_grants")),
         kind=str((row or {}).get("kind") or ""),
     )
-    _creators.put(key, found)
+    if not gone:
+        _creators.put(key, found)
     return found
+
+
+async def writer_creator(org: str, sa_subject: str) -> SACreator | None:
+    """`read_sa_creator` for a caller that asks who wrote a row: the account may be revoked
+    since, and a run's live state holds its subject case-folded (`label_actor`), so one that
+    no account has as it stands is looked for in any case."""
+    creator = await read_sa_creator(org, sa_subject, revoked=True)
+    if creator is None:
+        for spelled in await _subjects_like(org, sa_subject):
+            if spelled.casefold() == sa_subject:
+                return await read_sa_creator(org, spelled, revoked=True)
+    return creator
+
+
+async def _subjects_like(org: str, folded: str) -> list[str]:
+    """The account subjects of `org` that may be `folded` once case-folded: those that are in
+    lower case, and each with a letter outside ASCII, which the caller folds."""
+    if pg.enabled():
+        return await pg_service_accounts.subjects_like(org, folded)
+    from server.core.ch import get_client
+
+    rows = await get_client().query_all(
+        """
+        SELECT DISTINCT sa_subject FROM loom.service_accounts
+        WHERE org = {org:String}
+          AND (lower(sa_subject) = {sub:String} OR length(sa_subject) > lengthUTF8(sa_subject))
+        """,
+        params={"org": org, "sub": folded},
+    )
+    return [str(r["sa_subject"]) for r in rows]
 
 
 async def _creator_row(
@@ -163,7 +203,7 @@ _inheriting_tokens: TtlCache[tuple[str, str], frozenset[str]] = TtlCache(
     maxsize=10_000,
 )
 # not a setting: a person's own tokens; past it the newest are listed, never more
-_INHERITING_TOKENS_MAX = 1000
+_PERSONS_TOKENS_MAX = 1000
 
 
 async def inheriting_tokens_of(org: str, person: str, *, ch: Any | None = None) -> frozenset[str]:
@@ -180,9 +220,7 @@ async def inheriting_tokens_of(org: str, person: str, *, ch: Any | None = None) 
         ch = get_client()
     try:
         if pg.enabled():
-            subjects = await pg_service_accounts.inheriting_tokens(
-                org, person, _INHERITING_TOKENS_MAX
-            )
+            subjects = await pg_service_accounts.inheriting_tokens(org, person, _PERSONS_TOKENS_MAX)
         else:
             rows = await ch.query_all(
                 """
@@ -192,7 +230,7 @@ async def inheriting_tokens_of(org: str, person: str, *, ch: Any | None = None) 
                 ORDER BY created_at DESC
                 LIMIT {n:UInt32}
                 """,
-                params={"org": org, "person": person, "n": _INHERITING_TOKENS_MAX},
+                params={"org": org, "person": person, "n": _PERSONS_TOKENS_MAX},
             )
             subjects = [str(r["sa_subject"]) for r in rows]
     except Exception as e:  # every read failure reaches the caller as RegistryUnreadable
@@ -208,10 +246,40 @@ async def inheriting_tokens_of(org: str, person: str, *, ch: Any | None = None) 
     return found
 
 
+async def personal_tokens_of(org: str, persons: Sequence[str]) -> list[str]:
+    """The `sa:` subjects of the personal tokens ("My coding agent") a person made in `org`
+    under any of the lower-case spellings `persons`, the newest 1,000: whose rows are that
+    person's own. A revoked token's are listed too, since its rows stay the person's. A
+    failed read raises."""
+    if pg.enabled():
+        return await pg_service_accounts.personal_tokens(
+            org, persons, PERSONAL_AGENT_KIND, _PERSONS_TOKENS_MAX
+        )
+    from server.core.ch import get_client
+
+    rows = await get_client().query_all(
+        """
+        SELECT sa_subject FROM loom.service_accounts FINAL
+        WHERE org = {org:String} AND lowerUTF8(created_by) IN {persons:Array(String)}
+          AND kind = {kind:String}
+        ORDER BY created_at DESC
+        LIMIT {n:UInt32}
+        """,
+        params={
+            "org": org,
+            "persons": list(persons),
+            "kind": PERSONAL_AGENT_KIND,
+            "n": _PERSONS_TOKENS_MAX,
+        },
+    )
+    return [str(r["sa_subject"]) for r in rows]
+
+
 async def inheriting_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> str | None:
     """The creator whose live grants `sa_subject` reads through, or None: the
-    account does not inherit, has no creator, or is its own creator, or the read
-    failed (fail closed: no inheritance)."""
+    account does not inherit, has no creator, is its own creator or was made under the
+    reserved subject `public` (`read_inheriting_creator`), or the read failed (fail
+    closed: no inheritance)."""
     try:
         return await read_inheriting_creator(org, sa_subject, ch=ch)
     except RegistryUnreadable:
@@ -222,9 +290,12 @@ async def read_inheriting_creator(
     org: str, sa_subject: str, *, ch: Any | None = None
 ) -> str | None:
     """`inheriting_creator`, raising `RegistryUnreadable` where the read fails, for a
-    caller that writes on the answer or notes the lost read."""
+    caller that writes on the answer or notes the lost read. A creator stored as `public`,
+    the handle of an account made before that name was reserved, gives nothing to inherit:
+    the gate and the listings read a creator's grants by its subject, and the rows under
+    `public` are the public principal's (`aliases.account_grant_spellings`)."""
     sa = await read_sa_creator(org, sa_subject, ch=ch)
-    if sa is None or not sa.inherits or sa.subject == sa_subject:
+    if sa is None or not sa.inherits or sa.subject == sa_subject or is_public(sa.subject):
         return None
     return sa.subject
 

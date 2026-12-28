@@ -282,6 +282,29 @@ async def test_a_process_reads_the_whole_head_once_then_only_the_orgs_that_chang
     assert repo_registry._cursor == 4
 
 
+async def test_a_whole_read_reads_every_org_again_though_none_changed(
+    head: _Head, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read after the key manager unwraps the sealing root: a token that did not open at
+    an org's last read opens now, though the org has not changed since."""
+    opened: list[str] = []
+
+    def decrypt(enc: str) -> str:
+        opened.append(enc)
+        return enc
+
+    monkeypatch.setattr(repo_registry, "decrypt_token", decrypt)
+    head.write("acme", "code-a")
+    assert await repo_registry.read_registry()
+    head.statements()
+    opened.clear()
+    assert await repo_registry.read_registry(whole=True)
+    cursor, whole = head.statements()
+    assert cursor == _CURSOR
+    assert "WHERE (active OR row_kind = 'page') ORDER BY org, namespace" in whole
+    assert opened == ["sealed-acme-code-a"]
+
+
 async def test_a_read_with_nothing_changed_sends_one_change_read_and_resets_the_age(
     head: _Head, monkeypatch: pytest.MonkeyPatch
 ) -> None:

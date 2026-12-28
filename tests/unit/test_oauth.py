@@ -87,6 +87,16 @@ def test_sign_in_metadata_without_mcp_connect(monkeypatch) -> None:
     assert "authorization_response_iss_parameter_supported" not in md  # no authorize endpoint
 
 
+def test_delegation_lists_the_code_grant_its_bots_redeem_with_mcp_connect_off(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(oauth.settings, "oauth_enabled", False)
+    monkeypatch.setattr(oauth.settings, "auth_delegation_enabled", True)
+    md = oauth.authorization_server_metadata("https://loom.example")
+    assert md["grant_types_supported"].count("authorization_code") == 1
+    assert "authorization_endpoint" not in md and md["response_types_supported"] == []
+
+
 def test_discovery_metadata_shape(monkeypatch) -> None:
     monkeypatch.setattr(oauth.settings, "oauth_enabled", True)
     md = oauth.authorization_server_metadata("https://loom.example")
@@ -662,6 +672,116 @@ def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
     assert sent[1] == "idp-1"  # with the IdP token the first refresh rotated
     roles = verify_token(again.json()["access_token"]).roles
     assert [r.name for r in roles] == ["PLATFORM_ADMIN"]
+
+
+def test_an_sso_refresh_that_cannot_seal_the_idps_next_token_spends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the IdP rotates a session's token while the key manager has not unwrapped
+    the sealing root: neither the next grant nor a put-back could keep the IdP's next
+    token, and a later take-over would send the IdP the spent one."""
+    from server.auth import oidc
+    from server.core import secrets_at_rest
+    from server.settings import settings
+
+    asked: list[str] = []
+
+    async def upstream(grant: dict[str, Any], refresh_token: str, provider: Any) -> oidc.Refreshed:
+        asked.append(grant["upstream_refresh"])
+        return oidc.Refreshed("idp-2", "", "")
+
+    c = _client()
+    rt = _refresh_token(c, upstream_refresh=seal(UPSTREAM_PURPOSE, "idp-1"))
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
+    # The session's token opens under the root it was sealed with, now the previous one.
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")
+    held = dict(oauth.store.keeper)
+    r = _refresh(c, rt)
+    assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
+    assert asked == [] and oauth.store.keeper == held  # the token is still unspent
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "r" * 40)  # the key manager answers
+    assert _refresh(c, rt).status_code == 200
+    assert asked == ["idp-1"]
+
+
+class _SsoCallback:
+    """The identity provider's redirect back to the browser that started an MCP client's
+    sign-in, its round trip's cookie set."""
+
+    client = None  # no peer address
+
+    def __init__(self) -> None:
+        pending = {
+            "kind": "mcp",
+            "client_id": "loom-test",
+            "redirect_uri": "http://127.0.0.1:9999/cb",
+            "code_challenge": _challenge("v" * 43),
+            "mcp_state": "st",
+            "nonce": "n",
+            "code_verifier": "v",
+            "state": "s",
+            "exp": int(time.time()) + 600,
+        }
+        self.query_params = {"code": "idp-code", "state": "s"}
+        self.cookies = {oauth._state_cookie("s"): oauth.seal_pending(pending)}
+
+
+async def test_an_sso_callback_that_could_not_keep_the_idps_token_leaves_its_code_unspent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a sign-in that keeps an IdP refresh token exchanges its code while the
+    key manager has not unwrapped the sealing root: the IdP's token would have nowhere to
+    be kept, and would stay live at the IdP."""
+    from server.core import secrets_at_rest
+    from server.settings import settings
+
+    exchanged = AsyncMock()
+    monkeypatch.setattr(oauth, "_exchange_at_idp", exchanged)
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")
+    page = await oauth.oidc_callback(_SsoCallback())  # type: ignore[arg-type]
+    assert page.status_code == 503 and b"Start again" in page.body
+    exchanged.assert_not_awaited()
+
+
+async def test_an_sso_sign_in_that_cannot_keep_the_idps_token_revokes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a sign-in whose IdP token cannot be sealed leaves that token live at the
+    IdP with nobody holding it: here the key manager's root is lost while the code is
+    exchanged (its next unwrap failed)."""
+    from server.core import secrets_at_rest
+    from server.settings import settings
+
+    async def exchange(*_a: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        monkeypatch.setattr(secrets_at_rest, "_unwrapped", "")
+        return {"refresh_token": "idp-refresh"}, {
+            "email": "alice@example.com",
+            "email_verified": True,
+        }
+
+    async def account(email: str, *_a: Any) -> login.Identity:
+        return ("alice@example.com", "test-org", ["alice-ns"], ["writer"])
+
+    revoked = AsyncMock()
+    monkeypatch.setattr(oauth, "_exchange_at_idp", exchange)
+    monkeypatch.setattr(oauth, "_account_for", account)
+    monkeypatch.setattr(oauth, "revoke_at", revoked)
+    monkeypatch.setattr(oauth.scim, "refuses_subject", AsyncMock(return_value=False))
+    monkeypatch.setattr(oauth.sso_links, "attest_domain", AsyncMock())
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped-root")
+    monkeypatch.setattr(secrets_at_rest, "_unwrapped", "r" * 40)
+    await oauth.store.save_client("loom-test", ["http://127.0.0.1:9999/cb"], "Test client")
+    page = await oauth.oidc_callback(_SsoCallback())  # type: ignore[arg-type]
+    assert page.status_code == 503 and b"Start again" in page.body
+    assert [call.args[1] for call in revoked.await_args_list] == ["idp-refresh"]
+    assert oauth.store.records("pending") == {}
 
 
 def _org_connection(**kw: Any) -> Any:
@@ -1296,3 +1416,77 @@ def test_every_token_answer_says_this_build_keeps_sessions() -> None:
     ]
     assert [r.status_code for r in answers] == [200, 400, 400, 503]
     assert all(r.headers.get(oauth.SESSIONS_HEADER) == "1" for r in answers)
+
+
+@pytest.mark.parametrize("agent", ["", "a1"])
+def test_a_bots_tokens_carry_its_narrowing_flags_and_an_unflagged_bots_none(
+    monkeypatch: pytest.MonkeyPatch, agent: str
+) -> None:
+    """Fails when a flagged bot's token, an agent's of its trust too, leaves its flags out
+    and is served wider, when a row-only attribute enters the claim, or when an unflagged
+    bot's token gains a claim a build before the flags would not read."""
+    from server.auth import agents, bot_flags, machines, revocation
+    from server.auth.jwt import verify_token
+
+    async def _roles(_bot: Any) -> list[tuple[str, str]]:
+        return [("n", "writer")]
+
+    async def _granted(_bot: Any, _agent: str, roles: list[tuple[str, str]]) -> Any:
+        return roles
+
+    monkeypatch.setattr(revocation, "subjects_revoked", AsyncMock(return_value=False))
+    monkeypatch.setattr(machines, "live_roles", _roles)
+    monkeypatch.setattr(agents, "with_grants", _granted)
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock(return_value=""))
+    now = int(time.time())
+
+    def claims_of(bot: dict[str, Any]) -> dict[str, Any]:
+        issued = asyncio.run(oauth._machine_tokens(bot, now, now + 3600, {"by": "key"}, agent))
+        return dict(jwt.decode(issued["access_token"], options={"verify_signature": False}))
+
+    plain = {"name": "triage", "org": "o"}
+    assert "bot_flags" not in claims_of(plain)
+    assert "bot_flags" not in claims_of(
+        {**plain, "reads_as": ["support"], "delegation": "consented"}
+    )
+    flagged = {
+        **plain,
+        "grants_only": 1,
+        "reads_as": ["support"],
+        "redirect_uris": ["https://bot.example.com/back"],
+    }
+    claims = claims_of(flagged)
+    assert claims["bot_flags"] == {"grants_only": True, "grants_only_max_role": "viewer"}
+    issued = asyncio.run(oauth._machine_tokens(flagged, now, now + 3600, {"by": "key"}, agent))
+    assert verify_token(issued["access_token"]).bot_flags == bot_flags.BotFlags(grants_only=True)
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_a_read_only_bots_token_is_read_with_every_namespace_at_viewer(
+    monkeypatch: pytest.MonkeyPatch, read_only: bool
+) -> None:
+    """Fails when a read-only bot's token, or one of its agent's, is read with a role above
+    viewer anywhere, its agent's own namespace included, or another bot's token is capped."""
+    from server.auth import agents, machines, revocation
+    from server.auth.jwt import verify_token
+
+    async def _roles(_bot: Any) -> list[tuple[str, str]]:
+        return [("team", "admin"), ("docs", "writer")]
+
+    async def _granted(_bot: Any, _agent: str, roles: list[tuple[str, str]]) -> Any:
+        return [*roles, ("lent", "writer")]
+
+    monkeypatch.setattr(revocation, "subjects_revoked", AsyncMock(return_value=False))
+    monkeypatch.setattr(machines, "live_roles", _roles)
+    monkeypatch.setattr(agents, "with_grants", _granted)
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock(return_value=""))
+    now = int(time.time())
+    bot = {"name": "fleet", "org": "o", "read_only": int(read_only)}
+    issued = asyncio.run(
+        oauth._machine_tokens(bot, now, now + 3600, {"by": "key"}, "a1", own="fleet-a1")
+    )
+    claims = jwt.decode(issued["access_token"], options={"verify_signature": False})
+    roles = {"fleet-a1": "writer", "team": "admin", "docs": "writer", "lent": "writer"}
+    assert claims.get("bot_flags") == ({"read_only": True} if read_only else None)
+    read = dict(verify_token(issued["access_token"]).ns_roles)
+    assert read == (dict.fromkeys(roles, "viewer") if read_only else roles)

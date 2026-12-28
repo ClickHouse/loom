@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
+from _automatic_fake import RECALL_PINS, automatic_read, recorded
 from google.adk.agents import LlmAgent
 from google.adk.events import Event, EventActions
 from google.adk.memory import BaseMemoryService
@@ -28,6 +29,7 @@ from google.adk.sessions import InMemorySessionService, Session
 from google.adk.tools import load_memory, preload_memory
 from google.genai import types
 from loom import Agent, SyncAgent
+from loom.errors import from_response
 from loom.integrations.google_adk import LoomMemoryService, _entry_id, _loom_session
 from loom.knowledge import SearchHit
 from loom.memory import MemorySearchHit, MemorySearchResult
@@ -76,6 +78,8 @@ class _Knowledge:
 
 
 class _Agent:
+    automatic_read = automatic_read
+
     def __init__(self, memory: _FakeMemory, knowledge: _Knowledge | None = None) -> None:
         self.memory = memory
         self.knowledge = knowledge or _Knowledge()
@@ -167,13 +171,7 @@ def test_preload_memory_puts_the_matches_in_the_prompt() -> None:
     asyncio.run(_run(_service(fake), llm, "Which seat for alice?", tools=[preload_memory]))
     (search,) = [c for c in fake.calls if c[0] == "search"]
     assert search[1] == ("Which seat for alice?",)
-    assert search[2] == {
-        "top_k": 10,
-        "user_id": "alice",
-        "namespace_scope": "this",
-        "bodies": "full",
-        "explain": False,
-    }
+    assert search[2] == {**RECALL_PINS, "top_k": 10, "namespace_scope": "this", "user_id": "alice"}
     prompt = _prompt(llm.requests[0])
     assert "Alice prefers aisle seats" in prompt and "Time: 2026-11-01" in prompt
 
@@ -357,6 +355,31 @@ def test_events_without_a_session_are_refused() -> None:
     assert fake.calls == []
 
 
+# A bot's write refused for declaring nothing when its run read nothing.
+UNDECLARED = {"code": "VALIDATION_FAILED", "reason": "derivation_required", "namespaces": []}
+
+
+class _RefusingMemory(_FakeMemory):
+    """Refuses each set that declares no `labels` with `UNDECLARED`."""
+
+    async def set(self, key: str, value: str, **kw: Any) -> dict[str, Any]:
+        if "labels" not in kw:
+            self.calls.append(("refused", (key, value), kw))
+            raise from_response({"detail": UNDECLARED}, 422)
+        return await super().set(key, value, **kw)
+
+
+def test_add_memory_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> (
+    None
+):
+    fake = _RefusingMemory()
+    entry = MemoryEntry(content=_user("Alice prefers aisle seats"))
+    asyncio.run(_service(fake).add_memory(app_name="travel", user_id="alice", memories=[entry]))
+    (refused, stored) = fake.calls
+    assert refused[0] == "refused" and stored[0] == "set" and stored[1] == refused[1]
+    assert stored[2] == {**refused[2], "labels": []}
+
+
 def test_add_memory_writes_content_keyed_memories() -> None:
     fake = _FakeMemory()
     entries = [
@@ -394,7 +417,7 @@ def test_search_fills_remaining_slots_with_shared_app_knowledge() -> None:
         "source_uri": "guide",
         "chunk_idx": 2,
     }
-    assert docs.calls == [("travel", {"top_k": 1, "namespace_scope": "this"})]
+    assert docs.calls == [("travel", {"tags": [], "top_k": 1, "namespace_scope": "this"})]
 
 
 def test_a_knowledge_entry_carries_the_stale_signal_its_hit_carries() -> None:
@@ -561,14 +584,8 @@ def test_without_google_adk_the_import_names_the_extra(monkeypatch: pytest.Monke
 
 
 def test_a_real_agent_posts_the_service_calls() -> None:
-    posts: list[tuple[str, dict[str, Any]]] = []
-
-    async def post(path: str, payload: dict[str, Any], *a: Any, **kw: Any) -> dict[str, Any]:
-        posts.append((path, dict(payload)))
-        return {"results": []}
-
     agent = Agent(org="acme", namespace="travel", agent="bot", base_url="http://x", api_key="k")
-    agent.transport.post = post  # type: ignore[method-assign]
+    sent = recorded(agent.transport)
     service = LoomMemoryService(agent, app_name="travel", top_k=3)
     event = Event(author="user", content=_user("I prefer aisle seats"))
     entry = MemoryEntry(content=_user("Alice prefers aisle seats"))
@@ -584,6 +601,16 @@ def test_a_real_agent_posts_the_service_calls() -> None:
         )
 
     asyncio.run(calls())
+    posts = [(path, body) for path, body, _ in sent]
+    # The two searches are the client's own reads; the writes are not.
+    assert [headers.get("X-Loom-Read") for _, _, headers in sent] == [
+        "automatic",
+        "automatic",
+        None,
+        None,
+        None,
+    ]
+    assert [body.get("include_per_item") for _, body, _ in sent[:2]] == ["own", "own"]
     paths = [p for p, _ in posts]
     assert paths == [
         "/v1/memory.search",
@@ -594,11 +621,11 @@ def test_a_real_agent_posts_the_service_calls() -> None:
     ]
     search, knowledge, extract, write, delete = (body for _, body in posts)
     assert (search["query"], search["top_k"], search["user_id"]) == ("seat", 3, "alice")
-    assert (search["namespace_scope"], search["bodies"], search["explain"]) == (
-        "this",
-        "full",
-        False,
-    )
+    assert search["namespace_scope"] == "this"
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    assert {k: search[k] for k in RECALL_PINS} == RECALL_PINS
+    # The typed client's knowledge.search body.
+    assert (knowledge["query"], knowledge["tags"], knowledge["top_k"]) == ("seat", [], 3)
     assert (extract["user_id"], extract["session_id"]) == ("alice", _loom_session("alice", "s1"))
     assert [m["content"] for m in extract["messages"]] == ["I prefer aisle seats"]
     assert write["memory_key"].startswith("adk/") and write["user_id"] == "alice"

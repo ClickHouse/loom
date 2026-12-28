@@ -1,0 +1,26 @@
+name: Retire closed pull request CI
+
+# A pull_request event can be missing when the branches conflict. Use only
+# the number on the close event. The job never checks out or runs PR code.
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main, "release/**"]
+
+permissions: {}
+
+# Match ci.yml's workflow name and pull request ref even after a merge,
+# when the event's ref points to the base branch.
+concurrency:
+  group: ci-refs/pull/${{ github.event.number }}/merge
+  cancel-in-progress: true
+
+# Concurrency applies to the run. No job needs a runner.
+jobs:
+  retire:
+    name: Reject unexpected events
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: exit 1

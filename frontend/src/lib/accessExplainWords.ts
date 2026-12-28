@@ -13,7 +13,8 @@ export const ACCESS_CODE_WORDS: Record<string, string> = {
   not_a_person: "This is a bot, an agent or a group: an access list admits one only when it admits anyone.",
   identity_ambiguous: "The address belongs to more than one account, so nothing was judged for it.",
   no_verified_email: "The person has no verified email, so no email, domain or group entry can match.",
-  copy_withheld: "Reads leave a copy out: its source was not verified recently, or switched to provider permissions.",
+  copy_withheld:
+    "Reads leave the item out: its source was not verified recently, switched to provider permissions, is set to withhold and past its deletion bound, or this deployment stops its copies: sign-in is off, or an operator turned connected and crawl sources off.",
   list_unread: "A copy has no current access list, so nobody reads it.",
   list_stale: "A copy's access list, or its source's listing, is older than the source allows.",
   anyone: "A copy's access list admits anyone.",
@@ -22,6 +23,8 @@ export const ACCESS_CODE_WORDS: Record<string, string> = {
   listed_domain: "The person's verified domain is on a copy's access list.",
   listed_group: "The person is in a group on a copy's access list, its members read recently enough.",
   membership_stale: "A group on a copy's access list holds the person, but its members were read too long ago.",
+  group_cap_exceeded: "A listed group holds the person, but they are in more of the source's groups than allowed.",
+  group_cap_unknown: "A listed group holds the person, but how many of the source's groups they are in is not known.",
   not_listed: "No entry of a copy's access list names the person, or the copy is kept for its owner alone.",
   not_discoverable: "A copy's access list admits the person, but search and listing leave it out for them.",
 };

@@ -2,10 +2,12 @@
 documents, datasets and refusals written through the ClickHouse-authority write path are
 copied into an empty Postgres; `memory.get`, the document heads and what they serve, the
 dataset catalog and the refusal check over the copy, under the Postgres authority, answer
-what they answered over ClickHouse, and the copied revisions equal ClickHouse's history
-field by field. A second pass copies only what changed, a lightweight UPDATE counts as a
-change, an erased document head is left out, an erasure, a redaction, a privacy purge and an
-org's deletion reach the copy, and verification catches each wrong copy.
+what they answered over ClickHouse, and each namespace's heads are numbered below a journal
+floor at their count and the newest version's time, with no version copied. A second pass
+copies only what changed, a lightweight UPDATE counts as a change, an erased document head
+is left out, an erasure, a redaction, a privacy purge and an org's deletion reach the copy,
+and verification catches each wrong copy. `--abort` empties the copy and deletes its marker,
+also when run again after a stop, and a pass that lost its lock writes nothing after it.
 
 The test owns its ClickHouse database pair and its Postgres database: a pass reads the whole
 deployment and binds the Postgres it fills to it."""
@@ -30,14 +32,15 @@ from typing import Any
 import pytest
 
 from server.cli import authority_mover as mover
-from server.core import authority_copy, pg, pg_mirrors, pg_profile
+from server.core import authority_copy, ch_writes, pg, pg_mirrors, pg_profile
 from server.core import ch as ch_core
 from server.knowledge.api.models_knowledge import KnowledgeAddInput, KnowledgeDeleteInput
 from server.knowledge.app.writes import handle_knowledge_add, handle_knowledge_delete
+from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.serving import serves
 from server.knowledge.store import datasets as datasets_repo
-from server.knowledge.store import document_purge, pg_datasets, pg_documents
+from server.knowledge.store import document_purge, document_text, pg_datasets, pg_documents
 from server.knowledge.store import documents as documents_repo
 from server.memory.api.models_crud import (
     MemoryDeleteInput,
@@ -52,6 +55,7 @@ from server.settings import settings
 from tests.fixtures.previous_usage_fold import fold_alter
 from tests.integration._pg_database import create_database, drop_database
 from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._stored_memory import seal_as_boot
 from tests.unit.document_admission import admitting
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -140,12 +144,14 @@ async def stores(
 
 
 async def _pass(ch: Any) -> mover.Report:
-    ch_authority = await mover.ch_record(ch)
-    marked = await authority_copy.marker(ch)
-    copy = await mover.bind_postgres(ch_authority, marked)
-    if marked is None:
-        await authority_copy.mark(ch, copy)
-    return await mover.precopy(ch, threads=2)
+    """A pass as `--precopy` runs it: under the pass lock, the copy bound and marked."""
+    async with mover.pass_lock():
+        ch_authority = await mover.ch_record(ch)
+        marked = await authority_copy.marker(ch)
+        copy = await mover.bind_postgres(ch_authority, marked)
+        if marked is None:
+            await mover.mark(ch, copy)
+        return await mover.precopy(ch, copy, threads=2)
 
 
 def _set(org: str, ns: str, key: str, value: Any, **more: Any) -> MemorySetInput:
@@ -165,7 +171,7 @@ async def _write(org: str) -> dict[str, Any]:
         await handle_memory_delete(
             MemoryDeleteInput(org=org, namespace=ns, agent=AGENT, memory_key="k2")
         )
-    # A user's profile version, whose payload a migrated revision keeps.
+    # A user's profile, a head no agent wrote.
     await handle_memory_set(
         MemorySetInput(
             org=org,
@@ -189,8 +195,7 @@ def _plain(out: Any) -> dict[str, Any]:
 
 async def _reads(org: str) -> dict[tuple[str, str], Any]:
     """Every key's `memory.get` answer. `memory.history` reads ClickHouse's history under
-    either authority, so the revisions are compared field by field instead
-    (`_revisions_match`)."""
+    either authority, and the copy holds no version (`_numbered_below_the_floor`)."""
     out: dict[tuple[str, str], Any] = {}
     for ns in NAMESPACES:
         for i in range(6):
@@ -201,8 +206,16 @@ async def _reads(org: str) -> dict[tuple[str, str], Any]:
     return out
 
 
+async def _seal_the_copy() -> None:
+    """The copy's rows, which a pass stores plain, sealed as the first boot under the
+    Postgres authority seals them before anything serves."""
+    async with pg.dedicated() as conn:
+        await seal_as_boot(conn)
+
+
 async def _over_the_copy(monkeypatch: pytest.MonkeyPatch, org: str) -> dict[Any, Any]:
-    """`_reads` under the Postgres authority, reading the copy."""
+    """`_reads` under the Postgres authority, reading the copy, sealed first."""
+    await _seal_the_copy()
     with monkeypatch.context() as patch:
         patch.setattr(settings, "storage_authority", "postgres")
         return await _reads(org)
@@ -210,23 +223,11 @@ async def _over_the_copy(monkeypatch: pytest.MonkeyPatch, org: str) -> dict[Any,
 
 async def _copy_rows(org: str) -> dict[str, int]:
     out = {}
-    for table in ("memory_current", "memory_revisions"):
+    for table in ("memory_current", "memory_journal_floor"):
         out[table] = int(
             await pg.fetchval(f"SELECT count(*) FROM loom.{table} WHERE org = $1", org)
         )
     return out
-
-
-_REVISION_FIELDS = (
-    "namespace, memory_id, version, content_sha256, status, redacted_at, actor, "
-    "source_class, agent, user_id, session_id, memory_key"
-)
-
-
-def _hash_text(value: Any) -> str:
-    """A `FixedString(64)` hash as the driver answers it, as text."""
-    text = value.decode() if isinstance(value, bytes) else str(value)
-    return text.rstrip("\x00")
 
 
 def _instant(value: Any) -> Any:
@@ -240,71 +241,49 @@ def _instant(value: Any) -> Any:
     return value
 
 
-async def _revisions_match(ch: Any, org: str) -> list[tuple[Any, ...]]:
-    """The org's revisions in the copy, which must equal ClickHouse's `memory_versions
-    FINAL` field by field; returns them."""
-    clickhouse = sorted(
-        (
-            r["namespace"],
-            str(r["memory_id"]),
-            int(r["version"]),
-            _hash_text(r["content_sha256"]),
-            str(r["status"]),
-            _instant(r["redacted_at"]),
-            *(r[c] for c in ("actor", "source_class", "agent", "user_id", "session_id")),
-            r["memory_key"],
-        )
-        for r in await ch.query_all(
-            f"SELECT {_REVISION_FIELDS} FROM loom.memory_versions FINAL WHERE org = {{org:String}}",
-            params={"org": org},
-        )
+async def _floor(ch: Any, org: str, ns: str) -> tuple[Any, ...] | None:
+    """The namespace's journal floor, and the one its copy should hold: the copied heads'
+    count and the newest version's commit time ClickHouse holds."""
+    newest = await ch.query_one(
+        "SELECT count() AS n, max(version) AS v FROM loom.memory_versions FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": org, "ns": ns},
     )
-    copy = sorted(
-        (
-            r["namespace"],
-            str(r["memory_id"]),
-            int(r["version"]),
-            r["content_sha256"],
-            r["status"],
-            _instant(r["redacted_at"]),
-            *(r[c] for c in ("actor", "source_class", "agent", "user_id", "session_id")),
-            r["memory_key"],
-        )
-        for r in await pg.fetch(
-            f"SELECT {_REVISION_FIELDS} FROM loom.memory_revisions WHERE org = $1", org
-        )
+    heads = await pg.fetchval(
+        "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns
     )
-    assert copy == clickhouse
-    return copy
+    floor = await pg.fetchrow(
+        "SELECT through_seq, through_committed_at FROM loom.memory_journal_floor "
+        "WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
+    want = (heads, mover.committed_at(newest["v"])) if newest and newest["n"] else None
+    assert (tuple(floor) if floor else None) == want, (ns, floor, want)
+    return want
 
 
-async def _seq_order(org: str) -> None:
-    """Each namespace's revisions take seq 1..n in the documented order."""
-    order = ("version", "memory_id", "agent", "user_id", "session_id", "memory_key")
+async def _numbered_below_the_floor(ch: Any, org: str) -> dict[str, list[tuple[Any, ...]]]:
+    """Each namespace's heads take seq 1..n in `SEQ_ORDER`, its journal floor holds n and
+    the newest version's time, and the copy holds no version and no journal row of the
+    org; returns each namespace's heads in seq order."""
+    order = mover.SEQ_ORDER.split(", ")
+    out = {}
     for ns in NAMESPACES:
         rows = await pg.fetch(
-            f"SELECT seq, {', '.join(order)} FROM loom.memory_revisions "
+            f"SELECT seq, {mover.SEQ_ORDER} FROM loom.memory_current "
             "WHERE org = $1 AND namespace = $2 ORDER BY seq",
             org,
             ns,
         )
-        assert [r["seq"] for r in rows] == list(range(1, len(rows) + 1))
+        assert [r["seq"] for r in rows] == list(range(1, len(rows) + 1)), ns
         keys = [tuple(str(r[c]) if c == "memory_id" else r[c] for c in order) for r in rows]
         assert keys == sorted(keys), ns
-
-
-async def _payloads_kept_for_profiles_only(org: str) -> None:
-    """A migrated revision keeps its payload only for a user's profile version: no other
-    payload, and the profile's kept."""
-    others = await pg.fetchval(
-        "SELECT count(*) FROM loom.memory_revisions WHERE org = $1 AND row IS NOT NULL "
-        "AND NOT (row->>'agent' = '-' AND row->>'memory_type' = 'profile')",
-        org,
-    )
-    kept = await pg.fetchval(
-        "SELECT count(*) FROM loom.memory_revisions WHERE org = $1 AND row IS NOT NULL", org
-    )
-    assert others == 0 and kept >= 1, (others, kept)
+        assert await _floor(ch, org, ns), ns
+        out[ns] = keys
+    held = await pg.fetchval("SELECT count(*) FROM loom.memory_journal WHERE org = $1", org)
+    assert held == 0
+    return out
 
 
 async def _heads(org: str) -> list[tuple[Any, ...]]:
@@ -397,11 +376,19 @@ async def _documents(org: str) -> dict[tuple[str, str], Any]:
 
 
 async def _copied_heads(org: str) -> dict[tuple[str, str], Any]:
-    """Every head the copy holds, as a read under the Postgres authority hydrates it."""
+    """Every head the copy holds, sealed first, as a read under the Postgres authority
+    hydrates a head it serves: the head's row, which the seal leaves without its text, and
+    the text of the head's version (`document_text.text_at`), which every copied head
+    finds."""
+    await _seal_the_copy()
     out = {}
     for ns in NAMESPACES:
-        for uri, head in (await pg_documents.heads(org, ns, list(DOCS))).items():
-            out[(ns, uri)] = documents_repo._hydrate(head.row).model_dump()
+        heads = await pg_documents.heads(org, ns, list(DOCS))
+        at = {uri: (int(head.row["version"]), head.owed) for uri, head in heads.items()}
+        texts = await document_text.text_at(org, ns, at, columns=TEXT_FIELDS)
+        assert texts.keys() == heads.keys(), (ns, sorted(heads.keys() - texts.keys()))
+        for uri, head in heads.items():
+            out[(ns, uri)] = documents_repo._hydrate({**head.row, **texts[uri]}).model_dump()
     return out
 
 
@@ -618,18 +605,18 @@ async def test_a_deleted_document_head_an_erasure_reached_is_left_out(stores: An
 async def test_a_precopy_serves_what_clickhouse_served(
     stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a copied head or revision differs from ClickHouse's in any field a read
-    answers, when a scope with no documents copies a document head or catalog row, or when a
-    pass copies a scope nothing changed in."""
+    """Fails when a copied head differs from ClickHouse's in any field a read answers, when
+    a namespace's heads are numbered other than 1..n below a floor at n and the newest
+    version's time, when the copy holds a version or a journal row, when a scope with no
+    documents copies a document head or catalog row, or when a pass copies a scope nothing
+    changed in."""
     org = unique_org("mover")
     await _write(org)
     over_clickhouse = await _reads(org)
 
     await _pass(stores)
     assert await _over_the_copy(monkeypatch, org) == over_clickhouse
-    await _revisions_match(stores, org)
-    await _seq_order(org)
-    await _payloads_kept_for_profiles_only(org)
+    numbered = await _numbered_below_the_floor(stores, org)
     # A memory-only org: no document head or catalog row out of an empty read.
     for table in ("knowledge_heads", "knowledge_datasets"):
         assert await pg.fetchval(f"SELECT count(*) FROM loom.{table} WHERE org = $1", org) == 0
@@ -646,7 +633,9 @@ async def test_a_precopy_serves_what_clickhouse_served(
     changed = await _pass(stores)
     assert changed.scopes == 1
     assert await _over_the_copy(monkeypatch, org) == await _reads(org)
-    await _revisions_match(stores, org)
+    renumbered = await _numbered_below_the_floor(stores, org)
+    assert renumbered[NAMESPACES[1]] == numbered[NAMESPACES[1]]
+    assert renumbered[NAMESPACES[0]] != numbered[NAMESPACES[0]]
 
 
 @pytest.mark.asyncio
@@ -678,11 +667,12 @@ async def test_an_export_right_after_a_move_keeps_the_usage_counts(
         ],
     )
     await _pass(stores)
+    await _seal_the_copy()
 
     with monkeypatch.context() as patch:
         patch.setattr(settings, "storage_authority", "postgres")
         exported = [r async for r in instance_export.memory_heads(stores, org, ns)]
-        snapshot = await snapshot_rows.read_namespace(stores, org=org, namespace=ns)
+        snapshot = (await snapshot_rows.read_namespace(stores, org=org, namespace=ns)).rows
     expected = {"recalled": (3, 50, recalled), "quiet": (1, 0, None)}
     for rows in (exported, snapshot):
         assert {
@@ -784,11 +774,12 @@ async def test_a_partition_the_scope_left_leaves_no_mover_row(stores: Any) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_live_head_read_without_its_revision_refuses_and_keeps_the_copy(
+async def test_a_live_head_read_without_its_version_refuses_and_keeps_the_copy(
     stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a copy that read a live head and not its revision commits: the head
-    is dropped, and its count with it, so verification cannot see the loss."""
+    """Fails when a copy that read a live head and not its own version commits: the head
+    is dropped, and its count with it, so verification cannot see the loss. The key's
+    older version stays, which a match on the key alone would take for the head's."""
     monkeypatch.setattr(mover, "TORN_WAIT_S", 0.0)
     org = unique_org("mover-torn")
     await _write(org)
@@ -801,39 +792,47 @@ async def test_a_live_head_read_without_its_revision_refuses_and_keeps_the_copy(
         params={"org": org, "v": int(head.version)},
     )
     try:
-        with pytest.raises(mover.Refused, match="heads read without their revision"):
+        with pytest.raises(mover.Refused, match="heads read without their version"):
             await _pass(stores)
         assert await _heads(org) == before
     finally:
-        # A later write gives the head its revision again: the other cases' passes read
+        # A later write gives the head its own version again: the other cases' passes read
         # this database too.
         await handle_memory_set(_set(org, NAMESPACES[0], "k5", "fact five again"))
 
 
 @pytest.mark.asyncio
 async def test_verification_names_each_way_a_copy_can_be_wrong(stores: Any) -> None:
-    """Fails when `verify_scope` passes a copy whose revisions, heads, document heads or
-    catalog rows hash differently or are missing, whose revisions are misnumbered, whose
-    head points at no revision, or that owes a memory or a document delivery."""
+    """Fails when `verify_scope` passes a copy whose heads, document heads or catalog rows
+    hash differently or are missing, whose journal floor is missing or differs from the one
+    the copy wrote, whose head is numbered above the floor, or that owes a memory or a
+    document delivery."""
     org = unique_org("mover-verify")
     await _write(org)
     await _write_knowledge(org, (NAMESPACES[0],))
     await _pass(stores)
+    copy = await authority_copy.marker(stores)
+    assert copy is not None
     scope = (org, NAMESPACES[0])
     pin = mover.ServerPin()
     tampers = [
         (
-            "revisions read back",
-            "UPDATE loom.memory_revisions SET status = 'superseded' "
-            "WHERE org = $1 AND namespace = $2 AND seq = 1",
+            "the floor holds",
+            "UPDATE loom.memory_journal_floor SET through_seq = through_seq + 1 "
+            "WHERE org = $1 AND namespace = $2",
         ),
         (
-            "numbered out of seq order",
-            "UPDATE loom.memory_revisions SET seq = seq + 1000 "
-            "WHERE org = $1 AND namespace = $2 AND seq = 1",
+            "the floor holds",
+            "UPDATE loom.memory_journal_floor "
+            "SET through_committed_at = through_committed_at - interval '1 second' "
+            "WHERE org = $1 AND namespace = $2",
         ),
         (
-            "point at no revision",
+            "the floor holds none",
+            "DELETE FROM loom.memory_journal_floor WHERE org = $1 AND namespace = $2",
+        ),
+        (
+            "heads are numbered above the floor",
             "UPDATE loom.memory_current SET seq = 999999 "
             "WHERE org = $1 AND namespace = $2 AND memory_key = 'k3'",
         ),
@@ -869,10 +868,10 @@ async def test_verification_names_each_way_a_copy_can_be_wrong(stores: Any) -> N
         ),
     ]
     for problem, tamper in tampers:
-        copied = await mover.copy_scope(stores, scope, {}, 2, pin)
-        assert await mover.verify_scope(scope, copied) == []
+        copied = await mover.copy_scope(stores, copy, scope, {}, 2, pin)
+        assert await mover.verify_scope(copy, scope, copied) == []
         await pg.execute(tamper, *scope)
-        problems = await mover.verify_scope(scope, copied)
+        problems = await mover.verify_scope(copy, scope, copied)
         assert any(problem in p for p in problems), (problem, problems)
         await pg.execute("DELETE FROM loom.memory_deliveries WHERE org = $1", org)
         await pg.execute("DELETE FROM loom.knowledge_deliveries WHERE org = $1", org)
@@ -880,12 +879,14 @@ async def test_verification_names_each_way_a_copy_can_be_wrong(stores: Any) -> N
 
 @pytest.mark.asyncio
 async def test_a_second_pass_refuses_while_one_runs(stores: Any) -> None:
+    """Fails when a pass starts while another `loom authority migrate` command holds this
+    Postgres's pass lock: two passes would copy into one copy at once."""
     await _pass(stores)
     async with pg.connection() as other:
         assert await other.fetchval("SELECT pg_try_advisory_lock($1)", mover._PASS_LOCK)
         try:
-            with pytest.raises(mover.Refused, match="another `loom authority migrate` pass"):
-                await mover.precopy(stores, threads=2)
+            with pytest.raises(mover.Refused, match=mover._PASS_HELD):
+                await _pass(stores)
         finally:
             await other.execute("SELECT pg_advisory_unlock($1)", mover._PASS_LOCK)
 
@@ -920,7 +921,8 @@ async def test_a_redaction_reaches_the_copy_and_the_next_pass_copies_it_again(
     stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a redaction under the ClickHouse authority leaves the redacted text in
-    the copy, or when the next pass does not copy the namespace again."""
+    the copy, or the namespace's journal floor, or when the next pass does not copy the
+    namespace's heads and floor again."""
     org = unique_org("mover-redact")
     first = await _write(org)
     await _pass(stores)
@@ -958,15 +960,13 @@ async def test_a_redaction_reaches_the_copy_and_the_next_pass_copies_it_again(
     )
     assert held == 0, "the redaction left the namespace's heads in the copy"
     assert rows["memory_current"] > 0, "the redaction removed another namespace"
+    assert rows["memory_journal_floor"] == 1, "the redaction left the namespace's floor"
 
     report = await _pass(stores)
     assert report.scopes == 1
     assert await _over_the_copy(monkeypatch, org) == await _reads(org)
-    revisions = await _revisions_match(stores, org)
-    scrubbed = [
-        r for r in revisions if r[1] == str(redacted.memory_id) and r[2] == int(redacted.version)
-    ]
-    assert len(scrubbed) == 1 and scrubbed[0][5] is not None, "the copy lost the redaction"
+    numbered = await _numbered_below_the_floor(stores, org)
+    assert numbered[ns], "the next pass did not copy the namespace's heads again"
 
 
 @pytest.mark.asyncio
@@ -1025,16 +1025,20 @@ async def test_a_users_erasure_step_removes_their_namespaces_from_the_copy(
 
     # Before the step the census finds the user in the copy, and reopens the step.
     spellings = await saga_steps.census_spellings(org, "user_id", user)
-    before = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
-    assert before["copy:loom.memory_current"] == 1 and before["copy:loom.memory_revisions"] == 1
+    before = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
+    assert before["copy:loom.memory_current"] == 1
     assert "authority_copy.forget" in census.steps_to_reopen(before, "user_id")
-    # The step counts the user's head and revision, not the other writer's in that
-    # namespace, which go only to be copied again.
-    assert await saga_steps.forget_copy_by_user(org, user) == 2
+    # The step counts the user's head, not the other writer's in that namespace, which go
+    # only to be copied again, nor the namespace's journal floor, which goes with them.
+    assert await saga_steps.forget_copy_by_user(org, user) == 1
     left = await pg.fetchval(
-        "SELECT count(*) FROM loom.memory_revisions WHERE org = $1 AND user_id = $2", org, user
+        "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND user_id = $2", org, user
     )
     assert left == 0
+    floors = await pg.fetch("SELECT namespace FROM loom.memory_journal_floor WHERE org = $1", org)
+    assert [r["namespace"] for r in floors] == [NAMESPACES[0]]
     kept = await pg.fetchval(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2",
         org,
@@ -1042,12 +1046,14 @@ async def test_a_users_erasure_step_removes_their_namespaces_from_the_copy(
     )
     assert kept == 1, "the erasure removed a namespace the user holds nothing in"
     # The census counts the copy, and finds the user gone from it.
-    counted = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    counted = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
     assert {k: counted[k] for k in authority_copy.residue_tables()} == dict.fromkeys(
         authority_copy.residue_tables(), 0
     )
     evidence, errors = await census.evidence_census(
-        org, "user_id", user, ch=stores, spellings=spellings
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
     )
     assert not errors
     assert {k: evidence[k] for k in authority_copy.residue_tables()} == dict.fromkeys(
@@ -1099,11 +1105,13 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     assert await _copied_column(org, ns, DOCS[2], "protected_by") == f"human:{user}"
     # The census finds the head through the name alone: the user wrote nothing.
     spellings = await saga_steps.census_spellings(org, "user_id", user)
-    before = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    before = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
     assert before["copy:loom.knowledge_heads"] == 1
     assert "authority_copy.forget" in census.steps_to_reopen(before, "user_id")
     evidence, errors = await census.evidence_census(
-        org, "user_id", user, ch=stores, spellings=spellings
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
     )
     assert not errors and evidence["copy:loom.knowledge_heads"] == 1
     # The documents step blanks the name in ClickHouse; the copy step takes the namespace
@@ -1111,7 +1119,9 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     assert await steps_living_documents.scrub_document_people(org, spellings, ch=stores)
     assert await saga_steps.forget_copy_by_user(org, user) == 1
     assert await _copied_column(org, ns, DOCS[2], "protected_by") is None
-    counted = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    counted = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
     assert counted["copy:loom.knowledge_heads"] == 0
     # The next pass copies the namespace again, without the name.
     await _pass(stores)
@@ -1120,6 +1130,58 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     await _set_on_head(stores, org, ns, DOCS[2], "human:another")
     await _pass(stores)
     assert await _copied_column(org, ns, DOCS[2], "protected_by") == "human:another"
+
+
+@pytest.mark.asyncio
+async def test_a_users_erasure_takes_a_head_naming_them_as_another_memorys_writer_out_of_the_copy(
+    stores: Any,
+) -> None:
+    """Fails when a user's erasure leaves a copied head of another writer's memory whose
+    current version the user wrote, which the principal rewrite blanks in ClickHouse in
+    place, when the census stops counting that head once ClickHouse no longer names the
+    user, or when the erasure takes out a namespace holding only the user's own memory,
+    which it leaves whole: the copy's heads are matched by the user's own memories, which
+    the rewrite keeps."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.scopes import ERASED
+    from server.erasure.store import census, steps_memory
+    from server.memory.app.provenance import acting_as
+
+    org = unique_org("mover-erase-writer")
+    ana, bo = "ana@loom.test", "bo@loom.test"
+    revised, own = NAMESPACES
+    with acting_as(f"human:{ana}"):
+        await handle_memory_set(_set(org, revised, "window", "deploys on Tuesday"))
+    with acting_as(f"human:{bo}"):
+        await handle_memory_set(_set(org, revised, "window", "deploys on Thursday"))
+        await handle_memory_set(_set(org, own, "note", "the cache key holds the lockfile hash"))
+    await _pass(stores)
+    spellings = await saga_steps.census_spellings(org, "user_id", bo)
+
+    async def copied() -> int:
+        counts = await census.residue_census(
+            org, "user_id", bo, ch=stores, contact_keys=[], spellings=spellings
+        )
+        return counts["copy:loom.memory_current"]
+
+    assert await copied() == 1, "the census counted Bo's own memory, or not Ana's"
+    assert await steps_memory.scrub_principals_by_user(org, spellings, ch=stores)
+    # ClickHouse no longer names Bo on Ana's memory, and the copied head still does.
+    assert await copied() == 1
+    assert await saga_steps.forget_copy_by_user(org, bo) == 1
+    heads = await pg.fetch(
+        "SELECT namespace, row->>'actor' AS actor FROM loom.memory_current WHERE org = $1", org
+    )
+    assert [(r["namespace"], r["actor"]) for r in heads] == [(own, f"human:{bo}")]
+    assert await copied() == 0
+    # The next pass copies the namespace again, with Bo's name blanked.
+    await _pass(stores)
+    window = await pg.fetchval(
+        "SELECT row->>'actor' FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+        org,
+        revised,
+    )
+    assert window == f"human:{ERASED}"
 
 
 @pytest.mark.asyncio
@@ -1171,7 +1233,7 @@ async def test_a_users_erasure_takes_a_head_naming_them_in_base64_out_of_the_cop
 async def test_an_erased_head_is_left_out_of_the_copy(stores: Any) -> None:
     """Fails when a pass refuses, or copies, a head a ClickHouse-authority erasure
     tombstoned in place and whose own version it deleted while an older one stays (a
-    summary quoting the user keeps those)."""
+    summary quoting the user keeps those), or when the floor counts the head left out."""
     from server.erasure.store import steps_memory
 
     org = unique_org("mover-erased")
@@ -1190,23 +1252,21 @@ async def test_an_erased_head_is_left_out_of_the_copy(stores: Any) -> None:
         "SELECT memory_key FROM loom.memory_current WHERE org = $1 ORDER BY memory_key", org
     )
     assert [r["memory_key"] for r in heads] == ["kept"]
-    older = await pg.fetchval(
-        "SELECT count(*) FROM loom.memory_revisions WHERE org = $1 AND user_id = $2", org, user
-    )
-    assert older == 1
+    floor = await _floor(stores, org, ns)
+    assert floor is not None and floor[0] == 1, floor
 
 
 @pytest.mark.asyncio
-async def test_a_copy_holding_only_revisions_that_no_marker_names_is_refused(
+async def test_a_copy_holding_only_floors_that_no_marker_names_is_refused(
     stores: Any,
 ) -> None:
-    """Fails when a pass reuses an abandoned copy whose memory is revisions alone (heads
-    left out as erased): erasures run while no marker named it did not reach them."""
+    """Fails when a pass reuses an abandoned copy whose memory is journal floors alone
+    (heads left out as erased): erasures run while no marker named it did not reach them."""
     org = unique_org("mover-headless")
     await handle_memory_set(_set(org, NAMESPACES[0], "k", "a fact"))
     await _pass(stores)
     await pg.execute("DELETE FROM loom.memory_current")
-    assert await pg.fetchval("SELECT count(*) FROM loom.memory_revisions") > 0
+    assert await pg.fetchval("SELECT count(*) FROM loom.memory_journal_floor") > 0
     await stores.execute("TRUNCATE TABLE loom.authority_copy")
     with pytest.raises(mover.Refused, match="holds the pre-copy .* with copied rows, .* marks no"):
         await _pass(stores)
@@ -1218,15 +1278,19 @@ async def test_a_removal_with_clickhouse_unchanged_is_copied_again(
 ) -> None:
     """Fails when a removal from the copy leaves the namespace's mover rows verified: an
     erasure step run again, or a redaction repeated, changes no part set, and the next
-    pass would skip the namespace it emptied."""
+    pass would skip the namespace it emptied; or when that pass numbers the heads, or
+    writes the floor, other than the first copy did."""
     org = unique_org("mover-forgot")
     await _write(org)
     await _pass(stores)
+    first = (await _heads(org), await _copy_rows(org))
     copy = await authority_copy.marker(stores)
     assert copy is not None
     assert await authority_copy.forget(copy, org, [NAMESPACES[0]]) > 0
     assert (await _pass(stores)).scopes == 1
     assert await _over_the_copy(monkeypatch, org) == await _reads(org)
+    assert (await _heads(org), await _copy_rows(org)) == first
+    await _numbered_below_the_floor(stores, org)
 
 
 @pytest.mark.asyncio
@@ -1246,12 +1310,10 @@ async def test_a_removal_before_a_read_back_leaves_the_scope_for_the_next_pass(
     verify_scope = mover.verify_scope
     removed: list[int] = []
 
-    async def removal_first(unit: Any, copied: Any) -> list[str]:
+    async def removal_first(copy: Any, unit: Any, copied: Any) -> list[str]:
         if unit == scope and not removed:
-            copy = await authority_copy.marker(stores)
-            assert copy is not None
             removed.append(await authority_copy.forget(copy, org, [NAMESPACES[0]]))
-        return await verify_scope(unit, copied)
+        return await verify_scope(copy, unit, copied)
 
     monkeypatch.setattr(mover, "verify_scope", removal_first)
     report = await _pass(stores)
@@ -1309,6 +1371,8 @@ async def test_an_org_deleted_between_passes_leaves_the_copy_and_the_next_pass_v
 
     org = unique_org("mover-org-deleted")
     await _write(org)
+    # A third namespace's memory: three journal floors.
+    await handle_memory_set(_set(org, "mover-c", "k", "a fact"))
     await _write_knowledge(org, (NAMESPACES[0],))
     refusal = {
         "org": org,
@@ -1337,7 +1401,12 @@ async def test_an_org_deleted_between_passes_leaves_the_copy_and_the_next_pass_v
         ]
     )
     await _pass(stores)
-    tables = (*authority_copy.SCOPE_TABLES, *authority_copy.ORG_TABLES, "authority_mover_scopes")
+    tables = (
+        *authority_copy.SCOPE_TABLES,
+        *authority_copy.SUMMARY_TABLES,
+        *authority_copy.ORG_TABLES,
+        "authority_mover_scopes",
+    )
 
     async def held() -> dict[str, int]:
         return {
@@ -1427,24 +1496,33 @@ async def test_an_erasure_saga_reaches_the_copy_and_completes(stores: Any, scope
     assert out.status == "completed", out
     assert not {k: n for k, n in out.residue.items() if k.startswith("copy:")}, out.residue
     left = await pg.fetch(
-        "SELECT namespace, memory_key FROM loom.memory_revisions WHERE org = $1", org
+        "SELECT namespace, memory_key FROM loom.memory_current WHERE org = $1", org
     )
     assert [(r["namespace"], r["memory_key"]) for r in left] == [(NAMESPACES[0], "kept")]
+    floors = await pg.fetch("SELECT namespace FROM loom.memory_journal_floor WHERE org = $1", org)
+    assert [r["namespace"] for r in floors] == [NAMESPACES[0]]
     # The erased namespace's document heads and catalog rows went from the copy too.
     assert [tuple(r) for r in await pg.fetch(knowledge, org)] == [(NAMESPACES[0], "-")] * 2
 
 
 @pytest.mark.asyncio
-async def test_two_markers_refuse_until_the_operator_deletes_one(stores: Any) -> None:
-    """Fails when a pass, or an erasure's reach, picks one of two marked pre-copies, or
-    when deleting the other's row, as the refusal says, does not restore the pass."""
+async def test_two_markers_refuse_until_the_one_whose_postgres_is_gone_is_deleted(
+    stores: Any,
+) -> None:
+    """Fails when a pass, or an erasure's reach, picks one of two marked pre-copies, or when
+    deleting the other's row by hand does not restore the pass. The refusal allows that only
+    for a copy whose Postgres is gone, as no Postgres holds `other` here; another one's
+    operator runs `--abort`."""
     org = unique_org("mover-two")
     await handle_memory_set(_set(org, NAMESPACES[0], "k", "a fact"))
     await _pass(stores)
     kept = await authority_copy.marker(stores)
     assert kept is not None
     await authority_copy.mark(stores, authority_copy.Marker(kept.deployment_id, "other"))
-    with pytest.raises(authority_copy.TwoMarkers, match="delete each other row by its copy_id"):
+    with pytest.raises(
+        authority_copy.TwoMarkers,
+        match="delete a row by its copy_id only when its Postgres is gone",
+    ):
         await authority_copy.marker(stores)
     from server.erasure.app import saga_steps
     from server.erasure.store import census
@@ -1462,6 +1540,331 @@ async def test_two_markers_refuse_until_the_operator_deletes_one(stores: Any) ->
 
 
 @pytest.mark.asyncio
+async def test_an_abort_empties_the_copy_and_a_later_pass_starts_a_new_one(stores: Any) -> None:
+    """Fails when `--abort` cannot truncate the Postgres tables as a pass left them
+    (`erased_messages` and `speaker_erasure_items` reference the erasure ledger), leaves a
+    row of the copy, its record, its scope rows, its id or the marker, refuses or deletes
+    the marker another Postgres's first pass wrote beside it, does not answer on a second
+    run that there is nothing to undo, or leaves a Postgres a later pass cannot take up
+    afresh."""
+    org = unique_org("mover-abort")
+    await _write(org)
+    await _write_knowledge(org)
+    first = await _pass(stores)
+    assert first.scopes >= len(NAMESPACES) and first.orgs >= 1
+    held = await authority_copy.marker(stores)
+    assert held is not None
+    other = authority_copy.Marker(held.deployment_id, "other")
+    await authority_copy.mark(stores, other)  # a first pass on another Postgres raced it
+
+    assert await _abort(stores) == held.copy_id
+    assert await authority_copy.marker(stores) == other
+    await stores.execute(
+        "DELETE FROM loom.authority_copy WHERE copy_id = 'other'",
+        settings={"mutations_sync": 2},
+    )
+    assert await authority_copy.marker(stores) is None
+    async with pg.connection() as conn:
+        for table in (*mover.ABORT_TABLES, "authority", "authority_mover_copy"):
+            assert await conn.fetchval(f"SELECT count(*) FROM loom.{table}") == 0, table
+    assert await _abort(stores) is None
+
+    again = await _pass(stores)
+    assert (again.scopes, again.orgs) == (first.scopes, first.orgs)
+    marked = await authority_copy.marker(stores)
+    assert marked is not None and marked.copy_id != held.copy_id
+
+
+async def _abort(ch: Any) -> str | None:
+    """`--abort` as the command runs it, answering the copy it undid."""
+    async with mover.pass_lock():
+        undone = await mover.abort(ch, await mover.ch_record(ch, migrating=True))
+    return None if undone is None else undone.copy_id
+
+
+@pytest.mark.asyncio
+async def test_an_abort_empties_a_postgres_that_lacks_a_later_table(stores: Any) -> None:
+    """Fails when `--abort` truncates a table this Postgres lacks, as one an earlier build
+    bound lacks the tables later migrations create: the TRUNCATE fails and the copy stays,
+    with nothing in the missing table to undo."""
+    await _write(unique_org("mover-abort-early"))
+    await _pass(stores)
+    async with pg.connection() as conn:
+        await conn.execute("DROP TABLE loom.memory_refusals")
+    assert await _abort(stores) is not None
+    assert await authority_copy.marker(stores) is None
+    async with pg.connection() as conn:
+        for table in (*mover.ABORT_TABLES, "authority", "authority_mover_copy"):
+            if table != "memory_refusals":
+                assert await conn.fetchval(f"SELECT count(*) FROM loom.{table}") == 0, table
+
+
+async def _postgres_empty() -> None:
+    async with pg.connection() as conn:
+        for table in (*mover.ABORT_TABLES, "authority", "authority_mover_copy"):
+            assert await conn.fetchval(f"SELECT count(*) FROM loom.{table}") == 0, table
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_abort_runs_again_and_a_precopy_refuses_until_it_has(
+    stores: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an `--abort` that stopped after emptying the copy, or after deleting the
+    marker, cannot be finished by running it again; when a `--precopy` takes such a copy
+    back up, which the abort going on would unmark under it; when an erasure's removal from
+    the copy, between the emptied copy and the deleted marker, does not fail; or when a pass
+    whose lock went writes into the copy the stopped abort emptied, or marks it again."""
+    org = unique_org("mover-resume")
+    await _write(org)
+    await _pass(stores)
+    held = await authority_copy.marker(stores)
+    assert held is not None
+
+    async def stop(*_: Any) -> None:
+        raise RuntimeError("stopped")
+
+    unmark = authority_copy.unmark
+
+    async def stop_unmark(ch: Any, copy_id: str) -> None:
+        if copy_id:  # the delete of no copy, before the emptying, runs as it is
+            raise RuntimeError("stopped")
+        await unmark(ch, copy_id)
+
+    # Stopped after the copy was emptied: the marker still names it.
+    with monkeypatch.context() as m:
+        m.setattr(authority_copy, "unmark", stop_unmark)
+        with pytest.raises(RuntimeError, match="stopped"):
+            await _abort(stores)
+    assert await authority_copy.marker(stores) == held
+    with pytest.raises(RuntimeError, match="a `loom authority migrate --abort` of the pre-copy"):
+        await authority_copy.forget(held, org, [NAMESPACES[0]])
+    unfinished = f"^an `--abort` of the pre-copy {held.copy_id} on this Postgres has not finished"
+    with pytest.raises(mover.Refused, match=unfinished):
+        await _pass(stores)
+    # A pass whose lock went is still running: the record says `aborting` and the copy's id
+    # is still there, and its writes refuse.
+    with pytest.raises(mover.Refused, match="no longer holds the pre-copy"):
+        await mover.copy_scope(stores, held, (org, NAMESPACES[0]), {}, 1, mover.ServerPin())
+    with pytest.raises(mover.Refused, match="no longer holds the pre-copy"):
+        await mover.mark(stores, held)
+    assert await authority_copy.marker(stores) == held
+    # Stopped after the marker went: the copy's id is left, and a pass refuses still.
+    with monkeypatch.context() as m:
+        m.setattr(mover, "_wait_unmarked", stop)
+        with pytest.raises(RuntimeError, match="stopped"):
+            await _abort(stores)
+    assert await authority_copy.marker(stores) is None
+    with pytest.raises(mover.Refused, match=unfinished):
+        await _pass(stores)
+    # The record keeps the deployment it stopped on.
+    assert await pg.fetchval("SELECT authority FROM loom.authority") == "aborting"
+    assert await _abort(stores) == held.copy_id
+    await _postgres_empty()
+
+
+async def _connects(ch: Any, user: str, password: str) -> bool:
+    """Whether `user` may log in: a refused login answers False."""
+    try:
+        with ch_core.as_analyst(user, password, {}):
+            return (await ch.raw_bytes("SELECT 1")).strip() == b"1"
+    except Exception as e:  # a refused login is the answer; anything else raises
+        if "AUTHENTICATION_FAILED" not in str(e):
+            raise
+        return False
+
+
+@pytest.mark.asyncio
+async def test_an_abort_after_the_freeze_and_the_fence_gives_everything_back(
+    stores: Any,
+) -> None:
+    """Fails when `--apply`'s freeze and fence, on real stores, leave Loom's ClickHouse user
+    able to log in, or when `--abort` after them does not give the user back the host list
+    it had, record `clickhouse` again at the epoch after `migrating`'s, delete the marker
+    and leave the Postgres empty."""
+    org = unique_org("mover-fence")
+    await _write(org)
+    await _pass(stores)
+    copy = await authority_copy.marker(stores)
+    assert copy is not None
+    user, password = f"loom_fence_{uuid.uuid4().hex[:8]}", uuid.uuid4().hex
+    await stores.execute(f"CREATE USER {user} IDENTIFIED BY '{password}' HOST ANY")
+    try:
+        assert await _connects(stores, user, password)
+        before = await mover.ch_record(stores)
+        frozen = await mover.freeze(stores, copy)
+        assert (frozen["authority"], frozen["epoch"]) == ("migrating", before["epoch"] + 1)
+        # The epoch goes on the copy's row, so the abort thaws only this copy's freeze.
+        assert await pg.fetchval("SELECT frozen_epoch FROM loom.authority_mover_copy") == (
+            before["epoch"] + 1
+        )
+        async with mover.pass_lock():
+            fenced = await mover.fence(stores, copy, user)
+        assert fenced == mover.Fence(user, dict(mover.NO_HOSTS, host_ip=("::/0",)))
+        assert not await _connects(stores, user, password)
+        async with mover.pass_lock():
+            aborted = await mover.abort(stores, await mover.ch_record(stores, migrating=True))
+        assert aborted == mover.Aborted(copy.copy_id, user, before["epoch"] + 2)
+        assert await _connects(stores, user, password)
+        after = await mover.ch_record(stores)
+        assert (after["authority"], after["epoch"]) == ("clickhouse", before["epoch"] + 2)
+        assert await authority_copy.marker(stores) is None
+        await _postgres_empty()
+    finally:
+        recorded = await pg_profile.ch_record_if_migrated(stores, warn=False)
+        if recorded is not None and recorded["authority"] == "migrating":
+            # With a quorum, as the thaw writes it: after the freeze's quorum insert, a
+            # sequentially consistent read misses an insert without one.
+            await pg_profile.write_ch_record(
+                stores,
+                "clickhouse",
+                int(recorded["epoch"]) + 1,
+                str(recorded["deployment_id"]),
+                quorum=True,
+            )
+        await stores.execute(f"DROP USER IF EXISTS {user}")
+
+
+@pytest.mark.asyncio
+async def test_a_quorum_insert_lands_on_a_table_with_one_replica() -> None:
+    """Fails when the quorum insert of the marker, the freeze and the thaw
+    (`quorum_insert_settings`) asks a ReplicatedMergeTree table with one replica for
+    `insert_quorum = 'auto'`: ClickHouse waits out `insert_quorum_timeout` there, refuses
+    the insert, and a sequentially consistent read then misses later parts. In a database of
+    its own, which it drops."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    database = f"loom_it_quorum_{uuid.uuid4().hex[:12]}"
+    admin = ch_client_from_env(database="")
+    ch = ch_core.CHClient()
+    await ch.connect()
+    try:
+        admin.command(f"CREATE DATABASE {database}")
+        admin.command(
+            f"CREATE TABLE {database}.t (k UInt64) ENGINE = "
+            f"ReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r1') ORDER BY k"
+        )
+        written = await ch_writes.quorum_insert_settings(ch, f"{database}.t")
+        assert written["insert_quorum"] == 1
+        # With 'auto', the quorum the table's one replica cannot meet fails with code 319
+        # once `insert_quorum_timeout` passes.
+        await ch.insert(f"{database}.t", [{"k": 1}], settings=written)
+        read = await ch.query_one(
+            f"SELECT groupArray(k) AS ks FROM {database}.t "
+            "SETTINGS select_sequential_consistency = 1"
+        )
+        assert read == {"ks": [1]}
+    finally:
+        await ch.disconnect()
+        admin.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+        admin.close()
+
+
+@pytest.mark.asyncio
+async def test_a_quorum_insert_refuses_a_table_left_with_one_replica() -> None:
+    """Fails when the quorum insert of the marker, the freeze and the thaw
+    (`quorum_insert_settings`) goes on to a ReplicatedMergeTree table left with one replica
+    after a quorum insert on two: ClickHouse then hides an insert without a quorum from
+    sequentially consistent reads, which the test shows beside a plain read, so a thaw's
+    read-back would fail on every run with the deployment frozen. In a database of its own,
+    which it drops."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    database = f"loom_it_quorum_{uuid.uuid4().hex[:12]}"
+    admin = ch_client_from_env(database="")
+    ch = ch_core.CHClient()
+    await ch.connect()
+    try:
+        admin.command(f"CREATE DATABASE {database}")
+        for table, replica in (("t", "r1"), ("t2", "r2")):
+            admin.command(
+                f"CREATE TABLE {database}.{table} (k UInt64) ENGINE = "
+                f"ReplicatedMergeTree('/clickhouse/tables/{database}/t', '{replica}') ORDER BY k"
+            )
+        two = await ch_writes.quorum_insert_settings(ch, f"{database}.t")
+        assert two["insert_quorum"] == "auto"
+        await ch.insert(f"{database}.t", [{"k": 1}], settings=two)
+        admin.command(f"DROP TABLE {database}.t2 SYNC")
+        with pytest.raises(ch_writes.QuorumUnseen, match=f"^{database}.t has one replica, "):
+            await ch_writes.quorum_insert_settings(ch, f"{database}.t")
+        # What the refusal spares: an insert without a quorum lands, and a sequentially
+        # consistent read misses it.
+        await ch.insert(f"{database}.t", [{"k": 2}], settings={**two, "insert_quorum": 1})
+        consistent = await ch.query_one(
+            f"SELECT arraySort(groupArray(k)) AS ks FROM {database}.t "
+            "SETTINGS select_sequential_consistency = 1"
+        )
+        plain = await ch.query_one(f"SELECT arraySort(groupArray(k)) AS ks FROM {database}.t")
+        assert (consistent, plain) == ({"ks": [1]}, {"ks": [1, 2]})
+    finally:
+        await ch.disconnect()
+        admin.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+        admin.close()
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_lost_its_lock_writes_nothing_after_an_abort(
+    stores: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an `--abort`, run beside a pass whose lock went with its connection, does
+    not wait for the pass's transaction holding the record `FOR SHARE`, or when the pass,
+    after the abort, writes to the Postgres it emptied."""
+    # A place for the abort's session beside the pass's: it waits on the record's lock.
+    monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 2)
+    org = unique_org("mover-lost-lock")
+    await _write(org)
+    await _pass(stores)
+    copy = await authority_copy.marker(stores)
+    assert copy is not None
+    scope = (org, NAMESPACES[0])
+    # A pass's transaction holds the record FOR SHARE: the abort waits for its commit.
+    async with pg.dedicated() as conn, conn.transaction():
+        await mover._check_held(conn, copy)
+        holder = await conn.fetchval("SELECT pg_backend_pid()")
+        aborting = asyncio.create_task(_abort(stores))
+        blocked = "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))"
+        for _ in range(300):
+            if await pg.fetchval(blocked, holder):
+                break
+            await asyncio.sleep(0.1)
+        else:
+            pytest.fail("the abort did not wait for the pass's lock on the record")
+        assert not aborting.done()
+    assert await aborting == copy.copy_id
+    with pytest.raises(mover.Refused, match=f"no longer holds the pre-copy {copy.copy_id}"):
+        await mover.copy_scope(stores, copy, scope, {}, 1, mover.ServerPin())
+    with pytest.raises(mover.Refused, match="no longer holds"):
+        await mover._verified(copy, scope)
+    await _postgres_empty()
+
+
+@pytest.mark.asyncio
+async def test_a_first_pass_whose_lock_went_refuses_and_leaves_no_marker(
+    stores: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a first pass whose lock went with its session, beside an `--abort` that
+    ran in the meantime, marks the copy the abort emptied (a marker no Postgres holds fails
+    every erasure, redaction, privacy purge and org deletion, and both commands refuse it),
+    or ends with its dead session's error instead of the refusal that says to run it again.
+    """
+    # The abort runs in this process too: a long place for each command's lock.
+    monkeypatch.setattr(settings, "pg_dedicated_long_max_sessions", 2)
+    with pytest.raises(mover.Refused, match="no longer holds the pre-copy .* run `--precopy`"):
+        async with mover.pass_lock():
+            copy = await mover.bind_postgres(await mover.ch_record(stores), None)
+            # The lock's session ends (a failover, an idle timeout), and an abort runs. This
+            # database's lock only; the call returns once the session has ended.
+            await pg.execute(
+                "SELECT pg_terminate_backend(pid, 5000) FROM pg_locks "
+                "WHERE locktype = 'advisory' AND granted AND objsubid = 1 "
+                "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+                "AND (classid::bigint << 32 | objid::bigint) = $1",
+                mover._PASS_LOCK,
+            )
+            assert await _abort(stores) == copy.copy_id
+            await mover.mark(stores, copy)
+    assert await authority_copy.marker(stores) is None
+    await _postgres_empty()
+
+
+@pytest.mark.asyncio
 async def test_a_mutation_the_server_is_applying_holds_the_pass_back(
     stores: Any, monkeypatch: pytest.MonkeyPatch, clickhouse_databases: tuple[str, str]
 ) -> None:
@@ -1472,6 +1875,8 @@ async def test_a_mutation_the_server_is_applying_holds_the_pass_back(
     org = unique_org("mover-mutating")
     await handle_memory_set(_set(org, NAMESPACES[0], "k", "a fact"))
     await _pass(stores)
+    copy = await authority_copy.marker(stores)
+    assert copy is not None
     await handle_memory_set(_set(org, NAMESPACES[0], "k2", "a later fact"))
     db = clickhouse_databases[0]
     monkeypatch.setattr(mover, "MUTATION_WAIT_S", 0.5)
@@ -1485,13 +1890,13 @@ async def test_a_mutation_the_server_is_applying_holds_the_pass_back(
     )
     try:
         with pytest.raises(mover.Refused, match="still waits: mutation .* is applying"):
-            await mover.precopy(stores, threads=1)
+            await mover.precopy(stores, copy, threads=1)
         with pytest.raises(mover.Deferred, match="is applying"):
-            await mover.copy_scope(stores, (org, NAMESPACES[0]), {}, 1, mover.ServerPin())
+            await mover.copy_scope(stores, copy, (org, NAMESPACES[0]), {}, 1, mover.ServerPin())
         assert await _head_keys(org) == ["k"], "the deferred copy changed the scope"
     finally:
         await stores.execute(f"KILL MUTATION WHERE database = '{db}' AND table = 'memory' SYNC")
-    report = await mover.precopy(stores, threads=1)
+    report = await mover.precopy(stores, copy, threads=1)
     assert report.deferred == 0 and await _head_keys(org) == ["k", "k2"], report
 
 
@@ -1524,44 +1929,60 @@ async def _head_keys(org: str) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_a_loom_user_a_revoke_cannot_fence_is_refused(
+async def test_a_loom_user_the_lock_cannot_hold_is_refused(
     stores: Any, clickhouse_databases: tuple[str, str]
 ) -> None:
-    """Fails when the fence check, over real ClickHouse grants, admits a user a REVOKE
-    leaves able to write (through a role, or by granting itself back) or refuses the
-    grant `loom ch-setup` gives; or when the next user's check reads another user's
-    grants than the next user's."""
+    """Fails when the fence check, over real ClickHouse grants, admits a user that could
+    give itself its hosts back (a privilege that changes users, every privilege the test's
+    user may grant or `ACCESS MANAGEMENT` on every database among them, or a role that could
+    carry one) or one that may not write memory (a reader, or a writer with a partial revoke
+    of `INSERT` or `ALL` on Loom's database), or refuses the grant `loom ch-setup` gives; or
+    when the next user's check reads another user's grants than the next user's."""
     db, suffix = clickhouse_databases[0], uuid.uuid4().hex[:12]
     direct, roled, admin = (f"loom_it_{k}_{suffix}" for k in ("direct", "roled", "admin"))
+    alterer, partial = f"loom_it_alterer_{suffix}", f"loom_it_partial_{suffix}"
     role, reader = f"loom_it_role_{suffix}", f"loom_it_reader_{suffix}"
+    everything, manager = f"loom_it_all_{suffix}", f"loom_it_manager_{suffix}"
+    revoked = f"loom_it_revoked_{suffix}"
+    users = (direct, roled, admin, alterer, partial, reader, everything, manager, revoked)
     try:
         await stores.execute(f"CREATE ROLE {role}")
         await stores.execute(f"GRANT INSERT ON {db}.* TO {role}")
-        for user in (direct, roled, admin):
+        for user in users:
             await stores.execute(f"CREATE USER {user} IDENTIFIED BY '{suffix}'")
         await stores.execute(f"GRANT CURRENT GRANTS ON {db}.* TO {direct}")
         await stores.execute(f"GRANT SELECT ON {db}.* TO {roled}")
         await stores.execute(f"GRANT {role} TO {roled}")
         await stores.execute(f"GRANT INSERT ON {db}.* TO {admin}")
         await stores.execute(f"GRANT ROLE ADMIN ON *.* TO {admin}")
+        await stores.execute(f"GRANT INSERT ON {db}.* TO {alterer}")
+        await stores.execute(f"GRANT ALTER USER ON *.* TO {alterer}")
+        await stores.execute(f"GRANT INSERT ON {db}.* TO {partial}")
+        await stores.execute(f"REVOKE INSERT ON {db}.memory FROM {partial}")
+        await stores.execute(f"GRANT SELECT ON {db}.* TO {reader}")
+        # All the test's user may grant: `GRANT ALL ON *.*` also needs the right to show
+        # named collections' secrets, which that user may lack.
+        await stores.execute(f"GRANT CURRENT GRANTS ON *.* TO {everything}")
+        await stores.execute(f"GRANT INSERT ON {db}.*, ACCESS MANAGEMENT ON *.* TO {manager}")
+        await stores.execute(f"GRANT ALL ON {db}.* TO {revoked}")
+        await stores.execute(f"REVOKE ALL ON {db}.memory FROM {revoked}")
         await mover.check_fenceable(stores, direct)
-        with pytest.raises(mover.Refused, match="holds no INSERT directly"):
-            await mover.check_fenceable(stores, roled)
-        await stores.execute(f"GRANT INSERT ON {db}.* TO {roled}")
+        for user in (reader, partial, revoked):
+            with pytest.raises(mover.Refused, match=f"{user} may not insert into {db}"):
+                await mover.check_fenceable(stores, user)
         with pytest.raises(mover.Refused, match="holds roles"):
             await mover.check_fenceable(stores, roled)
-        with pytest.raises(mover.Refused, match="can manage access"):
-            await mover.check_fenceable(stores, admin)
+        for user in (admin, alterer, everything, manager):
+            with pytest.raises(mover.Refused, match="can change users"):
+                await mover.check_fenceable(stores, user)
         # The next user's check connects as it: the mover's own user holds INSERT.
         await mover.check_next_user(stores, direct, admin, suffix)
-        await stores.execute(f"CREATE USER {reader} IDENTIFIED BY '{suffix}'")
-        await stores.execute(f"GRANT SELECT ON {db}.* TO {reader}")
         with pytest.raises(mover.Refused, match=f"{reader} lacks INSERT"):
             await mover.check_next_user(stores, direct, reader, suffix)
         with pytest.raises(mover.Refused, match=f"cannot connect as {admin}"):
             await mover.check_next_user(stores, direct, admin, "not-its-password")
     finally:
-        for user in (direct, roled, admin, reader):
+        for user in users:
             await stores.execute(f"DROP USER IF EXISTS {user}")
         await stores.execute(f"DROP ROLE IF EXISTS {role}")
 
@@ -1706,9 +2127,10 @@ def _cli(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 async def test_the_command_copies_and_reports_against_real_stores(
     stores: Any, monkeypatch: pytest.MonkeyPatch, clickhouse_databases: tuple[str, str]
 ) -> None:
-    """Fails when `loom authority migrate --precopy`, run as an operator runs it, refuses
-    a deployment its preconditions admit or copies what `memory.get` does not serve, or
-    when `--status` then reports a change."""
+    """Fails when `loom authority migrate --precopy`, run as an operator runs it, refuses a
+    deployment its preconditions admit or copies what `memory.get` does not serve, when
+    `--status` then reports a change, or when `--abort` does not leave the Postgres empty
+    and ClickHouse marking no copy."""
     suffix = uuid.uuid4().hex[:12]
     fenced, following, password = f"loom_it_fence_{suffix}", f"loom_it_next_{suffix}", suffix
     db = clickhouse_databases[0]
@@ -1749,19 +2171,30 @@ async def test_the_command_copies_and_reports_against_real_stores(
         # Other tests' erasures share the database, so only the report's form is fixed here;
         # `_over_the_copy` checks this org's heads.
         assert re.search(r"^not copied: \d+ deleted document heads", precopy.stdout, re.M)
+        held = await authority_copy.marker(stores)
+        assert held is not None
+        aborted = _cli("--abort", env=env)
+        assert aborted.returncode == 0, aborted.stderr
+        assert f"abort: the pre-copy {held.copy_id} undone" in aborted.stdout
+        assert await authority_copy.marker(stores) is None
+        await _postgres_empty()
     finally:
         for user in (fenced, following):
             await stores.execute(f"DROP USER IF EXISTS {user}")
 
 
 async def _held() -> int:
-    """The bytes Postgres holds in the tables the copy fills (`SCOPE_TABLES` and
-    `ORG_TABLES`)."""
+    """The bytes Postgres holds in the tables the copy fills (`SCOPE_TABLES`,
+    `SUMMARY_TABLES` and `ORG_TABLES`)."""
     return int(
         await pg.fetchval(
             "SELECT sum(pg_total_relation_size(('loom.' || t)::regclass)) "
             "FROM unnest($1::text[]) t",
-            [*authority_copy.SCOPE_TABLES, *authority_copy.ORG_TABLES],
+            [
+                *authority_copy.SCOPE_TABLES,
+                *authority_copy.SUMMARY_TABLES,
+                *authority_copy.ORG_TABLES,
+            ],
         )
     )
 
@@ -1812,7 +2245,8 @@ def _words(rnd: random.Random, n: int) -> str:
 async def test_postgres_grows_by_at_most_the_estimates_factor(stores: Any) -> None:
     """Fails when the copy's Postgres bytes exceed what `check_capacity` estimates from the
     ClickHouse bytes, each source table's grown by its own `GROWTH` factor; the measured
-    Postgres bytes per ClickHouse byte are printed for the comment on `GROWTH`. The tables
+    Postgres bytes per ClickHouse byte of the tables it counts (factor above 0) are printed
+    for the comment on `GROWTH`. The tables
     are memory, documents (from a sentence to several kilobytes), catalog rows and refusals.
     Each is measured over a batch of its own after a first batch of all four, each batch in
     a namespace of its own so no scope is copied twice, so the tables' fixed page and index
@@ -1894,9 +2328,9 @@ async def test_postgres_grows_by_at_most_the_estimates_factor(stores: Any) -> No
         await _pass(stores)
         held_after = await _held()
         grown = await _merged(stores, org, f"size-{kind}")
-        ratios[kind] = (held_after - held) / sum(grown.values())
+        ratios[kind] = (held_after - held) / sum(b for t, b in grown.items() if mover.GROWTH[t])
         # Postgres's growth per byte `check_capacity` estimates: memory's batch weighs
-        # `loom.memory` and `loom.memory_versions` each by its own factor.
+        # `loom.memory` alone, as the copy keeps no version.
         estimates[kind] = (held_after - held) / sum(b * mover.GROWTH[t] for t, b in grown.items())
     print(f"Postgres bytes per ClickHouse byte: {ratios}")
     assert all(r > 0 for r in ratios.values()), ratios
@@ -1904,10 +2338,10 @@ async def test_postgres_grows_by_at_most_the_estimates_factor(stores: Any) -> No
 
 
 @pytest.mark.asyncio
-async def test_the_staged_text_sorts_as_the_revisions_do(stores: Any) -> None:
-    """Fails when a staging table's text column takes the database's default collation
-    instead of the one `loom.memory_revisions` sorts by: a recopy could number a version's
-    revisions in another order than the revisions table holds them."""
+async def test_the_staged_text_sorts_in_byte_order(stores: Any) -> None:
+    """Fails when the staged heads' text columns take the database's default collation: a
+    recopy on a database whose default is not "C" could number the heads in another
+    order."""
     collation = (
         "SELECT a.attname, coalesce(c.collname, 'default') AS coll FROM pg_attribute a "
         "LEFT JOIN pg_collation c ON c.oid = a.attcollation "
@@ -1917,12 +2351,8 @@ async def test_the_staged_text_sorts_as_the_revisions_do(stores: Any) -> None:
 
     await pg_migrate.migrate()
     async with pg.dedicated() as conn, conn.transaction():
-        revisions = dict(await conn.fetch(collation, "loom.memory_revisions"))
-        for create, _insert in (mover._STAGE_HEADS, mover._STAGE_REVISIONS):
-            await conn.execute(create)
-            name = create.split()[3]
-            staged = dict(await conn.fetch(collation, name))
-            assert staged and set(staged.values()) == {"C"}, (name, staged)
-    for column in mover.SEQ_ORDER.split(", "):
-        if column in revisions:
-            assert revisions[column] == "C", column
+        create = mover._CREATE_STAGING
+        await conn.execute(create)
+        name = create.split()[3]
+        staged = dict(await conn.fetch(collation, name))
+        assert staged and set(staged.values()) == {"C"}, (name, staged)

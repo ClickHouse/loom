@@ -100,11 +100,7 @@ class _Phase:
             return []
 
         async def refresh(
-            src: KnowledgeSource,
-            *,
-            now: datetime,
-            counted: Any = None,
-            read_counts: bool = True,
+            src: KnowledgeSource, *, counted: Any = None, read_counts: bool = True
         ) -> Any:
             self.events.append(f"refresh:{src.name}")
             self.read_counts.append(read_counts)
@@ -127,7 +123,7 @@ class _Phase:
         def note_failure(e: BaseException, what: str) -> None:
             self.failures.append((what, type(e).__name__))
 
-        monkeypatch.setattr(catalog_stats.machines, "fleet_state", fleet_state)
+        monkeypatch.setattr(catalog_stats.instances, "fleet_state", fleet_state)
         monkeypatch.setattr(catalog_stats.ch, "get_client", lambda: object())
         monkeypatch.setattr(catalog_stats, "refresh", refresh)
         monkeypatch.setattr(catalog_store, "newest_clocks", newest_clocks)

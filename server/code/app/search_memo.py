@@ -8,7 +8,8 @@ This is the fleet tier for the served response: the shape of the query-embedding
 applied one level up.
 
   key      sha256 over every request field that shapes the result plus the
-           embedding model, the effective reranker and the thresholds the search
+           embedding model, the effective reranker, the shipment an entry another
+           Loom instance indexes applied last, and the thresholds the search
            applies (`resolve_code_thresholds`: a `code.calibrate`, or a sibling
            branch's, moves them, and the explanation, the abstain verdict and
            the confidence the memo replays were computed with them), named at the
@@ -19,7 +20,7 @@ applied one level up.
            read-side TTL; fail-open to a computed search.
   put      fire-and-forget async insert after a computed search; a lost
            write costs one recomputation later.
-  replay   the stored JSON becomes a fresh CodeSearchOutput with the route
+  replay   the decoded page gets the route
            suffixed `+memo`, a new trace run id, the CURRENT `as_of`, and
            two disclosure fields inside it: `memo_commit` (the index commit
            the result was computed at) and `memo_age_s`.
@@ -42,10 +43,10 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from server.code.api.models_search import CodeSearchInput
+from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.core.background import TaskSet
 from server.core.datetimes import naive_utc_now
-from server.core.llm_free import reads_llm_free
+from server.core.llm_free import no_llm_call
 
 logger = logging.getLogger("loom.code_search_memo")
 
@@ -95,6 +96,9 @@ def enabled(inp: CodeSearchInput) -> bool:
             bool(settings.code_search_memo_enabled)
             and not bool(getattr(inp, "fresh", False))
             and not getattr(inp, "track_path", "")
+            and getattr(inp, "connectivity", "off") == "off"
+            and not getattr(inp, "focus_paths", None)
+            and not getattr(inp, "delivered_ranges", None)
         )
     except Exception:  # noqa: BLE001 — settings unavailable = tier off
         return False
@@ -122,15 +126,30 @@ def key_for(
     token_budget: int,
     recent_dirs: list[str],
     thresholds: tuple[float, float, float],
+    shipment: str = "",
 ) -> str:
+    """`shipment`: the shipment an entry another Loom instance indexes had applied last
+    when the search began ('' for any other entry, and before its first). A memo is
+    then found only until the next shipment ends: one computed before a shipment, or
+    while it was half applied, is not replayed for the index after it, whose head may
+    be the same commit."""
     parts: dict[str, Any] = {f: getattr(inp, f, None) for f in _SHAPING_FIELDS}
-    parts["query"] = " ".join(str(parts["query"]).split())
+    # Source selection checks the raw length and rejects multiline reports.
+    if getattr(inp, "allow_source_pick", False):
+        parts["allow_source_pick"] = True
+    else:
+        parts["query"] = " ".join(str(parts["query"]).split())
+    if getattr(inp, "omit_pick_cause", False):
+        parts["omit_pick_cause"] = True
     # `llm_legs="none"` is another pool; auto / unset keep the key
     if getattr(inp, "llm_legs", None) == "none":
         parts["llm_legs"] = "none"
-    # An LLM-free read also drops query expansion and the default rerank: its own pool
-    if reads_llm_free():
+    # An LLM-free read also drops query expansion and the default rerank, and
+    # LOOM_LLM_PROVIDER=none its LLM legs: its own pool
+    if no_llm_call():
         parts["llm_free"] = True
+    if shipment:
+        parts["shipment"] = shipment
     parts.update(
         v=MEMO_VERSION,
         ranking=_ranking_fingerprint(),
@@ -208,12 +227,11 @@ def put(org: str, ns: str, key: str, output: Any, *, indexed_commit: str) -> Non
 
 
 def replay(
-    row: dict[str, Any], output_cls: Any, *, as_of: dict[str, Any], trace_run_id: str
-) -> Any:
-    """Rebuild the served response from a memo row. The route is suffixed
+    row: dict[str, Any], out: CodeSearchOutput, *, as_of: dict[str, Any], trace_run_id: str
+) -> CodeSearchOutput:
+    """Stamp the decoded answer with this request. The route is suffixed
     `+memo` so traces count hits; `as_of` is the CURRENT freshness block
     with the memo's own commit and age added for disclosure."""
-    out = output_cls.model_validate_json(str(row["payload"]))
     out.route = f"{out.route}+memo" if not str(out.route).endswith("+memo") else out.route
     out.trace_run_id = trace_run_id
     stored = row.get("indexed_commit") or b""

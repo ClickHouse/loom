@@ -15,6 +15,9 @@ from server.code.domain.bundle import (
     MIN_BUDGET,
 )
 from server.code.domain.units import TOKENIZER_NOTE
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput, PerItemEcho
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 # not a setting: the request schema publishes this string length.
@@ -36,7 +39,7 @@ class CodeReadRangeInput(BaseModel):
     end_line: _SourceLine | None = None
 
 
-class CodeReadInput(_CodeIdentity, _ResultLessons, ReplyChars):
+class CodeReadInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput, AudienceInput):
     # Inclusive one-based ranges as path:start-end strings, objects with path and line
     # bounds, or [start, end] pairs sharing the top-level path.
     ranges: (
@@ -46,6 +49,11 @@ class CodeReadInput(_CodeIdentity, _ResultLessons, ReplyChars):
     ) = Field(default_factory=list)
     # Repository-relative file for a single range or a batch of line pairs.
     path: _FilePath | None = None
+    # Every requested range must have this indexed file revision.
+    expected_commit: str = Field(
+        default="",
+        pattern=r"^([0-9a-f]{40})?$",
+    )
     # First line of a single range, one-based.
     start_line: _SourceLine | None = None
     # Inclusive last line, defaulting to start_line.
@@ -53,24 +61,20 @@ class CodeReadInput(_CodeIdentity, _ResultLessons, ReplyChars):
     prefix: str | None = Field(
         None,
         max_length=1024,
-        description=(
-            "Path prefix to read as one bundle ('' = whole repository); not with path or ranges."
-        ),
+        description=("Read one bundle ('' = repository)."),
     )
     token_budget: int | None = Field(
         None,
         ge=MIN_BUDGET,
         le=HTTP_MAX,
         description=(
-            f"Bundle cap in estimated tokens: default {DEFAULT_BUDGET}; over MCP at most "
+            f"Bundle default {DEFAULT_BUDGET}; over MCP at most "
             f"{MCP_MAX} and the reply budget, filled to {MCP_FILL:.0%}."
         ),
     )
     count_only: bool = Field(
         False,
-        description=(
-            "With prefix: token counts per child directory and whether the bundle fits, no source."
-        ),
+        description=("Bundle fit and tokens per child directory."),
     )
 
 
@@ -81,7 +85,7 @@ class CodeReadWindow(BaseModel):
 
 
 class CodeReadRange(BaseModel):
-    path: str
+    path: Annotated[str, CONTENT]
     start_line: int
     end_line: int
     status: Literal["complete", "partial", "not_indexed", "out_of_range", "unavailable"]
@@ -90,7 +94,7 @@ class CodeReadRange(BaseModel):
 
 
 class BundleFile(BaseModel):
-    path: str
+    path: Annotated[str, CONTENT]
     # The indexed blob the text is, so a checkout can tell whether its file differs.
     blob: str
     # `full`: the whole file. `outline`: one `<start>-<end> <kind> <name><signature>` line
@@ -102,7 +106,7 @@ class BundleFile(BaseModel):
 
 
 class BundleLeftOut(BaseModel):
-    path: str
+    path: Annotated[str, CONTENT]
     # The whole file's estimated tokens.
     tokens: int
     # `budget`: it did not fit; `unreadable`: its source could not be read here (a
@@ -130,7 +134,7 @@ class BundleBlock(BaseModel):
 
 class CountChild(BaseModel):
     # A child directory ending in `/`; the prefix's own directory holds its direct files.
-    dir: str
+    dir: Annotated[str, CONTENT]
     files: int
     tokens: int
 
@@ -153,7 +157,7 @@ class CountBlock(BaseModel):
     fits: bool
 
 
-class CodeReadOutput(_LessonsOut):
+class CodeReadOutput(_LessonsOut, AudienceEcho, PerItemEcho):
     # Empty for a bundle or a count.
     results: list[CodeReadRange]
     as_of: dict[str, Any]

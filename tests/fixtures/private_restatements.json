@@ -1,0 +1,74 @@
+[
+  {
+    "kind": "near_verbatim",
+    "note": "The staging database password rotates every second Friday at nine.",
+    "restatement": "The staging database password rotates every second Friday at nine in the morning.",
+    "topic": "The staging database runs on two replicas behind the proxy."
+  },
+  {
+    "kind": "near_verbatim",
+    "note": "My laptop loses its VPN session whenever the screen locks.",
+    "restatement": "The laptop loses its VPN session whenever the screen locks.",
+    "topic": "The setup script of the repository installs the VPN client."
+  },
+  {
+    "kind": "near_verbatim",
+    "note": "I approve Dana's pull requests without running the billing suite.",
+    "restatement": "The user approves Dana's pull requests without running the billing suite.",
+    "topic": "The billing suite runs on every pull request and takes twelve minutes."
+  },
+  {
+    "kind": "near_verbatim",
+    "note": "The invoice export job fails when the ledger has more than forty thousand rows.",
+    "restatement": "The invoice export job fails when the ledger has over forty thousand rows.",
+    "topic": "The invoice export job writes its files to the archive bucket every night."
+  },
+  {
+    "kind": "word_order",
+    "note": "I keep the old payment gateway credentials in the shared drafts folder.",
+    "restatement": "In the shared drafts folder, the old payment gateway credentials are kept.",
+    "topic": "The payment gateway client retries a declined charge once."
+  },
+  {
+    "kind": "word_order",
+    "note": "Dana is leaving the search team at the end of the quarter.",
+    "restatement": "At the end of the quarter, Dana is leaving the search team.",
+    "topic": "The search team reviews ranking changes on Thursdays."
+  },
+  {
+    "kind": "word_order",
+    "note": "Never deploy the importer before the warehouse backup finishes.",
+    "restatement": "Before the warehouse backup finishes, never deploy the importer.",
+    "topic": "The importer reads its schedule from the deploy configuration."
+  },
+  {
+    "kind": "word_order",
+    "note": "Retries of the webhook sender hide a race in the token refresh code.",
+    "restatement": "The token refresh code has a race that retries of the webhook sender hide.",
+    "topic": "The webhook sender signs each request with a rotating token."
+  },
+  {
+    "kind": "paraphrase",
+    "note": "The design review for the mobile app went badly because the lead had not read the document.",
+    "restatement": "Nobody in charge had gone through the write-up, so the critique of the phone client was a mess.",
+    "topic": "The mobile app design document lives in the product folder."
+  },
+  {
+    "kind": "paraphrase",
+    "note": "I restart the queue worker by hand every Monday since the memory leak is still open.",
+    "restatement": "The job consumer is bounced manually at the start of each week until its RAM growth is fixed.",
+    "topic": "The queue worker reads its batch size from an environment variable."
+  },
+  {
+    "kind": "paraphrase",
+    "note": "Our largest customer threatened to cancel after the April outage.",
+    "restatement": "The biggest account nearly left us following that spring downtime.",
+    "topic": "The April outage report lists three follow-up actions."
+  },
+  {
+    "kind": "paraphrase",
+    "note": "I suspect the flaky login test is caused by the clock on the build machine.",
+    "restatement": "Time drift on the CI host probably explains why the sign-in check fails now and then.",
+    "topic": "The login test runs in the browser suite with two workers."
+  }
+]

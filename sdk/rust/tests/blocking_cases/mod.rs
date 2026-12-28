@@ -174,7 +174,7 @@ fn synchronous_facades_preserve_wire_contracts_and_metadata() {
     );
     assert!(
         client
-            .knowledge_get(KnowledgeGetInput::new("urn:guide"))
+            .knowledge_get(KnowledgeGetInput::new().source_uri("urn:guide"))
             .unwrap()
             .found
     );

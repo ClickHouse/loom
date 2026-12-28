@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.memory.app.retrieval.lexical import _lexical_score_expr, bm25_lexical_expr
-from server.memory.domain.search_types import SearchQuery
+from server.memory.domain.search_sql import UNSPACED_HIT, bind_unspaced
+from server.memory.domain.search_types import TAG_DEMOTION, SearchQuery
 from server.memory.domain.temporal_confidence import anchor_weight_sql
 
 
@@ -53,11 +54,12 @@ class _FactRankTerms:
     preference_boost_expr: str
     # Personalization and bare ranking.
     no_priors: bool = False
-    eligible: Any = None
     trust_boost_expr: str = "0.0"
     # The per-mode rank expression, then the tail's prior group.
     rank_score_expr: str = ""
     prior_group_select: str = "0.0"
+    # bm25_hybrid's `token_or_neighbour` predicate holds `UNSPACED_HIT`.
+    unspaced_hit: bool = False
 
 
 def _fact_intent_boosts(q: SearchQuery, params: dict[str, Any]) -> tuple[str, str, str, str, str]:
@@ -195,7 +197,7 @@ def _fact_boost_terms(q: SearchQuery, params: dict[str, Any]) -> _FactRankTerms:
         )
         params["conflicted_penalty"] = float(q.conflicted_penalty)
     if q.demote_tags:
-        demote_expr = "if(hasAny(e.tags, {demote_tags:Array(String)}), -1000.0, 0.0)"
+        demote_expr = f"if(hasAny(e.tags, {{demote_tags:Array(String)}}), {TAG_DEMOTION}, 0.0)"
         params["demote_tags"] = list(q.demote_tags)
     # Sensitivity demotion: a labelled contact detail sinks a
     # little below unlabelled matches unless the question asked for it (the
@@ -209,8 +211,8 @@ def _fact_boost_terms(q: SearchQuery, params: dict[str, Any]) -> _FactRankTerms:
         )
         params["sensitivity_penalty"] = float(q.sensitivity_penalty)
 
-    # Decayed-reinforcement boost: reinforcement_count (folded from recall +
-    # positive memory.outcome by usage_fold) log-scaled and decayed by time
+    # Decayed-reinforcement boost: reinforcement_count (folded from reported use,
+    # citations and evidence by usage_fold) log-scaled and decayed by time
     # since last reinforcement. Makes outcome feed ranking and gives efficacy
     # decay — un-reinforced memories fade. Capped so it can't outrank relevance.
     reinforcement_boost_expr = "0.0"
@@ -262,26 +264,33 @@ def _fact_boost_terms(q: SearchQuery, params: dict[str, Any]) -> _FactRankTerms:
     )
 
 
+def no_priors(q: SearchQuery) -> bool:
+    """Whether `q` ranks on relevance alone: no user-derived term, before or after the
+    fetch. `personalization="none"` asks for it, and semantic mode ranks bare."""
+    return q.personalization == "none" or q.search_mode == "semantic"
+
+
+def eligible_sql(q: SearchQuery, params: dict[str, Any], expr: str, otherwise: str = "0.0") -> str:
+    """The user-derived term `expr` of a row `e`, `otherwise` when the row's `source_class`
+    may earn none (`source_class_boost_eligible`)."""
+    if q.source_class_boost_eligible is None:
+        return expr
+    params["sc_eligible"] = q.source_class_boost_eligible
+    return f"if(has({{sc_eligible:Array(String)}}, e.source_class), {expr}, {otherwise})"
+
+
 def _personalize_fact_terms(q: SearchQuery, params: dict[str, Any], t: _FactRankTerms) -> None:
     """Phase 3 of `vector_search`: gate the user-derived terms on the
     personalization arm and provenance, add the trust term, and decide bare
     ranking. Mutates `t`; binds its parameters into `params`."""
-    # Personalization arm + provenance eligibility. "none" (and semantic
-    # mode, which ranks bare) zeroes every user-derived term below; the
-    # eligibility set wraps each of them in `has(eligible, e.source_class)` so
-    # an extracted or LLM-derived row is ranked on relevance alone while a
-    # user-asserted one keeps its priors. Both are per request.
-    no_priors = q.personalization == "none" or q.search_mode == "semantic"
-    _eligible = q.source_class_boost_eligible
-    if _eligible is not None:
-        params["sc_eligible"] = [str(x) for x in _eligible]
+    # Personalization arm + provenance eligibility. `no_priors` zeroes every
+    # user-derived term below; `eligible_sql` gates each of them on the row's
+    # class, so an extracted or LLM-derived row is ranked on relevance alone
+    # while a user-asserted one keeps its priors. Both are per request.
+    t.no_priors = no_priors(q)
 
     def _user_derived(expr: str) -> str:
-        if no_priors or expr == "0.0":
-            return "0.0"
-        if _eligible is not None:
-            return f"if(has({{sc_eligible:Array(String)}}, e.source_class), {expr}, 0.0)"
-        return expr
+        return "0.0" if t.no_priors or expr == "0.0" else eligible_sql(q, params, expr)
 
     t.preference_boost_expr = _user_derived(t.preference_boost_expr)
     t.reinforcement_boost_expr = _user_derived(t.reinforcement_boost_expr)
@@ -295,8 +304,6 @@ def _personalize_fact_terms(q: SearchQuery, params: dict[str, Any], t: _FactRank
     from server.settings import settings as _trust_settings
 
     trust_boost_expr = _trust_boost_sql(float(_trust_settings.memory_search_trust_weight), params)
-    t.no_priors = no_priors
-    t.eligible = _eligible
     t.trust_boost_expr = trust_boost_expr
 
 
@@ -304,15 +311,17 @@ def _personalize_fact_terms(q: SearchQuery, params: dict[str, Any], t: _FactRank
 NEIGHBOUR_WITHIN = "value_distance < 0.6"
 
 
-def token_or_neighbour(neighbour: str = NEIGHBOUR_WITHIN) -> str:
+def token_or_neighbour(neighbour: str = NEIGHBOUR_WITHIN, *, unspaced: bool = False) -> str:
     """bm25_hybrid's predicate: a row that holds a query token, or a strong semantic
     neighbour. `neighbour` tests the second half: the row's own distance, or the set of
-    near rows `_fact_leg_sql` reads from the codes (`_nearest_within_sql`)."""
+    near rows `_fact_leg_sql` reads from the codes (`_nearest_within_sql`). `unspaced`
+    adds `UNSPACED_HIT` to the first."""
+    held = f"OR {UNSPACED_HIT} " if unspaced else ""
     return (
         "(hasAnyTokens(e.content_excerpt_lc, {query_tokens:Array(String)}) "
         "OR hasAnyTokens(e.content_excerpt_stem, {query_stem_tokens:Array(String)}) "
         "OR hasAnyTokens(e.content_excerpt_lemma, {query_lemma_tokens:Array(String)}) "
-        f"OR {neighbour})"
+        f"{held}OR {neighbour})"
     )
 
 
@@ -362,7 +371,8 @@ def _bm25_hybrid_rank_score(
     # distance < 0.6); the OR keeps semantic-only hits the hybrid score
     # should still surface. The fact statement (fact_sql) selects
     # `value_distance` in every mode.
-    where.append(token_or_neighbour())
+    t.unspaced_hit = bind_unspaced(tokens, params)
+    where.append(token_or_neighbour(unspaced=t.unspaced_hit))
     return rank_score_expr
 
 
@@ -422,6 +432,9 @@ def _fact_mode_rank_score(
         # legs keeps those indexes from pruning (the key prefix prunes); the key leg
         # uses positionCaseInsensitive (short, ngrambf-indexed). Stem + lemma
         # legs catch morphological variants the raw lc leg misses.
+        held = (
+            f" OR {UNSPACED_HIT}" if bind_unspaced(params.get("score_tokens", []), params) else ""
+        )
         where.append(
             "(hasAnyTokens(e.content_excerpt_lc, {score_tokens:Array(String)}) "
             " OR hasAnyTokens(e.content_excerpt_stem, {score_stem_tokens:Array(String)}) "
@@ -429,7 +442,7 @@ def _fact_mode_rank_score(
             " OR arrayExists(t -> positionCaseInsensitive(e.memory_key, t) > 0, "
             "                {score_tokens:Array(String)}) "
             " OR positionCaseInsensitive(replaceAll(e.memory_key, '_', ' '), "
-            "                            {q_text_loose:String}) > 0)"
+            f"                            {{q_text_loose:String}}) > 0{held})"
         )
         rank_score_expr = (
             f"{t.lexical_score_expr} + {t.entity_boost_expr} "
@@ -571,12 +584,9 @@ def _fact_rank_tail(q: SearchQuery, params: dict[str, Any], t: _FactRankTerms) -
         )
         if capped:
             params["prior_cap"] = float(q.prior_cap)
-        if t.eligible is not None:
-            # The stored-confidence term lives inside the group and is a
-            # user-derived prior too: gate the whole group on provenance.
-            prior_group = (
-                f"if(has({{sc_eligible:Array(String)}}, e.source_class), {prior_group}, 0.0)"
-            )
+        # The stored-confidence term lives inside the group and is a
+        # user-derived prior too: gate the whole group on provenance.
+        prior_group = eligible_sql(q, params, prior_group)
         t.prior_group_select = prior_group
         t.rank_score_expr = (
             f"({t.rank_score_expr}) + ({prior_group}) "

@@ -163,6 +163,7 @@ async def test_one_document_read_serves_the_page_and_synced_from(
     assert read.params == {
         "org": ORG,
         "addresses": [("lab", "docs/rota.md"), ("lab", "gone.md"), ("team", COPY)],
+        "ls_g0": ["lab", "team"],
     }
     sql = " ".join(read.sql.split())
     assert "(namespace, source_uri) IN {addresses:Array(Tuple(String, String))}" in sql
@@ -288,6 +289,8 @@ def test_the_loom_search_line_carries_title_link_and_date() -> None:
         title="Lighthouse rota",
         source_link=LINK,
         source_modified_at=DATE,
+        # Written in Loom: a hit that names no class is read as copied and fenced.
+        source_class="asserted",
     )
     text = "The quillfeather lamp is trimmed at dusk."
     assert _lines(hit)[-1] == f"  - [docs/rota.md] Lighthouse rota ({LINK}, 2031-02-03) {text}"

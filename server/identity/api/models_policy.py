@@ -10,14 +10,17 @@ values — so an operator (or an agent) can see what a rule would do before
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from server.operations.reply_shape import ReplyChars
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 
-class PolicySetInput(BaseModel):
+class PolicySetInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The rule's id in the namespace (letters, digits, `_.:-`); an existing id is
@@ -59,7 +62,7 @@ class PolicyRuleOut(BaseModel):
     # judge. The rule is stored and enforced with them; they judge no call.
     unjudged_actions: list[str] = []
     condition: dict[str, Any]
-    description: str
+    description: Annotated[str, CONTENT]
     enabled: bool
     mode: str = "inherit"
     created_by: str
@@ -67,7 +70,7 @@ class PolicyRuleOut(BaseModel):
     updated_at: datetime | None = None
 
 
-class PolicySetOutput(BaseModel):
+class PolicySetOutput(AudienceEcho):
     # The rule as stored, with the entries of its `actions` that judge no call noted in
     # `unjudged_actions`.
     rule: PolicyRuleOut
@@ -83,14 +86,14 @@ class PolicySetOutput(BaseModel):
     change: list[str] = []
 
 
-class PolicyListInput(ReplyChars):
+class PolicyListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # False leaves out rules with `enabled` false; deleted rules never appear.
     include_disabled: bool = True
 
 
-class PolicyListOutput(BaseModel):
+class PolicyListOutput(AudienceEcho):
     # The namespace's live rules, ordered by `policy_id`.
     rules: list[PolicyRuleOut]
     # The deployment's `LOOM_POLICY_MODE`: `off`, `shadow` or `enforce`.
@@ -115,7 +118,7 @@ class PolicyDeleteOutput(BaseModel):
     widening: bool = False
 
 
-class PolicyCheckInput(ReplyChars):
+class PolicyCheckInput(ReplyResume):
     """A hypothetical call: what would the rules decide right now?"""
 
     org: str
@@ -162,7 +165,7 @@ class PolicyCheckOutput(BaseModel):
     latency_ms: int
 
 
-class PolicyDecisionsInput(ReplyChars):
+class PolicyDecisionsInput(ReplyResume):
     org: str
     namespace: str
     # Only decisions with this verdict; None returns both.

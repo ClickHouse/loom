@@ -1,30 +1,31 @@
-"""A validation refusal lists its first `ERRORS_LISTED` errors and counts the rest in
-`errors_more`. A listed error holds `type`, `loc`, `msg` and scalar `ctx` values, each
-within a stated length, and no `input`. The MCP org refusal names the org the call sent
-only when the name can be listed."""
+"""A validation refusal lists up to its first `ERRORS_LISTED` errors and counts the rest
+in `errors_more`. A listed error holds `type`, `loc`, `msg` and scalar `ctx` values, each
+within a stated length, and no `input`; a key of `loc` is named whole or not at all. The
+MCP org refusal names the org the call sent only when the name can be listed."""
 
 from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
-from pydantic import BaseModel, ValidationError, create_model, model_validator
+from pydantic import AfterValidator, BaseModel, ValidationError, create_model, model_validator
 
 import server.transport.mcp_call as mcp_call
 from server.core.errors import (
     ERROR_TEXT_CHARS,
     ERRORS_LISTED,
-    LOC_SEGMENT_CHARS,
+    LOC_BYTES,
     LOC_SEGMENTS,
     cut_text,
     listed_errors,
 )
-from server.core.listed_names import NAME_NOT_SHOWN
+from server.core.listed_names import KEY_NOT_SHOWN, NAME_NOT_SHOWN, NAME_NOT_SHOWN_AT
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
 from server.transport._common import errors_more, validation_errors
+from tests.fixtures.composite_decl import composite_decl
 from tests.unit.nesting_transports import IDENT, Transports, arrays, probe, wire
 
 _REAL = {op.name: op for op in ALL_OPERATIONS}
@@ -145,27 +146,44 @@ _TRACKER = {
     "user": "u",
     "namespaces": [{"namespace": "n"}],
 }
+# `_TRACKER` without `name`, which the model requires: the `missing` error's input is the
+# whole call, the password included.
+_UNNAMED_TRACKER = {k: v for k, v in _TRACKER.items() if k != "name"}
 _WORKER = {"org": "o", "namespace": "n", "name": "w", "blob": _CANARY * 10_000}
 
 
 @pytest.mark.parametrize(
-    "real, body",
+    "real, body, expected",
     [
-        ("tracker.source.add", {**_TRACKER, "password": _CANARY}),
-        ("tracker.source.add", {**_TRACKER, "password": {"secret": _CANARY}}),
-        ("knowledge.source.worker_register", _WORKER),
-        ("memory.search", {**IDENT, "query": "q", "top_k": _CANARY * 10_000}),
+        (
+            "tracker.source.add",
+            {**_UNNAMED_TRACKER, "password": _CANARY},
+            ("missing", ["name"]),
+        ),
+        (
+            "tracker.source.add",
+            {**_TRACKER, "password": {"secret": _CANARY}},
+            ("string_type", ["password"]),
+        ),
+        ("knowledge.source.worker_register", _WORKER, ("missing", ["worker_id"])),
+        (
+            "memory.search",
+            {**IDENT, "query": "q", "top_k": _CANARY * 10_000},
+            ("int_parsing", ["top_k"]),
+        ),
     ],
     ids=["a-string-beside-an-absent-field", "an-object", "an-unread-field", "a-refused-string"],
 )
 def test_a_listed_error_holds_no_value_of_the_call(
-    env: dict[str, Any], real: str, body: dict[str, Any]
+    env: dict[str, Any], real: str, body: dict[str, Any], expected: tuple[str, list[str]]
 ) -> None:
-    """Fails when an error a refusal lists, over HTTP or over MCP, carries `input` or any
-    text of the call's values, or when the HTTP answer holds that text elsewhere."""
+    """Fails when the refusal does not list the error whose input holds the call's value
+    (`expected`, its type and place), when an error it lists, over HTTP or over MCP,
+    carries `input` or any text of the call's values, or when the HTTP answer holds that
+    text elsewhere."""
     over_http, over_mcp = _refused(env["wired"], env["ops"][real], body)
     errors = over_http.json()["detail"]["errors"]
-    assert errors
+    assert expected in [(error["type"], error["loc"]) for error in errors], errors
     for listed in (errors, over_mcp["structuredContent"]["errors"]):
         assert all(set(error) <= {"type", "loc", "msg", "ctx"} for error in listed)
         assert _CANARY not in json.dumps(listed)
@@ -175,23 +193,217 @@ def test_a_listed_error_holds_no_value_of_the_call(
     assert _wire_size(over_mcp) < 4096
 
 
-def test_a_key_in_an_errors_path_is_cut(env: dict[str, Any]) -> None:
-    """Fails when a string segment of `loc` is longer than `LOC_SEGMENT_CHARS`, or when a
-    segment of that length is cut."""
+_NOT_A_STRING = "Input should be a valid string"
+
+
+def _assert_placed_at_the_filter(env: dict[str, Any], key: str) -> None:
+    """A `memory.aggregate` call refused for a value under `filter`'s `key` places the
+    error at `filter`, and its message says the path stops at a key not shown."""
     op = env["ops"]["memory.aggregate"]
-    cut = ["filter", "k" * (LOC_SEGMENT_CHARS - 1) + "…"]
-    over_http, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {"k" * 100_000: 1}})
-    (error,) = over_http.json()["detail"]["errors"]
-    assert error["loc"] == cut
-    assert [e["loc"] for e in over_mcp["structuredContent"]["errors"]] == [cut]
-    line = over_mcp["content"][0]["text"].splitlines()[1]
-    assert line.startswith("filter.k") and len(line) < 200
+    over_http, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {key: 1}})
+    told = _NOT_A_STRING + KEY_NOT_SHOWN
+    for errors in (over_http.json()["detail"]["errors"], over_mcp["structuredContent"]["errors"]):
+        assert [(e["loc"], e["msg"]) for e in errors] == [(["filter"], told)]
+    assert over_mcp["content"][0]["text"].splitlines()[1] == f"filter: {told} [string_type]"
     assert len(over_http.content) < 1024 and _wire_size(over_mcp) < 2048
 
-    whole = "k" * LOC_SEGMENT_CHARS
-    over_http, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {whole: 1}})
-    assert over_http.json()["detail"]["errors"][0]["loc"] == ["filter", whole]
-    assert over_mcp["structuredContent"]["errors"][0]["loc"] == ["filter", whole]
+
+@pytest.mark.parametrize(
+    "key",
+    ["", "k" * 2045, "k" * 100_000],
+    ids=["empty", "past-the-bound", "far-past-the-bound"],
+)
+def test_a_key_no_answer_can_repeat_ends_an_errors_path_at_its_parent(
+    env: dict[str, Any], key: str
+) -> None:
+    """Fails when `loc` holds a key the caller chose that no answer can repeat
+    (`shown_loc`), cut or whole, or when the message does not say the path stops at such
+    a key."""
+    _assert_placed_at_the_filter(env, key)
+
+
+@pytest.mark.parametrize(
+    "key", ["\ud800", "k\ufffdk"], ids=["lone-surrogate", "replacement-character"]
+)
+def test_a_key_written_with_u_fffd_is_one_whose_name_is_not_shown(
+    env: dict[str, Any], key: str
+) -> None:
+    """Fails when `loc` names a key that holds U+FFFD in the error's place, though an
+    answer could repeat one of its length, or when the message does not say the path
+    stops at a key whose name is not shown. The validation writes a lone surrogate as
+    replacement characters, a key the caller never sent, and a key sent with U+FFFD is
+    not told apart from it."""
+    _assert_placed_at_the_filter(env, key)
+
+
+@pytest.mark.parametrize("key", ["k" * 65, "k" * 2044], ids=["past-64", "at-the-bound"])
+def test_a_key_an_answer_can_repeat_is_named_whole_in_an_errors_path(
+    env: dict[str, Any], key: str
+) -> None:
+    """Fails when a key of `loc` that an answer can repeat is cut, or its path stops at
+    its parent, or when the answer holds more than the key once over HTTP, or twice over
+    MCP, where the text's line for the error names it too."""
+    op = env["ops"]["memory.aggregate"]
+    over_http, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {key: 1}})
+    for errors in (over_http.json()["detail"]["errors"], over_mcp["structuredContent"]["errors"]):
+        assert [(e["loc"], e["msg"]) for e in errors] == [(["filter", key], _NOT_A_STRING)]
+    line = over_mcp["content"][0]["text"].splitlines()[1]
+    assert line == f"filter.{key}: {_NOT_A_STRING} [string_type]"
+    # The 2,044-character key: 2,212 bytes over HTTP and 4,635 over MCP.
+    assert len(over_http.content) < len(key) + 512
+    assert _wire_size(over_mcp) < 2 * len(key) + 1024
+
+
+# The refusal of a key a closed model has no field for.
+_EXTRA = "Extra inputs are not permitted"
+
+
+class _Keyed(BaseModel):
+    """An object whose values are each checked, every invalid one listed."""
+
+    org: str
+    namespace: str
+    agent: str = "-"
+    filter: dict[str, str]
+
+
+def test_a_refusal_lists_errors_while_their_paths_fit_their_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `loc`s a refusal lists pass `LOC_BYTES` together, when an error
+    past them is listed at all, or not counted as left out, or when a key within the
+    bound is not named whole."""
+
+    async def _run(_inp: Any) -> _Ran:
+        return _Ran()
+
+    op = probe("test.bound_keyed", _Keyed, _Ran, _run, writes=False)
+    keys = [f"{i:02d}" + "k" * 2042 for i in range(ERRORS_LISTED)]
+    over_http, over_mcp = _refused(
+        wire(monkeypatch, [op]), op, {**IDENT, "filter": dict.fromkeys(keys, 1)}
+    )
+    # Seven fit: each `["filter", <key>]` takes 2,058 bytes.
+    fit = LOC_BYTES // len(json.dumps(["filter", keys[0]]))
+    listed = [
+        {"type": "string_type", "loc": ["filter", key], "msg": _NOT_A_STRING} for key in keys[:fit]
+    ]
+    for data in (over_http.json()["detail"], over_mcp["structuredContent"]):
+        assert data["errors"] == listed
+        assert data["errors_more"] == ERRORS_LISTED - fit
+    assert fit == 7
+    assert f"(+{ERRORS_LISTED - 4} more errors)" in over_mcp["content"][0]["text"]
+    # 14,985 bytes over HTTP. Over MCP 23,624: the text's lines name the first four
+    # errors' keys again.
+    assert len(over_http.content) < LOC_BYTES
+    assert _wire_size(over_mcp) < LOC_BYTES + 4 * 2048 + 1024
+
+
+def test_an_error_past_the_paths_bytes_is_left_out_not_placed_at_the_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an error whose `loc` would take the listed `loc`s past `LOC_BYTES` is
+    listed: with an empty `loc`, which names the call as a whole, or at a field name. Eight
+    unknown keys under a part of `knowledge.composite.set` fill the bytes exactly; the
+    ninth key is left out and counted."""
+
+    async def _run(_inp: Any) -> _Ran:
+        return _Ran()
+
+    model = _REAL["knowledge.composite.set"].input_model
+    op = probe("test.bound_composite_set", model, _Ran, _run, writes=False)
+    keys = [f"{i}" + "k" * 2031 for i in range(8)]
+    body = {**composite_decl(), **IDENT}
+    body["parts"][0] |= {**dict.fromkeys(keys, 1), "dept": 1}
+    over_http, over_mcp = _refused(wire(monkeypatch, [op]), op, body)
+    listed = [{"type": "extra_forbidden", "loc": ["parts", 0, key], "msg": _EXTRA} for key in keys]
+    assert sum(len(json.dumps(e["loc"])) for e in listed) == LOC_BYTES
+    for data in (over_http.json()["detail"], over_mcp["structuredContent"]):
+        assert data["errors"] == listed
+        assert data["errors_more"] == 1
+
+
+def _dicts_of(depth: int) -> Any:
+    kind: Any = str
+    for _ in range(depth):
+        kind = dict[str, kind]
+    return kind
+
+
+# A field eight objects deep around a string, beside a string field validated after it.
+_Nested = create_model(
+    "_Nested",
+    org=(str, ...),
+    namespace=(str, ...),
+    agent=(str, "-"),
+    nest=(_dicts_of(8), ...),
+    tail=(str, ...),
+)
+
+
+def test_a_first_error_whose_path_alone_passes_the_bytes_is_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the first error is left out because its `loc` alone passes `LOC_BYTES`:
+    the refusal would then list no error and name none of its fields. The `loc` of eight
+    keys at the bound of a listed name under `nest` takes 16,392 bytes; the error after
+    it, `tail`'s, is left out and counted."""
+
+    async def _run(_inp: Any) -> _Ran:
+        return _Ran()
+
+    op = probe("test.bound_nested", _Nested, _Ran, _run, writes=False)
+    keys = [f"{i}" + "k" * 2043 for i in range(8)]
+    nest: Any = 1
+    for key in reversed(keys):
+        nest = {key: nest}
+    over_http, over_mcp = _refused(wire(monkeypatch, [op]), op, {**IDENT, "nest": nest, "tail": 1})
+    listed = [{"type": "string_type", "loc": ["nest", *keys], "msg": _NOT_A_STRING}]
+    assert len(json.dumps(listed[0]["loc"])) > LOC_BYTES
+    for data in (over_http.json()["detail"], over_mcp["structuredContent"]):
+        assert data["errors"] == listed
+        assert data["errors_more"] == 1
+
+
+_HIDDEN_ON_A_ROW = f"parts.0{KEY_NOT_SHOWN}: {_EXTRA}"
+_ENDED_ON_A_ROW = f"parts.0{NAME_NOT_SHOWN_AT}: {_EXTRA}"
+
+
+@pytest.mark.parametrize(
+    ("key", "loc", "msg", "kept"),
+    [
+        ("", ["parts", 0], _EXTRA + KEY_NOT_SHOWN, _HIDDEN_ON_A_ROW),
+        ("k" * 3000, ["parts", 0], _EXTRA + KEY_NOT_SHOWN, _HIDDEN_ON_A_ROW),
+        # Listed whole, but past the share of the row's 200 characters a field takes.
+        ("k" * 2044, ["parts", 0, "k" * 2044], _EXTRA, _ENDED_ON_A_ROW),
+        ("dept", ["parts", 0, "dept"], _EXTRA, f"parts.0.dept: {_EXTRA}"),
+    ],
+    ids=["empty", "past-the-bound", "past-the-rows-share", "listed"],
+)
+def test_a_closed_nested_models_unknown_key_is_named_whole_or_not_at_all(
+    monkeypatch: pytest.MonkeyPatch, key: str, loc: list[Any], msg: str, kept: str
+) -> None:
+    """Fails when the refusal of an unknown key directly under a part of
+    `knowledge.composite.set` (`PartIn` takes no unknown key), over HTTP or over MCP, or
+    the ledger row of either call, names a key no answer can repeat, or does not name one
+    it can; or when the row's 200 characters cut a key or lose the message: a key past
+    the field's share of them ends the field at its parent there."""
+    rows: list[Any] = []
+
+    async def _run(_inp: Any) -> _Ran:
+        return _Ran()
+
+    model = _REAL["knowledge.composite.set"].input_model
+    op = probe("test.bound_composite_set", model, _Ran, _run, writes=False)
+    wired = wire(monkeypatch, [op], rows)
+    body = {**composite_decl(), **IDENT}
+    body["parts"][0][key] = 1
+    over_http, over_mcp = _refused(wired, op, body)
+    listed = [{"type": "extra_forbidden", "loc": loc, "msg": msg}]
+    assert over_http.json()["detail"]["errors"] == listed
+    assert over_mcp["structuredContent"]["errors"] == listed
+    assert [(row.error_code, row.args["error"]) for row in rows] == [
+        ("VALIDATION_FAILED", kept)
+    ] * 2
 
 
 def test_an_error_is_one_line_of_the_mcp_text(env: dict[str, Any]) -> None:
@@ -451,3 +663,25 @@ def test_a_validators_refusal_is_listed_in_its_own_words() -> None:
         _Picky()
     [listed] = validation_errors(refused.value)
     assert (listed["type"], listed["loc"], listed["msg"]) == ("value_error", [], "pick one")
+
+
+def _refuse_at_length(value: str) -> str:
+    raise ValueError("v" * (ERROR_TEXT_CHARS + 100))
+
+
+class _LongRefusal(BaseModel):
+    tags: dict[str, Annotated[str, AfterValidator(_refuse_at_length)]]
+
+
+def test_a_long_message_under_a_key_not_shown_keeps_its_note_within_the_bound() -> None:
+    """Fails when the note that says a path stops at a key no answer can repeat takes a
+    message past `ERROR_TEXT_CHARS`, or when the cut is not marked just before the
+    note."""
+    with pytest.raises(ValidationError) as refused:
+        _LongRefusal(tags={"": "x"})
+    [listed] = validation_errors(refused.value)
+    assert (listed["type"], listed["loc"]) == ("value_error", ["tags"])
+    msg = listed["msg"]
+    assert len(msg) == ERROR_TEXT_CHARS
+    assert msg.endswith(KEY_NOT_SHOWN)
+    assert msg.removesuffix(KEY_NOT_SHOWN).endswith("v…")

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from server.core import per_item_scope
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 from server.tracker.api.models import (
     TrackerAnswerInput,
     TrackerAnswerOutput,
@@ -156,13 +158,16 @@ tracker_duplicate_check = Operation(
     session_content=True,
     input_model=TrackerDuplicateCheckInput,
     output_model=TrackerDuplicateCheckOutput,
-    handler=handle_tracker_duplicate_check,
+    handler=per_item_scope.counted(handle_tracker_duplicate_check),
     # tracker.similar's legs side by side (600 ms) plus one state read;
     # a `related` verdict (~7% of calls) adds one small-model judge call of
     # ~1.3 s — the budget covers the judged path.
     idempotent=True,
     required_role=Role.VIEWER,
     maturity="experimental",
+    # Cut where the reply is largest, with no continuation: a call may rerank and judge
+    # its candidates with a model, which a replay would pay for and rank again.
+    reply_shape=ReplyShape(kind="items", narrow=("top_k",)),
 )
 
 tracker_links = Operation(
@@ -221,6 +226,9 @@ tracker_source_inspect = Operation(
     required_role=Role.VIEWER,
     skip_namespace_authz=True,
     maturity="experimental",
+    # Cut where the reply is largest, with no continuation: a `next` repeats the call's
+    # arguments, and this call's carry the database password.
+    reply_shape=ReplyShape(kind="items"),
 )
 # An admin of every namespace of the source (checked in the handler), on a token whose
 # own role is writer or above: a grant raises a read-only token inside its namespace,

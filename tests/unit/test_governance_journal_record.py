@@ -109,6 +109,20 @@ def test_canonical_body():
     assert len(governance_journal.canonical({"i": "x" * 16_376}).encode()) == 16_384
 
 
+def test_a_lone_surrogate_is_stored_as_its_json_escape():
+    """Half a UTF-16 pair has no UTF-8 form: a body holds it escaped, as it holds a control
+    character, and it reads back as the same text."""
+    body = {"key": {"jti": "\x00cutoff:ada\ud800"}}
+    text = governance_journal.canonical(body)
+    assert text == '{"key":{"jti":"\\u0000cutoff:ada\\ud800"}}'
+    assert json.loads(text.encode()) == body
+    assert governance_journal.text_field("pattern", "ada\udc00") == {"pattern": "ada\udc00"}
+    assert governance_journal.text_field("pattern", "\udc00" * 4096) == {
+        "pattern_sha256": hashlib.sha256(b"\xed\xb0\x80" * 4096).hexdigest(),
+        "pattern_length": 4096,
+    }
+
+
 def test_paged_bodies_fit():
     digests = [uuid.uuid4().hex * 2 for _ in range(500)]  # 64 hex characters each
     bodies = governance_journal.paged("addresses", digests, doc="d")
@@ -132,16 +146,26 @@ def test_paged_bodies_of_long_names_fit():
 
 
 async def test_record_ids(monkeypatch, outbox):
+    """A change takes its record id when it is built, of either effect, and never from the
+    request id, which a caller may send unchanged on every call: two changes of one body
+    under one request id keep a record each, and a change recorded again keeps its id, so
+    the journal keeps one record of it. A removal that may be recorded again keeps the id
+    it names (`stable_record_id`)."""
     _stores(monkeypatch, objects="s3", authority="clickhouse")
     token = request_id_var.set("req-1")
     try:
         widening = [_change(effect="widening"), _change(effect="widening")]
         first = await governance_journal.record(widening)
-        again = await governance_journal.record(widening)
-        assert first == again and first[0] != first[1]
-        assert first[0] == str(uuid.uuid5(governance_journal.OUTBOX_NS, "req-1:memory.delete:0"))
+        assert await governance_journal.record(widening) == first
         fresh = await governance_journal.record([_change(), _change()])
-        assert len(set(fresh)) == 2 and not set(fresh) & set(first)
+        assert len({*first, *fresh}) == 4
+        for record_id in (*first, *fresh):
+            assert uuid.UUID(record_id).version == 4
+        stable = governance_journal.stable_record_id("memory.delete", "m1")
+        named = governance_journal.removal_change(
+            "memory.delete", org="acme", namespace="ns", body={"ids": ["m1"]}, record_id=stable
+        )
+        assert await governance_journal.record([named, named]) == [stable, stable]
     finally:
         request_id_var.reset(token)
     row = outbox.rows()[-1]
@@ -167,8 +191,8 @@ def test_stable_record_ids_are_pinned():
     # the key's form writes a second record for every erasure or org deletion a rolling
     # upgrade runs on both.
     assert governance_journal.OUTBOX_NS == uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
-    stable = governance_journal.stable_record_id
-    assert stable("erasure", "e1") == "0661598a-1fe8-5a58-bfc4-befaeffacd97"
+    # The id the erasure saga writes and `loom reconcile` finds an erasure's record by.
+    assert governance_journal.erasure_record_id("e1") == "0661598a-1fe8-5a58-bfc4-befaeffacd97"
 
 
 def test_a_long_free_text_value_is_recorded_by_its_hash():

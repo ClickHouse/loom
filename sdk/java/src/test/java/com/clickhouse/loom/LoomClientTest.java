@@ -41,6 +41,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 /** Against a local fake server: what each call sends, what it reads back, and the errors. */
 class LoomClientTest {
   private static final ObjectMapper JSON = new ObjectMapper();
+  private static final String READ_HEADER = "X-Loom-Read";
 
   /** One recorded request. */
   record Seen(String method, String path, Map<String, List<String>> headers, JsonNode body) {
@@ -121,6 +122,7 @@ class LoomClientTest {
     assertEquals("Bearer tok", s.header("Authorization"));
     assertEquals("application/json", s.header("Content-Type"));
     assertEquals(LoomClient.USER_AGENT, s.header("User-Agent"));
+    assertEquals("loom-java/0.1.0", s.header("X-Loom-SDK"));
     assertTrue(s.header("X-Request-Id").matches("[0-9a-f-]{36}"));
     assertEquals("dev", s.body().get("org").asText());
     assertEquals("local", s.body().get("namespace").asText());
@@ -285,6 +287,71 @@ class LoomClientTest {
     assertEquals(0, listed.get("results").size());
     assertEquals("/v1/memory.search_trace", seen.get(1).path());
     assertEquals("dev", seen.get(1).body().get("org").asText());
+  }
+
+  @Test
+  void aPrivateSaveStoredForEveryoneThrowsWithTheAnswer() {
+    // An older build stores the text in the team's namespace and names the field in ignored_args.
+    answer(200, "{\"memory_id\":\"m-1\",\"namespace\":\"team\",\"memory_key\":\"vpn\","
+        + "\"merged_into_key\":\"\",\"ignored_args\":[\"private\"]}");
+    LoomException e =
+        assertThrows(
+            LoomException.class,
+            () -> client(null).set("vpn", "The tests need it.", Map.of("private", true)));
+    assertEquals(LoomClient.PRIVATE_NOT_KEPT, e.code());
+    assertEquals(
+        "memory.set: not kept private: the text is in the namespace 'team' under 'vpn', for"
+            + " everyone who reads it. Delete it there or tell the person",
+        e.getMessage());
+    assertEquals("dependency", e.category());
+    assertFalse(e.retryable());
+    assertEquals("m-1", e.detail().get("memory_id").asText());
+    assertEquals(1, seen.size());
+    assertTrue(seen.get(0).body().get("private").asBoolean());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"memory.set", "memory.pin"})
+  void aPrivateSaveThroughTheGenericCallIsChecked(String op) {
+    // The merge's key wins, and an answer without a namespace is about the request's.
+    answer(200, "{\"memory_key\":\"vpn\",\"merged_into_key\":\"net\",\"private\":false}");
+    Map<String, ?> input = Map.of("memory_key", "vpn", "value", "x", "private", true);
+    LoomException e = assertThrows(LoomException.class, () -> client(null).call(op, input));
+    assertEquals(LoomClient.PRIVATE_NOT_KEPT, e.code());
+    assertEquals(
+        op + ": not kept private: the text is in the namespace 'local' under 'net', for"
+            + " everyone who reads it. Delete it there or tell the person",
+        e.getMessage());
+    assertEquals(1, seen.size());
+  }
+
+  @Test
+  void aFlagTheServerReadsAsTrueCountsAsTrue() {
+    answer(200, "{\"memory_id\":\"m-1\",\"namespace\":\"team\"}");
+    for (Object yes : List.of("true", "Yes", "1", 1)) {
+      LoomException e =
+          assertThrows(
+              LoomException.class, () -> client(null).set("vpn", "x", Map.of("private", yes)));
+      assertEquals(LoomClient.PRIVATE_NOT_KEPT, e.code());
+
+      Map<String, ?> dryRun = Map.of("private", true, "dry_run", yes);
+      assertEquals("m-1", client(null).set("vpn", "x", dryRun).memoryId());
+    }
+  }
+
+  @Test
+  void aSaveThatIsPrivateOrDidNotAskToBeIsReturned() {
+    answer(200, "{\"memory_id\":\"m-1\",\"namespace\":\"personal-ann\",\"private\":true}");
+    assertEquals("m-1", client(null).set("vpn", "x", Map.of("private", true)).memoryId());
+
+    answer(200, "{\"memory_id\":\"m-2\",\"namespace\":\"local\"}");
+    assertEquals("m-2", client(null).set("vpn", "x").memoryId());
+    for (Object no : List.of(false, "false", 0)) {
+      assertEquals("m-2", client(null).set("vpn", "x", Map.of("private", no)).memoryId());
+    }
+    // A dry run stored nothing.
+    Map<String, ?> dryRun = Map.of("private", true, "dry_run", true);
+    assertEquals("m-2", client(null).set("vpn", "x", dryRun).memoryId());
   }
 
   @Test
@@ -940,9 +1007,9 @@ class LoomClientTest {
   @Test
   void theStringFormOfAClientAndOfItsBuilderHoldsNoUserInformationQueryOrFragmentOfTheAddress() {
     LoomClient.Builder builder = onAddress(urlWithUser() + "/base?key=word#frag");
-    assertNoUserInformationQueryOrFragment(String.valueOf(builder), "the builder");
+    assertEquals("LoomClient.Builder[redacted]", builder.toString());
     LoomClient client = onAddress(urlWithQueryAndFragment()).build();
-    assertNoUserInformationQueryOrFragment(String.valueOf(client), "the client");
+    assertEquals("LoomClient[redacted]", client.toString());
   }
 
   private static final String RUN_HEADER = "X-Loom-Run-Id";
@@ -996,5 +1063,39 @@ class LoomClientTest {
       assertNull(last().header(RUN_HEADER), "id <" + id + ">");
     }
     assertEquals(ids.size(), seen.size());
+  }
+
+  @Test
+  void anAutomaticReadSendsTheClientsPerItemSettingAndTheMark() {
+    answer(200, "{\"results\":[]}");
+    // The client's setting replaces a value the input names.
+    client(null).automaticRead("memory.search", Map.of("query", "q", "include_per_item", true));
+    assertEquals("automatic", last().header(READ_HEADER));
+    assertEquals("own", last().body().get("include_per_item").asText());
+    assertEquals("*", last().body().get("agent").asText());
+    assertEquals("q", last().body().get("query").asText());
+    Map<AutomaticPerItem, String> wire =
+        Map.of(AutomaticPerItem.NONE, "false", AutomaticPerItem.ADMITTED, "true");
+    wire.forEach(
+        (setting, sent) -> {
+          LoomClient c = onAddress(url()).automaticPerItem(setting).build();
+          // A derived client keeps the setting.
+          c.withRun("run-1").automaticRead("knowledge.search", Map.of("query", "q"));
+          assertEquals(sent, last().body().get("include_per_item").toString(), setting.name());
+          assertEquals("automatic", last().header(READ_HEADER), setting.name());
+        });
+  }
+
+  @Test
+  void aCallThatIsNoAutomaticReadSendsNeitherTheSettingNorTheMark() {
+    answer(200, "{\"results\":[]}");
+    LoomClient c = onAddress(url()).automaticPerItem(AutomaticPerItem.ADMITTED).build();
+    c.call("memory.search", Map.of("query", "q"));
+    assertNull(last().header(READ_HEADER));
+    assertTrue(last().body().path("include_per_item").isMissingNode());
+    c.search("q", 5);
+    assertNull(last().header(READ_HEADER));
+    assertTrue(last().body().path("include_per_item").isMissingNode());
+    assertThrows(NullPointerException.class, () -> onAddress(url()).automaticPerItem(null));
   }
 }

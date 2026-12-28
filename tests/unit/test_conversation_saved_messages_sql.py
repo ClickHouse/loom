@@ -248,9 +248,9 @@ async def test_a_restore_writes_the_heads_saved_state_onto_a_row_another_user_ow
 # The ClickHouse-only statements of a save and of both unsaves of an embedding row, as
 # they were before the Postgres authority wrote version rows: byte for byte.
 CLICKHOUSE_ONLY = {
-    "save": "f8f430dd745d6c10",
-    "clear": "645fa66b985bec0e",
-    "remove": "416b2a58c69aad3c",
+    "save": "9d96fec7dc0e1477",
+    "clear": "63c6a2ed6d5002cc",
+    "remove": "7dd4b55f9a8f161d",
 }
 
 

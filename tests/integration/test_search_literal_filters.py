@@ -1,9 +1,10 @@
 """`search.query`'s literal filters against a running server and its ClickHouse: its
 knowledge section serves the hits `knowledge.search` serves under the same filters, in the
 same order, the sections that cannot apply a filter are skipped and the answer stays
-complete, a literal match is served under any similarity floor, `literal: "auto"` ranks
-the document that holds the query's identifier first, its conversations under `contains`
-are the turns `conversation.search` finds by the same phrase, `phrase` is named in
+complete, a literal match is served under any similarity floor, and by default a word
+match too, by default it ranks the document that holds the query's identifier first, as
+`knowledge.search` does under `literal: "auto"`, its conversations under `contains` are
+the turns `conversation.search` finds by the same phrase, `phrase` is named in
 `ignored_args`, and another organization's documents are never returned or counted.
 
 Each test writes its documents fresh, so they sit in a part that still has its text
@@ -12,13 +13,14 @@ index, and the index prunes that part by what the statement asks of it."""
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 import pytest
 
 from tests.fixtures.read_surface import WHOLE_ID_DECOY, WHOLE_ID_MATCH, WHOLE_ID_NEEDLE
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._resources import from_outside, past_rate_limit, unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -30,9 +32,16 @@ DECOY = {f"decoy-{n}" for n in range(len(WHOLE_ID_DECOY))}
 WHOLE = {"contains": WHOLE_ID_NEEDLE, "contains_whole": True}
 
 
+def _client(base: str, org: str, mint: Callable[..., str]) -> httpx.AsyncClient:
+    token = mint(org=org, namespaces=[NS], roles=["admin"], subject="test-suite-admin")
+    return httpx.AsyncClient(
+        base_url=base, headers={"Authorization": f"Bearer {token}"}, timeout=60
+    )
+
+
 async def _post(c: httpx.AsyncClient, op: str, org: str, **body: Any) -> dict[str, Any]:
     """The answer of `op` in the test's namespace, sent again after a rate limit."""
-    request = {"org": org, "namespace": NS, **body}
+    request = from_outside(op, {"org": org, "namespace": NS, **body})
     r = await past_rate_limit(lambda: c.post(f"/v1/{op}", json=request))
     assert r.status_code == 200, r.text
     return dict(r.json())
@@ -81,14 +90,14 @@ def _knowledge_leg(answer: dict[str, Any]) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_the_knowledge_section_serves_what_knowledge_search_serves(
-    control_plane_url: str,
+    control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
     """Fails when the knowledge section under a literal filter serves other hits than
     `knowledge.search` with the same fields or in another order, a document lacking the
     literal, or when a section that cannot apply the filter runs or leaves the answer
     incomplete."""
     org = unique_org("search-literal")
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+    async with _client(control_plane_url, org, mint_test_token) as c:
         await _corpus(c, org)
         for fields, conversations in [
             ({"contains": WHOLE_ID_NEEDLE}, ("searched", None)),
@@ -112,15 +121,23 @@ async def test_the_knowledge_section_serves_what_knowledge_search_serves(
 
 
 @pytest.mark.asyncio
-async def test_a_literal_match_is_served_under_any_floor(control_plane_url: str) -> None:
+async def test_a_literal_match_is_served_under_any_floor(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
     """Fails when the similarity floor leaves out a document that holds the request's
-    literal, when `min_similarity` is not the floor applied, or when the hits it leaves
-    out are not counted."""
+    literal, or under the default `literal: "auto"` one that holds the query's words,
+    when `min_similarity` is not the floor applied, or when the hits it leaves out are
+    not counted."""
     org = unique_org("search-literal-floor")
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+    async with _client(control_plane_url, org, mint_test_token) as c:
         await _corpus(c, org)
-        strict = await _search(c, org, sections=["knowledge"], min_similarity=0.95)
-        loose = await _search(c, org, sections=["knowledge"], min_similarity=0)
+        # Every document holds a word of the query, so only `off` leaves any out.
+        default = await _search(c, org, sections=["knowledge"], min_similarity=0.95)
+        assert set(_uris(default["knowledge"])) == MATCH | DECOY
+        assert "below_floor" not in default["coverage"]["trimmed"]
+        meaning = {"sections": ["knowledge"], "literal": "off"}
+        strict = await _search(c, org, min_similarity=0.95, **meaning)
+        loose = await _search(c, org, min_similarity=0, **meaning)
         assert set(_uris(loose["knowledge"])) == MATCH | DECOY
         assert strict["coverage"]["trimmed"].get("below_floor", 0) == len(
             loose["knowledge"]["results"]
@@ -134,14 +151,15 @@ async def test_a_literal_match_is_served_under_any_floor(control_plane_url: str)
 
 @pytest.mark.asyncio
 async def test_auto_ranks_the_document_holding_the_identifier_first(
-    control_plane_url: str,
+    control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    """Fails when `literal: "auto"` serves a document the query's meaning ranks higher
-    ahead of the one holding the identifier it names, or when the coverage leg does not
-    say a literal match leads."""
+    """Fails when `search.query` by default, or `knowledge.search` under `literal:
+    "auto"`, serves a document the query's meaning ranks higher ahead of the one holding
+    the identifier it names, or when the coverage leg does not say a literal match
+    leads."""
     org = unique_org("search-literal-auto")
     query = "why does the deploy pipeline fail on x-ab-12"
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+    async with _client(control_plane_url, org, mint_test_token) as c:
         await _write(
             c,
             org,
@@ -151,22 +169,21 @@ async def test_auto_ranks_the_document_holding_the_identifier_first(
                 "decoy": "ticket x-ab-123 is closed",
             },
         )
+        body = {"query": query, "top_k": 5, "namespace_scope": "this"}
         for op in ("search.query", "knowledge.search"):
-            body = {"query": query, "top_k": 5, "literal": "auto", "namespace_scope": "this"}
             if op == "search.query":
+                # No `literal`: `search.query` runs the passes by default.
                 answer = await _search(c, org, sections=["knowledge"], min_similarity=0, **body)
                 hits, legs = answer["knowledge"]["results"], answer["coverage"]["legs"]
             else:
-                answer = await _post(c, op, org, **body)
+                answer = await _post(c, op, org, literal="auto", **body)
                 hits, legs = answer["results"], answer["coverage"]["legs"]
             assert hits[0]["source_uri"] == "holder", (op, [h["source_uri"] for h in hits])
             assert "literal" in hits[0]["matched_by"], op
             assert all("literal" not in h["matched_by"] for h in hits[1:]), op
             (knowledge,) = [leg for leg in legs if leg["leg"] == "knowledge"]
             assert knowledge["literal"] == "first", op
-        plain = await _post(
-            c, "knowledge.search", org, query=query, top_k=5, namespace_scope="this"
-        )
+        plain = await _post(c, "knowledge.search", org, **body)
         assert all("literal" not in h["matched_by"] for h in plain["results"])
 
 
@@ -203,11 +220,13 @@ async def test_contains_finds_the_turns_conversation_search_finds_by_phrase(
 
 
 @pytest.mark.asyncio
-async def test_phrase_is_named_in_ignored_args(control_plane_url: str) -> None:
+async def test_phrase_is_named_in_ignored_args(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
     """Fails when a call that still sends `phrase` is refused, or served without being
     told the field was not read and which one replaced it."""
     org = unique_org("search-literal-phrase")
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+    async with _client(control_plane_url, org, mint_test_token) as c:
         answer = await _post(
             c, "search.query", org, query=QUERY, namespace_scope="this", phrase=WHOLE_ID_NEEDLE
         )
@@ -216,12 +235,17 @@ async def test_phrase_is_named_in_ignored_args(control_plane_url: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_literal_in_another_organization_is_not_returned(control_plane_url: str) -> None:
+async def test_a_literal_in_another_organization_is_not_returned(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
     """The literal filters only narrow the scope the request reads: fails when they find,
     name or count a document outside the caller's organization."""
     mine, theirs = unique_org("search-literal-mine"), unique_org("search-literal-theirs")
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
-        await _corpus(c, theirs)
+    async with (
+        _client(control_plane_url, mine, mint_test_token) as c,
+        _client(control_plane_url, theirs, mint_test_token) as other,
+    ):
+        await _corpus(other, theirs)
         await _write(c, mine, {"mine": "ref no identifier here"})
         named = {"query": f"where is {WHOLE_ID_NEEDLE}", "literal": "auto"}
         for fields, literal in (
@@ -239,6 +263,6 @@ async def test_a_literal_in_another_organization_is_not_returned(control_plane_u
             assert not any(cov.get("withheld", {}).values()), (fields, cov)
             assert (leg["hits"], leg.get("held_back")) == (len(served), None), (fields, leg)
             assert leg["literal"] == literal, (fields, leg)
-        theirs_answer = await _search(c, theirs, **WHOLE)
+        theirs_answer = await _search(other, theirs, **WHOLE)
         assert set(_uris(theirs_answer["knowledge"])) == MATCH
         assert _knowledge_leg(theirs_answer)["hits"] == len(MATCH)

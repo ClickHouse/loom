@@ -8,7 +8,7 @@ import type { Agent, Body } from "./agent.js";
 import type { AssistantEvent, AssistantSupport } from "./assistant.js";
 import type { GroupClient, LoomClient, LoomClientOptions, OpInput, OpOutput } from "./client.js";
 import type { MemoryGetOutput, MemorySearchInput, MemorySearchOutput, OpName, OpSpec } from "./generated/ops.js";
-import type { CallResult, RetryOverride } from "./index.js";
+import type { CallResult, PerItemOp, RateState, RetryOverride, SessionOptions } from "./index.js";
 import type { Resumed, Session } from "./session.js";
 import { type AnthropicToolDefinition, type OpenAIToolDefinition, type ToolSpec, toolDefinitions } from "./tools.js";
 
@@ -16,11 +16,17 @@ declare const loom: LoomClient;
 declare const agent: Agent;
 
 describe("LoomClient", () => {
+  it("passes the conflict cursor back without rounding a memory version", () => {
+    const next = (page: OpOutput<"conflicts.list">) =>
+      loom.call("conflicts.list", { org: "o", namespace: "n", before_version: page.next_version_cursor });
+    expectTypeOf(next).returns.resolves.toEqualTypeOf<OpOutput<"conflicts.list">>();
+  });
   it("call is typed by the op name", () => {
     expectTypeOf(loom.call("memory.search", {} as MemorySearchInput)).resolves.toEqualTypeOf<MemorySearchOutput>();
     expectTypeOf(loom.callWithResponse("memory.search", {} as MemorySearchInput)).resolves.toEqualTypeOf<
       CallResult<MemorySearchOutput>
     >();
+    expectTypeOf<CallResult<MemorySearchOutput>["rateLimit"]>().toEqualTypeOf<RateState | undefined>();
     expectTypeOf<OpInput<"memory.search">>().toEqualTypeOf<MemorySearchInput>();
     expectTypeOf<OpOutput<"memory.get">>().toEqualTypeOf<MemoryGetOutput>();
     // @ts-expect-error an op the registry does not have
@@ -70,8 +76,17 @@ describe("Agent", () => {
     agent.recall("q", { user_id: "u" });
   });
 
+  it("automaticRead takes an op whose input has include_per_item, and no other", () => {
+    expectTypeOf<"memory.search" | "memory.get" | "knowledge.search">().toMatchTypeOf<PerItemOp>();
+    expectTypeOf<"memory.delete">().not.toMatchTypeOf<PerItemOp>();
+    expectTypeOf(agent.automaticRead("memory.search", { query: "q" })).resolves.toEqualTypeOf<MemorySearchOutput>();
+    // @ts-expect-error memory.delete takes no include_per_item
+    agent.automaticRead("memory.delete", { memory_key: "k" });
+  });
+
   it("a Session resumes to a system prompt and typed transcript turns", () => {
     expectTypeOf(agent.session("t")).toEqualTypeOf<Session>();
+    expectTypeOf(agent.session).parameter(1).toEqualTypeOf<SessionOptions | undefined>();
     expectTypeOf(agent.session("t").resume()).resolves.toEqualTypeOf<Resumed>();
     expectTypeOf(agent.session("t").resume()).resolves.toHaveProperty("system").toEqualTypeOf<string>();
     // @ts-expect-error a turn's role is one of four

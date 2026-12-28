@@ -25,7 +25,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     async def hidden(org: str) -> list[str]:
         return []
 
-    async def mine(org: str, subject: str | None = None) -> list[str]:
+    async def mine(org: str, subject: str | None = None, **_: Any) -> list[str]:
         return ["own-ns"] if org == "a" else []
 
     monkeypatch.setattr(context, "restricted_namespaces_hidden_from", hidden)

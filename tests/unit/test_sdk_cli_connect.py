@@ -316,16 +316,16 @@ def test_connect_refuses_an_invalid_response_shape(wire, capsys) -> None:
 
 
 def test_server_cli_delegates_connect_before_loading_deployment_environment(monkeypatch) -> None:
-    from server.cli import app
+    from server.cli import _entrypoint, app, main
 
-    def no_dotenv() -> None:
+    def no_dotenv(env_file: str | None) -> None:
         raise AssertionError("connect uses the SDK session, not the deployment environment")
 
     seen = []
-    monkeypatch.setattr(app, "_load_dotenv_like_the_container", no_dotenv)
+    monkeypatch.setattr(_entrypoint, "_load_dotenv_like_the_container", no_dotenv)
     monkeypatch.setattr(app, "run_sdk_command", lambda argv: seen.append(argv) or 0)
     argv = ["connect", "linear", "--profile", "work"]
-    assert app.main(argv) == 0 and seen == [argv]
+    assert main(argv) == 0 and seen == [argv]
 
 
 def test_unknown_provider_is_a_parser_error_before_any_request(wire) -> None:

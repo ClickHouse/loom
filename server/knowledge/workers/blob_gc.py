@@ -4,10 +4,13 @@ and bucket objects no row names.
 The one place outside erasure that deletes an original. A document delete, a
 re-upload with other bytes and a retention TTL on `loom.documents` all leave the old
 original behind; this pass deletes every original that no live document
-(`LIVE_ORIGINAL_SQL`) names, nor, under the Postgres authority, a live document of
-an unpublished commit (`blobs.owed_originals`, read before each page) or an unexpired
-upload (`blobs.uploads_holding`, read after it), and nothing has written for at least
-`document_blob_min_age_seconds`. A write stores its original before the document row
+(`LIVE_ORIGINAL_SQL`) names, no unexpired upload holds, no open ingestion job names
+(each keeps the file it was uploaded with, the transcript it reads and the artifact it
+stored) and no open archive import job names, nor, under the Postgres authority, a
+live document of an unpublished commit, and nothing has written for at least
+`document_blob_min_age_seconds`. Under the Postgres authority the unpublished commits
+and the open jobs are read before each page (`blobs.owed_originals`) and the uploads
+after it (`blobs.uploads_holding`). A write stores its original before the document row
 that names it, so a younger original may belong to a write still in flight; the delete
 repeats the age check, so an original stored again between the read and the delete
 keeps its new row.
@@ -16,8 +19,11 @@ It walks one namespace at a time, each read bounded by the namespace and a
 batch, so no statement scans every tenant's documents at once. A namespace with an
 active legal hold is skipped whole, as is every namespace of an org whose holds
 cannot be read: once an older row is merged away nothing tells whose an older
-original was, so a held document's could not be spared alone. A namespace whose
-sweep fails is recorded as the pass's failure, and the walk goes on to the next.
+original was, so a held document's could not be spared alone. The holds are read
+for each page of namespaces the walk lists and again next to each delete of a
+namespace's originals.
+A namespace whose sweep fails is recorded as the pass's failure, and the walk goes
+on to the next.
 
 With a bucket configured (`document_s3_bucket`) the objects of the rows it
 deletes go with them; a row naming an object it cannot reach (another bucket,
@@ -57,8 +63,8 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from server.core import governance_journal, pg, pg_cursors
 from server.core import object_store as objects
-from server.core import pg, pg_cursors
 from server.core.background import gather_or_cancel
 from server.knowledge.app import legal_holds
 from server.knowledge.domain.legal_holds import HoldsUnreadable
@@ -106,7 +112,9 @@ async def sweep_namespace(org: str, namespace: str, min_age_s: int, *, after: st
     the delete spared is not read again this pass. Under the Postgres authority the sha
     each page stopped after ('' once the walk reached the namespace's end) is written as
     the namespace's position when it moved, so a pass cut at its deadline keeps this
-    page's progress."""
+    page's progress. Each delete follows a read of the namespace's legal holds: with one
+    active, or holds that cannot be read, the page is not deleted, the walk of the
+    namespace stops and its position stays."""
     deleted = 0
     for _ in range(_MAX_BATCHES):
         # Before the candidates: a commit that publishes in between is read there.
@@ -114,9 +122,12 @@ async def sweep_namespace(org: str, namespace: str, min_age_s: int, *, after: st
         page = await blobs.unreferenced(org, namespace, min_age_s, _BATCH, after=after)
         # Under the Postgres authority the uploads are in Postgres: the page's shas are
         # bound into Postgres; the cursor and the walk's end still follow the whole page.
-        held = await blobs.uploads_holding(org, namespace, page.shas) if page.shas else set()
-        doomed = [s for s in page.shas if s not in owed and s not in held]
+        uploading = await blobs.uploads_holding(org, namespace, page.shas) if page.shas else set()
+        doomed = [s for s in page.shas if s not in owed and s not in uploading]
         if doomed:
+            # Read next to the delete: a namespace with an active hold deletes nothing.
+            if (org, namespace) in await _held([(org, namespace)]):
+                break
             result = await blobs.delete(org, namespace, doomed, min_age_s=min_age_s)
             deleted += result.gone
             if result.kept:
@@ -310,7 +321,12 @@ async def _sweep_namespaces(min_age_s: int) -> tuple[int, int]:
 
 async def run_pass() -> BlobGcResult:
     min_age = int(settings.document_blob_min_age_seconds)
-    with record_pass("document_blob_gc") as rec:
+    # The path around the whole pass: every delete it sends from a content table is the
+    # sweep's.
+    with (
+        record_pass("document_blob_gc") as rec,
+        governance_journal.not_journalled("knowledge.blob_gc"),
+    ):
         # The bucket walk first: it is bounded (its pages), the namespace walk is
         # not, and a pass cut at its deadline must not starve the walk for good.
         swept = await _sweep_bucket(min_age) if settings.document_s3_bucket else 0

@@ -10,6 +10,7 @@ tests/integration/test_schema_checks_pg.py."""
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import json
 import uuid
@@ -30,7 +31,7 @@ from server.erasure.app.saga_steps import (
     authority_steps,
 )
 from server.erasure.domain.scopes import ERASED, Unfinished
-from server.erasure.store import org_scope, steps_pg
+from server.erasure.store import memory_names, org_scope, steps_pg
 from server.erasure.store.predicates import label_actors
 from server.knowledge.api.models_schema_checks import SchemaCheckSetInput
 from server.knowledge.app import gaps, schema_checks_boot
@@ -641,6 +642,11 @@ class _Session:
         self.sql.append((sql, args))
         return []
 
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, int]:
+        # The census of memory rows naming the user as a principal: none.
+        self.sql.append((sql, args))
+        return collections.defaultdict(int)
+
     @contextlib.asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
         yield
@@ -707,7 +713,12 @@ def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
     sql, args = session.sql.pop()
     assert "namespace = ANY($2::text[]) AND at > $3" in sql and args == (ORG, ["a"], after)
 
+    async def none_named(*args: Any, **kwargs: Any) -> memory_names.Named:
+        return memory_names.Named()
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    # The census of memories naming the user also reads ClickHouse, which this test has not.
+    monkeypatch.setattr(memory_names, "named_memories", none_named)
     count = (
         "SELECT count(*) FROM loom.knowledge_schema_checks WHERE org = $1 "
         "AND actor = ANY($2::text[])",

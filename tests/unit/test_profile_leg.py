@@ -11,6 +11,7 @@ the worker's reconcile only embeds a section with none.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from typing import Any
 
@@ -22,16 +23,15 @@ from server.memory.app import profile_search as ps
 from server.memory.app.loom_search.fanout import profile_hit_matches
 
 
-def _row(ns: str, key: str, value: str, h: int) -> dict[str, Any]:
+def _row(ns: str, key: str, value: str) -> dict[str, Any]:
     return {
         "namespace": ns,
         "agent": "ui",
         "user_id": "-",
         "session_id": "-",
         "memory_key": key,
-        "value": f'"{value}"',
+        "value": json.dumps(value),
         "created_at": "2026-09-01 00:00:00",
-        "text_hash": h,
     }
 
 
@@ -65,11 +65,13 @@ class _CH:
         return self.rows
 
 
-def _vec(row: dict[str, Any], sim: float, *, dim: int = 3, h: int | None = None) -> dict:
+def _vec(row: dict[str, Any], sim: float, *, dim: int = 3, text: str | None = None) -> dict:
+    """The vector row of `row`'s section, embedding `text` (its current text when None)."""
+    current = ps.profile_embed_text(row["memory_key"], row["value"])
     return {
         **{k: row[k] for k in ("namespace", "agent", "user_id", "session_id", "memory_key")},
         "scope": "private",
-        "excerpt_hash": row["text_hash"] if h is None else h,
+        "content_excerpt": current if text is None else text,
         "embedding_dim": dim,
         "similarity": sim,
     }
@@ -132,8 +134,8 @@ def test_words_decide_only_for_a_section_without_a_current_vector(
 ) -> None:
     """The word rule matched 15 of 30 unrelated calibration questions: with a
     current vector the gate decides alone; without one the words still do."""
-    style = _row("n", "communication style", "terse replies about clickhouse", 1)
-    other = _row("n", "persona", "Senior SRE", 2)
+    style = _row("n", "communication style", "terse replies about clickhouse")
+    other = _row("n", "persona", "Senior SRE")
     scored = _CH([style, other], [_vec(style, 0.10), _vec(other, 0.05)])
     q = "how do I rotate the clickhouse password?"
     assert _run(scored, q, monkeypatch=monkeypatch) == []
@@ -143,8 +145,8 @@ def test_words_decide_only_for_a_section_without_a_current_vector(
 
 
 def test_the_words_miss_and_the_meaning_finds_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    tea = _row("n", "beverages", "green tea every morning", 1)
-    job = _row("n", "persona", "Senior SRE", 2)
+    tea = _row("n", "beverages", "green tea every morning")
+    job = _row("n", "persona", "Senior SRE")
     ch = _CH([tea, job], [_vec(tea, 0.33), _vec(job, 0.12)])
     hits = _run(ch, "what do I like to drink?", monkeypatch=monkeypatch)
     # The words miss ("drink" is in neither label nor value). 0.33 is under
@@ -155,37 +157,54 @@ def test_the_words_miss_and_the_meaning_finds_it(monkeypatch: pytest.MonkeyPatch
 
 
 def test_the_soft_tier_needs_a_question_about_the_user(monkeypatch: pytest.MonkeyPatch) -> None:
-    tea = _row("n", "drinks", "green tea", 1)
-    job = _row("n", "persona", "Senior SRE", 2)
+    tea = _row("n", "drinks", "green tea")
+    job = _row("n", "persona", "Senior SRE")
     ch = _CH([tea, job], [_vec(tea, 0.33), _vec(job, 0.12)])
     assert _run(ch, "which beverage is popular in Japan", monkeypatch=monkeypatch) == []
 
 
 def test_a_lone_section_needs_the_hard_floor(monkeypatch: pytest.MonkeyPatch) -> None:
-    tea = _row("n", "drinks", "green tea", 1)
+    tea = _row("n", "drinks", "green tea")
     assert _run(_CH([tea], [_vec(tea, 0.33)]), "what do I like?", monkeypatch=monkeypatch) == []
     assert _run(_CH([tea], [_vec(tea, 0.40)]), "what do I like?", monkeypatch=monkeypatch)
 
 
 def test_a_close_runner_up_blocks_the_soft_tier(monkeypatch: pytest.MonkeyPatch) -> None:
-    a, b = _row("n", "drinks", "tea", 1), _row("n", "food", "rice", 2)
+    a, b = _row("n", "drinks", "tea"), _row("n", "food", "rice")
     ch = _CH([a, b], [_vec(a, 0.33), _vec(b, 0.30)])
     assert _run(ch, "what do I like?", monkeypatch=monkeypatch) == []
 
 
 def test_a_stale_vector_scores_nothing_and_is_healed(monkeypatch: pytest.MonkeyPatch) -> None:
-    tea = _row("n", "beverages", "black coffee now", 1)
-    job = _row("n", "persona", "Senior SRE", 2)
-    # The beverages vector embeds an older value (hash 99): it must not score.
-    ch = _CH([tea, job], [_vec(tea, 0.9, h=99), _vec(job, 0.1)])
+    tea = _row("n", "beverages", "black coffee now")
+    job = _row("n", "persona", "Senior SRE")
+    # The beverages vector embeds an older value: it must not score.
+    ch = _CH([tea, job], [_vec(tea, 0.9, text='beverages\n"green tea"'), _vec(job, 0.1)])
     queued: list = []
     assert _run(ch, "what do I like to drink?", queued=queued, monkeypatch=monkeypatch) == []
     assert [r["memory_key"] for r in queued] == ["beverages"]
     assert queued[0]["scope"] == "private"
 
 
+def test_a_section_in_another_script_embeds_and_shows_its_characters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tea = _row("n", "напитки", "зелёный чай по утрам")
+    assert "\\u" in tea["value"]  # the stored JSON
+    assert ps.profile_embed_text("напитки", tea["value"]) == 'напитки\n"зелёный чай по утрам"'
+    # A vector over the escaped text scores nothing and is embedded again.
+    escaped = f"напитки\n{tea['value']}"
+    queued: list = []
+    stale = _CH([tea], [_vec(tea, 0.99, text=escaped)])
+    assert _run(stale, "что я пью?", queued=queued, monkeypatch=monkeypatch) == []
+    assert [r["memory_key"] for r in queued] == ["напитки"]
+    # Its words match a query in the same script, and the hit shows the characters.
+    hits = _run(_CH([tea], []), "мой зелёный чай", monkeypatch=monkeypatch)
+    assert [(h["value"], h["match"]) for h in hits] == [("зелёный чай по утрам", "lexical")]
+
+
 def test_a_queued_stub_is_not_queued_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    tea = _row("n", "drinks", "tea", 1)
+    tea = _row("n", "drinks", "tea")
     queued: list = []
     _run(
         _CH([tea], [_vec(tea, 0.0, dim=0)]),
@@ -197,7 +216,7 @@ def test_a_queued_stub_is_not_queued_again(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_a_missing_vector_is_queued(monkeypatch: pytest.MonkeyPatch) -> None:
-    tea = _row("n", "drinks", "tea", 1)
+    tea = _row("n", "drinks", "tea")
     queued: list = []
     _run(_CH([tea], []), "what do I like?", queued=queued, monkeypatch=monkeypatch)
     assert [r["memory_key"] for r in queued] == ["drinks"]
@@ -206,7 +225,7 @@ def test_a_missing_vector_is_queued(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_zero_hard_floor_is_lexical_only(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.settings import settings
 
-    tea = _row("n", "drinks", "tea", 1)
+    tea = _row("n", "drinks", "tea")
     ch, emb = _CH([tea], [_vec(tea, 0.99)]), _Embedder()
     monkeypatch.setattr(settings, "mcp_loom_search_profile_min_similarity", 0.0)
     assert _run(ch, "what do I like?", emb) == [] and emb.calls == 0
@@ -214,14 +233,19 @@ def test_zero_hard_floor_is_lexical_only(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_the_statements_read_keys_first_and_final_only_for_them() -> None:
-    assert "FINAL" not in ps.PROFILE_LOCATE_SQL
-    assert "memory_type = 'profile'" in ps.PROFILE_LOCATE_SQL.split("PREWHERE", 1)[1]
-    fetch = ps.PROFILE_FETCH_SQL
+    locate = ps.profile_locate_sql("namespace IN {lk_n:Array(String)}", "")
+    assert "FINAL" not in locate
+    assert "memory_type = 'profile'" in locate.split("PREWHERE", 1)[1]
+    fetch = ps.profile_fetch_sql(" AND (namespace = {ls_t0:String})")
     assert "SELECT *" not in fetch and "FROM loom.memory FINAL" in fetch
     # Only sort-key columns in PREWHERE under FINAL.
     prewhere = fetch.split("PREWHERE", 1)[1].split("WHERE", 1)[0]
     assert "memory_type" not in prewhere and "tombstoned_at" not in prewhere
-    assert "concat(memory_key, '\\n', value)" in fetch  # hashes profile_embed_text
+    # The namespace condition judges each key's merged row.
+    assert "(namespace = {ls_t0:String})" in fetch.rsplit("WHERE", 1)[1]
+    # The staleness check reads the text each vector embeds, as `profile_embed_text` builds it.
+    vectors = ps.profile_vectors_sql("(namespace = {ls_t0:String})")
+    assert "content_excerpt" in vectors and "cityHash64" not in vectors + fetch
 
 
 def test_the_stub_embeds_label_and_value_where_the_old_vector_lives() -> None:
@@ -239,7 +263,7 @@ def test_the_stub_embeds_label_and_value_where_the_old_vector_lives() -> None:
     orig = mr.insert_embedding_rows
     mr.insert_embedding_rows = _insert  # type: ignore[assignment]
     try:
-        row = {**_row("n", "drinks", "tea", 1), "scope": "shared"}
+        row = {**_row("n", "drinks", "tea"), "scope": "shared"}
         n = asyncio.run(ps.queue_profile_reembed("o", [row], embedder=_Embedder()))
     finally:
         mr.insert_embedding_rows = orig  # type: ignore[assignment]

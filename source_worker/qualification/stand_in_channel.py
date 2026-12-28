@@ -74,7 +74,7 @@ class Stdio:
                 return result
         raise ReaderError("upstream_unavailable")
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         tools: list[ToolDefinition] = []
         params: dict[str, Any] = {}
         while True:
@@ -111,9 +111,9 @@ class Channel:
         if not self.signed_in:
             raise ReaderError("reconnect_required")
 
-    async def list_tools(self) -> list[ToolDefinition]:
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         self._admit()
-        return await self.server.list_tools()
+        return await self.server.list_tools(deadline=deadline)
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float

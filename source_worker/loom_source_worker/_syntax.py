@@ -1,13 +1,16 @@
-"""Exact spelling checks and JSON reading shared by the worker's configuration, its
-backends and its mappings."""
+"""Exact spelling checks, a client's Basic authorization and JSON reading shared by the
+worker's configuration, its backends and its mappings."""
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import ipaddress
 import json
 import re
 from collections.abc import Iterator
 from typing import Any
+from urllib.parse import quote_plus, urlsplit
 
 import httpx
 
@@ -19,8 +22,14 @@ MAX_METADATA_BYTES = 2048
 MAX_CURSOR_BYTES = 2048
 # Unicode category Cc: the C0 controls, DEL and the C1 controls.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# A control, or half of a surrogate pair (category Cs), which UTF-8 cannot write.
+_UNPRINTABLE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 # A key a key path writes after a dot; any other is written in brackets.
 _PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+# The objects of the field profile that a mapping and a table profile hold at their root,
+# innermost first. A key inside one is a path of the upstream record, which may hold a
+# token pasted by mistake, so a refusal names the object and never the key.
+_FIELD_PROFILE = ("fields.keep", "fields.redact", "fields")
 
 
 def has_cc_control(value: str) -> bool:
@@ -28,8 +37,44 @@ def has_cc_control(value: str) -> bool:
     return _CONTROL.search(value) is not None
 
 
+def escaped_for_terminal(value: str) -> str:
+    """`value` with each character of Unicode category Cc written as `\\xNN` and each
+    half of a surrogate pair as `\\uNNNN`, so a terminal shows it as text, runs no
+    escape sequence it holds, and is never sent a string UTF-8 cannot write."""
+
+    def escaped(found: re.Match[str]) -> str:
+        code = ord(found.group())
+        return f"\\u{code:04x}" if code > 0xFF else f"\\x{code:02x}"
+
+    return _UNPRINTABLE.sub(escaped, value)
+
+
+def utf8_size(text: str) -> int | None:
+    """The bytes of `text` in UTF-8; None for text UTF-8 cannot write, which holds half
+    of a surrogate pair."""
+    try:
+        return len(text.encode())
+    except UnicodeEncodeError:
+        return None
+
+
+def folded_revision(base: str, tail: str) -> str:
+    """`base` with `tail` appended, `base` first replaced by its own SHA-256 when the
+    result would pass the bound on a revision, so a long revision keeps its tail."""
+    if len(base.encode()) + len(tail.encode()) > MAX_METADATA_BYTES:
+        base = hashlib.sha256(base.encode()).hexdigest()
+    return base + tail
+
+
 def visible_ascii(value: str, maximum: int) -> bool:
     return 0 < len(value) <= maximum and all(33 <= ord(char) <= 126 for char in value)
+
+
+def basic_authorization(client_id: str, secret: str) -> str:
+    """The Basic authorization of an OAuth client (RFC 6749 section 2.3.1): its id and
+    secret each form encoded first."""
+    pair = f"{quote_plus(client_id)}:{quote_plus(secret)}"
+    return "Basic " + base64.b64encode(pair.encode("ascii")).decode("ascii")
 
 
 def _origin(value: str, scheme: str) -> httpx.URL | None:
@@ -69,6 +114,19 @@ def link_origin(value: str) -> str | None:
     return str(url.copy_with(path="/", query=None, fragment=None)).removesuffix("/")
 
 
+def put_link(link: str) -> str:
+    """The link when a copy may store it, by the put's rule: https, with a host and no
+    user name, and no backslash, space or control character; else ''."""
+    if "\\" in link or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in link):
+        return ""
+    try:
+        parsed = urlsplit(link)
+        kept = parsed.scheme == "https" and parsed.hostname and parsed.username is None
+    except ValueError:
+        return ""
+    return link if kept else ""
+
+
 def loopback_http_origin(value: str) -> bool:
     """Whether value is written exactly as an `http://address[:port]` origin whose
     address is a loopback literal: plain text that never leaves this machine."""
@@ -87,12 +145,23 @@ def canonical(value: Any) -> bytes:
 
 
 class WrittenTwice(ValueError):
-    """A JSON object that writes a key twice: `where` is the key path of the key, never
-    a value."""
+    """A JSON object that writes a key twice: `where` is the key path of the key, or of
+    the field profile's object that holds it (`_named`), never a value."""
 
     def __init__(self, where: str) -> None:
         super().__init__(f"a key written twice at {where}")
         self.where = where
+
+
+class ProfileRefused(ValueError):
+    """A reader profile the worker refuses: `where` is the JSON path of the key at fault,
+    `$` for the whole file or a rule over several keys, and `code` names the rule of a
+    reader's contract the profile breaks, None for a refusal of the profile's format.
+    The message names keys, never a value."""
+
+    def __init__(self, message: str, where: str = "$", *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.where, self.code = where, code
 
 
 class _Twice(dict[str, Any]):
@@ -137,11 +206,21 @@ def walk(value: Any, where: str) -> Iterator[tuple[str, Any]]:
             yield from walk(inner, f"{where}[{n}]")
 
 
+def _named(where: str) -> str:
+    """The key path a refusal names for the key at `where`: under the field profile at
+    the root, `fields.keep`, `fields.redact` or `fields`, the object that holds it."""
+    for named in _FIELD_PROFILE:
+        if where == named or where.startswith((f"{named}.", f"{named}[")):
+            return named
+    return where
+
+
 def loads_once(raw: bytes | str) -> Any:
     """The JSON document `raw` holds, each of its keys written once: a key written twice
-    raises `WrittenTwice` at its key path, so no reader acts on one copy while another
-    reads the other. Otherwise it raises as `json.loads` does: `ValueError` for text that
-    is no JSON, `RecursionError` for a document nested too deep."""
+    raises `WrittenTwice` at its key path, cut back to its object under the field profile
+    at the root, so no reader acts on one copy while another reads the other. Otherwise
+    it raises as `json.loads` does: `ValueError` for text that is no JSON,
+    `RecursionError` for a document nested too deep."""
     twice = False
 
     def marked(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -155,5 +234,5 @@ def loads_once(raw: bytes | str) -> Any:
         # Walked only to name the key: a document that writes each key once is not.
         for where, value in walk(document, ""):
             if isinstance(value, _Twice):
-                raise WrittenTwice(key_path(where, value.key))
+                raise WrittenTwice(_named(key_path(where, value.key)))
     return document

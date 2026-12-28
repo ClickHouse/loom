@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,7 +16,7 @@ import pytest
 from server.core import request_work
 from server.core.read_envelope import LegCoverage
 from server.live.domain import digests
-from server.live.domain.model import LegResult
+from server.live.domain.model import LegResult, LiveItem
 from server.memory.app import after_write
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
@@ -27,8 +28,11 @@ from server.memory.domain.read_receipts import (
     live_receipt_items,
     receipts,
 )
+from tests.unit._search_plan import SEARCHED
 from tests.unit.test_read_receipts import (  # noqa: F401 — fixture reuse
     _INPUT,
+    _budgeted,
+    _op,
     _run,
     private_written,
     written,
@@ -154,11 +158,20 @@ def test_a_leg_the_hit_budget_trimmed_counts_only_the_hits_it_served() -> None:
         )
         for name in names
     }
+    # Each leg's items as its runner gives them, one a hit.
+    leg_items = {
+        name: tuple(
+            LiveItem(hit.id, hit.title, hit.url, "notion", hit.content, f"team/{name}/{hit.id}")
+            for hit in hits[name]
+        )
+        for name in names
+    }
     legs = [
         replace(
             _leg("", registration_id=f"reg-{name}", rows=4, size=60),
             id=f"live:team/{name}",
-            locators=tuple(f"team/{name}/{hit.id}" for hit in hits[name]),
+            items=leg_items[name],
+            locators=tuple(item.locator for item in leg_items[name]),
         )
         for name in names
     ]
@@ -225,6 +238,74 @@ def test_live_rows_join_the_noted_rows_of_a_key_lookup(
     ]
 
 
+def test_a_refusal_that_offers_a_proven_query_receipts_its_record(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `sql_refused` rewrite offers a proven-query record whose read leaves
+    no receipt: the record is named in its live source's namespace at the version its
+    read noted, and its key goes to the exposure ledger."""
+    from server.live.api.models import LiveCallResult, LiveCallSource, LiveQueryOutput
+    from server.live.app import proven
+    from server.memory.app import exposure_ledger
+    from server.memory.store.rows import MemoryRow
+    from tests.unit._proven_rows import NS, proven_value, source_row
+
+    key = f"proven_query:orders:{'a' * 12}:{'b' * 12}"
+    record = MemoryRow(
+        memory_id="51c3cdf5-7ea2-4b79-9d34-a6b5d7a9a2b2",
+        org="acme",
+        namespace=NS,
+        agent="-",
+        user_id="-",
+        session_id="-",
+        memory_key=key,
+        memory_type="proven_query",
+        value=proven_value(),
+        confidence=1.0,
+        version=42,
+        pinned=False,
+        created_at=datetime(2026, 11, 2),
+        expires_at=None,
+    )
+
+    async def example_keys(*_: Any, **__: Any) -> list[str]:
+        return [key]
+
+    async def shared_rows(org: str, ns: str, keys: list[str]) -> list[Any]:
+        return [record]
+
+    exposed: list[dict[str, Any]] = []
+    monkeypatch.setattr(proven.store, "example_keys", example_keys)
+    monkeypatch.setattr(proven, "shared_rows", shared_rows)
+    monkeypatch.setattr(exposure_ledger, "record_exposure", lambda **kw: exposed.append(kw))
+    source = LiveCallSource(
+        namespace=NS, name="orders", engine="clickhouse", credential_mode="service"
+    )
+
+    async def handler(_input: Any) -> Any:
+        offered = await proven.examples(source_row(), ["shop.orders"])
+        rewrite = {"proven_queries": [q.model_dump(mode="json") for _, q in offered]}
+        proven.note_served(source_row(), offered, rewrite)
+        refused = LiveCallResult(
+            id="c0",
+            op=f"{NS}/orders",
+            source=source,
+            status="refused",
+            reason="sql_refused",
+            generated=True,
+            rewrite=rewrite,
+        )
+        return LiveQueryOutput(request_id="r", calls=[refused])
+
+    _run(rr.records_receipts(rr.live_query_items)(handler))
+    assert [(r["kind"], r["namespace"], r["item_key"], r["version"]) for r in _rows(written)] == [
+        (MEMORY, NS, key, 42)
+    ]
+    assert [(e["operation"], e["namespace"], e["keys"]) for e in exposed] == [
+        ("live.query", NS, [key])
+    ]
+
+
 def test_live_rows_of_a_request_that_read_a_mirror_go_to_the_private_store(
     written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
 ) -> None:
@@ -243,6 +324,98 @@ def test_live_rows_of_a_request_that_read_a_mirror_go_to_the_private_store(
     asyncio.run(_go())
     assert written == []
     assert [row["kind"] for row in _rows(private_written)] == [LIVE_OP, LIVE_ITEM]
+
+
+def _searched_live(sources: dict[str, int]) -> Any:
+    """A `search.query` answer whose live list holds, in order, the hits of each source in
+    `sources` (name: hit count), each source's leg naming its hits."""
+    from server.memory.api.models_loom_search import SearchOutput
+
+    hits = [(name, i) for name, n in sources.items() for i in range(n)]
+    out = SearchOutput.model_validate(
+        {
+            "coverage": SEARCHED,
+            "live": {
+                "results": [
+                    {
+                        "id": f"{name}-{i}",
+                        "title": "Plan",
+                        "url": f"https://example.com/{name}-{i}",
+                        "provider": "notion",
+                        "content": "x" * 10,
+                        "source": {"namespace": "team", "name": name},
+                    }
+                    for name, i in hits
+                ]
+            },
+        }
+    )
+    items = {
+        name: tuple(
+            LiveItem(
+                id=f"{name}-{i}",
+                title="Plan",
+                url=f"https://example.com/{name}-{i}",
+                kind="notion",
+                content="x" * 10,
+                locator=f"team/{name}/{name}-{i}",
+            )
+            for i in range(n)
+        )
+        for name, n in sources.items()
+    }
+    out._live_legs = tuple(
+        replace(
+            _leg("", registration_id=f"reg-{name}", rows=n, size=14 * n),
+            id=f"live:team/{name}",
+            items=items[name],
+            locators=tuple(item.locator for item in items[name]),
+        )
+        for name, n in sources.items()
+    )
+    return out
+
+
+def test_a_cut_that_leaves_out_live_hits_records_none_of_them(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """A reply cut to 3 of its 6 live hits, the first source's 4 then the second's 2:
+    only the 3 it kept have a row; each leg keeps its own, counting the hits the reply
+    served and their bytes, as a leg the hit budget displaced does."""
+    from server.memory.api.models_loom_search import SearchInput
+
+    out = _searched_live({"plans": 4, "notes": 2})
+    wire = out.model_dump(mode="json")["live"]["results"]
+    op = _op(lambda: None, out, rr.search_query_items)
+
+    async def go() -> None:
+        await op(SearchInput(org="o", namespace="team", query="q"))
+        await rr.flush_deferred(
+            {"live": {"results": wire[:3]}, "truncated": True},
+            dropped=wire[3:],
+            kept={"live.results": (0, 3, 6)},
+        )
+
+    _budgeted(go)
+    rows = _rows(written)
+    assert [row["item_key"] for row in rows if row["kind"] == LIVE_ITEM] == [
+        "team/plans/plans-0",
+        "team/plans/plans-1",
+        "team/plans/plans-2",
+    ]
+    assert [
+        (row["source_id"], row["rows"], row["bytes"]) for row in rows if row["kind"] == LIVE_OP
+    ] == [("reg-plans", 3, 42), ("reg-notes", 0, 0)]
+    assert [len(leg.locators) for leg in out._live_legs] == [4, 2], "the answer is unchanged"
+
+
+def test_live_legs_are_cut_by_position_only_when_they_name_every_live_hit() -> None:
+    """Legs that name the live list's hits one for one are cut with it; legs that name
+    another count are no view of it and are left whole."""
+    out = _searched_live({"plans": 4, "notes": 2})
+    assert rr._kept_view(out, {"live.results": (0, 3, 6)})._live_legs[1].locators == ()
+    out._live_legs = out._live_legs[:1]
+    assert rr._kept_view(out, {"live.results": (0, 3, 6)})._live_legs == out._live_legs
 
 
 # ------------------------------------------------------------- the answers that carry legs
@@ -273,12 +446,13 @@ def test_search_query_answers_the_served_legs_off_the_wire(
 ) -> None:
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search import handler
-    from tests.unit._search_plan import SEARCHED
+    from tests.unit._search_plan import SEARCHED, plan_of
 
     leg = _leg()
 
-    async def build_plan(_input: Any, **_: Any) -> Any:
-        return SimpleNamespace(repo_namespace="", live_applied=None, view=None)
+    async def build_plan(input: SearchInput, **_: Any) -> Any:
+        # A plan of what is held now (no instants), with no named set of namespaces.
+        return plan_of(input)
 
     async def sections(_plan: Any, _deadline: Any) -> tuple[dict[str, Any], Any]:
         return {"memory": {"results": []}, handler.SERVED_LIVE_LEGS: (leg,)}, SEARCHED
@@ -312,6 +486,7 @@ def test_the_live_section_hands_on_the_legs_as_served(monkeypatch: pytest.Monkey
         org="o",
         query="q",
         top_k=5,
+        selection=None,
         live_deadline_s=1.0,
         input=SimpleNamespace(bodies="none"),
     )

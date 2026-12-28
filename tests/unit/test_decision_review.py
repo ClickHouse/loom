@@ -72,6 +72,7 @@ class _World:
         self.fleet = True
         self.audits: list[tuple[str, dict[str, Any]]] = []
         self.erasure: str | None = None
+        self.rederiving: set[Any] = set()  # keys whose remaining sources state them again
         world = self
 
         async def records_of(org: str, pairs: Any, **kw: Any) -> store.RecordsRead:
@@ -116,19 +117,23 @@ class _World:
         async def reaching(org: str, ns: str, actor: str, **kw: Any) -> Any:
             return world.erasure
 
+        async def pending_of(org: str, keys: Any, **kw: Any) -> dict[Any, set[str]]:
+            return {k: {"r1"} for k in keys if k in world.rederiving}
+
         async def heads_by_ids(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
             assert kw.get("strong")  # the head the review writes over
             return {i: world.heads[i] for i in ids if i in world.heads}
 
         monkeypatch.setattr(dr.store, "records_of", records_of)
         monkeypatch.setattr(dr.store, "insert_records", insert_records)
-        monkeypatch.setattr(dr, "heads_by_ids", heads_by_ids)
+        _serve_heads(monkeypatch, heads_by_ids)
         monkeypatch.setattr(dr.store, "delete_by_review_ids", delete_by_review_ids)
         monkeypatch.setattr(dr.leases, "take", take)
         monkeypatch.setattr(dr.machines, "fleet_at", fleet_at)
         monkeypatch.setattr(dr.audit, "emit", emit)
         monkeypatch.setattr(dr, "_erasure_reaching", reaching)
         monkeypatch.setattr(dr, "_ready_until", 0.0)
+        monkeypatch.setattr(dr.decision_rederivations, "pending_of", pending_of)
 
     def add(
         self, action: str, actor: str, sec: float, *, sha: str = SHA, **over: Any
@@ -276,13 +281,16 @@ async def test_content_edited_during_the_wait_is_refused_before_a_record(
 async def test_a_process_check_never_displaces_a_person(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    alice = world.add("confirm", "human:alice", 1)
-    attested = _decision(verified_by="human:alice", verified_sha256=SHA, verified_at=alice.at)
+    world.add("confirm", "human:alice", 1)
+    again = (T0 + timedelta(seconds=5)).replace(tzinfo=None)  # alice's repeat: no record
+    attested = _decision(verified_by="human:alice", verified_sha256=SHA, verified_at=again)
     ch = _wire(monkeypatch, attested)
     set_current_auth(_token("ci-bot", sa=True))
-    await _verify()
+    out = await _verify()
     assert world.actions()[-1] == ("process_checked", "process:ci-bot", "memory.verify")
-    assert _written(ch)["verified_by"] == "human:alice"
+    row = _written(ch)
+    assert (row["verified_by"], row["verified_at"]) == ("human:alice", again)
+    assert out.attestation_kept and row["confirmed_at"] is not None
 
 
 async def test_a_revoke_clears_what_stands(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -439,7 +447,7 @@ async def test_a_request_for_evidence_is_recorded_once(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     heads = {MID: _decision()}
-    monkeypatch.setattr(dr, "heads_by_ids", _heads(heads))
+    _serve_heads(monkeypatch, _heads(heads))
     writes = _writes(monkeypatch)
     await dr.on_stewardship(_decision(), result="needs_evidence", actor="human:steward")
     await dr.on_stewardship(_decision(), result="needs_evidence", actor="human:steward")
@@ -451,7 +459,7 @@ async def test_a_check_cleared_where_no_verify_follows_is_projected_in_the_lease
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.add("process_checked", "process:ci-bot", 1)
-    monkeypatch.setattr(dr, "heads_by_ids", _heads({MID: _decision()}))
+    _serve_heads(monkeypatch, _heads({MID: _decision()}))
     writes = _writes(monkeypatch)
     await dr.on_stewardship(_decision(), result="correction_requested", actor="human:steward")
     assert world.actions()[-1][0] == "cleared"
@@ -610,6 +618,13 @@ async def test_a_lease_failure_of_the_reviews_own_writes_goes_up_as_it_is(
 # sync_projection
 
 
+def _serve_heads(monkeypatch: pytest.MonkeyPatch, read: Any) -> None:
+    """`read` answers every head read of a review: the label-scoped one an answer or a
+    refusal takes, and the one a write goes on from."""
+    monkeypatch.setattr(dr, "heads_by_ids", read)
+    monkeypatch.setattr(dr, "heads_by_ids_for_write", read)
+
+
 def _heads(heads: dict[str, MemoryRow]) -> Any:
     async def read(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
         return {i: heads[i] for i in ids if i in heads}
@@ -621,8 +636,8 @@ def _writes(monkeypatch: pytest.MonkeyPatch, *fail: Exception) -> list[dict[str,
     writes: list[dict[str, Any]] = []
     failures = list(fail)
 
-    async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str) -> int:
-        writes.append({"actor": actor, "verified_at": verified_at, "sha": sha})
+    async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str, via: str) -> int:
+        writes.append({"actor": actor, "verified_at": verified_at, "sha": sha, "via": via})
         if failures:
             raise failures.pop(0)
         return int(row.version) + 1
@@ -652,6 +667,7 @@ async def test_a_disagreeing_attestation_is_rewritten_and_audited(
             "actor": "human:alice",
             "verified_at": alice.at.replace(microsecond=0, tzinfo=None),
             "sha": SHA,
+            "via": "",
         }
     ]
     ((name, kw),) = world.audits
@@ -664,7 +680,7 @@ async def test_a_moved_head_is_read_again_three_times_at_most(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.add("confirm", "human:alice", 1)
-    monkeypatch.setattr(dr, "heads_by_ids", _heads({MID: _decision()}))
+    _serve_heads(monkeypatch, _heads({MID: _decision()}))
     writes = _writes(monkeypatch, *(HeadMoved("moved") for _ in range(3)))
     with pytest.raises(dr.ProjectionBehind):
         await dr.sync_projection(_decision(), world.records, cause="t", caller="human:x")

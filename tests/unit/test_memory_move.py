@@ -32,6 +32,7 @@ from server.memory.api.models_move import MemoryMoveInput
 from server.memory.app import conflicts as cf
 from server.memory.app import set_commit
 from server.memory.app import write as write_mod
+from server.memory.app.write_notes import Noted
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import (
     EMBEDDING_PERSISTED_COLS,
@@ -381,7 +382,14 @@ async def _merge_answer(monkeypatch: pytest.MonkeyPatch, inp: Any, into: MemoryR
     monkeypatch.setattr(memory_repo, "get_by_id", _get_by_id)
     monkeypatch.setattr(cf, "auto_reinforce_peer", _reinforce)
     monkeypatch.setattr(set_commit, "record_drop", lambda *_, **__: None)
-    w = SimpleNamespace(input=inp, retyped_from="", version=778, new_sha="n" * 64)
+    w = SimpleNamespace(
+        input=inp,
+        retyped_from="",
+        version=778,
+        new_sha="n" * 64,
+        stored_apart=False,
+        noted=Noted([], None),
+    )
     verdict = SimpleNamespace(existing_memory_id=str(into.memory_id), merge_scope="")
     return await set_commit._set_merge(w, None, None, verdict, [])
 
@@ -406,8 +414,10 @@ class _PeersCH(_CH):
         self.peer_statements: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        peer = {k: getattr(self.source, k) for k in ("agent", "user_id", "session_id")}
-        peer["memory_key"] = self.source.memory_key
+        peer = {
+            k: getattr(self.source, k)
+            for k in ("namespace", "agent", "user_id", "session_id", "memory_key")
+        }
         if "cosineDistance" in sql:
             self.peer_statements.append((sql, dict(params)))
             excluded = {params["self_key"]}
@@ -666,6 +676,20 @@ def test_dry_run_writes_nothing_and_previews_the_destination(
 
     out = _move(_inp(dry_run=True))
     assert out.value_preview == json.dumps(_OLD_VALUE)[:200]
+
+
+@pytest.mark.parametrize(
+    ("stored", "named"), [("imported", "imported"), ("asserted", ""), ("", "imported")]
+)
+def test_a_dry_run_names_the_class_of_the_source_it_previews(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str
+) -> None:
+    """A dry run names the source row's copied class, so the fence reaches a copied
+    source's preview, `""` for Loom's own text, and `imported` for a row that names none,
+    so a row written before rows stored a class is fenced too. Fails when the preview
+    names no class."""
+    _Harness(monkeypatch, source=_source(source_class=stored))
+    assert _move(_inp(dry_run=True)).source_class == named
 
 
 def test_a_dry_run_never_previews_a_high_value(monkeypatch: pytest.MonkeyPatch) -> None:

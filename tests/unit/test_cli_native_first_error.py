@@ -60,6 +60,11 @@ def native(monkeypatch):
         assert sql == pg_profile._CH_RECORD
         return {"authority": "clickhouse", "deployment_id": str(UUID(int=1)), "epoch": 1}
 
+    async def participants(sql, params=None):
+        # The check of this host's stopped participants after the work: none here.
+        assert "FROM loom._provider_participants" in sql
+        return []
+
     async def verify(_):
         assert not gate.enrolled
         event("verify")
@@ -87,6 +92,7 @@ def native(monkeypatch):
         event("certificate")
 
     client.connect, client.disconnect, client.query_one = connect, close_ch, authority
+    client.query_all = participants
     monkeypatch.setattr(ch, "get_client", lambda: client)
     monkeypatch.setattr(command, "get_client", lambda: client, raising=False)
     monkeypatch.setattr(pg, "close_pool", close_pg)

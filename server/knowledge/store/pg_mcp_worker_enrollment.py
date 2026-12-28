@@ -249,6 +249,17 @@ WHERE org = $1 AND ($2::uuid IS NULL OR connection_id > $2)
 ORDER BY connection_id LIMIT $3
 """
 
+# The active accounts of one org, or of every org with a null org: the credential
+# inventory's read-service connections, paged as the primary key orders them.
+_ACTIVE_ACCOUNTS = """
+SELECT org, namespace, subject, worker_id::text AS worker_id,
+       connection_id::text AS connection_id, generation
+FROM loom.mcp_worker_accounts
+WHERE active AND ($1::text IS NULL OR org = $1)
+  AND ($2::text IS NULL OR (org, connection_id) > ($2, $3::uuid))
+ORDER BY org, connection_id LIMIT $4
+"""
+
 _ACCOUNT_NAMESPACES = """
 SELECT DISTINCT namespace FROM loom.mcp_worker_accounts
 WHERE org = $1 AND connection_id = ANY($2::uuid[]) ORDER BY namespace
@@ -515,6 +526,23 @@ async def accounts_of_org(
     if pg.unstorable(org):
         return []
     return _erasable(org, await pg.fetch(_ACCOUNTS_OF_ORG, org, after, limit))
+
+
+async def active_accounts(org: str | None) -> list[dict[str, object]]:
+    """Every active account of `org`, or of every org with None, in (org, connection)
+    order, read a page at a time: each one's org, collection, owner, worker, connection
+    and generation."""
+    if org is not None and pg.unstorable(org):
+        return []
+    out: list[dict[str, object]] = []
+    after: tuple[str, str] | None = None
+    while True:
+        page = await pg.fetch(_ACTIVE_ACCOUNTS, org, *(after or (None, None)), ACCOUNT_PAGE)
+        out += [dict(r) for r in page]
+        if len(page) < ACCOUNT_PAGE:
+            return out
+        last = page[-1]
+        after = (str(last["org"]), str(last["connection_id"]))
 
 
 async def delete_accounts(

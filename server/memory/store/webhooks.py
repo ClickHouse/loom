@@ -37,6 +37,8 @@ WEBHOOK_COLS: tuple[str, ...] = (
     "url",
     "secret_ref",
     "events",
+    "required_tag",
+    "tagged_events",
     "created_at",
     "is_deleted",
     "version",
@@ -58,6 +60,10 @@ OUTBOX_COLS: tuple[str, ...] = (
     "request_id",
     "erasure_id",
     "occurred_at",
+    # A source's state notice: the source's id and its two states; '' on a memory event.
+    "source_id",
+    "source_state",
+    "previous_state",
 )
 
 ATTEMPT_COLS: tuple[str, ...] = (
@@ -308,6 +314,24 @@ async def mark_dead(
         )
 
 
+async def ended_events(
+    event_ids: Sequence[str], *, since: datetime, ch: _CHClient | None = None
+) -> dict[str, tuple[str, str]]:
+    """{event id: (status, last_error)} of the events among `event_ids` whose newest
+    attempt since `since` is `delivered` or `dead`; an event still open, or with no
+    attempt, is absent."""
+    if not event_ids:
+        return {}
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT event_id, status, last_error FROM ("
+        + _latest_attempts("SELECT arrayJoin({ids:Array(String)})")
+        + ") WHERE status IN ('delivered', 'dead')",
+        params={"since": since, "ids": list(event_ids)},
+    )
+    return {str(r["event_id"]): (str(r["status"]), str(r["last_error"])) for r in rows}
+
+
 async def keys_with_history(
     keys: list[tuple[str, ...]], *, ch: _CHClient | None = None
 ) -> set[tuple[str, ...]]:
@@ -355,14 +379,18 @@ async def namespace_deliveries(
         outer = "WHERE status = {status:String}"
         params["status"] = status
     scope = " AND ".join(where)
-    cols = "event_id, webhook_id, event_type, memory_key, memory_id, memory_version, occurred_at"
+    cols = (
+        "event_id, webhook_id, event_type, memory_key, memory_id, memory_version, "
+        "source_id, source_state, previous_state, occurred_at"
+    )
     return await ch.query_all(
         f"""
         SELECT * FROM (
             SELECT o.event_id AS event_id, o.webhook_id AS webhook_id,
                    o.event_type AS event_type, o.memory_key AS memory_key,
                    o.memory_id AS memory_id, o.memory_version AS memory_version,
-                   o.occurred_at AS occurred_at,
+                   o.source_id AS source_id, o.source_state AS source_state,
+                   o.previous_state AS previous_state, o.occurred_at AS occurred_at,
                    if(ifNull(a.event_id, '') = '' OR a.status = 'leased', 'pending', a.status)
                        AS status,
                    ifNull(a.attempts, 0) AS attempts,

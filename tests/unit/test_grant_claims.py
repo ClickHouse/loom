@@ -11,13 +11,17 @@ from typing import Any
 import pytest
 
 from server.auth import grant_claims
+from server.core import ch, pg
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.leases import LeaseUnavailable
 from server.identity.api.models_grants import GrantsApproveInput, GrantsCreateInput
 from server.identity.app import grants as grants_app
 from server.identity.domain.grants import GrantState
 from server.identity.store import grants as grants_repo
+from tests.unit.ch_fake import UnansweredDriver
 from tests.unit.claims_fake import MemoryClaims
+from tests.unit.clock_fake import ManualClock
+from tests.unit.pg_pool_fake import SilentStandbys, pooled
 
 # A revoke reads no directory ties (`conftest.no_directory_ties`) nor the code
 # registry (`conftest.off_code_repos`) here.
@@ -84,9 +88,54 @@ def test_a_change_that_outruns_its_bound_is_cut_off_and_released(
     released = _held(monkeypatch)
     monkeypatch.setattr(grant_claims, "CHANGE_S", 0.05)
     log: list[str] = []
-    with pytest.raises(BackendUnavailableError):
+    with pytest.raises(BackendUnavailableError) as cut:
         asyncio.run(_change(log, "slow", ("acme", "team", "alice"), 1.0))
     assert log == ["slow in"] and len(released) == 1, "no write after the bound"
+    assert cut.value.extra["outcome_unknown"] is False, "cut off before any commit"
+
+
+async def test_a_change_cut_off_from_its_commit_on_may_be_in_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The change's bound can end a commit's standby wait before the client's command
+    timeout does: the statement is committed on the primary and its answer is never heard."""
+
+    released = _held(monkeypatch)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.05)
+    conn = SilentStandbys()
+    pooled(monkeypatch, conn)
+    with pytest.raises(BackendUnavailableError) as cut:
+        async with grant_claims.model_calls_change("acme"):
+            await pg.execute_in_transaction("UPDATE t SET a = 1")
+    assert conn.landed == ["UPDATE t SET a = 1"] and len(released) == 1
+    assert cut.value.extra["outcome_unknown"] is True
+    assert "may be in force" in cut.value.message
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("statement", "may_land"),
+    [("INSERT INTO loom.t (a) SELECT 1", True), ("SELECT 1", False)],
+)
+async def test_a_change_cut_off_at_a_clickhouse_write_may_be_in_force(
+    monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock, statement: str, may_land: bool
+) -> None:
+    """The change's bound can cut a ClickHouse statement whose attempt had started: a write
+    may run on the server all the same, for as long as its own bound, and a read leaves
+    nothing."""
+    released = _held(monkeypatch)
+    client = ch.CHClient()
+    client._client = UnansweredDriver()  # type: ignore[assignment]
+    send = client.execute if may_land else client.query_all
+    with pytest.raises(BackendUnavailableError) as cut:
+        async with grant_claims.grant_change("acme", "team", "alice"):
+            # A second before the change's end, so its bound comes before the statement's.
+            await asyncio.sleep(grant_claims.CHANGE_S - 1)
+            await send(statement)
+    assert len(released) == 1
+    assert cut.value.extra["outcome_unknown"] is may_land
+    assert ("may be in force" in cut.value.message) is may_land
+    assert cut.value.extra["retry_after_s"] == (grant_claims._STATEMENT_S if may_land else 1)
 
 
 def test_changes_of_different_grants_do_not_wait_on_each_other() -> None:
@@ -468,6 +517,33 @@ def test_several_account_claims_are_taken_sorted_and_all_released(
     with pytest.raises(GrantBusyError):
         asyncio.run(_run(["tracker-a", "tracker-b"]))
     assert claims.held == {'account:["dev", "tracker-b"]'}
+
+
+def test_several_account_claims_with_no_wait_are_each_tried_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`wait_s=0` waits for no holder: each claim is tried once, the second too though
+    the first take spent the wait, and a busy one refuses and releases those held."""
+    claims = MemoryClaims()
+    waits: list[float] = []
+
+    async def _take(name: str, *, wait_s: float, **k: Any) -> Any:
+        waits.append(wait_s)
+        await asyncio.sleep(0.01)
+        return await claims.take(name, wait_s=wait_s, **k)
+
+    monkeypatch.setattr(grant_claims, "take", _take)
+
+    async def _run() -> None:
+        async with grant_claims.accounts_change("dev", ["b", "a"], wait_s=0):
+            assert len(claims.held) == 2
+
+    asyncio.run(_run())
+    assert waits == [0.0, 0.0] and claims.held == set()
+    claims.held.add('account:["dev", "b"]')
+    with pytest.raises(GrantBusyError):
+        asyncio.run(_run())
+    assert claims.held == {'account:["dev", "b"]'}
 
 
 def test_no_claim_is_attempted_once_the_wait_is_spent(monkeypatch: pytest.MonkeyPatch) -> None:

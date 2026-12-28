@@ -1,0 +1,4 @@
+model LegacyCart {
+  id    Int    @id
+  items String
+}

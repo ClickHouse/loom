@@ -283,9 +283,11 @@ def submit_audit_subject(
     input: KnowledgeSuitesSubmitResultsInput, response: dict[str, Any]
 ) -> dict[str, Any]:
     """What a submit's audit row records, never a case's id or a `config` value: the
-    suite and revision, the content hash the set is about with its memory key
-    (`memory_key`) or its document's address (`source_uri`), its cases by outcome as
-    the answer counts them, and the names of the `config` pairs."""
+    suite and revision, the memory key (`memory_key`) or the document's address
+    (`source_uri`) the set is about, its cases by outcome as the answer counts them, and
+    the names of the `config` pairs. Not the content hash the set is about: any viewer of
+    the namespace reads the audit log, and an unkeyed hash of a short `high` value
+    confirms a guess of it."""
     kind, name = _target(input)
     return {
         "org": input.org,
@@ -293,7 +295,6 @@ def submit_audit_subject(
         "suite": input.suite,
         "revision": input.revision,
         "source_uri" if kind == "document" else "memory_key": name,
-        "content_sha256": input.content_sha256,
         "passed": int(response["passed"]),
         "failed": int(response["failed"]),
         "unavailable": int(response["unavailable"]),

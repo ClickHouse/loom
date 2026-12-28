@@ -1,0 +1,36 @@
+{
+  "op": "namespace.worklist",
+  "answer": {
+    "org": "dev",
+    "namespace": "bench",
+    "computed_at": "2026-12-02T08:00:00Z",
+    "window_days": 30,
+    "kinds": [
+      {
+        "kind": "answer_report",
+        "total": 1,
+        "truncated": false,
+        "reason": "A person labelled an assistant answer wrong and wrote a note.",
+        "settle_op": "assistant.feedback.close",
+        "settle_role": "admin",
+        "listing_role": "admin"
+      }
+    ],
+    "items": [],
+    "entries": [
+      {
+        "kind": "answer_report",
+        "target_kind": "answer",
+        "target_key": "run-41",
+        "agent": "-",
+        "ref": "ana@example.com",
+        "revision": null,
+        "state": "open",
+        "label": "wrong",
+        "waiting_since": "2026-12-02T07:30:00Z"
+      }
+    ],
+    "served_recorded": false,
+    "served_covers": ""
+  }
+}

@@ -19,7 +19,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "{{ $value }} entries are failing the {{ $labels.tier }} code-index tier for operator-side or shared causes"
-          description: "Failing entries across several orgs point at a host, the egress path, a git proxy credential or an indexer image. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix."
+          description: "Failing entries across several orgs point at a host, the egress path, a git proxy credential, an indexer image or the dependents drain's pace. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix."
           runbook_url: __RUNBOOK_URL__#loomcodetiersfailing
       - alert: LoomCodeTiersFailingRose
         expr: |
@@ -94,6 +94,20 @@ groups:
           summary: "One sweep of the {{ $labels.tier }} code-index tier takes {{ $value }} s on a workers pod"
           description: "The entries that ran in the last 7 days wait that long between runs of the tier. In Postgres mode, add workers pods (workers.replicaCount): each runs the entries it owns."
           runbook_url: __RUNBOOK_URL__#loomcodetiersweephigh
+      # The oldest shipped index ready to apply, as each process's last apply pass read it
+      # (every workers pod under the Postgres authority, the leader otherwise): the apply
+      # does not keep up with what other Loom instances ship.
+      - alert: LoomCodePathsApplyBehind
+        expr: |
+          max(loom_code_paths_apply_lag_seconds{job="__JOB__"}) > 900
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "The oldest shipped index ready to apply has waited {{ $value }} s"
+          description: "Indexes other Loom instances ship wait longer than the apply takes them; loom.code.paths_apply_pending counts them. Under the Postgres authority add workers pods (workers.replicaCount): each claims the batches of its shard group. Check the embedder's rate limit, which paces each batch's new chunks, and LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES, which bounds what one org stages."
+          runbook_url: __RUNBOOK_URL__#loomcodepathsapplybehind
       # The bytes used on a workers pod's mirror disk plus the most one lost peer would hand
       # it (`heir` is the pod's host, `instance` its host:pid), over the disk's size.
       - alert: LoomCodeMirrorClaimFilling

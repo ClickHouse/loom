@@ -49,10 +49,9 @@ from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLo
 from server.memory.domain import pr_block
 from server.memory.domain.instruction_lines import LEARNED, MARKER_RE, SETUP_END, SETUP_START
 
-# Raised by one each time what a parse yields changes, so stored records re-parse. 7: a
-# parse writes the decisions pairs in fm_links; a build writes 7 only once every replica
-# reads them (`parse_version_for`).
-PARSE_VERSION = 7
+# Version 8 refreshes stored links after a change to multiline spans and comments.
+# A closed decision gate still writes version 6 (see parse_version_for).
+PARSE_VERSION = 8
 # The first version whose records found automatic anchors and say whether they were on.
 AUTO_SINCE_PARSE_VERSION = 2
 # The first version whose parses write the decisions pairs: the version before it yields
@@ -601,13 +600,14 @@ def parse_document(
 ) -> ParsedDocument:
     """The sections (keys carried from `previous_sections`), the repository scope, the
     explicit anchors, the automatic candidates and the text warnings of one revision.
-    `frontmatter` is `read_frontmatter(text)`, read once by the caller; `repo_path` the
-    file's path for a repository's own document ('' otherwise). `hidden`: the ranges of
-    the passages the original hid (`hidden_text.row_ranges`), the ranges its chunks were
-    cut apart at. Headings, markers and names are read with them blanked, so hidden text
-    opens no section and declares or anchors nothing; bodies and their hashes come from
-    `text`. `placed`: a repository's own document written into a collection, whose
-    names are no anchors (`repository_scope`)."""
+    `frontmatter` is `read_frontmatter` of `text` with the passages a default read cuts
+    blanked (`hidden_text.cut_ranges`), read once by the caller; `repo_path` the file's
+    path for a repository's own document ('' otherwise). `hidden`: the ranges of the
+    passages the original hid (`hidden_text.row_ranges`), the ranges its chunks were cut
+    apart at. Headings, markers and names are read with them blanked, so hidden text opens
+    no section and declares or anchors nothing; bodies and their hashes come from `text`.
+    `placed`: a repository's own document written into a collection, whose names are no
+    anchors (`repository_scope`)."""
     seen = blank_ranges(text, hidden)  # `text` itself when nothing is hidden
     sections = keyed(source_uri, text, previous_sections, previous_text=previous_text, shape=seen)
     fm = frontmatter

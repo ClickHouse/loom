@@ -18,6 +18,7 @@ from server.settings import (
     is_builtin_cohere,
     local_rerank_alias,
     local_rerank_refusal,
+    rerank_endpoint_map,
     settings,
 )
 
@@ -26,16 +27,10 @@ BUILTIN_OPENAI = "builtin:openai"
 # lines of the first ranked units, the definitions an issue's fix changes, and says how
 # sure it is (server/code/app/search/rerank.py).
 BUILTIN_PICK = "builtin:pick"
-# not a setting: the candidates builtin:local scores. On one ONNX thread jina-v1-tiny scores
-# 30 dense 300-character excerpts in 2.8 s, so two fit one 8 s timeout and the one waiter
-# (`_Turns`) still runs.
+# not a setting: the most candidates one inference scores. On one ONNX thread
+# jina-v1-tiny scores 30 dense 300-character excerpts in 2.8 s, so two fit one 8 s
+# timeout and the one waiter (`_Turns`) still runs.
 LOCAL_RERANK_TOP = 30
-
-
-def scored_top(endpoint: str, top: int) -> int:
-    """How many of the first `top` candidates the reranker `endpoint` orders: at most
-    LOCAL_RERANK_TOP for `builtin:local[:<alias>]`, all of them for any other."""
-    return min(top, LOCAL_RERANK_TOP) if local_rerank_alias(endpoint) is not None else top
 
 
 def is_builtin(name: str) -> bool:
@@ -53,7 +48,11 @@ def is_builtin(name: str) -> bool:
 
 def is_rerank_choice(name: str) -> bool:
     """True when `name` is one a request or a namespace may send."""
-    return name in ("", "none") or is_builtin(name) or name in settings.rerank_endpoint_map()
+    return (
+        name in ("", "none")
+        or is_builtin(name)
+        or name in rerank_endpoint_map(settings.rerank_endpoints_json)
+    )
 
 
 def check_rerank_name(value: str, *, pick: bool = False) -> str:
@@ -78,7 +77,9 @@ def check_rerank_name(value: str, *, pick: bool = False) -> str:
         raise ValueError(refusal)  # the reranker would fail open on every search, unseen
     if is_rerank_choice(name):
         return name
-    configured = ", ".join(sorted(settings.rerank_endpoint_map())) or "none configured"
+    configured = (
+        ", ".join(sorted(rerank_endpoint_map(settings.rerank_endpoints_json))) or "none configured"
+    )
     raise ValueError(
         "rerank takes a name, not a URL: '', 'none', 'builtin:openai[:<model>]', "
         f"'builtin:cohere[:<model>]', 'builtin:local[:<alias>]'"

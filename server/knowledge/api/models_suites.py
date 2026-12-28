@@ -12,7 +12,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_HIDDEN
 
 # A suite's name: lower-case letters, digits, `_`, `.` and `-`, at most 64 characters.
 _SuiteName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_.-]{0,63}$")]
@@ -50,7 +54,7 @@ class SuitePin(BaseModel):
     # The document's address (`source_uri`) or the memory key; empty for `commit`.
     key: str = Field(default="", max_length=1024)
     # The indexed file's path, for `commit` only.
-    path: str = Field(default="", max_length=1024)
+    path: Annotated[str, CONTENT] = Field(default="", max_length=1024)
     # The revision pinned: a document's revision or a memory version as a decimal
     # number, or the commit the file was indexed at. Empty pins the current one, which
     # the server fills in; another value must be the current one.
@@ -68,12 +72,12 @@ class SuiteCase(BaseModel):
     # `must_not_state`: the answer must not make the statement in `withdrawn`.
     kind: CaseKind
     # What the evaluation job asks the agent.
-    prompt: str = Field(min_length=1, max_length=4000)
+    prompt: Annotated[str, CONTENT] = Field(min_length=1, max_length=4000)
     # The expected behaviour or the rubric a grader follows; required for `expect`.
-    expectation: str = Field(default="", max_length=4000)
+    expectation: Annotated[str, CONTENT] = Field(default="", max_length=4000)
     # The statement the answer must not make; required for `must_not_state`, and empty
     # for the other kinds.
-    withdrawn: str = Field(default="", max_length=2000)
+    withdrawn: Annotated[str, CONTENT] = Field(default="", max_length=2000)
     # The runs and reports the case was written from. The server keeps the entries a
     # case was drafted or first published with, and a read serves only those whose run
     # or report the caller can read.
@@ -119,8 +123,9 @@ class KnowledgeSuitesAddDraftInput(BaseModel):
     namespace: str
     # The memory key the case is about. The suite that covers it takes the draft.
     memory_key: _MemoryKey
-    # The case, without an id.
-    case: SuiteCaseDraft
+    # The case, without an id. The audit row keeps its text only as a keyed hash, and the
+    # ledger row nothing of it: an erasure keeps that row's digest after the case is gone.
+    case: Annotated[SuiteCaseDraft, LEDGER_HIDDEN]
 
 
 class KnowledgeSuitesAddDraftOutput(BaseModel):
@@ -186,8 +191,10 @@ class KnowledgeSuitesPublishInput(BaseModel):
     source_uri_prefixes: list[_SourceUriPrefix] | None = Field(default=None, max_length=50)
     # The whole set of cases of the new revision, at most 200. A case under the id of a
     # pending draft of the suite adds that draft, with the origin its drafter stored;
-    # no other new case may take an id that starts with `draft-`.
-    cases: list[SuiteCase] = Field(max_length=200)
+    # no other new case may take an id that starts with `draft-`. The audit row keeps
+    # their text only as a keyed hash, and the ledger row nothing of them: an erasure keeps
+    # that row's digest after the suite is gone.
+    cases: Annotated[list[SuiteCase], LEDGER_HIDDEN] = Field(max_length=200)
     # Whether accepting a proposal on a covered key needs satisfied checks for its exact
     # content at this revision; omitted keeps the suite's value, and a new suite is not
     # required. A change writes a revision, so results recorded before it read
@@ -209,7 +216,7 @@ class KnowledgeSuitesPublishOutput(BaseModel):
     required: bool = False
 
 
-class KnowledgeSuitesGetInput(BaseModel):
+class KnowledgeSuitesGetInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The suite to read, by name.
@@ -218,7 +225,7 @@ class KnowledgeSuitesGetInput(BaseModel):
     revision: int = Field(default=0, ge=0, le=2**32 - 1)
 
 
-class KnowledgeSuitesGetOutput(BaseModel):
+class KnowledgeSuitesGetOutput(AudienceEcho):
     # False when the suite or the revision does not exist.
     found: bool
     # The revision read; 0 when it does not exist.
@@ -326,9 +333,10 @@ class KnowledgeSuitesSubmitResultsInput(BaseModel):
     # One entry for every case of the revision, each case once.
     outcomes: list[SuiteCaseOutcome] = Field(min_length=1, max_length=200)
     # What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters,
-    # digits and `_`, a value of at most 128 characters. `model` is required; `grader`,
-    # `trials` and `candidate_read` are the other documented keys. The audit log records
-    # the keys, never a value.
+    # digits and `_`, a value of at most 128 characters. `model` is required. `grader`,
+    # `trials`, `candidate_read`, `tier` (`ci` or `release`) and `judge` (the judge
+    # fingerprint, required when `tier` is `release`) are the other documented keys. The
+    # audit log records the keys, never a value.
     config: dict[str, str] = Field(max_length=16, fail_fast=True)
 
     @model_validator(mode="after")

@@ -1,0 +1,44 @@
+# The document searches' second-stage rerankers and the ClickHouse CPU each search leg spends.
+groups:
+  - name: loom-search
+    rules:
+      # A reranker is named by its endpoint: a configured endpoint's name or a builtin's kind,
+      # never a URL. Each web process counts its own calls and skips; the sums are the
+      # deployment's. A skip here is a call that timed out or failed, so its search served the
+      # fused order. The share it is compared with is LOOM_KNOWLEDGE_SEARCH_RERANK_SKIP_INCIDENT_SHARE
+      # in force. Fewer than 20 calls in the window is noise, not an incident.
+      - alert: LoomRerankSkipping
+        expr: |
+          (
+            sum by (endpoint) (increase(loom_rerank_skips_total{job="__JOB__", reason=~"timeout|error"}[15m]))
+            / sum by (endpoint) (increase(loom_rerank_calls_total{job="__JOB__"}[15m]))
+          ) > on() group_left() max(loom_rerank_skip_incident_share_ratio{job="__JOB__"})
+          and on(endpoint) sum by (endpoint) (increase(loom_rerank_calls_total{job="__JOB__"}[15m])) >= 20
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Rerank endpoint {{ $labels.endpoint }} skipped {{ $value | humanizePercentage }} of its calls in 15 minutes"
+          description: "Searches served the fused order instead. Check the endpoint's latency against its timeout_s, or raise knowledge_search_rerank_skip_incident_share."
+          runbook_url: __RUNBOOK_URL__#loomrerankskipping
+      # A leg's statements name it in their log_comment; the lease holder reads every
+      # replica's query log once a minute and exports, per leg, the searches of the last
+      # 10 minutes and the median and 95th percentile of their CPU seconds. Document legs
+      # (knowledge_*) and scoped memory legs (memory_*) each have their own per-search
+      # target; the floor keeps a quiet deployment's few searches out.
+      - alert: LoomSearchLegCpuHigh
+        expr: |
+          (
+            max by (leg) (loom_search_leg_cpu_seconds{job="__JOB__",quantile="0.95",leg=~"knowledge_.*"}) > __SEARCH_LEG_CPU_DOCUMENTS_SECONDS__
+            or
+            max by (leg) (loom_search_leg_cpu_seconds{job="__JOB__",quantile="0.95",leg=~"memory_.*"}) > __SEARCH_LEG_CPU_SCOPED_SECONDS__
+          )
+          and on (leg) max by (leg) (loom_search_leg_searches{job="__JOB__"}) >= 20
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: 'The {{ $labels.leg }} search leg spends {{ printf "%.2f" $value }} CPU-seconds per search at p95'
+          description: "Over the last 10 minutes the leg's statements cost more ClickHouse CPU per search than its per-search target. The runbook lists the settings that bound each leg."
+          runbook_url: __RUNBOOK_URL__#loomsearchlegcpuhigh

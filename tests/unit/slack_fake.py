@@ -5,7 +5,12 @@ unit suite's in-memory upstream budgets, inside the scope the caller opens.
 
 A channel is public, unshared and holds the app unless `channel(...)` says otherwise; a
 private one answers `missing_scope` (`groups:read`), as Slack does for a token without a
-private-channel scope. `queue(method, response)` answers the next request of `method`
+private-channel scope, unless the token's scopes hold `groups:read` and `groups:history`
+(`PRIVATE_SCOPES`). Such a token is answered `channel_not_found` for a private channel the
+app is not in, as Slack answers a bot token: as if the channel did not exist.
+conversations.list pages the workspace's public channels, the app in them or not,
+`page_size` at a time. `members[channel]` answers conversations.members, paged
+`page_size_members` at a time. `queue(method, response)` answers the next request of `method`
 with `response` instead.
 
 A channel's history is `messages[channel]` (top-level messages and thread parents, any
@@ -13,7 +18,8 @@ order) and a thread's parent and replies `threads[(channel, ts)]`: history and r
 answer them in Slack's order and page them `page_size_history` at a time, and a ts with
 neither is `thread_not_found`. `history_floor[channel]` is the oldest ts Slack still
 returns of a channel: history leaves out older messages, and replies answers
-`thread_not_found` for an older parent. `users[member]` answers users.info."""
+`thread_not_found` for an older parent. `users[member]` answers users.info, and
+users.list pages every one of them, in their order, `page_size_users` at a time."""
 
 from __future__ import annotations
 
@@ -29,6 +35,7 @@ TOKEN = "xoxb-test-fake-bot-token-one"
 OTHER_TOKEN = "xoxb-test-fake-bot-token-two"
 TEAM = "T0123ABCD"
 SCOPES = "channels:history,channels:read,users:read,users:read.email"
+PRIVATE_SCOPES = f"{SCOPES},groups:history,groups:read"
 
 
 @dataclass
@@ -42,7 +49,7 @@ class FakeSlack:
     channels: dict[str, dict[str, Any]] = field(default_factory=dict)
     requests: list[httpx.Request] = field(default_factory=list)
     answers: dict[str, list[httpx.Response]] = field(default_factory=dict)
-    # users.conversations: channels a page holds.
+    # users.conversations and conversations.list: channels a page holds.
     page_size: int = 1000
     messages: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     threads: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
@@ -51,6 +58,11 @@ class FakeSlack:
     page_size_history: int = 999
     # Per channel, the oldest ts history and replies still return.
     history_floor: dict[str, str] = field(default_factory=dict)
+    # conversations.members: each channel's member ids, and how many a page holds.
+    members: dict[str, list[str]] = field(default_factory=dict)
+    page_size_members: int = 1000
+    # users.list: the members a page holds.
+    page_size_users: int = 1000
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> FakeSlack:
         client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
@@ -66,6 +78,7 @@ class FakeSlack:
         private: bool = False,
         archived: bool = False,
         external: bool = False,
+        mpim: bool = False,
     ) -> None:
         self.channels[cid] = {
             "id": cid,
@@ -74,6 +87,7 @@ class FakeSlack:
             "is_private": private,
             "is_archived": archived,
             "is_ext_shared": external,
+            "is_mpim": mpim,
         }
 
     def queue(self, method: str, response: httpx.Response) -> None:
@@ -92,15 +106,21 @@ class FakeSlack:
         if method == "auth.test":
             return self._auth(request)
         if method == "conversations.info":
-            return self._info(params["channel"])
+            return self._info(params["channel"], self._private(request))
         if method == "users.conversations":
-            return self._app_channels(params.get("cursor", ""))
+            return self._app_channels(params.get("cursor", ""), params["types"])
+        if method == "conversations.list":
+            return self._public_channels(params)
+        if method == "conversations.members":
+            return self._members(params)
         if method == "conversations.history":
             found = self.channels.get(params["channel"])
             if found is None:
                 return _refused("channel_not_found")
-            if found["is_private"]:
+            if found["is_private"] and not self._private(request):
                 return _refused("missing_scope", needed="groups:history")
+            if _hidden(found):
+                return _refused("channel_not_found")
             return self._history(params)
         if method == "conversations.replies":
             return self._replies(params)
@@ -109,6 +129,8 @@ class FakeSlack:
             if user is None:
                 return _refused("user_not_found")
             return httpx.Response(200, json={"ok": True, "user": user})
+        if method == "users.list":
+            return self._users_page(params)
         return _refused("unknown_method")
 
     def _history(self, params: httpx.QueryParams) -> httpx.Response:
@@ -154,21 +176,73 @@ class FakeSlack:
         headers = {"x-oauth-scopes": scopes} if scopes is not None else {}
         return httpx.Response(200, json=body, headers=headers)
 
-    def _info(self, cid: str) -> httpx.Response:
+    def _private(self, request: httpx.Request) -> bool:
+        """Whether the request's token holds the private-channel scopes."""
+        token = request.headers["authorization"].removeprefix("Bearer ")
+        scopes, _ = self.tokens.get(token, (self.scopes, self.team))
+        return {"groups:read", "groups:history"} <= set((scopes or "").split(","))
+
+    def _info(self, cid: str, private: bool) -> httpx.Response:
         found = self.channels.get(cid)
         if found is None:
             return _refused("channel_not_found")
-        if found["is_private"]:
+        if found["is_private"] and not private:
             return _refused("missing_scope", needed="groups:read")
+        if _hidden(found):
+            return _refused("channel_not_found")
         return httpx.Response(200, json={"ok": True, "channel": found})
 
-    def _app_channels(self, cursor: str) -> httpx.Response:
-        held = [c for c in self.channels.values() if c["is_member"] and not c["is_private"]]
+    def _members(self, params: httpx.QueryParams) -> httpx.Response:
+        found = self.channels.get(params["channel"])
+        if found is None or _hidden(found):
+            return _refused("channel_not_found")
+        held = self.members.get(params["channel"], [])
+        size = min(int(params.get("limit") or self.page_size_members), self.page_size_members)
+        start = int(params.get("cursor") or 0)
+        more = start + size < len(held)
+        meta = {"next_cursor": str(start + size) if more else ""}
+        body = {"ok": True, "members": held[start : start + size], "response_metadata": meta}
+        return httpx.Response(200, json=body)
+
+    def _users_page(self, params: httpx.QueryParams) -> httpx.Response:
+        held = list(self.users.values())
+        size = min(int(params.get("limit") or self.page_size_users), self.page_size_users)
+        start = int(params.get("cursor") or 0)
+        more = start + size < len(held)
+        meta = {"next_cursor": str(start + size) if more else ""}
+        body = {"ok": True, "members": held[start : start + size], "response_metadata": meta}
+        return httpx.Response(200, json=body)
+
+    def _app_channels(self, cursor: str, types: str) -> httpx.Response:
+        private = types == "private_channel"
+        held = [
+            c
+            for c in self.channels.values()
+            if c["is_member"] and c["is_private"] == private and not c.get("is_mpim")
+        ]
         start = int(cursor or 0)
         page = held[start : start + self.page_size]
         more = start + self.page_size < len(held)
         meta = {"next_cursor": str(start + self.page_size) if more else ""}
         return httpx.Response(200, json={"ok": True, "channels": page, "response_metadata": meta})
+
+    def _public_channels(self, params: httpx.QueryParams) -> httpx.Response:
+        archived = params.get("exclude_archived") != "true"
+        held = [
+            c
+            for c in self.channels.values()
+            if not c["is_private"] and not c.get("is_mpim") and (archived or not c["is_archived"])
+        ]
+        start = int(params.get("cursor") or 0)
+        page = held[start : start + self.page_size]
+        more = start + self.page_size < len(held)
+        meta = {"next_cursor": str(start + self.page_size) if more else ""}
+        return httpx.Response(200, json={"ok": True, "channels": page, "response_metadata": meta})
+
+
+def _hidden(channel: dict[str, Any]) -> bool:
+    """Whether Slack hides `channel` from the app: a private channel it is not in."""
+    return bool(channel["is_private"] and not channel["is_member"])
 
 
 def _key(ts: str) -> tuple[int, int]:
@@ -185,4 +259,4 @@ def refused(error: str, **extra: Any) -> httpx.Response:
     return _refused(error, **extra)
 
 
-__all__ = ["OTHER_TOKEN", "SCOPES", "TEAM", "TOKEN", "FakeSlack", "refused"]
+__all__ = ["OTHER_TOKEN", "PRIVATE_SCOPES", "SCOPES", "TEAM", "TOKEN", "FakeSlack", "refused"]

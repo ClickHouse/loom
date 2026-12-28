@@ -19,17 +19,25 @@ Identity is optional: a client discovers the surface with whatever token it hold
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `consumer` | `str` | `''` | The calling integration's tag, recorded on the ledger row. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the reply before: the ops after it, by name. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `build_commit` | `str` | The git commit the serving image was built from; empty in a source run. |
 | `schema_version` | `str` | The wire schema version, as the `X-Schema-Version` header names it. |
-| `ops` | `list[OpCapability]` | Every registered operation, sorted by name, hidden ones included. |
+| `ops` | `list[OpCapability]` | The registered operations after `cursor`, sorted by name, hidden ones included; a reply cut to its budget ends early and names the rest in `next_cursor`. |
+| `next_cursor` | `str \| None` | Pass as `cursor` to list the ops a reply cut to its budget left out; None when it left none out. |
 | `consumer_field` | `str` | Every field of every request model that names the consumer — the tag stored on every ledger row. |
 | `extractors` | `list[ExtractorRoute]` | Additive: the extractor services the checked formats go to, from this process's last read of their capabilities; empty before the first read or with none set. |
 | `hidden_text_unchecked` | `list[str]` | Additive: the checked formats whose extractor does not detect hidden text: their documents are not checked, and text hidden in them reaches agents. |
-| `egress` | `Literal['off', 'report', 'pending', 'enforced']` | Additive: whether outbound hosts are checked: `off`, `report` (a call to an unlisted host is logged and sent), `pending` (enforce is set but a live process runs a release without the check) or `enforced` (such a call is refused… |
+| `egress` | `Literal['off', 'report', 'pending', 'enforced']` | Additive: how outbound hosts are checked: `off`, `report` (an unlisted host is logged and called), `enforced` (it is refused, EGRESS_REFUSED) or `pending` (enforce is set, but a live process runs no check or still lists endpoint hosts). |
 | `access_lists` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process stores and checks a document's access list (a worker's put on a mirrored source); `pending` before, or when that is unread. |
+| `mirrored_sources` | `bool \| None` | Additive: whether this deployment takes new mirrored sources (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` on and mirror readiness green); false refuses a new mirrored assignment or a switch to one. |
+| `bot_flags` | `Literal['pending', 'enforced']` | Additive: whether every replica enforces bot flags; `pending` while one does not, and no input sets a flag before then. |
+| `audience` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process narrows a content read to its audience and reads `public` as the public principal; `pending` before, or when that is unread. |
+| `assistant_audience` | `Literal['unsupported', 'enforced']` | Whether the assistant answers under an audience: `enforced` from the release that enforces it; an audience is answered once `audience` also reads `enforced`. |
+| `write_labels` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process labels a write with the namespaces its caller read and serves labelled rows only to readers of them; `pending` before. |
+| `audit_reads_required` | `Literal['off', 'bots', 'all'] \| None` | Additive: which reads commit their read receipts before the reply and are refused when they cannot: `off`, `bots` (a read a bot makes or is behind) or `all`. |
 
 ## `ops.health`
 
@@ -57,33 +65,39 @@ Whether Loom is degraded now, from its checks, providers, workers and calls.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'degraded']` | `degraded` when an incident is listed, else `ok`; `sources`, failing or waiting for a notice, are no incident. |
+| `status` | `Literal['ok', 'degraded']` | `degraded` when an incident is listed, else `ok`; `sources`, failing, waiting for a notice or holding a partition, are no incident. |
 | `incidents` | `list[OpsIncident]` | Errors first, at most 20. |
 | `window_minutes` | `int` | Minutes of history a `provider` or `requests` incident reads. |
 | `requests` | `Literal['read', 'not_permitted', 'unread']` | Whether the org's call counts were read, so `ok` covers its calls only with `read`: `not_permitted` when the call names no single org or the caller does not read the org whole (a member, a narrowed, pinned or delegated token, a restricted… |
-| `sources` | `OpsIncidentSources` | The org's document sources whose last sync failed and its Slack sources with a channel waiting too long for its notice, for its admins to settle; by default none, unread… |
+| `sources` | `OpsIncidentSources` | The org's document sources whose last sync failed, its Slack sources with a channel waiting too long for its notice and the partitions of its worker sources whose absent documents are held, for its admins to settle; by default none, unread… |
 | `objectives` | `list[OpsObjective] \| None` | The org's request objectives when `requests` is `read` on a ClickHouse-only deployment: `server_faults` once the org has calls in the last 6 hours, then `latency` for each SLO class with ok calls in them; null otherwise (under the Postgres… |
 
 ## `ops.projection_failures.list`
 
 List recorded projection failures: derived rows (embeddings, graph edges, summaries) a write could not produce.
 
-`POST /v1/ops.projection_failures.list` · MCP `loom_ops_projection_failures_list` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+`POST /v1/ops.projection_failures.list` · not served over MCP · role `org_admin` · idempotent · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `projection` | `str` | `''` | Only failures of this projection (the derived table, such as `memory_chunks` or `entity_edges`); empty lists every projection. |
 | `status` | `Literal['active', 'resolved', 'abandoned', '']` | `'active'` | `active` lists open failures, `resolved` repaired ones, `abandoned` those the repair gave up on (the reason is in `error_message`), empty all of them. |
 | `limit` | `int` | `100` | At most this many failures, newest first; 1 to 1000. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[ProjectionFailureRow]` | The recorded failures matching the filters, newest first. |
 | `total` | `int` | Number of rows returned (not the count beyond `limit`). |
 
@@ -91,7 +105,7 @@ List recorded projection failures: derived rows (embeddings, graph edges, summar
 
 Mark projection failures resolved by id without retrying them.
 
-`POST /v1/ops.projection_failures.resolve` · MCP `loom_ops_projection_failures_resolve` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/ops.projection_failures.resolve` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -106,7 +120,7 @@ Mark projection failures resolved by id without retrying them.
 
 Retry open projection failures for a namespace, optionally one projection kind.
 
-`POST /v1/ops.projection_failures.retry` · MCP `loom_ops_projection_failures_retry` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/ops.projection_failures.retry` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

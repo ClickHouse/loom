@@ -4,6 +4,7 @@ to it, and when a built profile is behind its user's memories."""
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 import pytest
@@ -62,6 +63,7 @@ def test_a_schema_lists_its_properties_in_order() -> None:
         (_schema(a={"type": "array", "items": {"type": "array"}, "description": "d"}), "type"),
         (_schema(a={**_LANGS, "maxItems": 500}), "maxItems"),
         (_schema(**{"bad-name": _TZ}), "property name"),
+        (_schema(**{"timezone\n": _TZ}), "property name"),
         (_schema(a={**_TZ, "description": "x" * 501}), "description longer"),
     ],
 )
@@ -124,6 +126,56 @@ def test_the_hash_follows_what_a_profile_depends_on() -> None:
 def test_the_stored_schema_keeps_the_admins_order() -> None:
     schema = _schema(zone=_TZ, age=_AGE)
     assert list(json.loads(ps.stored_form(schema))["properties"]) == ["zone", "age"]
+
+
+def test_a_set_refuses_a_pattern_past_the_declaration_bound_and_a_stored_schema_parses() -> None:
+    """Fails when `profile_schema.set` compiles a pattern under RE2's own bound, or when
+    a schema stored with such a pattern stops parsing: its readers and the worker would
+    build nothing under it."""
+    name = {"type": "string", "pattern": r"\pL{100}", "description": "a name"}
+    tags = {
+        "type": "array",
+        "items": {"type": "string", "pattern": r"\pL{100}"},
+        "description": "d",
+    }
+    for schema in (_schema(name=name), _schema(tags=tags)):
+        with pytest.raises(ValidationError, match="compiles past RE2's memory bound of 1 MiB"):
+            ps.parse(schema)
+        props = ps.parse_stored(ps.stored_form(schema))
+        assert [dict(p.constraints) for p in props] == [{"pattern": r"\pL{100}"}]
+
+
+def test_a_stored_schema_is_parsed_once_for_every_read_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read and a worker pass each parse the stored text, and a parse compiles every
+    pattern and keeps none: the text's parse is kept, so its patterns compile once. A
+    value held against a pattern compiles it once more, for the memo its checks read."""
+    from server.memory.domain import record_constraints
+
+    compiled: list[str] = []
+    real = record_constraints.compile_caller_regex
+
+    def counting(pattern: str, **kw: Any) -> Any:
+        compiled.append(pattern)
+        return real(pattern, **kw)
+
+    monkeypatch.setattr(record_constraints, "compile_caller_regex", counting)
+    # a text no other test parsed: the memo lives as long as the process
+    ticket = uuid.uuid4().hex
+    pattern = rf"^{ticket}-\d+$"
+    stored = ps.stored_form(
+        _schema(ticket={"type": "string", "pattern": pattern, "description": "a ticket"})
+    )
+    first = ps.parse_stored(stored)
+    first.clear()  # each reader's list is its own
+    again = ps.parse_stored(stored)
+    assert [(p.name, dict(p.constraints)) for p in again] == [("ticket", {"pattern": pattern})]
+    assert compiled == [pattern]
+    assert ps.conform(again, {"ticket": f"{ticket}-7"}) == ({"ticket": f"{ticket}-7"}, 0)
+    assert ps.conform(again, {"ticket": "other"}) == ({"ticket": None}, 1)
+    assert compiled == [pattern, pattern]
+    assert ps.parse(json.loads(stored)) == again and compiled == [pattern] * 3
 
 
 def test_an_answer_is_held_to_the_schema() -> None:
@@ -311,6 +363,23 @@ async def _digest(ch: _LocalCH, user: str) -> tuple[str, int]:
     )
 
 
+async def _profile_reads(monkeypatch: pytest.MonkeyPatch, *setup: str) -> str:
+    """The status `profile.structured` answers for `u1` over `setup`."""
+    from server.memory.api.models_profile import ProfileStructuredInput
+    from server.memory.app import profile_schema as app
+    from server.memory.store import profile_sources as src
+
+    async def schema(org: str, namespace: str) -> dict[str, Any]:
+        return {"schema_json": json.dumps(_schema(tz=_TZ)), "schema_sha256": _SHA}
+
+    monkeypatch.setattr(app.repo, "get", schema)
+    monkeypatch.setattr(src, "_default_client", lambda: _LocalCH(*setup))
+    out = await app.handle_profile_structured(
+        ProfileStructuredInput(org="o", namespace="n", agent="a", user_id="u1")
+    )
+    return out.status
+
+
 async def _profiles_for(setup: list[str], users: list[str], **cols: str) -> list[str]:
     """Each of `users`' profile, built from `setup` and current."""
     from server.memory.store.profile_sources import profile_tags
@@ -326,6 +395,32 @@ async def _built(*facts: str, user: str = "u1", **cols: str) -> list[str]:
     """The setup with `user`'s profile built from `facts`, current."""
     setup = [ddl("memory"), *facts]
     return [*setup, *await _profiles_for(setup, [user], **cols)]
+
+
+@_needs_ch
+@pytest.mark.asyncio
+async def test_a_labelled_fact_its_reader_may_read_leaves_the_profile_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read counts the labelled rows its caller may read, which the worker
+    never builds from: the profile then reads stale after every build, and pending for a
+    user with no other fact. An edit of a plain fact still puts it behind."""
+    from server.core import label_scope, naming
+
+    shadow = naming.shadow_of("n")
+    labelled = _fact(_B, "u1", "home", "b", label_set_id="5").replace(
+        "('o', 'n'", f"('o', '{shadow}'"
+    )
+
+    async def may_read(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow: (5,)})
+
+    built = await _built(_fact(_A, "u1", "tz", "a"), labelled)
+    monkeypatch.setattr(label_scope, "_loader", may_read)
+    assert await _profile_reads(monkeypatch, *built) == "ready"
+    edited = _fact(_A, "u1", "tz", "c", version=2)
+    assert await _profile_reads(monkeypatch, *built, edited) == "stale"
+    assert await _profile_reads(monkeypatch, ddl("memory"), labelled) == "ready"
 
 
 @_needs_ch
@@ -701,6 +796,37 @@ async def test_set_and_clear_write_every_column_of_profile_schemas(
     assert written[1]["tombstoned_at"] == written[1]["updated_at"]
     for row in written:
         assert sorted(row) == sorted(column_names("profile_schemas"))
+
+
+@pytest.mark.asyncio
+async def test_a_set_parses_its_schema_off_the_event_loops_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `profile_schema.set` compiles its patterns on the event loop's thread:
+    those of one schema can take seconds, during which the process would serve no other
+    request."""
+    import threading
+
+    from server.memory.api.models_profile import ProfileSchemaSetInput
+    from server.memory.app import profile_schema as app
+    from server.memory.store import profile_schemas
+
+    parsed: list[int] = []
+    real = ps.parse
+
+    def parse(schema: Any, **kw: Any) -> Any:
+        parsed.append(threading.get_ident())
+        return real(schema, **kw)
+
+    async def insert_row(row: dict[str, Any], **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ps, "parse", parse)
+    monkeypatch.setattr(profile_schemas, "insert_row", insert_row)
+    await app.handle_profile_schema_set(
+        ProfileSchemaSetInput(org="o", namespace="n", json_schema=_schema(tz=_TZ))
+    )
+    assert len(parsed) == 1 and threading.get_ident() not in parsed
 
 
 @pytest.mark.asyncio

@@ -14,8 +14,9 @@ from typing import Any
 import httpx
 import pytest
 from loom import Agent
+from loom.errors import from_response
 from loom.integrations.strands import LoomMemoryStore, MemoryEntry, _content_key
-from loom.memory import MemorySearchHit, MemorySearchResult
+from loom.memory import MemorySearchHit
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
     SessionProtection,
@@ -33,12 +34,26 @@ class _FakeMemory:
 
     async def set(self, key, value, **kw):
         self.sets.append((key, value, kw))
+        return {"persisted": True}
 
-    async def search(self, query, **kw):
-        self.searches.append({"query": query, **kw})
-        res = MemorySearchResult(self._hits)
-        res.abstain = self._abstain
-        return res
+    def answer(self, body):
+        self.searches.append(body)
+        return {"results": [dataclasses.asdict(h) for h in self._hits], "abstain": self._abstain}
+
+
+class _FakeAgent:
+    """The store's agent: typed writes, and the searches it makes on its own at the
+    default setting."""
+
+    namespace = "support"
+    transport = SimpleNamespace(automatic_per_item="own")
+
+    def __init__(self, memory: _FakeMemory) -> None:
+        self.memory = memory
+
+    async def automatic_read(self, op, body, **identity):
+        assert op == "memory.search" and not identity
+        return self.memory.answer(body)
 
 
 def _hit(key, text, sim=0.8):
@@ -55,7 +70,7 @@ def _hit(key, text, sim=0.8):
 
 def test_add_is_content_addressed_and_carries_metadata_as_tags() -> None:
     mem = _FakeMemory([])
-    store = LoomMemoryStore(SimpleNamespace(memory=mem), tags=["customer"])
+    store = LoomMemoryStore(_FakeAgent(mem), tags=["customer"])
     asyncio.run(store.add("Alice drinks oat-milk lattes", {"kind": "preference", "n": 3}))
     asyncio.run(store.add("  Alice drinks oat-milk lattes  ", {"kind": "preference"}))
     asyncio.run(store.add("", None))
@@ -66,12 +81,39 @@ def test_add_is_content_addressed_and_carries_metadata_as_tags() -> None:
     )
     assert mem.sets[1][0] == k1  # same fact, same key — dedup by construction
     assert kw1["memory_type"] == "semantic"
+    assert kw1["wait_for_verdict"] is True  # a search right after the add finds the memory
     assert kw1["tags"] == ["customer", "kind:preference"]  # non-string metadata dropped
+
+
+class _RefusingMemory(_FakeMemory):
+    """Refuses each set that declares no `labels` as a bot's write is refused for declaring
+    nothing when its run read nothing, keeping its arguments."""
+
+    def __init__(self):
+        super().__init__([])
+        self.refused: list[dict] = []
+
+    async def set(self, key, value, **kw):
+        if "labels" not in kw:
+            self.refused.append(kw)
+            undeclared = {"code": "VALIDATION_FAILED", "reason": "derivation_required"}
+            raise from_response({"detail": undeclared}, 422)
+        return await super().set(key, value, **kw)
+
+
+def test_an_add_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> None:
+    mem = _RefusingMemory()
+    store = LoomMemoryStore(_FakeAgent(mem), tags=["customer"])
+    asyncio.run(store.add("Alice drinks oat-milk lattes"))
+    [(key, value, kw)] = mem.sets
+    assert key == _content_key("strands", "Alice drinks oat-milk lattes")
+    assert (value, kw["tags"], kw["labels"]) == ("Alice drinks oat-milk lattes", ["customer"], [])
+    assert mem.refused == [{k: v for k, v in kw.items() if k != "labels"}]
 
 
 def test_search_maps_hits_to_memory_entries_and_honours_max_search_results() -> None:
     mem = _FakeMemory([_hit("k1", "oat-milk lattes", 0.91), _hit("k2", "double espresso", 0.7)])
-    store = LoomMemoryStore(SimpleNamespace(memory=mem), tags=["customer"], max_search_results=3)
+    store = LoomMemoryStore(_FakeAgent(mem), tags=["customer"], max_search_results=3)
     out = asyncio.run(store.search("coffee", {"max_search_results": 1}))
     assert mem.searches[0]["top_k"] == 1 and mem.searches[0]["tags"] == ["customer"]
     # The stored clip whatever the top_k: unpinned, a large top_k serves excerpts.
@@ -84,7 +126,7 @@ def test_search_maps_hits_to_memory_entries_and_honours_max_search_results() -> 
 
 def test_search_without_a_per_call_limit_uses_the_stores() -> None:
     mem = _FakeMemory([_hit("k1", "oat-milk lattes", 0.91)])
-    store = LoomMemoryStore(SimpleNamespace(memory=mem), max_search_results=4)
+    store = LoomMemoryStore(_FakeAgent(mem), max_search_results=4)
     asyncio.run(store.search("coffee"))
     asyncio.run(store.search("coffee", {}))
     assert [s["top_k"] for s in mem.searches] == [4, 4]
@@ -92,16 +134,14 @@ def test_search_without_a_per_call_limit_uses_the_stores() -> None:
 
 def test_abstain_yields_no_entries_unless_disabled() -> None:
     hits = [_hit("k1", "weak", 0.2)]
-    strict = LoomMemoryStore(SimpleNamespace(memory=_FakeMemory(hits, abstain=True)))
+    strict = LoomMemoryStore(_FakeAgent(_FakeMemory(hits, abstain=True)))
     assert asyncio.run(strict.search("anything")) == []
-    loose = LoomMemoryStore(
-        SimpleNamespace(memory=_FakeMemory(hits, abstain=True)), honour_abstain=False
-    )
+    loose = LoomMemoryStore(_FakeAgent(_FakeMemory(hits, abstain=True)), honour_abstain=False)
     assert len(asyncio.run(loose.search("anything"))) == 1
 
 
 def test_protocol_attributes_present() -> None:
-    store = LoomMemoryStore(SimpleNamespace(memory=_FakeMemory([])))
+    store = LoomMemoryStore(_FakeAgent(_FakeMemory([])))
     assert store.name == "loom" and store.writable is True and store.extraction is None
     assert store.max_search_results == 3 and store.description
 
@@ -110,10 +150,10 @@ def test_a_hit_below_the_floor_is_left_out_unless_disabled() -> None:
     weak = dataclasses.replace(_hit("k2", "weak", 0.2), below_threshold=True)
     # three rows for two results: the floor is applied before the cut
     hits = [_hit("k1", "oat-milk lattes", 0.9), weak, _hit("k3", "espresso", 0.8)]
-    strict = LoomMemoryStore(SimpleNamespace(memory=_FakeMemory(hits)), max_search_results=2)
+    strict = LoomMemoryStore(_FakeAgent(_FakeMemory(hits)), max_search_results=2)
     assert [e.metadata["memory_key"] for e in asyncio.run(strict.search("coffee"))] == ["k1", "k3"]
     loose = LoomMemoryStore(
-        SimpleNamespace(memory=_FakeMemory(hits)), max_search_results=2, honour_abstain=False
+        _FakeAgent(_FakeMemory(hits)), max_search_results=2, honour_abstain=False
     )
     assert [e.metadata["memory_key"] for e in asyncio.run(loose.search("coffee"))] == ["k1", "k2"]
 

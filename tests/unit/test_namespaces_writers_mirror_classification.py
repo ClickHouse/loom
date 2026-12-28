@@ -8,6 +8,9 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -49,8 +52,15 @@ def test_registry_row_carries_classification_forward() -> None:
         ]
         == "closed"
     )
-    # the form has no field that could set it
-    assert not hasattr(inp, "classification")
+    # The form's field only narrows: unset keeps the stored value, "restricted" sets it,
+    # and the model refuses any other value, so no form returns a row to standard.
+    assert inp.classification is None
+    form = {"org": inp.org, "namespace": inp.namespace, "owner_email": inp.owner_email}
+    with pytest.raises(ValidationError):
+        NamespaceRegisterInput.model_validate({**form, "classification": "standard"})
+    narrowing = NamespaceRegisterInput.model_validate({**form, "classification": "restricted"})
+    standard = {"classification": "standard", "conversation_logging_enabled": False}
+    assert registry_row(narrowing, standard, now)["classification"] == "restricted"
     assert set(fresh) <= _schema_columns()
 
 

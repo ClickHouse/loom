@@ -57,6 +57,7 @@ from server.knowledge.app.conversations import (
     handle_conversation_update,
 )
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 conversation_create = Operation(
     name="conversation.create",
@@ -73,6 +74,7 @@ conversation_create = Operation(
 conversation_append = Operation(
     name="conversation.append",
     session_content=True,
+    stores_turns=True,
     input_model=ConversationAppendInput,
     output_model=ConversationAppendOutput,
     handler=handle_conversation_append,
@@ -84,6 +86,7 @@ conversation_append = Operation(
 conversation_import = Operation(
     name="conversation.import",
     session_content=True,
+    stores_turns=True,
     maturity="experimental",
     input_model=ConversationImportInput,
     output_model=ConversationAppendOutput,
@@ -97,6 +100,7 @@ conversation_import = Operation(
 conversation_save_message = Operation(
     name="conversation.save_message",
     session_content=True,
+    stores_turns=True,
     maturity="experimental",
     input_model=ConversationSaveMessageInput,
     output_model=ConversationSaveMessageOutput,
@@ -200,6 +204,8 @@ conversation_search = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # A cut parks the turns it left out, which `page` reads again by their refs.
+    reply_shape=ReplyShape(kind="items", paths=("hits",), narrow=("top_k",)),
 )
 
 conversation_search_saved_messages = Operation(

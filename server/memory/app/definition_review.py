@@ -32,6 +32,7 @@ from server.memory.domain.definitions import (
     writer_fence,
 )
 from server.memory.domain.delete_marks import correction_of
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.store import shared as shared_repo
 from server.settings import settings
 
@@ -129,9 +130,9 @@ async def promote_candidate(
                     ),
                 )
             )
-        except ChecksRequiredError:
-            # A required suite refuses before any insert: nothing is on its way, the
-            # draft stays pending and the writer fence is released now.
+        except (ChecksRequiredError, MemoryProtectedError):
+            # A required suite and the memory protection refuse before any insert: nothing is
+            # on its way, the draft stays pending and the writer fence is released now.
             uncertain(False)
             raise
         uncertain(False)
@@ -209,10 +210,17 @@ async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[i
     # A version an accepted plan published, the named one or a copy scrubbed with it:
     # the plan item holds the same text.
     traces = {target.source_trace}
-    for copy in copies:
+    if copies:
         set_query_tag("memory.redact.candidates")
-        held = await memory_repo.find_history_target(org, target.memory_id, copy)
-        traces.add(held.source_trace if held is not None else "")
+        key = (
+            org,
+            target.namespace,
+            target.agent,
+            target.user_id,
+            target.session_id,
+            target.memory_key,
+        )
+        traces |= await memory_repo.copy_traces(key, target.memory_id, min(copies), max(copies))
     for trace in sorted(traces):
         published = correction_of(trace)
         if published is not None:

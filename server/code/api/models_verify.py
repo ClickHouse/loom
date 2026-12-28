@@ -4,19 +4,29 @@ code.path_guards.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
-from server.code.api.models_common import _CodeIdentity, _PrPostImage
-from server.operations.reply_shape import ReplyChars
+from server.code.api.models_common import (
+    _CodeIdentity,
+    _drop_unset_overlay,
+    _PrPostImage,
+    _WorkingTree,
+    _WorkingTreeOut,
+)
+from server.code.api.models_symbol import RegistrationWire, _drop_empty_sites
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.verify (claim -> verdict with evidence)
 # ============================================================
 
 
-class CodeVerifyInput(_CodeIdentity, ReplyChars):
+class CodeVerifyInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """Verify one closed-form claim against the index and return a
     three-valued verdict. The epistemic rule: the call graph and chunk store
     are FLOORS (name-matched edges, incomplete chunking, no dynamic
@@ -45,7 +55,11 @@ class CodeVerifyInput(_CodeIdentity, ReplyChars):
     depth: int = Field(default=4, ge=1, le=6)
 
 
-class CodeVerifyOutput(BaseModel):
+class CodeVerifyOutput(AudienceEcho):
+    @model_serializer(mode="wrap")
+    def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return _drop_empty_sites(handler(self))
+
     # A subject or object that resolves no symbol is a RESOURCE_NOT_FOUND refusal, not a
     # verdict; its detail carries `role` (subject | object) and `did_you_mean`, up to 5
     # of code.symbol's near misses {qualified_name, path, kind, tier, start_line, end_line}.
@@ -73,13 +87,13 @@ class CodeVerifyOutput(BaseModel):
     #   ambiguous / unused_* / defines_* / contains_*  other kinds, see handler
     reason: str = ""
     # A human-readable account of how the verdict was reached.
-    explanation: str
+    explanation: Annotated[str, CONTENT]
     # Positive rows behind the verdict: edges (a call chain, in order),
     # symbol rows, or content excerpts — shape depends on kind.
-    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    evidence: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # Why refutation was unavailable when the verdict is not_established:
     # what was searched, how far, and which blind spots apply.
-    floors: dict[str, Any] = Field(default_factory=dict)
+    floors: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The index's own verdict behind a `not_established` claim ('' otherwise).
     # `no_static_callers`: the subject resolved and the bounded walk found no edge in
     # either tier — the graph's answer, with `reason` and `floors` saying how far it can
@@ -87,6 +101,19 @@ class CodeVerifyOutput(BaseModel):
     # `no_match`: it is, but its symbol table or chunk set cannot refute (both abstain).
     # Named apart from `verdict`, which stays the three-valued claim verdict.
     index_verdict: str = ""
+    # With `no_caller_edges` (an `unused` claim): where the subject's definitions, the first 5
+    # of them, are put in a table, an event emitter or a list, at most 20: what calls through
+    # those can call them, so they are not dead code. It changes no verdict. Absent when none
+    # of them is registered anywhere the index knows of.
+    registrations: list[RegistrationWire] = Field(default_factory=list)
+    # How many registrations were read and not listed, a floor when more than 200 rows have
+    # the name; off the wire when 0.
+    registrations_more: int = 0
+    # Dynamic dispatch in the indexed body. Each row names its owner, path, line,
+    # form, literal key when visible, and one line of source.
+    boundaries: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
+    # Sites read beyond the eight shown.
+    boundaries_more: int = 0
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
 
@@ -96,7 +123,9 @@ class CodeVerifyOutput(BaseModel):
 # ============================================================
 
 
-class CodeVerifyCitationsInput(_CodeIdentity, _PrPostImage, ReplyChars):
+class CodeVerifyCitationsInput(
+    _CodeIdentity, _PrPostImage, _WorkingTree, ReplyResume, PerItemInput, AudienceInput
+):
     """Every citation a draft carries, resolved against the index before
     the draft is posted somewhere public and irreversible. Citations are
     extracted by shape, never by a model: `path:line`, `path:start-end`,
@@ -127,7 +156,9 @@ class CodeVerifyCitationsInput(_CodeIdentity, _PrPostImage, ReplyChars):
     `pr_number`: the PR the draft reviews — its merge commit (ledger, else the mirror's
     first-parent log) is the default `at_commit`, and every path, location and resolved
     name says `in_pr_diff: true | false | unknown` against the merge commit's hunks;
-    `pr_diff` carries the counts."""
+    `pr_diff` carries the counts.
+    `working_files` / `working_deleted`: a path, a line or a name of an edited file is judged
+    on the text sent, and a file the edits delete is an unknown path."""
 
     # The draft to check: a review comment, PR body or answer, as plain text or Markdown.
     text: str = Field(min_length=1, max_length=200_000)
@@ -145,7 +176,11 @@ class CodeVerifyCitationsInput(_CodeIdentity, _PrPostImage, ReplyChars):
     limit: int = Field(default=200, ge=1, le=500)
 
 
-class CodeVerifyCitationsOutput(BaseModel):
+class CodeVerifyCitationsOutput(_WorkingTreeOut, AudienceEcho):
+    @model_serializer(mode="wrap")
+    def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return _drop_unset_overlay(handler(self))
+
     # all_resolved | has_unresolved | has_stale | no_citations. Unresolved
     # outranks stale; `ambiguous` counts as resolved (the name exists).
     verdict: str
@@ -162,10 +197,10 @@ class CodeVerifyCitationsOutput(BaseModel):
     # path_absent_at_commit | line_beyond_eof_at_commit | at_commit_capped |
     # partial_path | qualifier_mismatch | registration_class |
     # registration_string
-    citations: list[dict[str, Any]] = Field(default_factory=list)
+    citations: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # names not verified because their outermost scope is an external
     # library (std::, boost::, …): {kind, text, reason}
-    skipped: list[dict[str, Any]] = Field(default_factory=list)
+    skipped: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # True when the draft held more distinct citations than `limit`; the rest are unchecked.
     truncated: bool = False
     # per check: path / number / name / commit -> exact; line -> lower_bound
@@ -176,7 +211,12 @@ class CodeVerifyCitationsOutput(BaseModel):
     # ledger | mirror_log | "", files_in_diff, in_diff, off_diff, unknown,
     # calls, ms, error: "" | pr_unknown | log_failed | diff_failed |
     # hunks_failed}
-    pr_diff: dict[str, Any] = Field(default_factory=dict)
+    pr_diff: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
+    # On the wire only when a working tree was sent: true = its files were read in place of
+    # their index rows, `overlay_unused` aside.
+    overlay: bool = False
+    # `working:` and a digest of what was sent.
+    overlay_head_sha: str = ""
     # The namespaces read, in order: the addressed one, then the base one if any.
     namespaces: list[str] = Field(default_factory=list)
     # Server-side wall time of the call, in milliseconds.
@@ -196,7 +236,7 @@ class CodeVerifyCitationsOutput(BaseModel):
 # ============================================================
 
 
-class CodePathGuardsInput(_CodeIdentity, ReplyChars):
+class CodePathGuardsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     """The conditions that stand on the call path from `from_symbol` to
     `to_symbol`: the verify(reaches) chain, and for each hop the guards the
     call site sits under inside its caller — `if`/`else`/`switch`-case/
@@ -219,7 +259,7 @@ class CodePathGuardsInput(_CodeIdentity, ReplyChars):
     depth: int = Field(default=4, ge=1, le=4)
 
 
-class CodePathGuardsOutput(BaseModel):
+class CodePathGuardsOutput(AudienceEcho):
     #   guarded_by      a guard on some hop names `mentions`
     #   no_guard_named  the path was found, no guard on it names `mentions`
     #   path_found      the path was found and `mentions` was empty (listing)
@@ -237,14 +277,14 @@ class CodePathGuardsOutput(BaseModel):
     # Always `lower_bound`: guards are read syntactically inside each caller only.
     epistemic: Literal["lower_bound"] = "lower_bound"
     # A human-readable account of how the verdict was reached.
-    explanation: str = ""
+    explanation: Annotated[str, CONTENT] = ""
     # One entry per hop, seed first. A hop is the (caller, callee) PAIR and
     # every call site of it stands on the path, so: {caller, callee, path,
     # line, tier, confidence, guards, mentions_hit} describe the chain's own
     # site and the pair as a whole (mentions_hit = any site), and `sites`
     # lists each site {path, line, guards: [{kind, text}], mentions_hit};
     # `sites_named` counts the sites whose guards name `mentions`.
-    hops: list[dict[str, Any]] = Field(default_factory=list)
+    hops: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # The hops whose guards name `mentions`, as "path:line" — the places to read
     named_at: list[str] = Field(default_factory=list)
     # Symbols the bounded call walk visited.

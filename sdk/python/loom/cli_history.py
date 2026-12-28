@@ -67,7 +67,14 @@ next page, which is sent with the same times and filters. `--all` follows the cu
 the end: every page reads the record time of the first, and each is printed as it
 arrives, so a page the server refuses leaves those before it printed and the cursor to
 resume from.
-`--json` prints each page's answer on one line.
+`--json` prints each page's answer on one line. Of the keys drawn from documents read
+through their own access lists, a list lists those you wrote and leaves out the others.
+`--include-per-item` sends `include_per_item: true`, which asks for every such key you
+may read, within each collection's `bulk_per_item` limit. When an answer counts keys it
+left out for want of it, a line before the coverage sentence gives the count and names
+the flag: each page counts those of its own window, and `--all` adds the pages' counts
+up. When an answer names a collection limit that withheld such keys, a line
+names that limit.
 
 `loom history list --records SCHEMA` lists the typed records the schema held at
 `--known-as-of`, or with `--as-of` the record that applied then for each key, with
@@ -84,13 +91,13 @@ have a record time only. A definition whose text was deleted since is listed by 
 with no term.
 
 `loom history search` searches what the namespace held then, with `memory.search`: one
-line a hit (the key, when its version was recorded, `vector` or `words` for what matched
-it, what happened to the key since, the start of its text) and the coverage sentence
-last. Only this namespace is searched, and the ranking and the vectors are today's. The
-default searches every agent's, every user's and every session's keys, and the copies
-the namespace shared then, each marked `(shared)` after its key; `--shared` searches
-those copies alone. `--answer` asks `memory.ask` instead and prints the answer, or that
-it abstained, above the hits.
+line a hit (the key, when its version was recorded, `vector` or `words` for how its
+similarity was measured, what happened to the key since, the start of its text) and the
+coverage sentence last. Only this namespace is searched, and the ranking and the vectors
+are today's. The default searches every agent's, every user's and every session's keys,
+and the copies the namespace shared then, each marked `(shared)` after its key;
+`--shared` searches those copies alone. `--answer` asks `memory.ask` instead and prints
+the answer, or that it abstained, above the hits.
 
 `loom history search --documents` searches the passages the namespace's documents
 held at `--known-as-of`, with `knowledge.search`: one line a hit (the document, when
@@ -107,20 +114,27 @@ revision, when it was recorded, when it was retired, its passages).
 
 `loom history changes` lists the keys that changed after `--since` and by `--until`
 (now when it is not given), with `memory.changes`: the counts by kind for the whole
-window first, then one line a change (the kind, the key, when it took effect, who wrote
-it) and the coverage sentence last. No line carries a text. `--kind` keeps the lines to
-that kind and may be repeated; the counts are not narrowed. The default lists every
-agent's, user's and session's keys the token may read; `--agent`, `--user-id` and
-`--session-id` keep it to one. `--all` follows the cursor to the end.
+window first, then one line a change (the kind, the key, when it took effect and,
+after `written by`, the writer its newest version stores) and the coverage sentence
+last. A `deleted` line names the writer of the version that was removed: the audit log
+(`loom call audit.list`) names who removed it. A `revised` line ends with
+`text unchanged` when the two versions hold the same text: the row was stored again
+with the text it had, or its state alone changed. No line carries a text. `--kind`
+keeps the lines to that kind and may be repeated; the counts are not narrowed. The
+default lists every agent's, user's and session's keys the token may read; `--agent`,
+`--user-id` and `--session-id` keep it to one. `--all` follows the cursor to the end.
 
 `loom history versions` lists the revisions of one key, newest first, with
-`memory.history`: one line a revision (its version, when it was recorded, who wrote it,
-its status, the world-time period it holds for with where its start came from,
-`amended` for a correction of a past period, when and why it was redacted, why its text
-is withheld, the record-time period it stood for and, for a rejected revision, the
-reason given). `--since` and `--until` keep the revisions recorded in that period.
-`--diff A B` reads the two versions with `memory.get`, prints who wrote each and when,
-and a unified diff of the two texts, or says which side is redacted or withheld.
+`memory.history`: one line a revision (its version, when it was recorded, after
+`written by` the writer it stores, its status, the world-time period it holds for with
+where its start came from, `amended` for a correction of a past period, when and why it
+was redacted, why its text is withheld, the record-time period it stood for and, for a
+rejected revision, the reason given). The writer is the one the revision stores: a
+`deleted` revision names the writer of the version it removed, and the audit log names
+who removed it. `--since` and `--until` keep the revisions recorded in that period.
+`--diff A B` reads the two versions with `memory.get`, prints when each was recorded
+and, after `written by`, the writer it stores, and a unified diff of the two texts, or
+says which side is redacted or withheld.
 
 `loom history restore` writes an earlier version of a key back as a new version, with
 `memory.update_by_id`. It prints what it would do and sends nothing until `--apply`:
@@ -151,10 +165,12 @@ item (its kind, its key, its state, the version its report named, the versions i
 served at, when it was last served, and with `--content` how the history names the
 revision and what happened to the item since) and the coverage sentence last. A revision
 every read of which carried a time field is marked `past-time read`. `--request-id ID`
-lists what one request served instead of a run. `--content` prints under each revision
-the text the run was served, where its history retains it, and under the item what it
-says now when that differs; a revision that is not retained, removed or withheld says so
-and prints no text. `--key` keeps the items with that key and may be repeated.
+lists what one request served instead of a run: your own receipts, and every reader's in
+a namespace you administer that is not another person's own. `--content` prints under
+each revision the text the run was served, where its history retains it, and under the
+item what it says now when that differs; a revision that is not retained, removed or
+withheld says so and prints no text. `--key` keeps the items with that key and may be
+repeated.
 `--served-key KEY` lists the runs that were served one item instead, with `run.list`: a
 memory key, or with `--kind` a document's source URI or a skill's name.
 `--also-namespace NS` also lists what the run was served from another namespace you can
@@ -194,10 +210,10 @@ import json
 import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
-from loom import cli_history_restore, cli_history_served
-from loom.cli_curator import _line, _session, _session_options
+from loom import cli_history_restore, cli_history_served, per_item
+from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_output import notes, print_note_lines, print_notes
 from loom.cli_runs import status_text
 from loom.cli_skill import _text
@@ -267,6 +283,48 @@ def add_parser(sub: Any) -> None:
         "--version", type=int, metavar="STAMP", help="the revision with this version stamp"
     )
     _shared_options(get)
+    _add_list(actions)
+    changes = actions.add_parser(
+        "changes",
+        help="the keys that changed between two record times, without their text",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    changes.add_argument("--namespace", required=True, help="the namespace to read")
+    changes.add_argument("--since", metavar="TIME", help="record time the window opens after")
+    changes.add_argument("--until", metavar="TIME", help="record time it closes at (default: now)")
+    changes.add_argument("--agent", help="only this agent's keys (default: every agent's)")
+    changes.add_argument("--user-id", help="only this user's keys (default: every user's)")
+    changes.add_argument("--session-id", help="only this session's keys (default: every one's)")
+    changes.add_argument(
+        "--kind",
+        action="append",
+        default=[],
+        choices=CHANGE_KINDS,
+        help="only changes of this kind (repeatable); the counts are not narrowed",
+    )
+    changes.add_argument("--limit", type=int, default=500, help="changes a page (default: 500)")
+    changes.add_argument("--cursor", help="the next-page cursor a previous page printed")
+    changes.add_argument("--all", action="store_true", help="follow the cursor to the last page")
+    changes.add_argument("--json", action="store_true", help="print each page's answer")
+    changes.add_argument(
+        "--fail-incomplete",
+        action="store_true",
+        help="exit 3 when the last page is not complete, or a page names a gap other than cut",
+    )
+    _session_options(changes)
+    _add_search(actions)
+    _add_versions(actions)
+    _add_coverage(actions)
+    _add_document(actions)
+    _add_amend(actions)
+    _add_run(actions)
+    cli_history_restore.add_restore(actions)
+    cli_history_served.add_parsers(actions)
+
+
+def _add_list(actions: Any) -> None:
+    """The `list` command: the keys a namespace held at another time."""
     listed = actions.add_parser(
         "list",
         help="the keys a namespace held at a record time or about a world time",
@@ -309,44 +367,14 @@ def add_parser(sub: Any) -> None:
     listed.add_argument("--limit", type=int, default=100, help="keys a page (default: 100)")
     listed.add_argument("--cursor", help="the next-page cursor a previous page printed")
     listed.add_argument("--all", action="store_true", help="follow the cursor to the last page")
-    _shared_options(listed)
-    changes = actions.add_parser(
-        "changes",
-        help="the keys that changed between two record times, without their text",
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    changes.add_argument("--namespace", required=True, help="the namespace to read")
-    changes.add_argument("--since", metavar="TIME", help="record time the window opens after")
-    changes.add_argument("--until", metavar="TIME", help="record time it closes at (default: now)")
-    changes.add_argument("--agent", help="only this agent's keys (default: every agent's)")
-    changes.add_argument("--user-id", help="only this user's keys (default: every user's)")
-    changes.add_argument("--session-id", help="only this session's keys (default: every one's)")
-    changes.add_argument(
-        "--kind",
-        action="append",
-        default=[],
-        choices=CHANGE_KINDS,
-        help="only changes of this kind (repeatable); the counts are not narrowed",
-    )
-    changes.add_argument("--limit", type=int, default=500, help="changes a page (default: 500)")
-    changes.add_argument("--cursor", help="the next-page cursor a previous page printed")
-    changes.add_argument("--all", action="store_true", help="follow the cursor to the last page")
-    changes.add_argument("--json", action="store_true", help="print each page's answer")
-    changes.add_argument(
-        "--fail-incomplete",
+    listed.add_argument(
+        "--include-per-item",
         action="store_true",
-        help="exit 3 when the last page is not complete, or a page names a gap other than cut",
+        help="send include_per_item: true, which asks for every key drawn from documents "
+        "read through their own access lists that you may read, within each collection's "
+        "bulk_per_item limit; without it the list holds only those you wrote",
     )
-    _session_options(changes)
-    _add_search(actions)
-    _add_versions(actions)
-    _add_coverage(actions)
-    _add_document(actions)
-    _add_amend(actions)
-    _add_run(actions)
-    cli_history_restore.add_restore(actions)
-    cli_history_served.add_parsers(actions)
+    _shared_options(listed)
 
 
 def _add_search(actions: Any) -> None:
@@ -649,9 +677,28 @@ def list_request(args: argparse.Namespace, cursor: str | None) -> dict[str, Any]
         body["tags"] = list(args.tag)
     if args.stated_only:
         body["stated_dates_only"] = True
+    if args.include_per_item:
+        body[per_item.FIELD] = True
     if cursor:
         body["cursor"] = cursor
     return body
+
+
+def left_out_lines(count: int, limits: set[str]) -> list[str]:
+    """The lines that say what the answers left out of a list: the count of keys left out
+    for want of `--include-per-item`, and each collection limit that withheld keys."""
+    lines = []
+    if count:
+        lines.append(
+            f"left out: {_plural(count, 'key')} you may read, drawn from documents read through "
+            "their own access lists (ask for them with --include-per-item)"
+        )
+    lines += (
+        "left out: keys drawn from documents read through their own access lists that a "
+        f"collection's {limit} limit withholds from you"
+        for limit in sorted(limits)
+    )
+    return lines
 
 
 def render_entry(entry: Mapping[str, Any]) -> str:
@@ -671,15 +718,31 @@ def render_entry(entry: Mapping[str, Any]) -> str:
     return "  ".join((*(_line(part) for part in parts), text))
 
 
-async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str, list[str]]:
+class _Listed(NamedTuple):
+    """What `_list` keeps of the pages it printed."""
+
+    # Some page was not complete.
+    incomplete: bool
+    # The coverage sentence to end on: that of the last page that is not complete, else of
+    # the last page.
+    sentence: str
+    # The notes of the pages printed as text.
+    notes: list[str]
+    # The lines that say what the pages left out (`left_out_lines`): the sum of the pages'
+    # counts, each of the keys of its own window, and the limits they name.
+    left_out: list[str]
+
+
+async def _list(args: argparse.Namespace, base_url: str | None) -> _Listed:
     """Prints the page asked for, or with `--all` every page to the last, each as it
-    arrives: its entries and its gaps, or with `--json` its answer on one line. Returns
-    whether any page was incomplete, the coverage sentence to end on (that of the last
-    page that is not complete, else of the last page) and the notes of the pages printed
-    as text. Nothing else is kept of a page once it is printed, and a page that fails
-    leaves the cursor it was asked with, then the notes of the pages before it."""
+    arrives: its entries and its gaps, or with `--json` its answer on one line, and
+    returns what it keeps of them (`_Listed`). Nothing else is kept of a page once it is
+    printed, and a page that fails leaves the cursor it was asked with, then the notes of
+    the pages before it."""
     incomplete, sentence = False, ""
     said: list[str] = []
+    left_out = 0
+    limits: set[str] = set()
     cursor = args.cursor
     async with _session(args, base_url) as agent:
         while True:
@@ -703,12 +766,15 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, s
                 if cursor and not more:
                     print(f"more: --cursor {cursor}")
                 said += notes(page)
+            left_out += per_item.left_out(page)
+            if limit := per_item.clamped(page):
+                limits.add(limit)
             if not coverage.get("complete"):
                 incomplete, sentence = True, str(coverage.get("summary") or "")
             elif not incomplete:
                 sentence = str(coverage.get("summary") or "")
             if not more:
-                return incomplete, sentence, said
+                return _Listed(incomplete, sentence, said, left_out_lines(left_out, limits))
 
 
 def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
@@ -727,8 +793,9 @@ def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
 
 
 def render_hit(hit: Mapping[str, Any]) -> str:
-    """One hit on one line: the key, when its version was recorded, what matched it,
-    what happened to the key since, and the start of its text or why it has none."""
+    """One hit on one line: the key, when its version was recorded, how its similarity
+    was measured, what happened to the key since, and the start of its text or why it has
+    none."""
     if hit.get("withheld"):
         text = f"(text withheld: {_line(hit['withheld'])})"
     else:
@@ -1065,6 +1132,7 @@ def run_list_kind(args: argparse.Namespace, base_url: str | None) -> int:
             ("--cursor", args.cursor),
             ("--all", args.all),
             ("--stated-only", args.stated_only),
+            ("--include-per-item", args.include_per_item),
         )
         if given
     ]
@@ -1106,13 +1174,15 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
         )
         return 2
     try:
-        incomplete, sentence, said = asyncio.run(_list(args, base_url))
+        listed = asyncio.run(_list(args, base_url))
     except PastTimeNotAnswered:
         return _not_answered("list", args.fail_incomplete)
     if not args.json:
-        print(_line(sentence))
-        print_note_lines(said)
-    return 3 if args.fail_incomplete and incomplete else 0
+        for line in listed.left_out:
+            print(line)
+        print(_line(listed.sentence))
+        print_note_lines(listed.notes)
+    return 3 if args.fail_incomplete and listed.incomplete else 0
 
 
 class _NotRead(Exception):
@@ -1151,10 +1221,24 @@ def render_counts(counts: Mapping[str, Any]) -> str:
     return "  ".join(f"{kind}: {int(counts.get(kind) or 0)}" for kind in CHANGE_KINDS)
 
 
+def _written_by(row: Mapping[str, Any]) -> str:
+    """The writer a change or a revision stores, labelled as what it is. On a `deleted`
+    line that is the writer of the removed version, and a bare name there would read as
+    who deleted it."""
+    return f"written by {_line(row.get('actor') or '-')}"
+
+
 def render_change(change: Mapping[str, Any]) -> str:
-    """One change on one line: the kind, the key, when it took effect, who wrote it."""
+    """One change on one line: the kind, the key, when it took effect and the writer its
+    newest version stores, which for a delete is the writer of the removed version. A
+    `revised` change whose two versions hold the same text ends with `text unchanged`:
+    the row was stored again with the text it had, or its state alone changed. Every
+    other kind says what happened to the key."""
     parts = (change.get("kind"), change.get("memory_key"), change.get("changed_at"))
-    return "  ".join((*(_line(part or "") for part in parts), _line(change.get("actor") or "-")))
+    line = [*(_line(part or "") for part in parts), _written_by(change)]
+    if change.get("kind") == "revised" and change.get("text_changed") is False:
+        line.append("text unchanged")
+    return "  ".join(line)
 
 
 async def _changes(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str, list[str]]:
@@ -1229,10 +1313,10 @@ def versions_request(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def render_version(row: Mapping[str, Any]) -> str:
-    """One revision on one line: its version, when it was recorded, who wrote it, its
-    status, the marks it has (its world-time period, an amended period, a redaction,
-    withheld text), the record-time period it stood for and, where the server answers
-    one, why it was rejected."""
+    """One revision on one line: its version, when it was recorded, the writer it stores
+    (a delete's is the removed version's), its status, the marks it has (its world-time
+    period, an amended period, a redaction, withheld text), the record-time period it
+    stood for and, where the server answers one, why it was rejected."""
     held = row.get("held_for") or {}
     period = f"held {_line(held.get('start') or '')} to {_line(held.get('end') or 'now')}"
     status = "deleted" if row.get("tombstoned_at") else row.get("status") or ""
@@ -1241,7 +1325,7 @@ def render_version(row: Mapping[str, Any]) -> str:
     return "  ".join(
         (
             *(_line(p) for p in parts),
-            _line(row.get("actor") or "-"),
+            _written_by(row),
             _line(status),
             *cli_history_restore.version_marks(row),
             period,
@@ -1252,13 +1336,14 @@ def render_version(row: Mapping[str, Any]) -> str:
 
 
 def _side(answer: Mapping[str, Any], version: int) -> tuple[str, str | None]:
-    """One side of a diff: the line that says who wrote the revision and when, and its
-    text, or None with the reason on the line when the read serves none."""
+    """One side of a diff: the line that says when the revision was recorded and the
+    writer it stores, and the text, or None with the reason on the line when the read
+    serves none. A read by version finds no revision in the record of a delete, so that
+    side names no writer."""
     head = f"version {version}"
     if not answer.get("found"):
         return f"{head}: no such revision", None
-    recorded, actor = answer.get("recorded_at") or "", answer.get("actor") or "-"
-    head += f"  recorded {_line(recorded)}  by {_line(actor)}"
+    head += f"  recorded {_line(answer.get('recorded_at') or '')}  {_written_by(answer)}"
     if answer.get("withheld"):
         return f"{head}  (text withheld: {_line(answer['withheld'])})", None
     if answer.get("verdict") == "redacted":
@@ -1268,7 +1353,8 @@ def _side(answer: Mapping[str, Any], version: int) -> tuple[str, str | None]:
 
 
 def render_diff(a: Mapping[str, Any], b: Mapping[str, Any], versions: tuple[int, int]) -> str:
-    """Who wrote each of two revisions and when, then a unified diff of their texts.
+    """When each of two revisions was recorded and the writer it stores, then a unified
+    diff of their texts.
     A side with no text to serve says why, and no diff is printed."""
     (head_a, text_a), (head_b, text_b) = _side(a, versions[0]), _side(b, versions[1])
     lines = [head_a, head_b]
@@ -1574,7 +1660,9 @@ def render_run(answer: Mapping[str, Any], *, content: bool, namespace: str = "")
     what happened since and its text, then the coverage sentence. An item that a
     namespace other than `namespace`, the run's, holds says which."""
     if not answer.get("found"):
-        return _sentence_last(answer, ["no run or request with this id in the namespace"])
+        return _sentence_last(
+            answer, ["no run or request with this id in the namespace, or none that you may list"]
+        )
     lines: list[str] = []
     for item in answer.get("items") or []:
         revisions = item.get("revisions") or []

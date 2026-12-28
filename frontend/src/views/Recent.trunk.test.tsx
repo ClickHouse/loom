@@ -249,3 +249,48 @@ describe("Memories on a trunk", () => {
     });
   }
 });
+
+describe("Memories on a trunk: the repository's own role", () => {
+  // An org or platform admin's token that names no `*`: its reach is its own, which covers
+  // no repository at the gate. The tab adds the trunk's row, which answers no role.
+  const reach = (role: string, row: Partial<MyNamespaceEntry>) => {
+    seed("admin");
+    const mine = useStore.getState().myNamespaces ?? [];
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "acme", roles: [role], namespaces: [], reads_org: true },
+      myNamespaces: Object.assign(
+        mine.filter((m) => m.namespace === NS).map((m) => ({ ...m, ...row })),
+        { token_roles_read: true },
+      ),
+    });
+  };
+  const openStatus = async () => {
+    render(<Recent />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Memories in acme/shop" }, WAIT)).toBeInTheDocument();
+    await userEvent.click(within(toolbar()).getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(item("live")).not.toBeNull());
+  };
+
+  // Fails if the page reads the admin claim as a role on the repository: Status would offer
+  // Conflicted, a read of conflicts.list, to a caller with no role there.
+  it("Status offers no Conflicted to an org admin's own token with no grant on the repository", async () => {
+    reach("ORG_ADMIN", { role: "jwt", added: true });
+    await openStatus();
+    expect(item("conflicted")).toBeNull();
+  });
+
+  // Fails if a platform admin's read of every repository is dropped with its reach: the
+  // gate admits its viewer reads there with no grant.
+  it("Status offers Conflicted to a platform admin with no grant on the repository", async () => {
+    reach("PLATFORM_ADMIN", { role: "jwt", added: true });
+    await openStatus();
+    expect(item("conflicted")).not.toBeNull();
+  });
+
+  // Pins the other side: the same caller as a maintainer by grant is offered it.
+  it("Status offers Conflicted to an org admin who is a maintainer by grant", async () => {
+    reach("ORG_ADMIN", { role: "admin" });
+    await openStatus();
+    expect(item("conflicted")).not.toBeNull();
+  });
+});

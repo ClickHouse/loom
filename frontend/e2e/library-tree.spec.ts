@@ -268,6 +268,11 @@ test.describe("1440 px under a reload bar", () => {
     finishJump();
     await (await changedHealth).finished();
     await expect(page.getByTestId("reload-bar")).toBeVisible();
+    // The tree takes <main>'s new height when its resize observer sees the bar: a scroll
+    // before that leaves the foot under the fold once the tree shrinks.
+    await expect
+      .poll(() => tree.evaluate((el) => el.style.maxHeight === `${document.getElementById("main")?.clientHeight}px`))
+      .toBe(true);
     await tree.evaluate((el) => {
       el.scrollTop = el.scrollHeight;
     });

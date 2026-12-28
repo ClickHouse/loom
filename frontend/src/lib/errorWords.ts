@@ -79,7 +79,10 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   SELF_SERVICE_OFF: "The operator turned this off:",
   // A refresh of a worker source that was paused after the list was read.
   SOURCE_PAUSED: "Paused: resume it first.",
-  REPO_EXISTS: "This repository is already indexed:",
+  // An add of a repository or of a branch: the branch is indexed here already, or the
+  // namespace its index would get is taken. The server's words say which reason it is, and
+  // for an add of a repository the way through.
+  REPO_EXISTS: "Not added:",
   DOCUMENTS_PLACED: "This repository's documents are in a collection:",
   REPO_QUOTA: "The repository limit is reached:",
   QUOTA_EXCEEDED: "This org holds as much as its limit allows:",
@@ -239,9 +242,17 @@ export const CONDITIONAL_SENTENCES = {
   unverified: "Loom couldn't check your access just now:",
 };
 
+/** A refused `knowledge.ingest_retry` (409 `PRECONDITION_FAILED`), by its `reason`; the
+ *  server's words after it say what to do instead. */
+export const INGEST_RETRY_SENTENCES: Readonly<Record<string, string>> = {
+  superseded: "A newer version of this document is live:",
+  original_gone: "The uploaded file has expired:",
+  cancel_requested: "This upload was stopped:",
+};
+
 /** Refusals about the token itself, not the caller's role (the assistant's, in
- *  `server/assistant/app/runtime.py`, and a coding-agent token asked for from a session that
- *  is no password or SSO sign-in; docs/reference/errors.md). */
+ *  `server/assistant/app/runtime.py`, and a coding-agent token asked for from a token that
+ *  is no single sign-on or `loom login` session; docs/reference/errors.md). */
 const TOKEN_REASONS = new Set(["org_wide", "narrowed", "token_expires_soon", "sign_in_required"]);
 
 /** The code's own sentence, when it says more than its category or status. */
@@ -251,7 +262,18 @@ function codeSentence(err: ApiError): string | undefined {
   if (err.code === "AUTH_INSUFFICIENT" && typeof reason === "string" && TOKEN_REASONS.has(reason))
     return CONDITIONAL_SENTENCES.token;
   if (UNVERIFIED_CODES.has(err.code) && category === "dependency") return CONDITIONAL_SENTENCES.unverified;
+  if (err.code === "PRECONDITION_FAILED" && typeof reason === "string" && Object.hasOwn(INGEST_RETRY_SENTENCES, reason))
+    return INGEST_RETRY_SENTENCES[reason];
   return ERROR_CODE_PREFIXES[err.code];
+}
+
+/** The first input a validation refusal names (`detail.errors`, `server/transport/http.py`):
+ *  its path, such as `["objects", 1, "type"]`, and its message; null for any other failure. */
+export function firstFieldError(err: unknown): { loc: unknown[]; msg: string } | null {
+  const first: unknown = err instanceof ApiError && Array.isArray(err.detail.errors) ? err.detail.errors[0] : null;
+  return isRecord(first) && Array.isArray(first.loc) && typeof first.msg === "string"
+    ? { loc: first.loc, msg: first.msg }
+    : null;
 }
 
 /** How many errors of a validation refusal a line names: as many as the MCP tool error. */
@@ -290,6 +312,26 @@ function listedErrors(err: ApiError): string {
  *  words are left to the command line, which prints them. */
 export const ROLLOUT_LINE = "Loom is finishing an upgrade on its servers; try again in a minute.";
 
+/** The lines for a connected-account call refused for how the person signed in (403
+ *  `AUTH_INSUFFICIENT`, reason `sign_in_session_required`,
+ *  server/knowledge/app/connected_accounts.py): no role is missing, only a single sign-on
+ *  sign-in can connect accounts, so the line says how to get one. Signing out helps only
+ *  where this host's sign-in page offers single sign-on (`__LOOM_SSO`); behind a proxy that
+ *  supplies the token there is no sign-out, and the proxy's sign-in is the one refused. */
+export const SIGN_IN_SESSION_LINES = {
+  signIn: "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
+  noSso:
+    "Connected accounts need a single sign-on sign-in, which this sign-in page does not offer. Ask an admin to set up single sign-on.",
+  proxy:
+    "Connected accounts need your own single sign-on sign-in, and the sign-in this page's proxy supplies cannot hold them.",
+};
+
+function signInSessionLine(err: ApiError): string | undefined {
+  if (err.code !== "AUTH_INSUFFICIENT" || err.detail.reason !== "sign_in_session_required") return undefined;
+  if (window.__LOOM_PROXY_AUTH) return SIGN_IN_SESSION_LINES.proxy;
+  return window.__LOOM_SSO ? SIGN_IN_SESSION_LINES.signIn : SIGN_IN_SESSION_LINES.noSso;
+}
+
 /** A call refused until every live server runs this release. The code and the reason together:
  *  an `OVERLOADED` without this reason is load, and keeps the busy line and its retry tail. */
 export function isRolloutIncomplete(err: unknown): boolean {
@@ -310,6 +352,9 @@ function humanizeApiError(err: ApiError, bare: boolean, read: boolean): string {
   if (isPublicationPending(err)) return PUBLICATION_PENDING;
   // Ahead of the code's sentence, so no sentence for `OVERLOADED` ever words an upgrade as load.
   if (isRolloutIncomplete(err)) return ROLLOUT_LINE;
+  // Ahead of the code's sentence, which words any other `AUTH_INSUFFICIENT` as a role refusal.
+  const session = signInSessionLine(err);
+  if (session) return session;
   // The server's words for it carry only the request id: the line says it once, in words,
   // wherever it is shown; a caller that also prints ids beside a line skips one it holds.
   if (err.code === "INTERNAL_ERROR") {
@@ -342,12 +387,14 @@ function humanizeApiError(err: ApiError, bare: boolean, read: boolean): string {
   return withTail(text, retryTail(err, read));
 }
 
-/** An inline line's reason ("Couldn't load …:"): the bare words and, when the failure
- *  carried one, the request id, since the sentence may ask the reader to send it. A read
- *  passes `read`; without it the line keeps the write warning, as `humanizeError` does. */
-export function errorLine(err: unknown, opts: { read?: boolean } = {}): string {
+/** The line for an error and, when the failure carried one, its request id once, since the
+ *  line may ask the reader to send it. By default the bare words, for a caller with its own
+ *  lead-in ("Couldn't load …:"); with `bare: false`, `humanizeError`'s whole sentence, for an
+ *  alert with no lead-in of its own. A read passes `read`; without it the line keeps the
+ *  write warning, as `humanizeError` does. */
+export function errorLine(err: unknown, opts: HumanizeOptions = {}): string {
   const rid = errorRequestId(err);
-  const text = humanizeError(err, { bare: true, read: opts.read === true });
+  const text = humanizeError(err, { ...opts, bare: opts.bare ?? true });
   return rid && !text.includes(rid) ? withTail(text, `Request id ${rid}.`) : text;
 }
 
@@ -364,7 +411,6 @@ export function refusalLine(err: unknown): string {
  *  code (`server/core/errors.py`): the order, the date range or the query. */
 export type RefusedSearchControl = "order" | "range" | "query";
 const SEARCH_REFUSALS: Record<string, RefusedSearchControl> = {
-  ORDER_RECENT_NEEDS_LEXICAL: "order",
   ORDER_RECENT_NEEDS_A_WORD: "order",
   DATE_RANGE_EMPTY: "range",
   TOO_MANY_TOKENS: "query",
@@ -379,6 +425,14 @@ export function refusedSearchControl(err: unknown): RefusedSearchControl | null 
  *  again from its first page. */
 export function cursorFiltersChanged(err: unknown): boolean {
   return err instanceof ApiError && err.code === "CURSOR_FILTERS_CHANGED";
+}
+
+/** The most hits a search takes, from its refusal of a `top_k` past the server's
+ *  `search_top_k_max` setting (`reason: limit_exceeded`); null for any other failure. */
+export function topKLimit(err: unknown): number | null {
+  if (!(err instanceof ApiError) || err.detail.reason !== "limit_exceeded" || err.detail.field !== "top_k") return null;
+  const limit = err.detail.limit;
+  return typeof limit === "number" && Number.isInteger(limit) && limit > 0 ? limit : null;
 }
 
 // Here, not in Toast.tsx: the boot chunk is at its budget, and the pages that write load this.

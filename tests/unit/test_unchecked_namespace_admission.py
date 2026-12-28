@@ -38,6 +38,7 @@ from server.observability import event_args
 from server.observability.event_args import (
     IDENTIFIER_KEYS,
     IDENTITY_KEYS,
+    NAME_LIST_KEYS,
     UNPLACED_ROW_KEYS,
     project_result,
 )
@@ -230,6 +231,7 @@ def drafting(monkeypatch: pytest.MonkeyPatch, rules: _Rules) -> _Drafting:
     )
     monkeypatch.setattr(repo_scope, "anchor_targets", _no_targets)
     monkeypatch.setattr(draft_doc, "index_as_of", _no_block)
+    monkeypatch.setattr("server.code.app.common.index_as_of", _no_block)
     monkeypatch.setattr(draft_doc, "CodeRepo", lambda: SimpleNamespace(get_state=_no_head))
     monkeypatch.setattr(draft_doc.document_rules, "review_actor", lambda: "human:alice")
     monkeypatch.setattr(draft_doc, "_model", lambda: None)
@@ -383,18 +385,23 @@ def test_a_verify_whose_body_fails_validation_names_no_namespace(
     assert _names(row) == []
 
 
+def _canary(key: str) -> Any:
+    """A value `key` is recorded from: a list for a key kept only as a list of names."""
+    return ["canary"] if key in NAME_LIST_KEYS else "canary"
+
+
 def test_a_row_no_check_placed_keeps_no_name_of_its_answer() -> None:
     """Fails when `project_result` without names keeps an identifier entry of the answer
     under a key outside `UNPLACED_ROW_KEYS`, or drops one under a key of it; or when with
     names, the default, it keeps another set of entries than every identifier key."""
     for key in sorted(IDENTIFIER_KEYS - IDENTITY_KEYS):
-        answer = {key: "canary"}
+        answer = {key: _canary(key)}
         named = {k for k, v in project_result(answer, names=True).items() if v == "canary"}
         assert named == {f"out_{key}"}, key
         assert project_result(answer) == project_result(answer, names=True), key
         kept = {k for k, v in project_result(answer, names=False).items() if v == "canary"}
         assert kept == ({f"out_{key}"} if key in UNPLACED_ROW_KEYS else set()), key
-    whole = dict.fromkeys(IDENTIFIER_KEYS, "canary")
+    whole = {key: _canary(key) for key in IDENTIFIER_KEYS}
     held = {
         k.removeprefix("out_")
         for k, v in project_result(whole, names=False).items()
@@ -426,16 +433,17 @@ def test_a_row_a_check_placed_keeps_its_answers_identifiers(
     served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """Fails when the row of a served `memory.verify` by id, which its handler's check
-    placed in the namespace that holds the row, loses the id, the version or the content
-    hash its answer states."""
+    placed in the namespace that holds the row, loses the id or the version its answer
+    states, or keeps its content hash, which only `skill.get`'s row keeps."""
     _rules_on(rules)
     op, body = _by_id(served, monkeypatch, "memory.verify")
     answer = served.send(transport, op, body)
     assert not answer.refused
     row = served.row()
     assert (_tenant(row), row.success) == (("o", "n"), True)
-    for key in ("memory_id", "version", "content_sha256"):
+    for key in ("memory_id", "version"):
         assert row.args[f"out_{key}"] == str(answer.body[key]), key
+    assert "out_content_sha256" not in row.args
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)

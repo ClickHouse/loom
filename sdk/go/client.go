@@ -24,7 +24,7 @@ import (
 )
 
 // Version is the SDK version sent in User-Agent and X-Loom-SDK.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 const sdkIdent = "loom-go/" + Version
 
@@ -65,6 +65,13 @@ type Config struct {
 	// DeclareSessionProtection sends X-Loom-Session-Protection: v1 on every request.
 	// It needs SessionProtection: without a store every call fails before a request is sent.
 	DeclareSessionProtection bool
+	// RequireWriteLabels sends an operation that stores content (memory.set, memory.pin,
+	// knowledge.upsert, the working_memory writes and the bulk writes) only once
+	// ops.capabilities reads write_labels "enforced". Until then such a call returns a
+	// CodeNotApplied Error whose Fields is ["write_labels"] and whose Stored is false, and
+	// sends nothing. "enforced" is kept for the client's life and "pending" for
+	// WriteLabelsPendingFor.
+	RequireWriteLabels bool
 }
 
 type clientTransport struct {
@@ -87,6 +94,9 @@ type clientTransport struct {
 	protection        *sessionProtection
 	declareProtection bool
 	protectionErr     error
+	// A pointer, so a client bound to a run shares its parent's reading; nil unless
+	// Config.RequireWriteLabels is set.
+	writeLabels *writeLabelsReading
 }
 
 type identity struct {
@@ -178,6 +188,9 @@ func New(cfg Config) *Client {
 			protectionErr:     protectionErr,
 		},
 	}
+	if cfg.RequireWriteLabels {
+		c.writeLabels = &writeLabelsReading{}
+	}
 	c.initServices()
 	return c
 }
@@ -221,6 +234,11 @@ func firstNonBlank(values ...string) string {
 
 // call posts in to /v1/<op> and decodes a 2xx answer into out.
 func (c *clientTransport) call(ctx context.Context, op string, in, out any) error {
+	if c.writeLabels != nil && storesContentOperations[op] {
+		if err := c.requireLabelledWrites(ctx, op); err != nil {
+			return err
+		}
+	}
 	capture := responseCapture(ctx)
 	capture.store(nil)
 	retry, err := c.requestRetryPolicy(ctx)

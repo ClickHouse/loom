@@ -5,7 +5,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { useStore } from "../../lib/state";
+import { setViewParam, urlParam, useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import {
   adminSettingReset,
@@ -13,6 +13,7 @@ import {
   adminSettingsHistory,
   adminSettingsList,
   type ClickHouseFloor,
+  type MirrorReadiness,
   type SettingChange,
   type SettingChanged,
   type SettingRow,
@@ -84,10 +85,13 @@ export function DeploymentSettings() {
   const whoami = useStore((s) => s.whoami);
   const [rows, setRows] = useState<SettingRow[] | null>(null);
   const [clickhouse, setClickhouse] = useState<ClickHouseFloor | null | undefined>(undefined);
+  const [readiness, setReadiness] = useState<MirrorReadiness | null>(null);
   const [changes, setChanges] = useState<SettingChange[]>([]);
   const [error, setError] = useState<unknown>(null);
-  const [query, setQuery] = useState("");
-  const [changedOnly, setChangedOnly] = useState(true);
+  // The search and Changed only ride the address (`?q=`, and `?all=1` with Changed only
+  // off), so a reload keeps both and a link to one setting opens on it, changed or not.
+  const [query, setQuery] = useState(() => urlParam("q") ?? "");
+  const [changedOnly, setChangedOnly] = useState(() => urlParam("all") !== "1");
   const [liveOnly, setLiveOnly] = useState(false);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("deployment-settings");
@@ -99,6 +103,8 @@ export function DeploymentSettings() {
   // listed row is the value before the change until the list is read again. A reset on a
   // replica that lacks the setting answers no row, and so no value.
   const [warnings, setWarnings] = useState<Warned>({});
+  // What holds for a value in force whoever set it, as the list answered it.
+  const [notices, setNotices] = useState<SettingWarning[]>([]);
   const warned = (name: string, after: SettingChanged) =>
     setWarnings((all) => ({ ...all, [name]: { found: after.warnings, stored: after.setting?.value } }));
   const allowed = hasPlatformAdminClaim(whoami);
@@ -113,6 +119,8 @@ export function DeploymentSettings() {
           if (!live()) return;
           setRows(list.settings);
           setClickhouse(list.clickhouse);
+          setReadiness(list.mirror_readiness ?? null);
+          setNotices(list.notices ?? []);
           setChanges(history);
         })
         .catch((e) => {
@@ -160,13 +168,18 @@ export function DeploymentSettings() {
           }
         />
         <p className="text-sm text-text-muted max-w-2xl">
-          The value every setting has on this replica and where it came from. A live setting takes an override here that
-          every replica applies within seconds and that outlives a restart; the others change with the environment or
-          the settings file and a restart.
+          These settings apply across the deployment. Every replica picks up a live override within seconds and keeps it
+          across restarts. Other changes need an environment or settings file edit and a restart. To change one branch,
+          open its Settings tab in{" "}
+          <a className="underline" href="/repositories">
+            Repositories
+          </a>
+          .
         </p>
       </div>
 
       {clickhouse && <ClickHouseLine clickhouse={clickhouse} />}
+      {readiness && <MirrorReadinessLine readiness={readiness} />}
 
       <ListToolbar
         label="Filter settings"
@@ -177,6 +190,7 @@ export function DeploymentSettings() {
             value={query}
             onChange={(v) => {
               setQuery(v);
+              setViewParam("q", v || null);
               setPage(0);
             }}
             placeholder="Filter by name or description — e.g. memory_ask_, recency…"
@@ -188,6 +202,7 @@ export function DeploymentSettings() {
           checked={changedOnly}
           onCheckedChange={(x) => {
             setChangedOnly(x === true);
+            setViewParam("all", x === true ? null : "1");
             setPage(0);
           }}
         />
@@ -214,7 +229,14 @@ export function DeploymentSettings() {
       )}
       {!error && rows !== null && (
         <div className="space-y-2" aria-busy={refreshing || undefined}>
-          <SettingsTable rows={pageRows} listed={rows} warnings={warnings} warned={warned} onChanged={refresh} />
+          <SettingsTable
+            rows={pageRows}
+            listed={rows}
+            warnings={warnings}
+            notices={notices}
+            warned={warned}
+            onChanged={refresh}
+          />
           <ListPager
             label="Settings pages"
             page={page}
@@ -268,8 +290,46 @@ function ClickHouseLine({ clickhouse: { version, floor, admitted } }: { clickhou
   );
 }
 
-/** What a warning of a stored change says; "" for a code this build does not know. */
+const READINESS_STATE: Record<MirrorReadiness["state"], "success" | "danger" | "warning"> = {
+  green: "success",
+  red: "danger",
+  unknown: "warning",
+};
+
+/** The tone of readiness as a whole: with the switch off nothing waits on it, which `loom
+ *  doctor` passes, so a state that is not green is neutral there. */
+export function readinessTone(readiness: MirrorReadiness): "success" | "danger" | "warning" | "neutral" {
+  return readiness.switch || readiness.state === "green" ? READINESS_STATE[readiness.state] : "neutral";
+}
+
+/** Mirror readiness beside the mirrored sources switch: its state, each prerequisite and the
+ *  line `loom doctor` prints for it, whose words name the switch and how it is set. */
+function MirrorReadinessLine({ readiness }: { readiness: MirrorReadiness }) {
+  return (
+    <section aria-label="Mirror readiness" className="mb-4 max-w-2xl space-y-1 text-sm">
+      <div className="flex items-center gap-2">
+        <span className="font-medium">Mirror readiness</span>
+        <Badge text={readiness.state} state={readinessTone(readiness)} size="sm" />
+        <span className="font-mono text-text-muted">knowledge_mirrored_sources_enabled</span>
+      </div>
+      <ul className="space-y-0.5">
+        {readiness.prerequisites.map((p) => (
+          <li key={p.name} className="flex items-center gap-2">
+            <Badge text={p.state} state={READINESS_STATE[p.state]} size="sm" />
+            <span className="font-mono">{p.name}</span>
+            <span className="text-text-muted">{p.means}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-text-muted">{readiness.summary}</p>
+    </section>
+  );
+}
+
+/** What a warning of a stored change says: the server's sentence where it sends one, else
+ *  the code's; "" for a code this build does not know. */
 export function warningSentence(w: SettingWarning): string {
+  if (w.text) return w.text;
   if (w.code === "bound_shorter_than_turns") {
     const n = (w.sources?.length ?? 0) + (w.more ?? 0);
     return `${w.setting} is now shorter than the time between turns of ${n} ${n === 1 ? "source" : "sources"}:`;
@@ -294,6 +354,11 @@ export function gapWords(seconds: number): string {
     .join(" ");
 }
 
+/** The notices of setting `name` that its last change's warnings do not already show. */
+export function standing(notices: SettingWarning[], name: string, shown: SettingWarning[]): SettingWarning[] {
+  return notices.filter((n) => n.setting === name && !shown.some((w) => w.code === n.code));
+}
+
 const HEADERS = [{ label: "Setting" }, { label: "Value" }, { label: "Source" }, { label: "" }];
 
 /** The id of a row's control, so focus can land on it once it renders. */
@@ -306,12 +371,14 @@ function SettingsTable({
   rows,
   listed,
   warnings,
+  notices,
   warned,
   onChanged,
 }: {
   rows: SettingRow[];
   listed: SettingRow[];
   warnings: Warned;
+  notices: SettingWarning[];
   warned: (name: string, after: SettingChanged) => void;
   onChanged: () => void;
 }) {
@@ -419,7 +486,7 @@ function SettingsTable({
               <div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span className="font-mono text-sm">{r.name}</span>
-                  {r.live && <Badge text="Live" state="info" size="sm" />}
+                  <Badge text={r.live ? "Live" : "Restart required"} state={r.live ? "info" : "neutral"} size="sm" />
                 </div>
                 {r.description && <div className="text-xs text-text-muted mt-0.5 max-w-xl">{r.description}</div>}
                 {(warnings[r.name]?.found ?? []).map((w) => (
@@ -429,6 +496,10 @@ function SettingsTable({
                     busy={busy}
                     onUndo={() => void undo(r, w, warnings[r.name]?.stored)}
                   />
+                ))}
+                {standing(notices, r.name, warnings[r.name]?.found ?? []).map((w) => (
+                  // A standing notice carries no value before, so it shows no Undo.
+                  <ChangeWarning key={`notice-${w.code}`} warning={w} busy={busy} onUndo={() => undefined} />
                 ))}
               </div>
             ),

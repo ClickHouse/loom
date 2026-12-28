@@ -22,7 +22,7 @@ from ipaddress import IPv4Address, IPv6Address
 from typing import Any, Final, Literal
 from uuid import UUID
 
-from server.live.domain.model import JsonValue, ResultTable
+from server.live.domain.model import EngineAnswer, Estimate, JsonValue, LegStats, ResultTable
 
 # not a setting: the largest integer a JSON reader holds exactly; a wider one is sent as
 # its text.
@@ -35,11 +35,12 @@ Stopped = Literal["rows", "bytes", "budget"]
 
 
 def normalise(value: Any) -> JsonValue:
-    """`value` as the JSON value a reply carries: a time as ISO 8601 UTC with `Z` (its
-    fraction only when not zero), a date as `YYYY-MM-DD`, an integer past
-    ±`SAFE_INT_MAX` and every Decimal as its exact text, a non-finite number as None, a
-    UUID, address or enum as its text, bytes as base64, a duration as seconds, a sequence
-    as a list and a mapping as an object with text keys."""
+    """`value` as the JSON value a reply carries: a time as ISO 8601, UTC with `Z` when
+    it has a date, always with six fraction digits so that times sort as their text, a
+    date as `YYYY-MM-DD`, an integer past ±`SAFE_INT_MAX` and every Decimal as its exact
+    text, a non-finite number as None, a UUID, address or enum as its text, bytes as
+    base64, a duration as seconds, a sequence as a list and a mapping as an object with
+    text keys."""
     if value is None or isinstance(value, bool | str):
         return value
     if isinstance(value, int):
@@ -51,8 +52,10 @@ def normalise(value: Any) -> JsonValue:
         return format(value, "f") if value.is_finite() else None
     if isinstance(value, datetime):
         at = value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
-        return at.isoformat().replace("+00:00", "Z")
-    if isinstance(value, date | time):
+        return at.isoformat(timespec="microseconds").replace("+00:00", "Z")
+    if isinstance(value, time):
+        return value.isoformat(timespec="microseconds")
+    if isinstance(value, date):
         return value.isoformat()
     if isinstance(value, timedelta):
         return value.total_seconds()
@@ -74,17 +77,73 @@ def row_text(row: Sequence[JsonValue]) -> str:
     return json.dumps(list(row))
 
 
+def value_text(value: JsonValue) -> str:
+    """A row value as text, as a hit or an item names it: a string as it is, null as "",
+    any other as JSON."""
+    if isinstance(value, str):
+        return value
+    return "" if value is None else json.dumps(value, ensure_ascii=False)
+
+
 def rows_sha256(rows: Iterable[Sequence[JsonValue]]) -> str:
     """The sha256 hex of each row's text and a newline, in order."""
+    return _texts_sha256(row_text(row) for row in rows)
+
+
+def _texts_sha256(texts: Iterable[str]) -> str:
     h = hashlib.sha256()
-    for row in rows:
-        h.update(row_text(row).encode())
+    for text in texts:
+        h.update(text.encode())
         h.update(b"\n")
     return h.hexdigest()
 
 
+def table_of(
+    columns: Sequence[tuple[str, str]], rows: Sequence[tuple[JsonValue, ...]], *, exact: bool
+) -> ResultTable:
+    """The table of rows already held as JSON values, each row's text written once for
+    its size and the digest. `exact`: these are every row; else one more proves more
+    exist, as `TableBuilder.build` counts."""
+    texts = [row_text(r) for r in rows]
+    return ResultTable(
+        columns=tuple(columns),
+        rows=tuple(rows),
+        total=len(rows) if exact else len(rows) + 1,
+        total_exact=exact,
+        sizes=tuple(len(t) for t in texts),
+        rows_sha256=_texts_sha256(texts),
+    )
+
+
 def _normalised(raw: Sequence[Any]) -> tuple[JsonValue, ...]:
     return tuple(normalise(v) for v in raw)
+
+
+def distinct_names(header: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """An ad hoc statement's header with a repeated name told apart by a `_<n>` suffix no
+    other column has (`SELECT n, n` answers `n` and `n_2`): a row is keyed by name."""
+    taken = {name for name, _ in header}
+    if len(taken) == len(header):
+        return list(header)
+    seen: set[str] = set()
+    last: dict[str, int] = {}
+    out: list[tuple[str, str]] = []
+    for name, type_name in header:
+        unique = name
+        while unique in seen or (unique != name and unique in taken):
+            last[name] = last.get(name, 1) + 1
+            unique = f"{name}_{last[name]}"
+        seen.add(unique)
+        out.append((unique, type_name))
+    return out
+
+
+def reserve_to(need: int, reserved: int, reserve: Callable[[int], bool]) -> int:
+    """`reserved` bytes grown by the `RESERVE_CHUNK`s `reserve` grants until they cover
+    `need`; short of it once `reserve` refuses."""
+    while reserved < need and reserve(RESERVE_CHUNK):
+        reserved += RESERVE_CHUNK
+    return reserved
 
 
 class TableBuilder:
@@ -163,11 +222,10 @@ class TableBuilder:
         later row as `budget`, when it refuses. A reader asks it for a row it is still
         reading, whose reservation the row then uses."""
         need = self.bytes + n
-        while self._reserved < need:
-            if not self._reserve(RESERVE_CHUNK):
-                self.stopped = "budget"
-                return False
-            self._reserved += RESERVE_CHUNK
+        self._reserved = reserve_to(need, self._reserved, self._reserve)
+        if self._reserved < need:
+            self.stopped = "budget"
+            return False
         return True
 
     def stop(self, reason: Stopped) -> None:
@@ -186,4 +244,25 @@ class TableBuilder:
             total_exact=exact,
             sizes=tuple(self._sizes),
             rows_sha256=self._sha.hexdigest(),
+        )
+
+    def answer(
+        self, *, stats: LegStats, as_of: datetime | None, estimate: Estimate | None
+    ) -> EngineAnswer:
+        """The leg's answer once the read ended: `skipped: budget` when the process refused
+        the first row's bytes, `cut_off: bytes` when a byte bound cut the rows, else the
+        rows `searched`, with `stats`, when the upstream read them (`as_of`) and the
+        estimate the call carries."""
+        stopped = self.stopped
+        if stopped == "budget" and not self._rows:
+            return EngineAnswer(stats=stats, state="skipped", reason="budget", estimate=estimate)
+        cut = stopped in ("bytes", "budget")
+        return EngineAnswer(
+            table=self.build(exact=stopped is None),
+            bytes=self.bytes,
+            stats=stats,
+            state="cut_off" if cut else "searched",
+            reason="bytes" if cut else None,
+            as_of=as_of,
+            estimate=estimate,
         )

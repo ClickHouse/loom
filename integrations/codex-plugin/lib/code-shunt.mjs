@@ -33,10 +33,50 @@ export const DEFAULT_MAX_LINES = 800;
 // Read-window cap. A RANGED read (offset/limit given) of an indexed file,
 // unchanged since the indexed commit, whose span is longer than this many
 // lines is refused with the declarations in its lines; 0 = off, the default
-// until a bench sets one. The cap has a per-session, per-file budget so a
+// until a limit is set. The cap has a per-session, per-file budget so a
 // model that insists is never denied the same file forever.
 export const DEFAULT_READ_CAP = 0;
 export const READ_CAP_DENIALS_PER_FILE = 2;
+
+// A whole-file line count or a ranged-read cap from the environment, then
+// ~/.loom/config.json, then the default. A value that is not an integer in
+// range is skipped, so a bad setting leaves the default in force. A boolean
+// and a blank string are not integers: Number(true) is 1 and Number(" ") is 0.
+function shuntLimit(raw, max = Number.MAX_SAFE_INTEGER) {
+  if (typeof raw !== "number" && typeof raw !== "string") return null;
+  if (typeof raw === "string" && raw.trim() === "") return null;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < 0 || n > max) return null;
+  return n;
+}
+
+/** `{maxLines, readWindow, maxLinesFrom, readWindowFrom}`. `env` wins over
+ *  `config` (`shunt_max_lines`, `shunt_read_cap`); either may be unset. */
+export function shuntLimits(env = process.env, config = {}) {
+  // The installer's ceiling applies only to saved settings.
+  const maxEnv = shuntLimit(env.LOOM_SHUNT_MAX_LINES);
+  const maxCfg = shuntLimit(config.shunt_max_lines, 100000);
+  const readEnv = shuntLimit(env.LOOM_SHUNT_READ_CAP);
+  const readCfg = shuntLimit(config.shunt_read_cap, 100000);
+  return {
+    maxLines: maxEnv ?? maxCfg ?? DEFAULT_MAX_LINES,
+    readWindow: readEnv ?? readCfg ?? DEFAULT_READ_CAP,
+    maxLinesFrom: maxEnv != null ? "env" : maxCfg != null ? "config" : "default",
+    readWindowFrom: readEnv != null ? "env" : readCfg != null ? "config" : "default",
+  };
+}
+
+/** Only a definite miss warrants advice. A lookup that timed out stays silent. */
+export function skipNoticeText(reason, { repo = "" } = {}) {
+  const fix = "Use Repositories → Add repository in the dashboard or ask your operator to index it.";
+  if (reason === "no_remote") {
+    return "This checkout has no git remote Loom can match, so Read and Grep run locally. Add a remote first. " + fix;
+  }
+  if (reason === "not_indexed") {
+    return (repo || "This repository") + " is not in this Loom's code index, so Read and Grep run locally. " + fix;
+  }
+  return "";
+}
 
 // The token budget of the code.outline call behind a read refusal: the
 // refusal carries every declaration of the lines asked for, so a file whose
@@ -117,6 +157,15 @@ const USER = /[^/?#]*@/y;
 // the authority starts a host in brackets, read whole with the `:` it holds;
 // anywhere else it is a character of the run.
 const NO_PORT = /(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@/y;
+// What git reads the host of a remote by: a `/` ends it and square brackets
+// hold it. git percent-decodes a URL once first, so each is matched written
+// or percent-encoded.
+const HOST_MARK = /[/[\]]|%(?:2[fF]|5[bBdD])/;
+// The login the reduction drops from a URL after the user info the reader
+// cuts (`identityParts`), in two groups, each the empty text where the URL
+// holds none: a run with no `/` up to an `@`, then, after the slashes that
+// follow, the text up to the last `@` before the next `/`.
+const DROPPED_LOGIN = /((?:[^@/]+@)?)\/*((?:[^/]*@)?)/y;
 // The server's reduction of a reference to its parts (`remote_parts` in that
 // module), pattern for pattern, so one reference names one `host/owner/name`,
 // and one id, here and on the server.
@@ -192,23 +241,68 @@ function endAt(pattern, value, at) {
  *  scheme is read as given, the login of `user@host:path` included. A value
  *  of any length is read, in one pass: a server address is read here too. */
 export function withoutUserInfo(remoteUrl) {
-  const value = withoutTrailing(
-    String(remoteUrl || "")
+  const value = stripped(remoteUrl);
+  const scheme = endAt(SCHEME, value, 0);
+  if (scheme < 0) return value;
+  return value.slice(0, scheme) + value.slice(userInfoEnd(value, scheme));
+}
+
+/** A value without the characters that render as nothing, wherever they
+ *  stand, and without the white space around it: what `withoutUserInfo`
+ *  reads before it looks for a scheme. */
+export function stripped(value) {
+  return withoutTrailing(
+    String(value || "")
       .replace(INVISIBLE, "")
       .replace(LEADING_SPACE, ""),
     A_SPACE,
   );
-  const scheme = endAt(SCHEME, value, 0);
-  if (scheme < 0) return value;
+}
+
+/** Where the user info of the URL `value` ends, as `withoutUserInfo` cuts it:
+ *  `scheme`, the end of its scheme, for a URL that holds none. */
+function userInfoEnd(value, scheme) {
   // Each cut starts where the last one ended: the value is never rebuilt.
   let at = scheme;
   for (;;) {
     let cut = endAt(USER, value, at);
     if (cut < 0) cut = endAt(NO_PORT, value, at);
-    if (cut < 0) break;
+    if (cut < 0) return at;
     at = cut;
   }
-  return value.slice(0, scheme) + value.slice(at);
+}
+
+/** Whether the text before the host of a git remote holds a `/` or a square
+ *  bracket, written or percent-encoded (`HOST_MARK`), by the server's rule
+ *  (`host_in_login` in server/code/domain/index/remote.py). In a URL whose
+ *  scheme, after its remote-helper prefixes, is not `http` or `https` in any
+ *  letter case, that text is the user info `withoutUserInfo` cuts and the
+ *  login the reduction drops after it (`DROPPED_LOGIN`); in a value with no
+ *  scheme, the text up to the last `@` that stands before its first `/`.
+ *  Such a remote names no repository where it is read as the remote of a
+ *  checkout. tests/fixtures/repo_reference_rows.json holds this rule, the
+ *  server's and the Python SDK's to one section of remotes. */
+export function hostInLogin(remoteUrl) {
+  const value = stripped(remoteUrl);
+  const scheme = endAt(SCHEME, value, 0);
+  if (scheme < 0) {
+    const slash = value.indexOf("/");
+    const head = slash < 0 ? value : value.slice(0, slash);
+    return HOST_MARK.test(head.slice(0, Math.max(0, head.lastIndexOf("@"))));
+  }
+  const name = value
+    .slice(0, scheme - 3)
+    .split("::")
+    .pop()
+    .toLowerCase();
+  if (name === "http" || name === "https") return false;
+  const end = userInfoEnd(value, scheme);
+  DROPPED_LOGIN.lastIndex = end;
+  // Every part of the pattern may be empty, so it matches at any position.
+  const [, run, last] = DROPPED_LOGIN.exec(value);
+  // Each text ends with its `@`, so joined they hold no mark that none of
+  // them holds.
+  return HOST_MARK.test(value.slice(scheme, end) + run + last);
 }
 
 // The most characters of a repository reference the server takes

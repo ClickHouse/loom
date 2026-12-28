@@ -22,6 +22,7 @@ from uuid import UUID
 
 from server.auth import aliases
 from server.auth.context import current_auth
+from server.core.ascii_case import ascii_lower
 from server.core.ch import sequential_reads
 from server.core.diagnostics import private_work
 from server.knowledge.api.models_worker_setup import (
@@ -246,7 +247,7 @@ async def _unlinker(auth: AuthInfo, input: WorkerUnlinkInput) -> list[str]:
     try:
         await require_worker_setup_admin(auth, input.org, input.namespace)
     except WorkerSetupRefused:
-        if readers.ascii_lower(subject) in {readers.ascii_lower(s) for s in spellings}:
+        if ascii_lower(subject) in {ascii_lower(s) for s in spellings}:
             return [subject]
         raise
     return sorted(spellings)

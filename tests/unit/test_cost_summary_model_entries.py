@@ -203,6 +203,53 @@ def test_cache_hits_count_once_per_op(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (out.cache_hits, out.cache_saved_usd) == (2, 0.5)
 
 
+def _cached() -> _Accumulator:
+    # An answer on two models that read from and wrote to the provider's prompt cache.
+    acc = _Accumulator()
+    acc.add_llm("gpt-4.1", 1000, 100, cache_read=4000, cache_write_5m=300)
+    acc.add_llm("gpt-4.1-mini", 500, 50, cache_read=1000, cache_write_1h=200)
+    return acc
+
+
+@pytest.mark.parametrize("include_cache", [False, True])
+def test_by_model_each_model_keeps_its_own_prompt_cache_tokens(
+    monkeypatch: pytest.MonkeyPatch, include_cache: bool
+) -> None:
+    out = _summary(
+        monkeypatch,
+        _client(_spent(_cached()), _spent(_escalated())),
+        group_by=["model"],
+        include_cache=include_cache,
+    )
+    rows = _by_model(out)
+    assert {
+        model: (row.cache_read_tokens, row.cache_write_tokens) for model, row in rows.items()
+    } == {
+        "gpt-4.1": (4000, 300),
+        "gpt-4.1-mini": (1000, 200),
+        "text-embedding-3-large": (0, 0),
+    }
+    # The op's figures split by model: they add up to its own, not to twice it.
+    assert sum(row.cache_read_tokens for row in out.rows) == 5000
+    assert sum(row.cache_write_tokens for row in out.rows) == 500
+
+
+@pytest.mark.parametrize("include_cache", [False, True])
+def test_the_scan_sums_each_ops_prompt_cache_tokens_over_its_models(
+    monkeypatch: pytest.MonkeyPatch, include_cache: bool
+) -> None:
+    older = n1_event_row(ts=NOW, operation="memory.ask", model="gpt-4.1", llm_calls=1)
+    ch = _client(_spent(_cached()), _spent(_cached()), _spent(_escalated()), older)
+    out = _summary(
+        monkeypatch, ch, group_by=["operation", "build_commit"], include_cache=include_cache
+    )
+    asked = [row for row in out.rows if row.operation == "memory.ask"]
+    assert sum(row.ops for row in asked) == 4
+    # A row without model entries, an older build's among them, reads 0.
+    assert sum(row.cache_read_tokens for row in asked) == 2 * 5000
+    assert sum(row.cache_write_tokens for row in asked) == 2 * 500
+
+
 def test_scan_rows_sum_response_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _client(
         event_row(ts=NOW, operation="memory.search", response_tokens=300),
@@ -232,7 +279,9 @@ def test_by_model_an_op_of_two_models_counts_its_response_tokens_once(
     assert sum(row.response_tokens or 0 for row in out.rows) == 640
 
 
-def test_roll_up_rows_carry_no_response_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_roll_up_rows_carry_no_response_or_prompt_cache_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def rolled_up(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return [
             {
@@ -244,6 +293,8 @@ def test_roll_up_rows_carry_no_response_tokens(monkeypatch: pytest.MonkeyPatch) 
                 "errors": 0,
                 "lat_q": [1.0, 2.0, 3.0],
                 "unpriced_ops": 0,
+                "cache_read_tokens": 7,
+                "cache_write_tokens": 7,
             }
         ]
 
@@ -252,6 +303,7 @@ def test_roll_up_rows_carry_no_response_tokens(monkeypatch: pytest.MonkeyPatch) 
     assert [(row.response_tokens, row.response_tokens_basis) for row in out.rows] == [
         (None, "estimated_bytes_by_class")
     ]
+    assert [(row.cache_read_tokens, row.cache_write_tokens) for row in out.rows] == [(0, 0)]
 
 
 def _unpriced() -> _Accumulator:

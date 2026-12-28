@@ -267,6 +267,7 @@ def test_a_user_page_deletes_what_the_user_filed_and_clears_the_user_from_the_re
         "ref": "",
         "reason": "",
         "address": "",
+        "item": "",
         "saga": "",
     }
     # What the row holds once its names are cleared: the user's keys are gone.

@@ -7,7 +7,9 @@ A defect these fail on: a hash of another selection accepted, a request with no 
 (an earlier release's, or one more than 89 days old) accepted, an edit of a document the
 preview did not list accepted, a selected document whose person's turns changed erased
 without a new preview, another speaker's reply refused, a narrowed document left out of
-`narrowed`, the person's own email stored as requester, a clear identifier in the stored
+`narrowed`, the person's own email, or a member id of theirs only the preview found,
+stored or audited as requester, a clear identifier in the stored scope or the audit row,
+a chat member id the preview found by the person's stored identity left out of the
 scope or the audit row, and a request a lone surrogate or a blank name makes
 unfinishable reaching the saga.
 """
@@ -15,23 +17,37 @@ unfinishable reaching the saga.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError as ModelError
 
+from server.auth import bearer
+from server.auth.jwt import AuthInfo
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.listed_names import quoted_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
-from server.erasure.domain.scopes import parse_speaker_scope
+from server.erasure.domain.scopes import MAX_IDENTIFIERS, parse_speaker_scope
+from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents
+from server.knowledge.app.speaker_documents import LoadedDoc
+from server.knowledge.domain.discussion import Participant
 from server.observability.event_args import bounded_error
+from server.operations.base import Role
+from server.settings import settings
+from server.transport import gates, http
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import DEMO, NS, ORG, PREVIEW_ID, SHIP, World
+
+TRACKER_UID = "a0000001-aaaa-4aaa-8aaa-000000000001"  # a tracker user id
 
 PLANNING = "zoom://acme/meetings/planning"
 STANDUP = "zoom://acme/meetings/standup"
@@ -309,16 +325,14 @@ async def test_another_speakers_reply_and_the_persons_new_turn_are_accepted(
     await speaker_saga.prepare(_body(world), decisions_reach="scope")
 
 
-async def test_a_document_deleted_since_is_accepted_and_one_with_no_row_is_stale(
-    world: World,
-) -> None:
+async def test_a_document_deleted_or_purged_since_is_accepted(world: World) -> None:
+    """Fails when a source's removal of the person's passage refuses the confirmation:
+    the passage is gone, whether a deleted head still holds it or no row does."""
     d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
     gone = sw.meeting(STANDUP, [("Ana Ruiz", DEMO)])
     world.preview(d, gone)
     world.add(d, deleted=True)
-    with pytest.raises(PreconditionFailedError) as e:
-        await speaker_saga.prepare(_body(world), decisions_reach="scope")
-    assert e.value.extra.get("documents") == [{"namespace": NS, "source_uri": STANDUP}]
+    await speaker_saga.prepare(_body(world), decisions_reach="scope")
 
 
 async def test_narrowed_holds_the_deselected_documents_and_the_ones_with_a_name_left_out(
@@ -340,6 +354,210 @@ async def test_narrowed_holds_the_deselected_documents_and_the_ones_with_a_name_
         PLANNING: (person_hash(ORG, "name", "Ana Ruiz"),),
         SKIPPED: (),
     }
+
+
+def _slack_thread(uri: str) -> LoadedDoc:
+    """A Slack thread where member U07 speaks as Ana Ruiz with no email stored."""
+    d = sw.meeting(
+        uri, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], (Participant("Ana Ruiz", "", "U07"), sw.BEN)
+    )
+    turn_map = replace(d.turn_map, kind="chat", item_type="slack_thread")
+    return replace(d, turn_map=turn_map, item_type="slack_thread")
+
+
+def _tracker_issue(uri: str) -> LoadedDoc:
+    """A tracker issue the user TRACKER_UID opened as Ana Ruiz with no email stored."""
+    ana = Participant("Ana Ruiz", "", TRACKER_UID, store_kind="linear")
+    ben = Participant("Ben Ode", "", "b0000002-bbbb-4bbb-8bbb-000000000002", store_kind="linear")
+    d = sw.meeting(uri, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], (ana, ben))
+    turn_map = replace(d.turn_map, kind="chat", item_type="issue_thread")
+    return replace(d, turn_map=turn_map, item_type="issue_thread")
+
+
+def _sent(
+    world: World, slack_ids: tuple[str, ...] = (), upstream_ids: tuple[str, ...] = ()
+) -> ErasureRequestInput:
+    req = sw.request(slack_ids=slack_ids, upstream_ids=upstream_ids, preview_id=PREVIEW_ID)
+    return ErasureRequestInput(
+        org=ORG,
+        scope_type="speaker",
+        scope_value=json.dumps(req),
+        requester="ops@acme.com",
+        preview_sha256=_sha(world, {}),
+    )
+
+
+async def test_a_member_id_found_by_identity_joins_the_scope_the_request_names_without(
+    world: World,
+) -> None:
+    """Fails when a confirmation judges the thread without the id the preview found by the
+    person's stored identity (its turns would read as changed), or stores the scope
+    without it, so the erasure would leave the thread's turns in place."""
+    d = _slack_thread(PLANNING)
+    world.add(d)
+    world.preview(d, identified=["U07"])
+    out = await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    scope = parse_speaker_scope(out.scope_value)
+    assert scope.slack_user_ids == (person_hash(ORG, "slack_id", "U07"),)
+    assert "U07" not in out.scope_value
+
+
+async def test_a_requester_who_is_a_member_id_the_preview_found_is_stored_as_its_hash(
+    world: World,
+) -> None:
+    """Fails when the requester is compared with the ids the request names alone: the
+    person's own member id, which only the preview found, would be stored and audited in
+    clear beside a scope that holds it as a hash."""
+    d = _slack_thread(PLANNING)
+    world.add(d)
+    world.preview(d, identified=["U07"])
+    body = _body(world, requester="U07")
+    out = await speaker_saga.prepare(body, decisions_reach="scope")
+    stored = f"person:{person_hash(ORG, 'slack_id', 'U07')}"
+    assert out.requester == stored
+    assert speaker_saga.request_audit_subject(body, None)["requester"] == stored
+
+
+async def test_the_audit_row_names_the_member_ids_the_preview_found_by_identity(
+    world: World,
+) -> None:
+    """Fails when the audit row counts and hashes the request's ids alone: a search of the
+    audit rows by the member's hash would miss the erasure whose stored scope holds it."""
+    d = _slack_thread(PLANNING)
+    world.add(d)
+    world.preview(d, identified=["U07"])
+    body = _body(world)
+    await speaker_saga.prepare(body, decisions_reach="scope")
+    subject = speaker_saga.request_audit_subject(body, None)
+    found = person_hash(ORG, "slack_id", "U07")
+    assert subject["person_sha256"] == sorted([person_hash(ORG, "email", sw.EMAIL), found])
+    assert json.loads(subject["scope"])["identifiers"]["slack_user_ids"] == 1
+    assert "U07" not in json.dumps(subject)
+
+
+def test_the_audit_row_an_http_call_writes_names_a_member_id_the_preview_found(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the handler or a gate hands `prepare` a copy of the request the audit row
+    is built from: `prepare` leaves the found ids on the object it is given, so the row the
+    call writes would name fewer member ids than the scope the ledger stores."""
+    d = _slack_thread(PLANNING)
+    world.add(d)
+    world.preview(d, identified=["U07"])
+    stored: list[ErasureRequestInput] = []
+    rows: list[dict[str, Any]] = []
+
+    async def _scope(*_a: Any) -> str:
+        return "scope"
+
+    async def _none(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _run(input: ErasureRequestInput, **_k: Any) -> str:
+        stored.append(input)
+        return sw.ERASURE_ID
+
+    async def _audit(**kw: Any) -> None:
+        rows.append(kw)
+
+    async def _admit(_op: Any, _response: Any, call: Any, _payload: Any) -> gates.Target:
+        call.identity.update(org=ORG, namespace="-")  # as `http._authorize` fills them
+        return gates.Target(org=ORG, namespace="", named_namespace="", register_namespace="")
+
+    principal = AuthInfo(
+        subject="ops", org=ORG, namespaces=(NS,), roles=(Role.ADMIN,), is_service_account=False
+    )
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(bearer, "authenticate_token", AsyncMock(return_value=principal))
+    monkeypatch.setattr(http, "_authorize", _admit)
+    monkeypatch.setattr(http, "_rate_limit", lambda *a, **k: None)
+    monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
+    monkeypatch.setattr(speaker_saga, "authorize", _scope)
+    monkeypatch.setattr(handlers, "run_erasure_detached", _run)
+    monkeypatch.setattr(erasure_ledger, "fetch_request_status", _none)
+    monkeypatch.setattr("server.transport._common.emit_op_audit", _audit)
+    monkeypatch.setattr("server.transport._common.emit_budget_violation", _none)
+    app = FastAPI()
+    app.include_router(http.build_router())
+    body = _body(world).model_dump(mode="json", exclude_defaults=True)
+    r = TestClient(app).post(
+        "/v1/erasure.request", json=body, headers={"Authorization": "Bearer t"}
+    )
+    assert r.status_code == 200, r.text
+    found = person_hash(ORG, "slack_id", "U07")
+    assert found in parse_speaker_scope(stored[0].scope_value).slack_user_ids
+    assert [row["subject"]["person_sha256"] for row in rows] == [
+        sorted([person_hash(ORG, "email", sw.EMAIL), found])
+    ]
+
+
+async def test_another_namespaces_found_ids_are_not_read(world: World) -> None:
+    world.preview()
+    world.preview(ns="ops", identified=["U07"])
+    out = await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    assert parse_speaker_scope(out.scope_value).slack_user_ids == ()
+
+
+async def test_member_ids_sent_and_found_past_what_one_erasure_takes_are_refused(
+    world: World,
+) -> None:
+    found = [f"U{i:02d}" for i in range(MAX_IDENTIFIERS)]
+    world.preview(identified=found)
+    # An id both sent and found counts once.
+    out = await speaker_saga.prepare(_sent(world, ("U00",)), decisions_reach="scope")
+    assert len(parse_speaker_scope(out.scope_value).slack_user_ids) == MAX_IDENTIFIERS
+    with pytest.raises(ValidationError, match=f"more than {MAX_IDENTIFIERS}"):
+        await speaker_saga.prepare(_sent(world, ("U99",)), decisions_reach="scope")
+
+
+async def test_a_user_id_found_by_identity_joins_the_scope_and_the_audit_row(
+    world: World,
+) -> None:
+    """Fails when a confirmation adds only the member ids its preview found: the issue
+    would read as changed for want of its author's id, or the stored scope and its keep-out
+    entry would not hold that id, so the erasure would leave the author's turns and a
+    later sync would store them again; or when the audit row leaves the id out."""
+    d = _tracker_issue(PLANNING)
+    world.add(d)
+    world.preview(d, identified_uids=[f"linear:{TRACKER_UID}"])
+    body = _body(world)
+    out = await speaker_saga.prepare(body, decisions_reach="scope")
+    found = person_hash(ORG, "uid", f"linear:{TRACKER_UID}")
+    scope = parse_speaker_scope(out.scope_value)
+    assert (scope.upstream_ids, scope.slack_user_ids) == ((found,), ())
+    assert TRACKER_UID not in out.scope_value
+    subject = speaker_saga.request_audit_subject(body, None)
+    assert subject["person_sha256"] == sorted([person_hash(ORG, "email", sw.EMAIL), found])
+    assert json.loads(subject["scope"])["identifiers"]["upstream_ids"] == 1
+
+
+async def test_upstream_ids_sent_and_found_past_what_one_erasure_takes_are_refused(
+    world: World,
+) -> None:
+    found = [f"linear:a0000001-aaaa-4aaa-8aaa-{i:012d}" for i in range(MAX_IDENTIFIERS)]
+    world.preview(identified_uids=found)
+    # An id both sent and found counts once.
+    out = await speaker_saga.prepare(
+        _sent(world, upstream_ids=(found[0],)), decisions_reach="scope"
+    )
+    assert len(parse_speaker_scope(out.scope_value).upstream_ids) == MAX_IDENTIFIERS
+    with pytest.raises(ValidationError, match=f"upstream ids sent .* more than {MAX_IDENTIFIERS}"):
+        await speaker_saga.prepare(
+            _sent(world, upstream_ids=("github:octo",)), decisions_reach="scope"
+        )
+
+
+async def test_a_record_too_old_to_confirm_adds_no_found_id_and_reads_as_stale(
+    world: World,
+) -> None:
+    """Fails when the ids of a record past what a confirmation takes still join the
+    request: it would be refused for its member ids rather than sent back to preview."""
+    found = [f"U{i:02d}" for i in range(MAX_IDENTIFIERS)]
+    world.preview(identified=found, age=speaker_items.PREVIEW_CONFIRMABLE)
+    with pytest.raises(PreconditionFailedError) as e:
+        await speaker_saga.prepare(_sent(world, ("U99",)), decisions_reach="scope")
+    assert e.value.extra.get("reason") == "preview_stale"
 
 
 def test_the_audit_subject_counts_the_identifiers_and_holds_their_hashes_only() -> None:
@@ -411,3 +629,42 @@ def test_a_name_that_normalizes_to_blank_is_refused(req: dict[str, Any]) -> None
             requester="ops",
             preview_sha256="0" * 64,
         )
+
+
+async def test_the_person_keys_the_preview_recorded_are_stored_in_the_scope(world: World) -> None:
+    """The keys are read from the record's one namespace-less row and stored sorted, and
+    no saga item holds them."""
+    d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
+    world.add(d)
+    world.preview(d, person_keys=["k2", "k1"])
+    out = await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    assert parse_speaker_scope(out.scope_value).person_keys == ("k1", "k2")
+    assert not [k for k in world.item_store if k[0] != PREVIEW_ID]
+
+
+async def test_a_record_whose_upstream_ids_name_no_record_stores_no_key(world: World) -> None:
+    d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
+    world.add(d)
+    world.preview(d, person_keys=[])
+    out = await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    assert json.loads(out.scope_value)["person_keys"] == []
+    assert parse_speaker_scope(out.scope_value).person_keys == ()
+
+
+@pytest.mark.parametrize("fleet_ready", [True, False])
+async def test_a_record_without_person_keys_is_refused_stale_before_the_rollout_wait(
+    world: World, fleet_ready: bool
+) -> None:
+    """An earlier build's preview wrote no person-keys row, and the upstream ids' keys can
+    no longer be computed: the request is refused as a gone record is, before any wait for
+    the fleet, and writes nothing."""
+    d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
+    world.add(d)
+    world.preview(d, person_keys=None)
+    if not fleet_ready:
+        world.fleet_runs = 0
+    with pytest.raises(PreconditionFailedError) as e:
+        await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    assert e.value.extra.get("reason") == "preview_stale"
+    assert e.value.message == speaker_saga._RECORD_GONE
+    assert world.calls == [] and world.entries == {}

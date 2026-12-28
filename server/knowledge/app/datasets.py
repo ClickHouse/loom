@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from server.core import governance_journal, pg
+from server.core import governance_journal, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     BackendUnavailableError,
@@ -46,7 +46,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeDatasetGetInput,
     KnowledgeDatasetGetOutput,
 )
-from server.knowledge.app import copy_freshness, document_rules, source_claims
+from server.knowledge.app import copy_freshness, document_rules, field_masking, source_claims
 from server.knowledge.domain import datasets as ds
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.extract.artifact import Artifact, Table
@@ -71,7 +71,7 @@ async def _write(
     """Insert `table`'s rows typed by `schema` under `base`'s snapshot, a batch
     at a time (typed off the event loop); returns the catalog row naming them,
     not yet written. Before each batch, a lost `lease` stops it, and `alive`
-    raises when the job is gone (an erasure deleted it)."""
+    raises when the job is gone (an erasure or a purge deleted it)."""
     stored, rejected = 0, 0
     sample: list[ds.Rejected] = []
     now = naive_utc_now()
@@ -278,18 +278,21 @@ async def handle_knowledge_dataset_get(
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
-    # A withheld copy is not read: its datasets answer as an absent document's.
+    # A withheld document is not read, nor one the label condition leaves out: its
+    # datasets answer as an absent document's.
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return KnowledgeDatasetGetOutput(found=False)
     with own_write_reads():
         doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
-        if doc is None:
+        if doc is None or not await label_scope.admits_row(input.org, input.namespace, doc):
             return KnowledgeDatasetGetOutput(found=False)
         rows = await datasets_repo.at_version(
             input.org, input.namespace, input.source_uri, doc.version, dataset_id=input.dataset_id
         )
         samples = await _samples(rows, input.sample_rows)
     out = [_out(r, samples.get(str(r["dataset_id"]))) for r in rows]
+    stored = (input.namespace, input.source_uri)
+    await field_masking.mask_answers(input.org, [(stored, d) for d in out], "dataset")
     return KnowledgeDatasetGetOutput(found=True, revision=int(doc.revision), datasets=out)
 
 
@@ -317,6 +320,17 @@ async def _table(row: dict[str, Any], fmt: str) -> Table:
 async def handle_knowledge_dataset_approve(
     input: KnowledgeDatasetApproveInput,
 ) -> KnowledgeDatasetApproveOutput:
+    """The approval, its answer's dataset masked for the caller's field classes as
+    `knowledge.dataset_get` masks it, and whole where they cannot be read: the approval
+    is stored (`field_masking.mask_written`)."""
+    out = await _approve(input)
+    if out.dataset is not None:
+        stored = (input.namespace, input.source_uri)
+        await field_masking.mask_written(input.org, [(stored, out.dataset)], "dataset")
+    return out
+
+
+async def _approve(input: KnowledgeDatasetApproveInput) -> KnowledgeDatasetApproveOutput:
     # not served: the revision alone; datasets come from the artifact
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo

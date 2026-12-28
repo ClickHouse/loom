@@ -133,7 +133,7 @@ describe("fileVerdict", () => {
   });
 
   // Fails when a recording over the upload cap is refused without saying what to do instead,
-  // or a document over it is told to export its audio.
+  // or an audio file or a document over it is told to export its audio.
   it("tells a recording over the upload cap how to send it", () => {
     const cap = 64 * 1024 * 1024;
     const withMedia: KnowledgeFormats = {
@@ -153,7 +153,9 @@ describe("fileVerdict", () => {
         "size), or read long recordings from a recording source.",
     );
     expect(video).toMatchObject({ format: "", available: false, listed: false });
-    expect(fileVerdict(file("call", "audio/mp4", size), withMedia).refusal).toMatch(/Export the audio only/);
+    expect(fileVerdict(file("call", "audio/mp4", size), withMedia).refusal).toBe(
+      `call is 200.0 MB; ${capSaid} Read long recordings from a recording source.`,
+    );
     expect(fileVerdict(file("spec.pdf", "", size), withMedia).refusal).toBe(`spec.pdf is 200.0 MB; ${capSaid}`);
   });
 });
@@ -228,6 +230,8 @@ describe("ingestStep", () => {
       "over_budget",
       "over_quota",
       "quota_unread",
+      "rate_limited",
+      "source_busy",
     ]);
     for (const code of WAIT_CODES) {
       const message = `the job waits (${code})`;
@@ -239,6 +243,21 @@ describe("ingestStep", () => {
         `Waiting (${code}): ${message} until ${absoluteTime(at)}`,
       );
     }
+  });
+
+  // Fails when a job a dependency outage holds reads as plain "Queued…", or loses the
+  // server's message or the time of its next try.
+  it("words a job a dependency outage holds, with the next try", () => {
+    const held = s("pending", { error_code: "dependency_hold", error_message: "the embedder did not answer" });
+    expect(ingestStep(held)).toBe("Waiting for a service this deployment needs to answer: the embedder did not answer");
+    const at = "2026-03-01T14:30:00Z";
+    expect(ingestStep({ ...held, next_attempt_at: at })).toBe(
+      `Waiting for a service this deployment needs to answer; trying again at ${absoluteTime(at)}: ` +
+        "the embedder did not answer",
+    );
+    expect(ingestStep({ ...held, error_message: "", next_attempt_at: null })).toBe(
+      "Waiting for a service this deployment needs to answer",
+    );
   });
 
   it("words a transcription's failure with the code knowledge.ingest_status answers", () => {

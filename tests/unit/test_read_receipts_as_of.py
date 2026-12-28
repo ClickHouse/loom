@@ -161,7 +161,7 @@ def test_burst_never_waits_on_the_sender(sender: Any) -> None:
 
     in_flight, queued = asyncio.run(go())
     total = _SECONDS * _ANSWERS_A_SECOND * _ROWS_AN_ANSWER
-    assert 0 < len(queued) <= read_batch._MAX_QUEUED_ROWS
+    assert 0 < len(queued) <= read_batch.MAX_QUEUED_ROWS
     # What the bound refused is counted, a whole answer at a time.
     assert rr.RECEIPTS.dropped == total - in_flight - len(queued) > 0
     assert rr.RECEIPTS.dropped % _ROWS_AN_ANSWER == 0

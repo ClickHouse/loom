@@ -32,9 +32,9 @@ class _Held:
 
 
 _FACT = ExtractedFact(
-    "apple_ceo",
-    "The chief executive officer of Apple Inc. is Tim Cook.",
-    entities=["apple inc", "tim cook"],
+    "fabrikam_ceo",
+    "The chief executive officer of Fabrikam Inc. is Rex Holt.",
+    entities=["fabrikam inc", "rex holt"],
 )
 
 

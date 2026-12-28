@@ -1,7 +1,9 @@
 """Code refs resolved against fake index reads (`server/identity/app/code_refs.py`): each
 refusal's message and detail, the namespace's repository as the default, a repository
 the caller cannot read answered as an unknown one, a bare owner/name two configured
-repositories share, and a stored ref kept without an index read."""
+repositories share, a stored ref kept without an index read, refs resolved one at a
+time over the namespace's repositories read once, and the id forms of refs only compared,
+with no index read and each repository looked up once."""
 
 from __future__ import annotations
 
@@ -151,6 +153,67 @@ async def test_the_namespace_repository_is_the_default_and_a_repeat_is_kept_once
     )
     assert [r.stored for r in refs] == [f"{B}:models/customer.py#Customer.save"]
     assert refs[0].symbol_kind == "method" and refs[0].def_kind == "leaf"
+
+
+async def test_refs_resolved_one_at_a_time_read_the_namespace_s_repositories_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `ref_defaults` reads the namespace's repositories for refs that each name
+    their own, or when `resolve_ref` answers a ref otherwise than `resolve_refs` does."""
+    read: list[str] = []
+    rules = document_rules.anchor_rules_of
+
+    async def counted(org: str, ns: str) -> Any:
+        read.append(ns)
+        return await rules(org, ns)
+
+    monkeypatch.setattr(document_rules, "anchor_rules_of", counted)
+    assert await code_refs.ref_defaults("acme", "billing", ["acme/billing:models/a.py"]) == []
+    assert read == []
+    texts = ["models/customer.py#Customer", "acme/billing:models/empty.py"]
+    defaults = await code_refs.ref_defaults("acme", "billing", texts)
+    assert (defaults, read) == ([BILLING], ["billing"])
+    one_at_a_time = [await code_refs.resolve_ref("acme", t, defaults) for t in texts]
+    assert read == ["billing"]
+    assert one_at_a_time == await _resolve(*texts)
+    with pytest.raises(ValidationError) as refused:
+        await code_refs.resolve_ref("acme", "models/gone.py", defaults)
+    assert (refused.value.extra["reason"], refused.value.extra["index"]) == ("ref_path_missing", 1)
+
+
+async def test_stored_forms_read_no_index_and_look_each_repository_up_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a ref only compared with stored refs reads the index, so one whose code
+    is gone gets no id form, when a repository written twice is looked up twice, or when
+    a ref that does not parse or names a repository the caller cannot read gets one."""
+    world.paths.clear()  # the code is gone: a resolution would refuse every ref
+    world.readable.discard(WEB.repo_id)
+    looked: list[str] = []
+    repository_of = code_refs.repository_of
+
+    async def counted(org: str, repo: str, refused: Any, defaults: Any) -> Any:
+        looked.append(repo)
+        return await repository_of(org, repo, refused, defaults)
+
+    monkeypatch.setattr(code_refs, "repository_of", counted)
+    texts = [
+        "models/customer.py#Customer",
+        "acme/billing:models/a.py",
+        "acme/billing:models/b.py#B",
+        "acme/web:x.py",
+        "a.py#X#Y",
+    ]
+    defaults = await code_refs.ref_defaults("acme", "billing", texts)
+    assert await code_refs.stored_forms("acme", [*texts, texts[0]], defaults) == {
+        "models/customer.py#Customer": f"{B}:models/customer.py#Customer",
+        "acme/billing:models/a.py": f"{B}:models/a.py",
+        "acme/billing:models/b.py#B": f"{B}:models/b.py#B",
+        "acme/web:x.py": "",
+        "a.py#X#Y": "",
+    }
+    assert world.reads == []
+    assert looked == ["", "acme/billing", "acme/web"]
 
 
 async def test_a_stored_ref_that_is_not_missing_is_kept_without_an_index_read(
@@ -390,3 +453,92 @@ async def test_a_refusal_quotes_what_the_ref_sent_and_the_ledger_keeps_none_of_i
     _cls, kept = bounded_error(error)
     assert kept.startswith("Not registered: code ref 1 '…'")
     assert not any(part in kept for part in ("alice", "s3cret", "/srv/", "acme/", "`"))
+
+
+@pytest.fixture
+def stored_repos(monkeypatch: pytest.MonkeyPatch, world: World) -> set[str]:
+    """The repository ids still configured, as `stored_repository` answers them."""
+    configured = {BILLING.repo_id}
+
+    def stored_repository(_org: str, repo_id: str) -> Repository | None:
+        return world.repos.get(repo_id) if repo_id in configured else None
+
+    monkeypatch.setattr(code_refs, "stored_repository", stored_repository)
+    return configured
+
+
+async def test_a_stored_ref_resolves_with_no_caller_at_the_indexed_head(
+    world: World, stored_repos: set[str]
+) -> None:
+    world.readable = set()  # no caller: the system path reads no grant
+    found = await code_refs.resolve_stored("acme", f"{B}:models/customer.py#Customer")
+    assert found is not None
+    assert (found.code_namespace, found.qualified_name, found.head) == (
+        "code-billing",
+        "Customer",
+        HEAD,
+    )
+    assert (found.symbol_kind, found.def_kind, found.signature) == ("class", "container", "class C")
+    file = await code_refs.resolve_stored("acme", f"{B}:models/customer.py")
+    assert file is not None and (file.qualified_name, file.def_kind) == ("", "file")
+
+
+async def test_a_stored_ref_the_index_no_longer_holds_still_gets_a_row_to_settle(
+    world: World, stored_repos: set[str]
+) -> None:
+    # its pending row's baseline settles it unresolved
+    found = await code_refs.resolve_stored("acme", f"{B}:models/gone.py#Customer")
+    assert found is not None
+    assert (found.qualified_name, found.symbol_kind, found.def_kind) == ("Customer", "", "leaf")
+
+
+async def test_a_stored_ref_of_a_repository_gone_or_unindexed_resolves_to_nothing(
+    world: World, stored_repos: set[str]
+) -> None:
+    assert await code_refs.resolve_stored("acme", f"{WEB.repo_id}:app.py") is None
+    world.heads = {}
+    assert await code_refs.resolve_stored("acme", f"{B}:models/customer.py") is None
+
+
+async def test_a_stored_ref_raises_while_the_registry_is_unread(
+    monkeypatch: pytest.MonkeyPatch, world: World
+) -> None:
+    from server.code.app import repo_scope
+
+    def unread(_org: str) -> Any:
+        raise RegistryUnread("down")
+
+    monkeypatch.setattr(repo_scope, "repositories_by_id", unread)
+    with pytest.raises(RegistryUnread):
+        await code_refs.resolve_stored("acme", f"{B}:models/customer.py")
+
+
+def test_a_stored_repository_needs_its_configured_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app import repo_scope
+
+    configured = {"code-billing"}
+    monkeypatch.setattr(repo_scope, "repositories_by_id", lambda _org: {B: BILLING})
+    monkeypatch.setattr(
+        repo_scope, "repo_for_namespace", lambda _o, cns: object() if cns in configured else None
+    )
+    assert repo_scope.stored_repository("acme", B) == BILLING
+    assert repo_scope.stored_repository("acme", WEB.repo_id) is None
+    configured.clear()  # its id is still known, its entry no longer configured
+    assert repo_scope.stored_repository("acme", B) is None
+
+
+def test_only_a_persisted_retirement_retires_a_code_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import repo_scope
+
+    page = {("acme", "code-billing"), ("acme", "code-web")}
+    configured = {"code-web"}
+    monkeypatch.setattr(repo_scope, "page_namespaces", lambda: page)
+    monkeypatch.setattr(
+        repo_scope, "repo_for_namespace", lambda _o, cns: object() if cns in configured else None
+    )
+    assert repo_scope.retired_code_namespace("acme", "code-billing")
+    # configured again, or only absent from this replica's configuration: not retired
+    assert not repo_scope.retired_code_namespace("acme", "code-web")
+    assert not repo_scope.retired_code_namespace("acme", "code-absent")

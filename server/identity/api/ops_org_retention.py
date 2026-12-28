@@ -8,7 +8,11 @@ from server.identity.api.models_org_retention import (
     OrgRetentionOutput,
     OrgSetRetentionInput,
 )
-from server.identity.app.org_retention import handle_org_retention, handle_org_set_retention
+from server.identity.app.org_retention import (
+    handle_org_retention,
+    handle_org_set_retention,
+    set_audit_subject,
+)
 from server.operations.base import Operation, Role
 
 # Org-wide: the org admin of the org named, never a namespace's admin.
@@ -21,6 +25,7 @@ org_set_retention = Operation(
     idempotent=True,
     required_role=Role.ORG_ADMIN,
     audit=True,
+    audit_subject=set_audit_subject,
     skip_namespace_authz=True,
 )
 

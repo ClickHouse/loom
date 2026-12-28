@@ -59,7 +59,7 @@ When a commit updates code referenced by a section, every `knowledge.search` and
 | Field                | What it tells the agent or reader                                                                                                                      |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `code_state`         | Worst state across the section's anchors: `fresh`, `moved`, `changed`, `unresolved`, `missing`, or `unknown` when the repository could not be checked. |
-| `code_changed_since` | The commit that moved the section out of `fresh`.                                                                                                      |
+| `code_changed_since` | The newest commit that changed or removed the section's code; for code that changes again while marked, the newest commit that changed its file.       |
 | `code_rev`           | The commit the worst anchor was last anchored at.                                                                                                      |
 | `code_moved`         | Anchors whose target code moved to another path or symbol name.                                                                                        |
 | `stale_anchors`      | Per-anchor details including `declared`, `channel`, `state`, `change_kind` (`signature` or `body`), commits, author and current `place`.               |
@@ -179,7 +179,7 @@ When a repository is indexed in Loom, the anchor worker resolves each section's 
 
 ### Can docs stay in Git and still get staleness tracking?
 
-Yes. Repository Markdown files indexed from Git remain edited in their repository files. When a section goes stale, `stale_note` tells the reader which file in the repository to update and commit, and `loom docs check --changed` verifies anchors on a branch before merge.
+Yes. Repository Markdown files indexed from Git remain edited in their repository files. When a section goes stale, `stale_note` tells the reader which file in the repository to update and commit (over MCP it names the file by its `text_owner.repo_path` field, and the reply serves the path fenced in that field), and `loom docs check --changed` verifies anchors on a branch before merge.
 
 ### What if a code change does not invalidate the doc?
 
@@ -194,4 +194,5 @@ Yes. Set `protected: true` via `knowledge.update_metadata` to refuse agent write
 - [Living documents](../features/living-documents.md)
 - [Code anchors](../features/knowledge.md#code-anchors)
 - [Keep engineering decisions and ADRs in sync with code across coding agents](keep-decisions-and-adrs-in-sync-with-code.md)
+- [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md)
 - [Memory linked to code](../use-cases/memory-linked-to-code.md)

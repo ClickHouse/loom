@@ -4,18 +4,21 @@ kept apart from what it can read there, with the settings that create its memori
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_trust import DecisionTrustOptional
-from server.operations.reply_shape import ReplyChars
+from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 InspectSubject = Literal["user", "agent", "session"]
 
 
-class MemoryInspectInput(ReplyChars):
+class MemoryInspectInput(ReplyResume, PerItemInput, AudienceInput):
     """Inspect one user, agent or session of a namespace, read-only.
 
     `subject` names which identity column `id` is matched against (`user_id`, `agent`,
@@ -151,7 +154,7 @@ class InspectSettings(BaseModel):
 
     # The namespace guide's current revision (0: none written) and summary.
     guide_revision: int = 0
-    guide_summary: str = ""
+    guide_summary: Annotated[str, CONTENT] = ""
     # Categories registered in the namespace.
     categories_registered: int = 0
     # The operator extraction policy extractions in this namespace run under (the org's
@@ -171,7 +174,7 @@ class InspectSettings(BaseModel):
     )
 
 
-class MemoryInspectOutput(BaseModel):
+class MemoryInspectOutput(AudienceEcho):
     org: str
     namespace: str
     # The identity column inspected, as the request named it.

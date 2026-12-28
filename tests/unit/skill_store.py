@@ -43,6 +43,7 @@ from server.core.errors import OverloadedError
 from server.identity.api.models_skills import SkillFile, SkillForkInput, SkillSaveInput
 from server.identity.app import (
     namespace_membership,
+    skill_decide,
     skill_delete,
     skill_evidence,
     skill_from_memories,
@@ -380,6 +381,11 @@ class Skills:
     ) -> list[dict[str, Any]]:
         return [{c: r[c] for c in _LIST} for r in self._of(org, namespaces)]
 
+    async def held_namespace_acts(
+        self, org: str, namespace: str, *, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        return await self.namespace_acts(org, [namespace])
+
     async def last_acts_but(
         self,
         org: str,
@@ -424,6 +430,11 @@ class Skills:
         rows = [r for r in self._of(org, [namespace]) if r["name"] == name]
         return [{c: r[c] for c in _SKILL} for r in rows]
 
+    async def held_skill_acts(
+        self, org: str, namespace: str, name: str, *, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        return await self.skill_acts(org, namespace, name)
+
     async def body(
         self,
         org: str,
@@ -448,9 +459,11 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     statements = (
         "insert_rows",
         "namespace_acts",
+        "held_namespace_acts",
         "last_acts_but",
         "origins",
         "skill_acts",
+        "held_skill_acts",
         "body",
         "removal_unfinished",
         "remove_below",
@@ -476,7 +489,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
         finally:
             store.claimed = False
 
-    async def admits(self: authz.CachedGate, namespace: str, role: Role) -> bool:
+    async def verdict(self: authz.CachedGate, namespace: str, role: Role, **_: Any) -> bool:
         return namespace in self.auth.namespaces and any(r >= role for r in self.auth.roles)
 
     async def row_in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
@@ -561,9 +574,10 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     monkeypatch.setattr(skill_delete.audit, "emit_strict", emit_strict)
     monkeypatch.setattr(skill_save.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(skill_save, "get_client", lambda: None)
+    monkeypatch.setattr(skill_decide, "get_client", lambda: None)
     monkeypatch.setattr(skill_save, "kind_map", kind_map)
     monkeypatch.setattr(skill_save.leases, "holding", holding)
-    monkeypatch.setattr(authz.CachedGate, "admits", admits)
+    monkeypatch.setattr(authz.CachedGate, "verdict", verdict)  # `admits` asks it too
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(skills, "namespaces_to_search", to_search)
     monkeypatch.setattr(

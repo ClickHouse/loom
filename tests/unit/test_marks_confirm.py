@@ -448,7 +448,7 @@ async def test_a_seen_commit_that_is_no_commit_is_refused(world: _World, seen: s
 
 async def test_the_channel_is_mcp_over_mcp_whatever_was_sent(world: _World) -> None:
     world.marks = [_mark()]
-    with invocation.mcp_call({}, {}, "knowledge.update_metadata"):
+    with invocation.mcp_call({}, {}, "knowledge.update_metadata", toolset="core"):
         channel = client_channel.resolve("dashboard", actor=AGENT)
     await _confirm(("Auth", LATEST), actor=AGENT, channel=channel)
     assert {(p["by_kind"], p["by_channel"]) for p in _closed(world).parts} == {("agent", "mcp")}

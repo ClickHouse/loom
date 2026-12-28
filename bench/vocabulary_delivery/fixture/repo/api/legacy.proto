@@ -1,0 +1,7 @@
+syntax = "proto3";
+
+package orders.v1;
+
+message LegacyCart {
+  repeated string items = 1;
+}

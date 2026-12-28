@@ -132,7 +132,8 @@ def test_an_entry_names_its_indexer(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not repos.externally_indexed(None)
     assert [r.namespace for r in repos.local_repos()] == ["code-b", "code-c"]
     (reason,) = repos.config_errors_for("code-d")
-    assert reason == "code repo code-d skipped: indexer 'elsewhere' is not local|external"
+    # The field and what it takes, never the value read: the reason is logged.
+    assert reason == "code repo code-d skipped: indexer is not local|external"
     assert repos.config_error_count() == 1
 
 
@@ -157,9 +158,14 @@ def test_an_externally_indexed_entry_shares_a_directory_only_with_its_own_reposi
         (upstream % external, fork % external),
     ):
         monkeypatch.setattr(settings, "code_repos_json", f"[{first}, {second}]")
-        assert [r.namespace for r in configured_repos()] == ["code-up"]
+        (held,) = configured_repos()
+        assert held.namespace == "code-up"
         (reason,) = repos.config_errors_for("code-fork")
-        assert "is held by code-up with another git_remote" in reason
+        # The two entries, and neither the directory nor a remote: the reason is logged.
+        assert reason == (
+            "code repo code-fork skipped: its clone directory is held by code-up with another "
+            "git_remote; use one spelling of the remote, or set a separate git_dir"
+        )
     for first, second in (
         (upstream % "", release % external),
         (upstream % external, release % ""),
@@ -350,3 +356,339 @@ def test_config_error_is_logged_once_then_read_as_a_gauge(
         configured_repos()
     assert repos.config_error_count() == 0
     assert not [r for r in caplog.records if r.levelno == logging.ERROR]
+
+
+# A value no service issued, standing where a token would: the cases below look for it,
+# and for every other part of the URL, in what a refusal records and logs.
+_FAKE_TOKEN = "EXAMPLE-NOT-A-SECRET"
+# Remotes `parse_remote` refuses for the credential their user info can hold.
+_CREDENTIAL_REMOTES = {
+    "https-user": "https://ci-login@git.example/acme/widgets.git",
+    "https-user-and-token": f"https://ci-login:{_FAKE_TOKEN}@git.example/acme/widgets.git",
+    "https-token-as-user": f"https://{_FAKE_TOKEN}@git.example/acme/widgets.git",
+    "ssh-password": f"ssh://ci-login:{_FAKE_TOKEN}@git.example/acme/widgets.git",
+}
+_URL_PARTS = ("ci-login", _FAKE_TOKEN, "git.example", "acme/widgets")
+_HOLDS_A_CREDENTIAL = (
+    "holds user info that can be a credential (a user name under https, a password under "
+    "https or ssh); remove it from the URL (an HTTPS token goes in "
+)
+# Remotes an entry keeps as written: ones the parser takes, a path on the server, and two
+# the parser refuses for another reason than a credential.
+_KEPT_REMOTES = {
+    "https": "https://git.example/acme/widgets.git",
+    "scp-login": "git@github.com:acme/widgets.git",
+    "ssh-login": "ssh://git@git.example/acme/widgets.git",
+    "absolute-path": "/srv/mirrors/widgets.git",
+    "relative-path": "./mirrors/widgets.git",
+    "file-url": "file:///srv/mirrors/widgets.git",
+    "another-scheme": "git+ssh://git@git.example/acme/widgets.git",
+    "ssh-colon-ends-the-user-info": "ssh://git:@git.example/acme/widgets.git",
+}
+
+
+def _unlogged_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No configuration error recorded or logged yet in this process."""
+    from server.code.domain.index import repos
+
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+    monkeypatch.setattr(repos, "_config_evaluated", False)
+
+
+def _entries(monkeypatch: pytest.MonkeyPatch, *entries: dict[str, str]) -> None:
+    import json
+
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(list(entries)))
+
+
+@pytest.mark.parametrize("remote", _CREDENTIAL_REMOTES.values(), ids=_CREDENTIAL_REMOTES)
+def test_an_entry_whose_remote_holds_a_credential_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, remote: str
+) -> None:
+    """Fails when an entry is read with a `git_remote` that holds a user name under https
+    or a password, when its neighbour is not read, or when the configuration error or
+    its log line holds a part of the URL: the remote is stored and shown to the
+    namespace's viewers, and the token has its own field."""
+    import logging
+
+    from server.code.domain.index import repos
+
+    _unlogged_errors(monkeypatch)
+    _entries(
+        monkeypatch,
+        {"namespace": "code-kept", "repo": "acme/kept"},
+        {"namespace": "code-refused", "repo": "acme/widgets", "git_remote": remote},
+    )
+    with caplog.at_level(logging.DEBUG, logger=repos.logger.name):
+        assert [r.namespace for r in configured_repos()] == ["code-kept"]
+    (logged,) = [r.getMessage() for r in caplog.records]
+    assert logged.startswith("code repo code-refused skipped: ")
+    assert not [part for part in _URL_PARTS if part in logged]
+    assert repos.config_errors_for("code-refused") == [
+        f"code repo code-refused skipped: git_remote {_HOLDS_A_CREDENTIAL}the entry's github_token)"
+    ]
+    assert repos.config_error_count() == 1
+    assert repo_for_namespace("clickhouse", "code-refused") is None
+
+
+@pytest.mark.parametrize("remote", _CREDENTIAL_REMOTES.values(), ids=_CREDENTIAL_REMOTES)
+def test_the_scalar_entry_whose_remote_holds_a_credential_is_not_configured(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, remote: str
+) -> None:
+    """Fails when the scalar entry is read with a `LOOM_CODE_GIT_REMOTE` that holds a
+    credential, when the error or its log line holds a part of the URL, or when the
+    error is not found by the scalar namespace, which a command run for that namespace
+    prints it by. The error names the two settings the operator changes."""
+    import logging
+
+    from server.code.domain.index import repos
+
+    _unlogged_errors(monkeypatch)
+    monkeypatch.setattr(settings, "code_git_remote", remote)
+    with caplog.at_level(logging.DEBUG, logger=repos.logger.name):
+        assert configured_repos() == []
+    refusal = (
+        "code repo code-clickhouse skipped: LOOM_CODE_GIT_REMOTE "
+        f"{_HOLDS_A_CREDENTIAL}LOOM_CODE_GITHUB_TOKEN)"
+    )
+    assert repos._config_errors == {"git_remote:code-clickhouse": refusal}
+    assert repos.config_errors_for("code-clickhouse") == [refusal]
+    assert repos.config_error_count() == 1
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "LOOM_CODE_GIT_REMOTE" in logged
+    assert not [part for part in _URL_PARTS if part in logged]
+
+
+def test_an_entry_that_inherits_the_scalar_remote_is_skipped_with_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry of the scalar repository that names no remote is read with a
+    `LOOM_CODE_GIT_REMOTE` that holds a credential, when its error names the entry's own
+    key, which it does not set, or when an entry with a remote of its own, named or
+    derived from another repository, is skipped with it. With every entry skipped the
+    scalar entry is not read in their place, and the one remote counts as one error."""
+    from server.code.domain.index import repos
+
+    _unlogged_errors(monkeypatch)
+    inherited = (
+        "skipped: LOOM_CODE_GIT_REMOTE, which the entry inherits, "
+        f"{_HOLDS_A_CREDENTIAL}LOOM_CODE_GITHUB_TOKEN)"
+    )
+    monkeypatch.setattr(settings, "code_git_remote", _CREDENTIAL_REMOTES["https-user-and-token"])
+    # A clone of its own: the scalar repository's is held by the skipped entries.
+    own = {"git_remote": "https://github.com/ClickHouse/ClickHouse.git", "git_dir": "var/own.git"}
+    _entries(
+        monkeypatch,
+        {"namespace": "code-clickhouse"},
+        {"namespace": "code-clickhouse-26-1", "git_branch": "26.1"},
+        {"namespace": "code-own", **own},
+        {"namespace": "code-other", "repo": "acme/other"},
+    )
+    listed = {r.namespace: r.git_remote for r in configured_repos()}
+    assert listed == {
+        "code-own": "https://github.com/ClickHouse/ClickHouse.git",
+        "code-other": "https://github.com/acme/other.git",
+    }
+    for skipped in ("code-clickhouse", "code-clickhouse-26-1"):
+        assert repos.config_errors_for(skipped) == [f"code repo {skipped} {inherited}"]
+    assert repos.config_error_count() == 2
+
+    _entries(monkeypatch, {"namespace": "code-clickhouse"})
+    assert configured_repos() == []
+    assert repos._config_errors == {
+        "git_remote:code-clickhouse": f"code repo code-clickhouse {inherited}"
+    }
+    assert repos.config_error_count() == 1
+
+
+# Values no service issued, standing where an entry's remote and its token would.
+_REMOTE_MARK = "REMOTE-MARK"
+_TOKEN_MARK = "TOKEN-MARK"
+_MARKED_URL = f"https://{_TOKEN_MARK}@git.example/{_REMOTE_MARK}.git"
+# Array entries that name no namespace, each with what its configuration error says.
+_UNNAMED: dict[str, tuple[object, str]] = {
+    "object": (
+        {"repo": "acme/x", "git_remote": _MARKED_URL, "github_token": _TOKEN_MARK},
+        "its 'namespace' is missing or empty (its keys: ['git_remote', 'github_token', 'repo'])",
+    ),
+    "empty-namespace": (
+        {"namespace": "", "git_remote": _MARKED_URL},
+        "its 'namespace' is missing or empty (its keys: ['git_remote', 'namespace'])",
+    ),
+    "string": (_MARKED_URL, "it is a string, not an object"),
+    "array": ([_MARKED_URL, _TOKEN_MARK], "it is an array, not an object"),
+    "null": (None, "it is null, not an object"),
+    "boolean": (True, "it is a boolean, not an object"),
+    "number": (7, "it is a number, not an object"),
+}
+
+
+@pytest.mark.parametrize(("entry", "why"), _UNNAMED.values(), ids=_UNNAMED)
+def test_the_error_of_an_entry_with_no_namespace_names_its_position_and_keys(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, entry: object, why: str
+) -> None:
+    """Fails when the configuration error of an array entry with no namespace, or its
+    log line, holds a value of the entry: the entry can hold a remote and a token, and
+    the error is logged. It names the entry's index and its keys, or what a value that
+    is no object is; its neighbour is read, and no namespace finds the error."""
+    import json
+    import logging
+
+    from server.code.domain.index import repos
+
+    _unlogged_errors(monkeypatch)
+    raw = json.dumps([{"namespace": "code-kept", "repo": "acme/kept"}, entry])
+    monkeypatch.setattr(settings, "code_repos_json", raw)
+    with caplog.at_level(logging.DEBUG, logger=repos.logger.name):
+        assert [r.namespace for r in configured_repos()] == ["code-kept"]
+    text = f"code repo entry at index 1 of LOOM_CODE_REPOS_JSON skipped: {why}"
+    assert repos._config_errors == {"entry:1": text}
+    (logged,) = [r.getMessage() for r in caplog.records]
+    assert logged.startswith(text)
+    assert not [mark for mark in (_REMOTE_MARK, _TOKEN_MARK) if mark in logged]
+    assert repos.config_errors_for("1") == []
+
+
+# What an entry holds for each error the loader reads it with, by the error's key.
+_READ_WITH_AN_ERROR = {
+    "classification": {"classification": "secret"},
+    "restricted_org_readable": {"classification": "restricted", "org_readable": True},
+    "audience_grants": {"audience_grants": "group:eng"},
+    "audience_public_restricted": {"classification": "restricted", "audience_grants": ["public"]},
+}
+
+
+@pytest.mark.parametrize(("kind", "fields"), _READ_WITH_AN_ERROR.items(), ids=_READ_WITH_AN_ERROR)
+def test_an_error_an_entry_is_read_with_is_no_reason_it_was_skipped(
+    monkeypatch: pytest.MonkeyPatch, kind: str, fields: dict[str, object]
+) -> None:
+    """Fails when `config_errors_for` answers an error the loader read the entry with: a
+    `loom code` command gives what it answers as the reason the namespace has no
+    entry, and this entry is configured."""
+    import json
+
+    from server.code.domain.index import repos
+
+    _unlogged_errors(monkeypatch)
+    entry = {"namespace": "code-read", "repo": "acme/read", **fields}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    assert [r.namespace for r in configured_repos()] == ["code-read"]
+    assert list(repos._config_errors) == [f"{kind}:code-read"]
+    assert repos.config_errors_for("code-read") == []
+
+
+# Entries of the scalar repository that name no remote, by where their token goes: the
+# deployment's token is sent for an entry that names none of its own and no other
+# server's forge.
+_INHERITING = {
+    "plain": ({}, "LOOM_CODE_GITHUB_TOKEN"),
+    "forgejo": ({"forge": "forgejo"}, "the entry's github_token"),
+    "git": ({"forge": "git"}, "the entry's github_token"),
+    "own-token": ({"github_token": "tok-entry"}, "the entry's github_token"),
+}
+
+
+@pytest.mark.parametrize(("fields", "token"), _INHERITING.values(), ids=_INHERITING)
+def test_the_refusal_of_an_inherited_remote_names_where_the_entry_s_token_goes(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, str], token: str
+) -> None:
+    """Fails when the error of an entry skipped for the scalar's remote sends the
+    operator to `LOOM_CODE_GITHUB_TOKEN` for an entry git never sends that token for:
+    one whose `forge` names another server, or one with a token of its own."""
+    from server.code.domain.index import repos
+
+    _unlogged_errors(monkeypatch)
+    monkeypatch.setattr(settings, "code_git_remote", _CREDENTIAL_REMOTES["https-user-and-token"])
+    _entries(monkeypatch, {"namespace": "code-branch", **fields})
+    assert configured_repos() == []
+    assert repos.config_errors_for("code-branch") == [
+        "code repo code-branch skipped: LOOM_CODE_GIT_REMOTE, which the entry inherits, "
+        f"{_HOLDS_A_CREDENTIAL}{token})"
+    ]
+
+
+@pytest.mark.parametrize("scalar_namespace", ["code-x", "code-y"])
+def test_the_scalar_entry_does_not_stand_in_for_an_entry_skipped_for_a_credential(
+    monkeypatch: pytest.MonkeyPatch, scalar_namespace: str
+) -> None:
+    """Fails when, with its one array entry skipped for a credential, the loader reads
+    the scalar entry in its place: under the entry's own namespace that is another
+    configuration of it, and under another namespace one the array never listed."""
+    from server.code.domain.index import repos
+
+    _unlogged_errors(monkeypatch)
+    monkeypatch.setattr(settings, "code_org", "acme")
+    monkeypatch.setattr(settings, "code_repo", "acme/x")
+    monkeypatch.setattr(settings, "code_namespace", scalar_namespace)
+    monkeypatch.setattr(settings, "code_git_remote", "")
+    remote = f"https://{_FAKE_TOKEN}@github.com/acme/x.git"
+    _entries(monkeypatch, {"namespace": "code-x", "git_remote": remote})
+    assert configured_repos() == []
+    assert set(repos._config_errors) == {"git_remote:code-x"}
+    assert repos.config_error_count() == 1
+
+
+def test_the_scalar_entry_stands_in_where_no_entry_is_skipped_for_a_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rule for a credential takes the scalar entry away where no entry
+    was skipped for one: an array that does not parse, and an array whose every entry
+    is skipped for another reason, are read as the scalar entry."""
+    from server.code.domain.index import repos
+
+    _unlogged_errors(monkeypatch)
+    for raw in ('[{"namespace": "code-x"', '[{"namespace": "code.x"}]'):
+        monkeypatch.setattr(settings, "code_repos_json", raw)
+        assert [r.namespace for r in configured_repos()] == ["code-clickhouse"]
+        assert repos.config_error_count() == 1
+
+
+def test_a_credential_is_asked_about_after_every_other_reason_to_skip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry another check skips is recorded as skipped for a credential:
+    the entries skipped for a credential are exactly the ones every other check takes,
+    so they still claim their clone, and an entry another check skips leaves the scalar
+    entry to stand in."""
+    from server.code.domain.index import repos
+
+    _unlogged_errors(monkeypatch)
+    remote = _CREDENTIAL_REMOTES["https-user-and-token"]
+    _entries(
+        monkeypatch,
+        {"namespace": "code-a", "repo": "acme/a", "git_remote": remote, "indexer": "remote"},
+    )
+    assert [r.namespace for r in configured_repos()] == ["code-clickhouse"]
+    assert set(repos._config_errors) == {"indexer:code-a"}
+
+    held = {"repo": "acme/a", "git_dir": "var/code_repos/a.git"}
+    _entries(
+        monkeypatch,
+        {"namespace": "code-a", "git_remote": remote, **held},
+        {"namespace": "code-b", "git_remote": "https://git.example/acme/widgets.git", **held},
+    )
+    assert configured_repos() == []
+    assert set(repos._config_errors) == {"git_remote:code-a", "git_dir:code-b"}
+
+
+@pytest.mark.parametrize("remote", _KEPT_REMOTES.values(), ids=_KEPT_REMOTES)
+def test_an_entry_keeps_a_remote_that_holds_no_credential(
+    monkeypatch: pytest.MonkeyPatch, remote: str
+) -> None:
+    """Fails when the check for a credential skips or rewrites an entry whose remote
+    holds none: a URL or `login@host:path` the parser takes, a path on the server, a
+    `file` URL, and a remote the parser refuses for another reason, which the entry
+    keeps as written. The scalar entry keeps each the same way."""
+    from server.code.domain.index import repos
+
+    _entries(monkeypatch, {"namespace": "code-w", "repo": "acme/widgets", "git_remote": remote})
+    (entry,) = configured_repos()
+    assert (entry.namespace, entry.git_remote) == ("code-w", remote)
+    assert repos.config_error_count() == 0
+
+    monkeypatch.setattr(settings, "code_repos_json", "")
+    monkeypatch.setattr(settings, "code_git_remote", remote)
+    (scalar,) = configured_repos()
+    assert (scalar.namespace, scalar.git_remote) == ("code-clickhouse", remote)
+    assert repos.config_error_count() == 0

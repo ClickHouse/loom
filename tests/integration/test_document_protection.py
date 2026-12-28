@@ -65,7 +65,7 @@ def you(transport: str) -> Iterator[None]:
     from tests.unit.single_user import from_peer
 
     if transport == "mcp":
-        with invocation.mcp_call({}, {}, "knowledge.upsert"):
+        with invocation.mcp_call({}, {}, "knowledge.upsert", toolset="core"):
             yield
     else:
         with from_peer(), invocation.http_call({}, "knowledge.upsert"):

@@ -1,25 +1,45 @@
 from __future__ import annotations
 
 import ast
+import itertools
+import os
 import re
+import shlex
+import shutil
+import subprocess
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.code.app import repo_scope
+from server.code.app.index import repo_registry
+from server.code.app.index.gitrepo import remote_port
 from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import (
     PUBLIC_HOST,
+    REFERENCE_CHARS_MAX,
+    AmbiguousHost,
     CredentialInUrl,
+    RemoteSpec,
+    entry_tag,
+    forgejo_api_repo,
     host_owner_name,
     identity_parts,
+    is_path_repo,
+    issue_web_url,
     parse_remote,
+    path_repo_name,
+    pr_web_url,
     reference_tag,
+    remote_host,
     remote_parts,
     repo_key,
     repo_tag,
     require_local_file_url,
+    server_path,
+    written_as_path,
     written_ref,
 )
 from tests.unit import code_registry_fake
@@ -27,6 +47,8 @@ from tests.unit.code_registry_fake import entry
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
 REMOTE = "server.code.domain.index.remote"
+# The first line of `parse_remote`: what it answers for a value that is no remote.
+_FIRST_LINE = "repository must be owner/name or an HTTPS/SSH Git URL"
 # The folders of a source tree whose modules can load the server's functions: the
 # server, and the benchmark harnesses, which import it and hold no registry entry.
 FOLDERS = ("server", "bench")
@@ -71,6 +93,26 @@ PASSES_ITS_PARAMETERS = {
             "ssh://git@git.example.com:2222/team/widget.git",
             "git",
         ),
+        # A `:` with no port is no port, a port keeps its number without its leading
+        # zeros, and the white space around a value is dropped.
+        (
+            "https://git.example:/acme/api.git",
+            "git.example/acme/api",
+            "https://git.example/acme/api.git",
+            "git",
+        ),
+        (
+            "ssh://git@git.example:02222/acme/api",
+            "git.example/acme/api",
+            "ssh://git@git.example:2222/acme/api.git",
+            "git",
+        ),
+        (
+            " https://git.example:8443/acme/api.git\n",
+            "git.example/acme/api",
+            "https://git.example:8443/acme/api.git",
+            "git",
+        ),
     ],
 )
 def test_parse_remote(value: str, repo: str, url: str, provider: str) -> None:
@@ -97,6 +139,8 @@ def test_parse_remote(value: str, repo: str, url: str, provider: str) -> None:
         "https://\uff47ithub.com/acme/widget",
         "git@\uff47ithub.com:acme/widget.git",
         "https://github%2ecom/acme/widget",
+        # A host in brackets is added by its URL.
+        "git@[2001:db8::1]:acme/api.git",
     ],
 )
 def test_parse_remote_refuses_unsafe_or_local_values(value: str) -> None:
@@ -212,6 +256,241 @@ def test_a_www_github_remote_parses_as_before() -> None:
 
 
 @pytest.mark.parametrize(
+    ("remote", "provider", "host"),
+    [
+        ("https://git.example/acme/[team].git", "git", "git.example"),
+        ("https://github.com/acme/%5Bteam%5D.git", "github", "github.com"),
+        ("git@Git.Example:acme/[team].git", "git", "git.example"),
+        ("ssh://g%3Ait@gitlab.com/acme/api.git", "gitlab", "gitlab.com"),
+        ("https://[2001:db8::1]/acme/[team].git", "git", "[2001:db8::1]"),
+        ("https://[v1.made-up]/acme/api.git", "git", "v1.made-up"),
+        # Port 0, written with one zero or more.
+        ("https://git.example:0/acme/api.git", "git", "git.example"),
+        ("ssh://git@[2001:db8::1]:00/acme/api.git", "git", "[2001:db8::1]"),
+        ("https://github.com:0/acme/api.git", "github", "github.com"),
+        # `login@host:path`: a path that starts with `//`, a login that starts with `-`.
+        ("git@git.example://acme/api.git", "git", "git.example"),
+        ("-git@git.example:acme/api.git", "git", "git.example"),
+        # A character that does not print: in a path, after the scheme, in a login.
+        ("git@git.example:acme/api\x7f.git", "git", "git.example"),
+        ("https:\t//git.example/acme/api.git", "git", "git.example"),
+        ("https://git.example/acme/api\u00a0team.git", "git", "git.example"),
+        ("ssh://g\x01it@git.example/acme/api.git", "git", "git.example"),
+        # Port 0 on a remote that reads as the name of an entry added by path: the
+        # refusal of the port stands before the one of that name.
+        ("https://local:0/0123456789/api.git", "git", "local"),
+        # On such a remote a login that starts with `-` and a character that does not
+        # print in a login are refused before that name too.
+        ("-git@local:0123456789/api.git", "git", "local"),
+        ("ssh://g\x01it@local/0123456789/api.git", "git", "local"),
+        # A `:` that ends the user info of an SSH URL: after a login and alone, on a
+        # name and on an address in brackets, with a port and without.
+        ("ssh://git:@git.example:2222/acme/api.git", "git", "git.example"),
+        ("ssh://git:@git.example/acme/api.git", "git", "git.example"),
+        ("ssh://:@git.example:2222/acme/api.git", "git", "git.example"),
+        ("ssh://git:@[2001:db8::1]:2222/acme/api.git", "git", "[2001:db8::1]"),
+        # On a remote that reads as the name of an entry added by path it is refused
+        # before that name too.
+        ("ssh://git:@local/0123456789/api.git", "git", "local"),
+    ],
+)
+def test_a_refusal_after_the_host_carries_the_host_and_its_provider(
+    remote: str, provider: str, host: str
+) -> None:
+    """Fails when `parse_remote` takes a remote with port 0, a `login@host:path` whose
+    login starts with `-` or whose path starts with `//`, an SSH URL whose user info
+    ends with a `:`, or a remote that holds a character that does not print, or refuses
+    a remote whose scheme and host it takes, for one of those, its brackets, its login
+    or its path, without the provider and the host it read, or with a text that holds a
+    part of the value."""
+    with pytest.raises(AmbiguousHost) as refused:
+        parse_remote(remote)
+    assert (refused.value.provider, refused.value.host) == (provider, host)
+    assert str(refused.value) == "repository must be owner/name or an HTTPS/SSH Git URL"
+
+
+@pytest.mark.parametrize(
+    ("remote", "refusal"),
+    [
+        ("http://git.example/acme/[team].git", ValueError),
+        ("git://git.example/acme/[team].git", ValueError),
+        ("https://ci@git.example/acme/[team].git", CredentialInUrl),
+        ("https://ci:made-up@[v1.made-up]/acme/api.git", CredentialInUrl),
+        ("ssh://git:made-up@git.example/acme/[team].git", CredentialInUrl),
+        ("https://git.example/acme/[team].git?x=1", ValueError),
+        ("https://git.example:x/acme/[team].git", ValueError),
+        ("https://[v1.made-up]:x/acme/api.git", ValueError),
+        ("https://ci:made-up@git.example:x/acme/api.git", CredentialInUrl),
+        ("https://[2001:db8::1%25eth0]/acme/[team].git", ValueError),
+        ("https://git.example/acme/[team]/../api.git", ValueError),
+        # Beside port 0 or a character that does not print: the same order.
+        ("https://ci:made-up@git.example:0/acme/api.git", CredentialInUrl),
+        ("https://ci@git.example/acme/a\tpi.git", CredentialInUrl),
+        ("http://git.example:0/acme/api.git", ValueError),
+        # A port above 65535 is refused by the read of the port.
+        ("https://git.example:65536/acme/api.git", ValueError),
+        # A `:` in the user info with a password after it under ssh, or after a user
+        # name under https, keeps the refusal of a credential.
+        ("ssh://git:made-up@git.example:2222/acme/api.git", CredentialInUrl),
+        ("https://ci:@git.example:8443/acme/api.git", CredentialInUrl),
+    ],
+)
+def test_another_refusal_stands_before_the_one_that_carries_the_host(
+    remote: str, refusal: type[ValueError]
+) -> None:
+    """Fails when a remote the parser refuses for its scheme, its user info, its query,
+    its host name, its path or its port is refused as an `AmbiguousHost`: an entry with
+    such a remote would then read its provider from the remote, and a credential in a
+    URL would lose the refusal a caller words for it."""
+    with pytest.raises(ValueError) as refused:
+        parse_remote(remote)
+    assert type(refused.value) is refusal
+
+
+def test_the_refusal_that_carries_the_host_stands_where_the_remote_is_otherwise_taken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `parse_remote` raises an `AmbiguousHost` for a remote another sentence
+    of the parser refuses, or one that carries another provider or host than the parser
+    would name: with the checks of the brackets, the login and the path turned off, the
+    parser takes exactly the remotes it otherwise takes or refuses as an
+    `AmbiguousHost`, each with the provider and the host that refusal carries, and
+    refuses every other remote with the same kind of refusal."""
+    from server.code.domain.index import remote as parser
+
+    schemes = ["https://", "ssh://", "http://", "git://", "x-proto://", ""]
+    logins = ["", "git@", "ci:made-up@", "g%2Fit@", "g%5Bit%5D@", "git:@", ":@"]
+    hosts = [
+        "git.example",
+        "Git.Example",
+        "github.com",
+        "www.github.com",
+        "gitlab.com",
+        "[2001:db8::1]",
+        "[v1.made-up]",
+        "[2001:db8::1]x",
+        "[made-up]",
+        "[2001:db8::1%25eth0]",
+    ]
+    ports = ["", ":8443", ":x"]
+    paths = [
+        "/acme/api.git",
+        "/acme/[team].git",
+        "/acme/%5Bteam%5D.git",
+        "/acme/./api",
+        "",
+        "/acme/api?x=1",
+        "/acme/[team]/../api.git",
+    ]
+    remotes = ["".join(parts) for parts in itertools.product(schemes, logins, hosts, ports, paths)]
+    remotes += [
+        f"{login}{host}:{path[1:]}" for login, host, path in itertools.product(logins, hosts, paths)
+    ]
+
+    def read(value: str) -> RemoteSpec | ValueError:
+        try:
+            return parse_remote(value)
+        except ValueError as refused:
+            return refused
+
+    checked = {value: read(value) for value in remotes}
+    monkeypatch.setattr(parser, "_holds", lambda text, marks: False)
+    monkeypatch.setattr(parser, "_address_in_brackets", lambda hostinfo, hostname: True)
+    carried = taken = 0
+    for value, got in checked.items():
+        loose = read(value)
+        if isinstance(got, AmbiguousHost):
+            assert isinstance(loose, RemoteSpec), value
+            assert (got.provider, got.host) == (loose.provider, loose.host), value
+            carried += 1
+        elif isinstance(got, ValueError):
+            assert type(loose) is type(got), value
+        else:
+            assert loose == got, value
+            taken += 1
+    assert carried >= 100 and taken >= 50, (carried, taken)
+
+
+@pytest.mark.parametrize(
+    ("repo", "remote", "provider"),
+    [
+        # A remote the parser takes says the provider.
+        ("acme/api", "https://git.example/acme/team/api.git", "git"),
+        # So does one it refuses as an `AmbiguousHost`: for a bracket in the path, for
+        # brackets that hold no address, for what the login holds.
+        ("acme/api", "https://git.example/acme/[team]/api.git", "git"),
+        ("acme/api", "https://git.example/acme/%5Bteam%5D/api.git", "git"),
+        ("acme/api", "git@git.example:acme/[team].git", "git"),
+        ("acme/api", "ssh://git@[v1.made-up:2222]/acme/api.git", "git"),
+        ("acme/api", "ssh://g%2Fit@git.example/acme/api.git", "git"),
+        ("acme/api", "https://gitlab.com/acme/[team]/api.git", "gitlab"),
+        ("acme/api", "https://github.com/acme/[team].git", "github"),
+        # And for port 0, a `login@host:path` whose path starts with `//` or whose
+        # login starts with `-`, and a character that does not print.
+        ("acme/api", "https://git.example:0/acme/api.git", "git"),
+        ("acme/api", "git@git.example://acme/api.git", "git"),
+        ("acme/api", "-git@git.example:acme/api.git", "git"),
+        ("acme/api", "git@git.example:acme/api\x7f.git", "git"),
+        ("acme/api", "https://gitlab.com:0/acme/api.git", "gitlab"),
+        # And for a `:` that ends the user info of an SSH URL.
+        ("acme/api", "ssh://git:@git.example:2222/acme/api.git", "git"),
+        # Port 0 on a remote that reads as the name of an entry added by path.
+        ("acme/api", "https://local:0/0123456789/api.git", "git"),
+        # The provider `parse_remote` names for a remote it takes on that host.
+        ("acme/api", "https://www.github.com/acme/[team].git", "git"),
+        # Any other remote the parser refuses leaves the name to say it.
+        ("acme/api", "https://ci:made-up@git.example/acme/api.git", "github"),
+        ("acme/api", "http://git.example/acme/api.git", "github"),
+        ("acme/api", "git://git.example/acme/api.git", "github"),
+        ("acme/api", "http://[v1.made-up]/acme/api.git", "github"),
+        # Brackets around a plain name: the URL split refuses them itself.
+        ("acme/api", "https://[made-up]/acme/api.git", "github"),
+        # A bracket written in the login before a host name: the split refuses it too.
+        ("acme/api", "ssh://ci[bot]@gitlab.com/acme/api.git", "github"),
+        ("acme/api", "git@[2001:db8::1]:acme/api.git", "github"),
+        ("acme/api", "git.example:acme/api.git", "github"),
+        ("acme/api", "git@git_example:acme/api.git", "github"),
+        ("acme/api", "/srv/git/acme/api.git", "github"),
+        ("acme/api", "", "github"),
+        ("git.example/acme/api", "/srv/git/acme/api.git", "git"),
+    ],
+)
+def test_an_entry_keeps_the_provider_of_a_host_the_parser_read(
+    repo: str, remote: str, provider: str
+) -> None:
+    """Fails when an entry whose remote `parse_remote` refuses as an `AmbiguousHost`
+    is read by its name, or when an entry beside any other remote the parser refuses
+    reads its provider from anything but its name: the pull requests and the links of
+    an entry are read from its provider, with the entry's token."""
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(repo=repo, git_remote=remote)
+    assert cfg.provider == provider
+    assert cfg.pr_source == ("github" if provider == "github" else "")
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://git.example:0/acme/api.git",
+        "git@git.example://acme/api.git",
+        "-git@git.example:acme/api.git",
+        "git@git.example:acme/api\x7f.git",
+        "ssh://git:@git.example:2222/acme/api.git",
+    ],
+)
+def test_a_forgejo_entry_over_a_refused_remote_has_no_api_url_and_no_links(remote: str) -> None:
+    """Fails when a URL of the Forgejo API, or a pull request or issue link of a Forgejo
+    entry, is built from a remote `parse_remote` refuses for port 0, for a
+    `login@host:path` whose path starts with `//` or whose login starts with `-`, for a
+    character that does not print, or for a `:` that ends the user info of an SSH URL."""
+    with pytest.raises(ValueError):
+        forgejo_api_repo(remote)
+    for link in (pr_web_url, issue_web_url):
+        assert link("git.example/acme/api", 7, git_remote=remote, pr_source="forgejo") == ""
+
+
+@pytest.mark.parametrize(
     "remote",
     [
         "https://github.com/acme/widget.git",
@@ -257,12 +536,58 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
     assert repo_key("git.example.com:8443/t", "/srv/m.git") == "git.example.com:8443/t"
     # a port is ASCII decimal digits, as a URL's is: superscript two is a digit and none
     assert repo_key("git.example.com:²/t", "/srv/m.git") == "git.example.com/t"
+    # a name that starts with an IPv6 address in brackets is the key as written, with
+    # the port that follows the brackets; a dotted host name drops a default port
+    assert repo_key("[2001:db8::1]/acme/api", "/srv/m.git") == "[2001:db8::1]/acme/api"
+    assert repo_key("[2001:db8::1]:8443/acme/api", "/srv/m.git") == "[2001:db8::1]:8443/acme/api"
+    assert repo_key("git.example:8443/acme/api", "/srv/m.git") == "git.example:8443/acme/api"
+    assert repo_key("git.example:443/acme/api", "/srv/m.git") == "git.example/acme/api"
+    # brackets around a host name hold no address: the name is read as a dotted host
+    assert repo_key("[git.example]:443/acme/api", "/srv/m.git") == "[git.example]/acme/api"
+    # so is a name with text after the brackets of an address
+    assert repo_key("[2001:db8::0.0.0.1]x/acme/api", "/srv/m.git") == "[2001/acme/api"
+    assert repo_key("[2001:db8::0.0.0.1]:x/acme/api", "/srv/m.git") == "[2001/acme/api"
+    # a name is the key as written where the key keeps its first part: one with a `..`
+    # segment after the address, or an `@`, `?` or `#` in its first part, each written
+    # or percent-encoded, is read as a dotted host
+    assert repo_key("[2001:db8::0.0.0.1]/../acme/team", "/srv/m.git") == "[2001/acme/team"
+    assert repo_key("[2001:db8::0.0.0.1]/%2E%2E/acme/team", "/srv/m.git") == "[2001/acme/team"
+    assert repo_key("[2001:db8::0.0.0.1]/acme/../../team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0@team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0?team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0#team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0%40team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0%23team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%25eth0%3Fteam]/team/api", "/srv/m.git") == "[2001/team/api"
     # the other hosts' ssh-over-443 names and any port
     assert repo_key("", "ssh://git@altssh.gitlab.com:443/g/t.git") == "gitlab.com/g/t"
     assert repo_key("", "ssh://git@altssh.bitbucket.org:443/a/w") == "bitbucket.org/a/w"
     assert repo_key("", "https://www.gitlab.com/g/t") == "gitlab.com/g/t"
     assert repo_key("", "https://www.bitbucket.org/a/w.git") == "bitbucket.org/a/w"
     assert repo_key("", "https://bitbucket.org:8443/a/w") == "bitbucket.org/a/w"
+
+
+@pytest.mark.parametrize(
+    "remote", ["/srv/git/acme/api.git", "file:///srv/git/acme/api.git", "../acme/api.git"]
+)
+@pytest.mark.parametrize(
+    ("name", "key"),
+    [
+        ("[2001:db8::0.0.0.1]/acme/api", "[2001:db8::0.0.0.1]/acme/api"),
+        ("[2001:DB8::0.0.0.1]/Acme/Api.git", "[2001:db8::0.0.0.1]/acme/api"),
+        ("%5B2001:db8::0.0.0.1%5D/acme/api", "[2001:db8::0.0.0.1]/acme/api"),
+        ("[2001:db8::0.0.0.1]:8443/acme/api", "[2001:db8::0.0.0.1]:8443/acme/api"),
+    ],
+)
+def test_a_name_that_starts_with_an_address_in_brackets_is_keyed_by_the_whole_address(
+    name: str, key: str, remote: str
+) -> None:
+    """Fails when `repo_key`, beside a remote that names no host, does not key a name
+    whose first part is an IPv6 address in brackets written with a dotted quad as it
+    keys one written without: the name as written, percent-decoded, lower-cased,
+    without `.git`, with the port that follows the brackets. For these rows that is the
+    key of a URL remote on that host, spelled the same way, and on that port."""
+    assert repo_key(name, remote) == key == repo_key("", f"https://{key}.git")
 
 
 @pytest.mark.parametrize(
@@ -306,6 +631,346 @@ def test_an_entry_of_a_login_at_host_remote_has_the_tag_of_its_url() -> None:
     assert (spec.repo, spec.url) == ("git.example/1234/api", "git@git.example:1234/api.git")
     assert repo_tag(spec.url or spec.repo) == repo_tag(spec.repo) == "repo:3fa11b5fb7"
     assert repo_tag("https://git.example/1234/api.git") == "repo:3fa11b5fb7"
+
+
+@pytest.mark.parametrize(
+    ("value", "url", "key", "api"),
+    [
+        (
+            "https://[2001:db8::1]:8443/acme/api.git",
+            "https://[2001:db8::1]:8443/acme/api.git",
+            "[2001:db8::1]:8443/acme/api",
+            "https://[2001:db8::1]:8443/api/v1/repos/acme/api",
+        ),
+        (
+            "https://[2001:DB8::1]/acme/api",
+            "https://[2001:db8::1]/acme/api.git",
+            "[2001:db8::1]/acme/api",
+            "https://[2001:db8::1]/api/v1/repos/acme/api",
+        ),
+        (
+            "ssh://git@[2001:db8::1]:2222/acme/api.git",
+            "ssh://git@[2001:db8::1]:2222/acme/api.git",
+            "[2001:db8::1]:2222/acme/api",
+            "https://[2001:db8::1]/api/v1/repos/acme/api",
+        ),
+        (
+            "ssh://git@[2001:db8::1]/acme/api.git",
+            "ssh://git@[2001:db8::1]/acme/api.git",
+            "[2001:db8::1]/acme/api",
+            "https://[2001:db8::1]/api/v1/repos/acme/api",
+        ),
+    ],
+)
+def test_a_host_written_in_brackets_keeps_them_in_the_name_the_url_and_the_key(
+    monkeypatch: pytest.MonkeyPatch, value: str, url: str, key: str, api: str
+) -> None:
+    """Fails when `parse_remote` writes a host that holds a `:` without its brackets in
+    the name, the URL or the host of the entry it gives, or `repo_key` in the entry's
+    key. With the brackets the URL is one git reads with that host and port,
+    `remote_host` names the host a job is checked against, a Forgejo API URL built
+    from the host is a URL, and the entry has the id a checkout of the remote names."""
+    spec = parse_remote(value)
+    assert (spec.repo, spec.url) == ("[2001:db8::1]/acme/api", url)
+    assert (spec.host, spec.provider) == ("[2001:db8::1]", "git")
+    assert parse_remote(spec.url) == spec
+    assert repo_key(spec.repo, spec.url) == repo_key("", value) == key
+    assert remote_host(spec.url) == "2001:db8::1"
+    assert forgejo_api_repo(spec.url) == api
+    tags = _tags(monkeypatch, entry("code-api", spec.repo, spec.url))
+    assert tags == [reference_tag(value)] == ["repo:fb62a7ab5f"]
+
+
+def test_a_host_written_in_brackets_is_named_and_keyed_as_the_remote_spells_it() -> None:
+    """Fails when `parse_remote` or `repo_key` writes an address in brackets in another
+    form than the remote's own, lower-cased (a leading zero dropped): the coding-agent
+    plugins compare the host a checkout's remote spells with the entry's name and key,
+    so the entry would not be found as the checkout's own."""
+    value = "https://[2001:0DB8::1]:8443/acme/api.git"
+    spec = parse_remote(value)
+    assert spec.repo == "[2001:0db8::1]/acme/api"
+    assert spec.url == "https://[2001:0db8::1]:8443/acme/api.git"
+    assert repo_key(spec.repo, spec.url) == repo_key("", value) == "[2001:0db8::1]:8443/acme/api"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://ci:made-up%40git.example/acme/api.git",
+        "ssh://ci:made-up%40git.example/acme/api.git",
+        "https://[made-up]/acme/api.git",
+        "https://git.example:made-up/acme/api.git",
+        # Brackets hold an IPv6 address and nothing else: not a name, with a port or
+        # without.
+        "https://[v1.made-up]/acme/api.git",
+        "ssh://git@[v1.made-up:2222]/acme/api.git",
+    ],
+)
+def test_a_url_whose_port_or_host_in_brackets_does_not_parse_is_refused_in_fixed_words(
+    value: str,
+) -> None:
+    """Fails when `parse_remote` takes a URL whose port is no number, or whose host in
+    brackets is no IPv6 address, or refuses it with another text than its first line,
+    which holds no part of the value, or chains the error that holds one:
+    `code.repo.add` and `code.repo.remote_branches` answer that text."""
+    with pytest.raises(ValueError) as refused:
+        parse_remote(value)
+    assert str(refused.value) == _FIRST_LINE
+    assert "made-up" not in str(refused.value)
+    assert refused.value.__cause__ is None
+    assert refused.value.__context__ is None or refused.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        # A host in brackets after a login and a `:` is added by its URL: the form
+        # keeps the sentence of a remote that is no HTTPS or SSH URL.
+        (
+            "git@[2001:db8::1]:acme/api.git",
+            "repository must use HTTPS or SSH; local and file remotes are not allowed",
+        ),
+        # An address with a zone is an address to the read of the brackets, and no host
+        # the registry holds.
+        (
+            "https://[2001:db8::1%25eth0]/acme/api.git",
+            "repository host must be an ASCII name (punycode for any other)",
+        ),
+        # The sentence on a credential stands before the rule on a square bracket.
+        (
+            "https://ci@git.example/acme/[team]/api.git",
+            "repository URLs must not contain credentials; pass the access token separately",
+        ),
+    ],
+)
+def test_a_remote_refused_for_another_reason_keeps_its_own_fixed_words(
+    value: str, words: str
+) -> None:
+    """Fails when `parse_remote` refuses one of these values with other words than its
+    own sentence, or with the first line: each holds a square bracket, and each is
+    refused for what stands before the rule on brackets."""
+    with pytest.raises(ValueError) as refused:
+        parse_remote(value)
+    assert str(refused.value) == words
+
+
+# Each row: a remote that holds a square bracket outside the brackets of its host,
+# written or percent-encoded, or an SSH URL whose login holds a percent-encoded `/` or
+# `:` or whose user info ends with a `:`, and beside it the same remote without that
+# character, which is taken.
+_OUTSIDE_THE_HOST = [
+    ("ssh://git@[git.example]@[2001:db8::1]/acme/api.git", "ssh://git@[2001:db8::1]/acme/api.git"),
+    (
+        "ssh://git%40%5Bgit.example%5D@[2001:db8::1]/acme/api.git",
+        "ssh://git%40corp@[2001:db8::1]/acme/api.git",
+    ),
+    (
+        "ssh://ci@[v1.made-up]@[2001:db8::1]/acme/api.git",
+        "ssh://ci@corp@[2001:db8::1]/acme/api.git",
+    ),
+    ("ssh://[2001:db8::1]/acme@[v1.made-up]/api.git", "ssh://[2001:db8::1]/acme@team/api.git"),
+    ("ssh://]@[2001:db8::1/acme/api.git", "ssh://[2001:db8::1]/acme/api.git"),
+    ("ssh://%5Bv1.made-up%5D@git.example/acme/api.git", "ssh://ci@git.example/acme/api.git"),
+    (
+        "ssh://git%40%5Bv1.made-up%5D@git.example/acme/api.git",
+        "ssh://git%40corp@git.example/acme/api.git",
+    ),
+    ("ssh://git@git.example/acme@[v1.made-up]/api.git", "ssh://git@git.example/acme@team/api.git"),
+    ("ssh://git.example/acme%40%5Bv1.made-up%5D/api.git", "ssh://git.example/acme%40team/api.git"),
+    ("git@git.example:acme@[v1.made-up]:api.git", "git@git.example:acme@team:api.git"),
+    ("git@git.example:acme/%5Bteam%5D.git", "git@git.example:acme/team.git"),
+    ("ssh://[git.example]@v1.made-up:2222/acme/api.git", "ssh://git@v1.made-up:2222/acme/api.git"),
+    ("https://git.example/acme/[team]/api.git", "https://git.example/acme/team/api.git"),
+    ("https://[2001:db8::1]:8443/acme%5D/api.git", "https://[2001:db8::1]:8443/acme/api.git"),
+    ("ssh://v1.made-up%2Fteam@git.example/acme/api.git", "ssh://git.example/acme/api.git"),
+    ("ssh://git%3Aci@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git"),
+    ("ssh://git:@git.example:2222/acme/api.git", "ssh://git@git.example:2222/acme/api.git"),
+    ("ssh://:@git.example:2222/acme/api.git", "ssh://git.example:2222/acme/api.git"),
+]
+
+
+@pytest.mark.parametrize(("refused", "taken"), _OUTSIDE_THE_HOST)
+def test_a_square_bracket_stands_only_around_an_address_in_the_host_position(
+    refused: str, taken: str
+) -> None:
+    """Fails when `parse_remote` takes a remote that holds a square bracket anywhere but
+    around the address in its host position, written or percent-encoded, in a URL or in
+    `login@host:path`, or an SSH URL whose login holds a percent-encoded `/` or `:` or
+    whose user info ends with a `:`; when it refuses one with another text than its
+    first line, which holds no part of the value; or when it refuses the same remote
+    without that character."""
+    with pytest.raises(ValueError) as error:
+        parse_remote(refused)
+    assert str(error.value) == _FIRST_LINE
+    assert error.value.__cause__ is None
+    spec = parse_remote(taken)
+    assert parse_remote(spec.url) == spec
+
+
+def test_text_beside_the_brackets_of_a_host_is_refused_whatever_the_url_split_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `parse_remote` leaves the place of a host's brackets to the URL split
+    of the interpreter, which not every interpreter checks: `parse_remote` refuses
+    text before the brackets of a host and text after them that is no port, so an
+    entry is named by the whole host its remote writes."""
+    monkeypatch.setattr(urllib.parse, "_check_bracketed_netloc", lambda netloc: None, raising=False)
+    urllib.parse.urlsplit.cache_clear()
+    try:
+        for value in (
+            "https://git.example[2001:db8::1]/acme/api.git",
+            "ssh://git@git.example[2001:db8::1]:2222/acme/api.git",
+            "https://[2001:db8::1]x/acme/api.git",
+            "ssh://git@[2001:db8::1]x:2222/acme/api.git",
+        ):
+            with pytest.raises(ValueError) as refused:
+                parse_remote(value)
+            assert str(refused.value) == _FIRST_LINE
+    finally:
+        urllib.parse.urlsplit.cache_clear()
+
+
+# Every SSH form `parse_remote` takes: a URL with a login and without, with a port and
+# without, on a name, on an address and on a host written as a number, `login@host:path`,
+# one whose path holds a percent-encoded percent sign before the code of a bracket
+# (decoded once it holds no bracket), and the SSH remotes taken beside the refused ones
+# above.
+_SSH_FORMS = sorted(
+    {
+        "ssh://git@git.example:2222/acme/api.git",
+        "ssh://git@git.example/acme/api.git",
+        "ssh://git.example:2222/acme/api.git",
+        "ssh://git.example/acme/api.git",
+        "ssh://git@[2001:db8::1]:2222/acme/api.git",
+        "ssh://git@[2001:db8::1]/acme/api.git",
+        "ssh://[2001:db8::1]:2222/acme/api.git",
+        "ssh://[2001:db8::1]/acme/api.git",
+        "ssh://git@2222/acme/api.git",
+        "ssh://2222/acme/api.git",
+        "git@git.example:acme/api.git",
+        "ssh://git.example/acme/%255Bteam%255D.git",
+        *(taken for _, taken in _OUTSIDE_THE_HOST if not taken.startswith("https:")),
+    }
+)
+
+
+def _ssh_arguments(git: str, remote: str, tmp_path: Path) -> list[str]:
+    """The arguments `git ls-remote <remote>` hands the ssh command: a stand-in that
+    writes its arguments to a file, each ended by a NUL, and exits, so nothing is
+    contacted."""
+    said = tmp_path / "arguments"
+    stub = tmp_path / "ssh"
+    stub.write_text(f"#!/bin/sh\nprintf '%s\\0' \"$@\" > {shlex.quote(str(said))}\nexit 1\n")
+    stub.chmod(0o755)
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "GIT_SSH_COMMAND": shlex.quote(str(stub)),
+        "GIT_SSH_VARIANT": "ssh",  # the variant that is handed a port as `-p <port>`
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    subprocess.run(
+        [git, "ls-remote", "--", remote], env=env, cwd=tmp_path, capture_output=True, timeout=60
+    )
+    return said.read_text().split("\0")[:-1]
+
+
+def _login_host_port(handed: list[str]) -> tuple[str, str, int]:
+    """The login, the host and the port of the arguments ssh is handed."""
+    arguments = iter(handed)
+    port = 22
+    for argument in arguments:
+        if argument == "-p":
+            port = int(next(arguments))
+        elif argument == "-o":
+            next(arguments)
+        elif not argument.startswith("-"):
+            # `[login@]host`: ssh reads the host after the last `@`.
+            login, _, host = argument.rpartition("@")
+            return login, host, port
+    raise AssertionError("git handed ssh no host")
+
+
+def _handed_to_ssh(git: str, remote: str, tmp_path: Path) -> tuple[str, int]:
+    """The host and the port `git ls-remote <remote>` hands the ssh command."""
+    return _login_host_port(_ssh_arguments(git, remote, tmp_path))[1:]
+
+
+@pytest.mark.parametrize("value", _SSH_FORMS)
+def test_the_host_and_the_port_git_is_handed_are_the_ones_the_parser_names(
+    value: str, tmp_path: Path
+) -> None:
+    """Fails when git, given the remote `parse_remote` stores for an SSH form it takes,
+    hands ssh another host or port than `remote_host` and `remote_port` read from that
+    remote: the entry's name, key and id, the port a job may reach and the host the
+    outbound host check reads are all read from the same text. Skips without git."""
+    git = shutil.which("git") or pytest.skip("needs git")
+    spec = parse_remote(value)
+    assert _handed_to_ssh(git, spec.url, tmp_path) == (
+        remote_host(spec.url),
+        remote_port(spec.url),
+    )
+
+
+@pytest.mark.parametrize(
+    "remote", ["ssh://git@git.example:/acme/api.git", "ssh://git@git.example:02222/acme/api.git"]
+)
+def test_the_host_and_the_port_of_a_remote_as_an_entry_holds_it_are_the_ones_git_is_handed(
+    remote: str, tmp_path: Path
+) -> None:
+    """Fails when git, given a remote as an operator's entry can hold it, with a `:` and
+    no port or a port with a leading zero, hands ssh another host or port than
+    `remote_host` and `remote_port` read from that text. Skips without git."""
+    git = shutil.which("git") or pytest.skip("needs git")
+    parse_remote(remote)
+    assert _handed_to_ssh(git, remote, tmp_path) == (remote_host(remote), remote_port(remote))
+
+
+@pytest.mark.parametrize("port", ["", ":2222"])
+@pytest.mark.parametrize("host", ["git.example", "[2001:db8::1]"])
+@pytest.mark.parametrize("user_info", ["", "git@", "git:@", ":@"])
+def test_the_login_the_host_and_the_port_of_an_ssh_url_the_parser_takes_are_the_ones_git_is_handed(
+    user_info: str, host: str, port: str, tmp_path: Path
+) -> None:
+    """Fails when git, given an SSH URL `parse_remote` takes as an operator's entry can
+    hold it, on a name or on an address in brackets, with a port or without, hands ssh
+    another login than the user name of the URL the parser stores for it, or another
+    host or port than `remote_host` and `remote_port` read from that text. Skips
+    without git."""
+    git = shutil.which("git") or pytest.skip("needs git")
+    remote = f"ssh://{user_info}{host}{port}/acme/api.git"
+    try:
+        spec = parse_remote(remote)
+    except AmbiguousHost:
+        return  # no job starts for a remote the parser refuses
+    handed = _ssh_arguments(git, remote, tmp_path)
+    assert _login_host_port(handed) == (
+        urllib.parse.urlsplit(spec.url).username or "",
+        remote_host(remote),
+        remote_port(remote),
+    )
+    if (user_info, host, port) == ("git@", "git.example", ":2222"):
+        assert handed[-4:] == ["-p", "2222", "git@git.example", "git-upload-pack '/acme/api.git'"]
+
+
+@pytest.mark.parametrize(
+    ("remote", "stored"),
+    [
+        ("https://:@git.example:8443/acme/api.git", "https://git.example:8443/acme/api.git"),
+        ("https://@git.example:8443/acme/api.git", "https://git.example:8443/acme/api.git"),
+        ("ssh://@git.example/acme/api.git", "ssh://git.example/acme/api.git"),
+    ],
+)
+def test_an_empty_user_info_and_a_colon_alone_under_https_are_taken(
+    remote: str, stored: str
+) -> None:
+    """Fails when `parse_remote` refuses an HTTPS URL whose user info is empty or a `:`
+    alone, or an SSH URL whose user info is empty, or stores one with its user info: the
+    rule on a `:` in the user info is asked of an SSH URL only, and an empty user info
+    names no login."""
+    assert parse_remote(remote).url == stored
 
 
 @pytest.mark.parametrize(
@@ -420,6 +1085,33 @@ def test_entries_over_paths_under_the_same_folders_resolve_each_to_its_own(
     assert repo_scope.resolve_repository("acme", repo_tag(api.git_remote)) is None
 
 
+def test_entries_over_paths_named_by_two_addresses_in_brackets_resolve_each_to_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when two entries over paths whose names start with two IPv6 addresses in
+    brackets, each written with a dotted quad, are not two repositories: each has the id
+    a checkout of its address names, its name, its code namespace, its id and its URL
+    resolve to its own code namespace, its name is shown for its id, and a branch row of
+    each has a mirror name of its own."""
+    api = entry("code-api", "[2001:db8::0.0.0.1]/acme/api", "/srv/git/acme/api.git")
+    team = entry("code-team", "[2001:db8::0.0.0.2]/acme/api", "/srv/git/team/api.git")
+    urls = [f"https://{cfg.repo}.git" for cfg in (api, team)]
+    tags = _tags(monkeypatch, api, team)
+    assert tags == [reference_tag(url) for url in urls]
+    assert all(tags) and tags[0] != tags[1]
+    # a port after the brackets of a name is no part of the id
+    assert entry_tag(api.git_remote, "[2001:db8::0.0.0.1]:8443/acme/api") == tags[0]
+    assert set(repo_scope.repo_names("acme")) == set(tags)
+    for cfg, tag, url in zip((api, team), tags, urls, strict=True):
+        for ref in (cfg.repo, cfg.namespace, tag, url):
+            found = repo_scope.resolve_repository("acme", ref)
+            assert found is not None, ref
+            assert found.code_namespace == cfg.namespace, ref
+        assert repo_scope.shown_reference("acme", tag.removeprefix("repo:"), cfg.repo) == cfg.repo
+    mirrors = {repo_registry.git_dir_for("acme", c.repo, c.git_remote) for c in (api, team)}
+    assert len(mirrors) == 2
+
+
 def test_entries_over_paths_whose_first_folders_hold_an_at_sign_have_the_ids_of_their_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -495,6 +1187,255 @@ def test_an_entry_over_a_path_named_on_an_alias_of_a_host_has_the_id_of_that_hos
         entry("code-public", "acme/api", "/srv/git/acme/team.git"),
     )
     assert tags[0] == tags[1] == repo_tag(f"{PUBLIC_HOST}/acme/api") != ""
+
+
+# A path on the server as `code.repo.add` takes it, and the path Loom then reads: as
+# written, with the spaces around it cut and a repeated `/` at its start dropped; a
+# `file` URL with an empty authority, its path percent-decoded. The rest is folded by
+# the admission (`local_paths.admit`), which follows no link.
+_SERVER_PATHS = [
+    ("/srv/a", "/srv/a"),
+    (" /srv/a/ ", "/srv/a/"),
+    ("//srv/a", "/srv/a"),  # two at the start are a spelling the platform keeps
+    ("///srv//a", "/srv//a"),
+    ("file:////srv/a", "/srv/a"),
+    ("file:///srv/a", "/srv/a"),
+    ("FILE:///srv/a", "/srv/a"),
+    ("file:///srv/a%20b", "/srv/a b"),
+    ("file:///srv/a@[x]/b", "/srv/a@[x]/b"),
+    ("/srv/..a/.b/c..", "/srv/..a/.b/c.."),  # a dot in a name is no dot segment
+    ("/srv/a/.git", "/srv/a/.git"),
+]
+_NOT_A_SERVER_PATH = (
+    "a path on the server is written as an absolute path, or as file:/// followed by one"
+)
+_NOT_A_FILE_URL = (
+    "a file URL names a path on the server as file:///<absolute path>: no host (localhost "
+    "included), no query, no fragment, and escapes that decode as UTF-8"
+)
+_NO_CONTROL_CHARACTER = "a path on the server holds no control character"
+_NO_DOT_SEGMENT = "a path on the server holds no `.` or `..` segment"
+# What is written as a path on the machine and names none on the server.
+_WRITTEN_AS_NO_SERVER_PATH = [
+    ("file://localhost/srv/a", _NOT_A_FILE_URL),  # every authority, this one included
+    ("file://git.example/srv/a", _NOT_A_FILE_URL),
+    ("file://%2Fsrv/a", _NOT_A_FILE_URL),  # an authority that decodes to a path
+    ("file://[x/a]/b", _NOT_A_FILE_URL),
+    ("file://user@/srv/a", _NOT_A_FILE_URL),
+    ("file:///srv/a?ref=main", _NOT_A_FILE_URL),
+    ("file:///srv/a#main", _NOT_A_FILE_URL),
+    ("file:///srv/%ff", _NOT_A_FILE_URL),  # a byte that is not UTF-8
+    ("file://", _NOT_A_FILE_URL),
+    # A path is compared with the listed directories as text, and on the disk a `..` is
+    # applied after the links before it: with one, the text and the place could differ.
+    ("/srv/a/../b", _NO_DOT_SEGMENT),
+    ("/srv/a/./b", _NO_DOT_SEGMENT),
+    ("/srv/a/..", _NO_DOT_SEGMENT),
+    ("/srv/a/.", _NO_DOT_SEGMENT),
+    ("/../etc", _NO_DOT_SEGMENT),
+    ("file:///srv/a/../b", _NO_DOT_SEGMENT),
+    ("file:///srv/a/./b", _NO_DOT_SEGMENT),
+    ("file:///srv/a/..", _NO_DOT_SEGMENT),
+    ("file:///%2e%2e/etc", _NO_DOT_SEGMENT),
+    ("file:///srv/a/%2E/b", _NO_DOT_SEGMENT),
+    ("~/src/a", _NOT_A_SERVER_PATH),
+    ("./a", _NOT_A_SERVER_PATH),
+    ("../a", _NOT_A_SERVER_PATH),
+    ("C:/src/a", _NOT_A_SERVER_PATH),
+    ("C:\\src\\a", _NOT_A_SERVER_PATH),
+    ("ext::/srv/a", _NOT_A_SERVER_PATH),
+    ("git@/srv/a", _NOT_A_SERVER_PATH),
+    ("\u200b/srv/a", _NOT_A_SERVER_PATH),
+]
+# What names no path on the server, and the sentence that says so.
+_NO_SERVER_PATH = [
+    *_WRITTEN_AS_NO_SERVER_PATH,
+    ("", _NOT_A_SERVER_PATH),
+    ("/srv/a\nb", _NO_CONTROL_CHARACTER),
+    ("/srv/a\x7fb", _NO_CONTROL_CHARACTER),
+    ("file:///srv/%00", _NO_CONTROL_CHARACTER),
+    ("file:///srv/a%0Ab", _NO_CONTROL_CHARACTER),
+    ("file:///srv/a%C2%85b", _NO_CONTROL_CHARACTER),
+    ("/" + "a" * REFERENCE_CHARS_MAX, f"at most {REFERENCE_CHARS_MAX} characters"),
+]
+
+
+@pytest.mark.parametrize(("value", "path"), _SERVER_PATHS)
+def test_a_path_on_the_server_is_an_absolute_path_or_a_file_url_with_no_authority(
+    value: str, path: str
+) -> None:
+    """Fails when a spelling `code.repo.add` takes names another path than the one
+    written, when a `file` URL's path is not percent-decoded once, or when a path
+    keeps a repeated `/` at its start, which no listed directory starts with: the path
+    is what Loom walks, stores, mounts and gives git, so it is read here and nowhere
+    else."""
+    assert written_as_path(value)
+    assert server_path(value) == path
+
+
+@pytest.mark.parametrize(("value", "why"), _NO_SERVER_PATH)
+def test_what_names_no_path_on_the_server_is_refused_with_its_sentence(
+    value: str, why: str
+) -> None:
+    """Fails when a `file` URL with an authority (`localhost` included), a query, a
+    fragment or an escape that is not UTF-8, a path with a `.` or `..` segment, written
+    or percent-encoded, a relative path, a path with a drive letter or after a
+    remote-helper prefix, a path with a control character or a value over the reference
+    length names a path on the server, or is refused with another sentence."""
+    with pytest.raises(ValueError, match=re.escape(why)):
+        server_path(value)
+
+
+@pytest.mark.parametrize(
+    "value", [value for value, _ in (*_SERVER_PATHS, *_WRITTEN_AS_NO_SERVER_PATH)]
+)
+def test_a_value_written_as_a_path_names_no_remote(value: str) -> None:
+    """Fails when a value written as a path on the machine is also one `parse_remote`
+    takes: the one user's path and everybody's remote would then be the same text, and
+    which rule reads it would depend on who asks."""
+    assert written_as_path(value)
+    assert not repo_registry.valid_repo(value)
+
+
+def test_a_relative_name_of_two_parts_is_a_remote_and_no_path() -> None:
+    """Fails when `owner/name` is read as a path on the machine: it names a repository
+    on the public host, for the one user of a single-user server too."""
+    assert not written_as_path("acme/widgets")
+    assert repo_registry.valid_repo("acme/widgets")
+
+
+# A stored path and the name of the entry added by it.
+_PATH_NAMES = [
+    ("/work/team/src/a", "local/c2a379371d/a"),
+    ("/work/team/src/b", "local/ff2c152f67/b"),
+    ("/srv/a", "local/b068a6cef8/a"),
+    ("/srv/My Repo.git", "local/410b07617a/my-repo"),
+    # No ASCII letter or digit in the last segment: the hash stands in for the slug.
+    ("/srv/日本語", "local/add20f0f55/add20f0f55"),
+    ("/srv/repo/.git", "local/4b45de8d05/4b45de8d05"),
+]
+
+
+@pytest.mark.parametrize(("path", "name"), _PATH_NAMES)
+def test_a_path_names_its_entry_by_a_hash_of_the_path_and_a_slug(path: str, name: str) -> None:
+    """Fails when the name of an entry added by path changes for a path (a registered
+    entry is found by it), is not lower case, is one `parse_remote` takes, or gives no
+    id or no code namespace: a last segment with no ASCII letter or digit, and a path
+    that ends in `/.git`, take the hash as their slug."""
+    assert path_repo_name(path) == name == name.lower()
+    assert is_path_repo(name)
+    assert not repo_registry.valid_repo(name)
+    assert re.fullmatch(r"repo:[0-9a-f]{10}", entry_tag(path, name))
+    assert repo_registry.namespace_for(name, "main").startswith("code-")
+    assert repo_registry.namespace_for(name, "main") != "code-"
+
+
+def test_paths_under_the_same_folders_are_two_repositories() -> None:
+    """Fails when two paths that share their folders, or their last segment, have one
+    name or one id: each path is a repository of its own."""
+    names = [path_repo_name(p) for p in ("/work/team/src/a", "/work/team/src/b", "/srv/a")]
+    assert len(set(names)) == 3
+    ids = [entry_tag(p, n) for p, n in zip(("/x", "/x", "/x"), names, strict=True)]
+    assert len(set(ids)) == 3
+
+
+def test_the_id_of_an_entry_added_by_path_depends_on_its_name_alone() -> None:
+    """Fails when the id of an entry added by path changes with the remote it stores:
+    the name holds the hash of the path, so the id of a registered entry stays when the
+    path is written another way."""
+    name = path_repo_name("/work/team/src/a")
+    assert entry_tag("/work/team/src/a", name) == entry_tag("/elsewhere", name) == "repo:3182bfdd65"
+
+
+def test_an_operator_entry_over_a_path_keeps_the_id_of_its_name() -> None:
+    """Fails when the id of an entry the operator configured over a path, which is named
+    as the operator wrote it, depends on the path: two such entries of one name have one
+    id, the id of the name."""
+    over_a = entry_tag("/work/team/src/a", "acme/widgets")
+    assert over_a == entry_tag("/work/team/src/b", "acme/widgets") == "repo:f60ecdb16e"
+    assert not is_path_repo("acme/widgets")
+
+
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "acme/widgets",
+        "local/widgets",
+        "local/c2a379371/a",  # nine hex
+        "local/C2A379371D/a",
+        "local/c2a379371d/A",
+        "local/c2a379371d/",
+        "local/c2a379371d/a/b",
+        "local/c2a379371d/a\n",
+        " local/c2a379371d/a",
+        "git.example/local/c2a379371d/a",
+    ],
+)
+def test_no_other_name_is_one_of_an_entry_added_by_path(repo: str) -> None:
+    """Fails when a name `path_repo_name` does not give is read as the name of an entry
+    added by path: the rule that stops a clone or fetch of such an entry would then
+    stop an entry the operator configured or one added by its remote."""
+    assert not is_path_repo(repo)
+
+
+_READS_AS_PATH_ENTRY = (
+    "repository remote must not read as local/<10 hex>/<name>, the name of a repository "
+    "added by path"
+)
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://local/c2a379371d/a",
+        "https://local/c2a379371d/a.git",
+        "git@local:c2a379371d/a",
+        "ssh://git@local/c2a379371d/a.git",
+        "https://LOCAL/c2a379371d/A",  # the key folds the letter case
+        "https://local/C2A379371D/a",  # of the hex digits too
+        "https://local/c2a379371d/%61",  # and a percent-escape
+        "https://local:8443/c2a379371d/a",  # the name and the id drop the port
+        "https://local./c2a379371d/a",  # the key drops the dot after the host
+        "https://local/c2a379371d/a/deeper",  # the id is hashed over three parts
+        "https://github.com/local/c2a379371d/a",  # a name on the public host has no host
+        # the name keeps a `.git` that the key drops: it is compared as written too
+        "https://github.com/local/c2a379371d/.git.git",
+    ],
+)
+def test_no_remote_reads_as_an_entry_added_by_path(remote: str) -> None:
+    """Fails when `parse_remote` takes a remote whose name, key or id is the one of the
+    entry added by the path `/work/team/src/a`, or whose name as written has the form
+    of one: that entry and one over the remote would share a name, a mirror (named
+    from the key) or an id, and the name would no longer tell a repository added by
+    path from one added by its remote."""
+    path_name = path_repo_name("/work/team/src/a")
+    assert path_name == "local/c2a379371d/a" and is_path_repo(path_name)
+    with pytest.raises(ValueError) as refused:
+        parse_remote(remote)
+    assert str(refused.value) == _READS_AS_PATH_ENTRY
+    assert not isinstance(refused.value, CredentialInUrl)
+    assert not repo_registry.valid_repo(remote)
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://local/c2a379371/a",  # nine hex
+        "https://local/c2a379371dd/a",  # eleven
+        "https://local/c2a379371g/a",  # no hex
+        "https://locals/c2a379371d/a",
+        "https://local.example/c2a379371d/a",
+        "https://git.example/local/c2a379371d/a",
+        "https://local/widgets",
+    ],
+)
+def test_a_remote_that_only_looks_like_one_is_taken(remote: str) -> None:
+    """Fails when the refusal of a remote that reads as an entry added by path reaches
+    a remote that does not: another count of hex digits, another host, a name with a
+    host before `local`."""
+    spec = parse_remote(remote)
+    assert not is_path_repo(spec.repo)
+    assert not is_path_repo(repo_key(spec.repo, spec.url))
 
 
 @pytest.mark.parametrize(
@@ -793,7 +1734,7 @@ def test_an_entry_is_named_through_the_one_function_of_its_remote_and_its_name()
     reference a request, a document, a command, a checkout or a benchmark seed names is
     reduced by `identity_parts` and hashed by `reference_tag`. The count is every call
     site: a new one is a new reader of an entry's id, and is added here."""
-    assert _entry_loads(SERVER.parent) == (15, [])
+    assert _entry_loads(SERVER.parent) == (16, [])
 
 
 # A module of a source tree and the lines of it the walk names; none for a module that
@@ -934,15 +1875,17 @@ def test_the_walk_names_each_other_way_to_reach_the_registry_reduction(tmp_path:
 
 # The two client packages: the commands of the Python SDK and of the server package.
 CLIENTS = ("sdk/python/loom", "server/cli")
-# Each function of CLIENTS that asks git for the URL of a remote, with the function of
-# the one reduction its value goes through there, before a part of it is compared, sent
-# or printed: sdk/python/loom/_checkout.py holds the SDK's, and
-# server/code/domain/index/remote.py the server package's.
+# Each function of CLIENTS that asks git for the URL of a remote, with the function its
+# value goes through there, before a part of it is compared, sent or printed: the
+# reading of a checkout's remote, which names no repository for one whose text before
+# its host holds a `/` or a square bracket. sdk/python/loom/_checkout.py holds the
+# SDK's, and server/code/domain/index/remote.py the server package's.
 REMOTE_READERS = {
-    ("sdk/python/loom/_checkout.py", "origin_repo"): "without_user_info",
-    ("sdk/python/loom/_checkout.py", "push_remote"): "canonical_remote",
-    ("server/cli/native_memory.py", "checkout_remote"): "without_user_info",
-    ("server/cli/doctor_client.py", "_checkout_slug"): "identity_parts",
+    ("sdk/python/loom/_checkout.py", "origin_repo"): "checkout_reference",
+    ("sdk/python/loom/_checkout.py", "push_remote"): "checkout_reference",
+    ("sdk/python/loom/_checkout.py", "work_line"): "checkout_reference",
+    ("server/cli/native_memory.py", "checkout_remote"): "checkout_reference",
+    ("server/cli/doctor_client.py", "_checkout_slug"): "checkout_reference",
 }
 # The functions of CLIENTS that cut a `.git` suffix, which a pattern that takes an owner
 # or a name out of a remote does: the SDK's reduction, and the comparison of the source
