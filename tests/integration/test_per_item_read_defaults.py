@@ -22,7 +22,7 @@ asked and kept for x, gets the question and, once x answers, the answer.
 The collection limits bound a read that asks, never one a caller makes on purpose: with
 both at `off`, x's deliberate reads (`memory.search`, `memory.get`, `knowledge.get`,
 `knowledge.outline` and the download of `P`, `knowledge.search`, `search.query`) from this
-release's SDKs over HTTP, and as MCP tool calls from a client of any release, serve w's
+release's clients over HTTP, and as MCP tool calls from a client of any release, serve w's
 row, x's kept row and `P`, r's none of them, and neither answer counts; the previous
 release's SDK is served `P` and x's kept row, and not w's. x's agent fetches, outlines and
 downloads `P` whole, and r's fetch of it answers as one of a missing document. A bot that
@@ -502,18 +502,18 @@ async def test_a_deliberate_read_serves_per_item_content_by_its_check_at_any_lim
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With `P`'s collection at `recall_per_item: off` and `bulk_per_item: off`. Fails when
-    a deliberate read from this release's SDKs over HTTP, or as an MCP tool call from a
+    a deliberate read from this release's clients over HTTP, or as an MCP tool call from a
     client of any release, does not serve x the row w wrote, x's kept row or `P`, serves r
     any of them, or counts what it left out: no limit bounds a read the caller makes on
     purpose, and such a read counts nothing. Fails too when the previous release's SDK is
     not served `P` by a knowledge read, its search or its download, or x's kept row by
-    `memory.get`, or is served w's row by either memory read."""
+    either memory read, or is served w's row by either."""
     w = writes.w
     await writes.read(w.item_p)
     await writes.ok("kept-note", NOTE)
     set_limits(monkeypatch, recall="off", bulk="off")
-    # Each SDK of this release over HTTP, and MCP tool calls with no build and with the
-    # previous release's.
+    # Each client of this release the build map names, over HTTP, and MCP tool calls with
+    # no build and with the previous release's.
     current = [
         *(({"X-Loom-SDK": release_build(client)}, False) for client in sorted(PER_ITEM_RELEASE)),
         ({}, True),
@@ -528,8 +528,6 @@ async def test_a_deliberate_read_serves_per_item_content_by_its_check_at_any_lim
         assert reads == dict.fromkeys(reads, False), (headers, mcp)
         assert entries == [None] * len(entries), (headers, mcp)
     earlier, _ = await _deliberate(w, "xw", {"X-Loom-SDK": previous_build("loom-py")})
-    # Its search ranks none of x's kept rows: the ranked legs name no writer.
-    del earlier["memory.search B"]
     unserved = ("memory.search A", "memory.get A")
     assert earlier == {read: read not in unserved for read in earlier}
 
