@@ -1059,8 +1059,10 @@ _MAX_ERROR_CHARS = 200
 # What stands around the apostrophe of a word's contraction or possessive ("can't",
 # "namespace's", "eu-1's", "I'm"), read from behind the mark: such a mark is part of the
 # word, and no quote mark. Two word characters stand before it, or a digit, or the word
-# "I", so the mark after a one-letter string prefix (b'…') is not one.
-_IN_A_WORD = r"(?:(?<=\w{2}')|(?<=\d')|(?<=\bI'))(?=(?:s|t|d|m|re|ve|ll)\b)"
+# "I", so the mark after a one-letter string prefix (b'…') is not one. A value quoted
+# directly after such characters reads the same way where it starts as a word ends, so a
+# message puts a space or punctuation before the mark that opens a value.
+_IN_A_WORD = r"(?:(?<=\w{2}')|(?<=[\dI]'))(?=(?:s|t|d|m|re|ve|ll)\b)"
 # A quoted span: two marks of one kind, read left to right. A single mark opens a span
 # only where no word character stands before it, so neither a word's apostrophe nor the
 # mark that ends "holders'" opens one.
@@ -1076,8 +1078,9 @@ _PAIRED_RE = re.compile(rf"(?:[^'\"]+|'{_IN_A_WORD}|(?:{_QUOTED_RE.pattern})(?!\
 # a long line looks for before anything else, and reads a run of them once.
 _ESCAPED_QUOTE_RE = re.compile(r"\\(?<!\\\\)(?:\\\\)*+['\"]")
 # A line whose only mark ends a word: a `'` after two word characters ("holders'") or a
-# mark of either kind after a digit (`5"`), with no word character after it.
-_LONE_MARK_RE = re.compile(r"[^'\"]*(?:\w{2}'|\d['\"])(?!\w)[^'\"]*")
+# mark of either kind after a digit (`5"`), with no word character after it. The text
+# before the mark is read once: what stands before the mark is read from behind it.
+_LONE_MARK_RE = re.compile(r"[^'\"]*+(?:(?<=\w{2})'|(?<=\d)['\"])(?!\w)[^'\"]*+")
 _FROM_FIRST_MARK_RE = re.compile(r"['\"].*")
 # Exceptions whose quoted span is a Python identifier or dotted module path,
 # never caller text: NameError("name 'x' is not defined"),
@@ -1155,11 +1158,11 @@ def validation_error_text(errors: Sequence[Mapping[str, Any]]) -> str:
     as does the note a listed message ends with (`line_place`); the bound then cuts only
     the message. The errors after the first follow in order while each fits the bound
     whole: the text ends at the first that does not, and `; …` ends a text that leaves
-    errors out. The bound reads the joined text as one line, so a message whose quote
-    marks do not pair ends the row's text at that message's first mark, the errors after
-    it included. Takes the JSON-safe list `validation_errors()` builds for the 422 body, so
-    the response and the two ledgers describe the failure in the same words, or a
-    pydantic error's own `errors()`."""
+    errors out. The bound reads the joined text as one line, so where it cannot pair the
+    quote marks of one message with certainty, the row's text ends at the first mark of
+    the whole text, which can stand in an earlier error's message. Takes the JSON-safe
+    list `validation_errors()` builds for the 422 body, so the response and the two
+    ledgers describe the failure in the same words, or a pydantic error's own `errors()`."""
     parts: list[str] = []
     for err in errors or []:
         if not isinstance(err, Mapping):

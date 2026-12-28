@@ -44,6 +44,7 @@ from server.memory.domain import (
     query_planner,
     retrieval_calibration,
 )
+from server.observability import event_args
 from server.storage import frontend_assets
 from server.tracker.api.models import (
     MAX_FRAME_CHARS,
@@ -265,6 +266,22 @@ CASES: list[tuple[str, Callable[[str], object], str, str]] = [
     ("forget_requests.forget_sentences", _forget, "", "forget that I like jazz. "),
     ("definitions._untemplated nested lists", _nested_lists, "", "Q<"),
     ("definitions._nouns namespaces", _constructor, "", "a::"),
+    ("event_args.bounded_error quoted spans", event_args.bounded_error, "", "x 'a' "),
+    ("event_args.bounded_error words' apostrophes", event_args.bounded_error, "", "can't "),
+    ("event_args.bounded_error marks after a word", event_args.bounded_error, "", "ab'cd "),
+    ("event_args.bounded_error escaped marks", event_args.bounded_error, "", "\\' "),
+    (
+        "event_args.bounded_error backslashes in a span",
+        _then(event_args.bounded_error, "' y"),
+        "x '",
+        "\\",
+    ),
+    (
+        "event_args.bounded_error backslashes before a lone mark",
+        _then(event_args.bounded_error, "' y"),
+        "x ",
+        "\\",
+    ),
 ]
 
 

@@ -319,6 +319,9 @@ def test_error_message_is_first_line_redacted_and_bounded() -> None:
         ("x's key 'secret' fails", "x'…'"),
         ("caller's ''secret ' isn't valid", "caller'…'"),
         ('caller\'s ""secret"" isn\'t valid', "caller'…'"),
+        ('refuses xy" secret', "refuses xy'…'"),
+        ("refuses xy'secret", "refuses xy'…'"),
+        ("CAN'T OPEN 'secret'", "CAN'…'"),
     ],
     ids=[
         "escaped_single",
@@ -358,6 +361,9 @@ def test_error_message_is_first_line_redacted_and_bounded() -> None:
         "possessive_after_one_character",
         "empty_pair_before_a_value",
         "empty_double_pair_before_a_value",
+        "lone_double_mark_after_a_letter",
+        "lone_mark_before_a_word_character",
+        "upper_case_ending",
     ],
 )
 def test_error_message_ends_at_the_first_mark_of_a_line_it_cannot_pair(
@@ -375,9 +381,9 @@ def test_error_message_ends_at_the_first_mark_of_a_line_it_cannot_pair(
 
 
 def test_error_message_keeps_no_bytes_value_an_exception_echoes() -> None:
-    """The `repr` of bytes opens its value directly after a letter. Fails when the mark
-    after that letter is read as a word's apostrophe, which keeps a value that starts as
-    a contraction ends."""
+    """The `repr` of bytes opens its value directly after a letter, and each line here
+    ends at that mark. Fails when the row keeps a part of a bytes value an exception of
+    the standard library echoes."""
     import ipaddress
 
     from server.observability.event_args import bounded_error
@@ -474,7 +480,8 @@ def test_error_message_with_marks_it_can_pair_keeps_the_words_between_them() -> 
 
 def test_a_validation_message_it_cannot_pair_ends_the_text_of_the_errors_after_it() -> None:
     """The bound reads the joined text of a request's validation errors as one line. Fails
-    when the row keeps an error that stands after a message whose marks do not pair."""
+    when the row keeps an error that stands after a message whose marks do not pair, or
+    text after the first mark of an error before it."""
     from server.observability.event_args import bounded_error, validation_error_text
 
     text = validation_error_text(
@@ -487,6 +494,13 @@ def test_a_validation_message_it_cannot_pair_ends_the_text_of_the_errors_after_i
     assert bounded_error(text) == ("str", text[: text.index("'")] + "'…'")
     paired = text.replace("'secret", "'secret'")
     assert bounded_error(paired) == ("str", paired.replace("'secret'", "'…'"))
+    after = validation_error_text(
+        [
+            {"loc": ("body", "kind"), "msg": "Input should be 'fact' or 'decision'"},
+            {"loc": ("body", "name"), "msg": "Value error, cannot read 'secret or the rest"},
+        ]
+    )
+    assert bounded_error(after) == ("str", "body.kind: Input should be '…'")
 
 
 def test_an_identifier_error_keeps_no_identifier_of_a_line_it_cannot_pair() -> None:
