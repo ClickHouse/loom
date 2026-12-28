@@ -622,22 +622,14 @@ class Runner:
         for name in ("B", "C"):
             await self.blocking(self.d.restart_server, name)
 
-    def check_background(self) -> None:
-        """Fails the run once an erasure's own task did: its saga may never have been sent, and
-        a wait for it would only time out."""
-        for t in self.background:
-            if t.done() and t.exception():
-                raise GateError(f"{self.phase}: an erasure stopped: {t.exception()!r}")
-
     async def wait_f4_done(self) -> None:
         """Every erasure completed, org D deleted, each owed retirement done and a compaction
-        pass through its tables since B and C restarted; or org D's deletion ended short of
-        `done`, an I2 violation."""
+        pass through its tables since B and C restarted; or, each an I2 violation, org D's
+        deletion ended short of `done`, or past the wait only failed erasures are open."""
         org = schedule.ORGS[3]
         d = self._replicated()
         end = time.monotonic() + 3000
         while True:
-            self.check_background()
             pending = [e for e in self.wl.ledger.erasures if e.open()]
             step = await self.blocking(d.org_deletion_step, org)
             owed = await self.blocking(d.retirements_owed)
