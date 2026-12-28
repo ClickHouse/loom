@@ -1139,7 +1139,7 @@ over the `memory` table. This example requires a full server with
 from loom import Agent
 
 WRITERS_BY_WEEK = """
-SELECT toStartOfWeek(created_at, 1) AS week, uniqExact(actor) AS writers, count() AS memories
+SELECT toStartOfWeek(created_at) AS week, uniqExact(actor) AS writers, count() AS memories
 FROM memory
 WHERE status IN ('active', 'conflicted')
 GROUP BY week

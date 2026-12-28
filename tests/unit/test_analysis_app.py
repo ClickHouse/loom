@@ -137,7 +137,7 @@ def test_a_refusal_naming_a_scope_setting_quotes_no_clickhouse_text(
     assert f"{prefix}loom_sig" not in str(caught.value) and "quoting" not in str(caught.value)
     # The name can come from the statement ClickHouse quotes: no cause is made up.
     assert "Code 62" in str(caught.value) and "must not set" not in str(caught.value)
-    assert "does not quote a message that names Loom's analysis settings" in str(caught.value)
+    assert "Syntax error" not in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -160,7 +160,7 @@ def test_a_refusal_naming_a_scope_setting_quotes_no_clickhouse_text(
         ),
     ],
 )
-def test_a_refused_change_of_an_analysis_setting_says_so(
+def test_a_refusal_names_only_the_error_code_and_name(
     monkeypatch: pytest.MonkeyPatch, ready: None, message: str, shown: str
 ) -> None:
     code = message.removeprefix("Code: ").split(".")[0]
@@ -168,12 +168,11 @@ def test_a_refused_change_of_an_analysis_setting_says_so(
     monkeypatch.setattr(app.store, "run_statement", _failing(refused))
     with pytest.raises(ValidationError) as caught:
         asyncio.run(app.handle_insights_query(_query()))
-    assert f"ClickHouse refused the statement with {shown}: " in str(caught.value)
-    assert "a statement must not set Loom's analysis settings" in str(caught.value)
+    assert f"ClickHouse refused the report with {shown}" in str(caught.value)
     assert "SQL_loom_" not in str(caught.value)
 
 
-def test_a_statement_using_unhex_keeps_clickhouse_s_cause(
+def test_a_type_error_does_not_quote_the_query_or_values(
     monkeypatch: pytest.MonkeyPatch, ready: None
 ) -> None:
     failed = (
@@ -185,10 +184,9 @@ def test_a_statement_using_unhex_keeps_clickhouse_s_cause(
     with pytest.raises(ValidationError) as caught:
         asyncio.run(app.handle_insights_query(_query()))
     answer = str(caught.value)
-    assert "Illegal types of arguments (String, UInt8) of function plus" in answer
+    assert "Illegal types of arguments" not in answer
     assert "ILLEGAL_TYPE_OF_ARGUMENT" in answer and "must not set" not in answer
-    # A statement's literal looks like a key's: it is cut out all the same.
-    assert "SELECT unhex(…) + 1" in answer and "4142" not in answer
+    assert "SELECT" not in answer and "4142" not in answer
 
 
 def test_a_quote_cut_short_leaves_no_part_of_a_key_literal(
@@ -199,7 +197,7 @@ def test_a_quote_cut_short_leaves_no_part_of_a_key_literal(
     monkeypatch.setattr(app.store, "run_statement", _failing(leak))
     with pytest.raises(ValidationError) as caught:
         asyncio.run(app.handle_insights_query(_query()))
-    assert "x" * 360 in str(caught.value) and "3636" not in str(caught.value)
+    assert "x" * 360 not in str(caught.value) and "3636" not in str(caught.value)
 
 
 @pytest.mark.parametrize("code", [62, 209])

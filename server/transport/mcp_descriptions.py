@@ -3378,12 +3378,11 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The answer's citation check matches the statement itself, not a digest the answer
     # writes (`_sql_match` in server/assistant/app/evidence.py).
     "insights.query": (
-        "Run one read-only SQL SELECT (or WITH) over the tables insights.catalog lists, "
-        "for questions no other read answers: counts, rankings and trends over memories, "
-        "conflicts, usage, documents and the request ledger. It reads only this namespace's "
-        "rows, deleted and replaced versions excluded (FINAL is applied for you), and "
-        "returns at most `limit` rows: aggregate rather than page. A statement over a cap "
-        "fails with the cap it hit; add a time or key filter. Show the statement its "
+        "Run a report SELECT over one insights.catalog table or docs_<name>. Use "
+        "catalog fields, count(), sum, avg, min, max, uniqExact and toStartOfMonth. "
+        "Use AND between WHERE comparisons. GROUP BY and ORDER BY selected names or "
+        "AS aliases. No arbitrary SQL. Compare sets with SELECT (SELECT count() FROM "
+        "docs_a), (SELECT count() FROM docs_b). Show the statement its "
         "result returns, comment lines included, else the SQL as sent, in a fenced sql "
         "block: that block is its citation."
     ),
@@ -3595,16 +3594,11 @@ TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "never lists a SQL user's other namespaces, and grants nothing."
 )
 TOOL_DESCRIPTIONS["insights.query"] = (
-    "Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` "
-    "lists when the server sets `LOOM_CH_ANALYSIS_ENABLED=true`. Use for "
-    "counts, rankings and trends over memories, conflicts, usage, documents "
-    "and the request ledger. It reads only this namespace's rows, deleted "
-    "and replaced versions excluded "
-    "(FINAL is applied for you), and returns at most `limit` rows: aggregate "
-    "rather than page. A statement over a cap fails with the cap it hit; add "
-    "a time or key filter. Cite the answer's `sql_digest` with the statement. "
-    "Name document sets in `doc_sets` and read each as `docs_<name>` (source_uri, "
-    "title, tags, source_link, dated_at, created_at); join with `source_uri IN "
-    "(SELECT source_uri FROM docs_<name>)`, and count mirrored documents from the "
-    "set's own columns, since `documents` holds only this namespace's."
+    "Run a scoped report SELECT over one insights.catalog table or docs_<name>. "
+    "Use columns, count(), sum, avg, min, max, uniqExact and toStartOfMonth. "
+    "Use AND between WHERE comparisons. GROUP BY and ORDER BY selected names or "
+    "AS aliases. No arbitrary SQL, joins, WITH or SETTINGS. Set limit to cap rows. "
+    "Name document sets in doc_sets (source_uri, title, tags, source_link, dated_at, "
+    "created_at). Compare them with SELECT (SELECT count() FROM docs_a), "
+    "(SELECT count() FROM docs_b). Cite sql_digest with the statement."
 )

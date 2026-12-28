@@ -1333,9 +1333,9 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `atomic`, `standard` | 11 | 25,853 | 25.9 | 6,463 |
 | `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 53 | 70,377 | 70.4 | 17,594 |
-| `assistant`, `standard` | 38 | 69,353 | 69.4 | 17,338 |
-| `all`, `standard` | 88 | 146,535 | 146.5 | 36,633 |
+| `readonly`, `standard` | 54 | 74,006 | 74.0 | 18,501 |
+| `assistant`, `standard` | 39 | 72,941 | 72.9 | 18,235 |
+| `all`, `standard` | 89 | 150,164 | 150.2 | 37,541 |
 | `context`, `standard` | 4 | 12,811 | 12.8 | 3,202 |
 | `core+context`, `standard` | 11 | 30,474 | 30.5 | 7,618 |
 | `coding+context`, `standard` | 26 | 51,591 | 51.6 | 12,897 |
@@ -1355,10 +1355,10 @@ Other combinations of the selectors:
 | `coding+context`, `compact` | 26 | 39,562 | 39.6 | 9,890 |
 | `all`, `full` | 88 | 720,204 | 720.2 | 180,051 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 105 | 169,390 | 169.4 | 42,347 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 93,232 | 93.2 | 23,308 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 173,019 | 173.0 | 43,254 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,861 | 96.9 | 24,215 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,321 | 44.3 | 11,080 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 107 | 170,425 | 170.4 | 42,606 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 174,054 | 174.1 | 43,513 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1606,8 +1606,8 @@ so during a rolling upgrade only the token limits the connection: point a client
   `memory.ask` reads across agents and `mentor.brief` briefs the namespace's top writer,
   as `memory.search`, `memory.list` and `memory.history` already read across agents.
   On a full server with `LOOM_CH_ANALYSIS_ENABLED=true`,
-  `insights.query` answers analytical questions in SQL over the tables
-  `insights.catalog` lists, held to the token's org and namespace by ClickHouse
+  `insights.query` accepts reports over the tables
+  `insights.catalog` lists. Loom scopes each report to the token's org and namespace
   ([assistant design](../architecture/assistant.md#the-analysis-op)). A
   read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for a
   missing `agent` until the call names the writer, a search hit's `agent`. The listing

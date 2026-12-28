@@ -1,4 +1,4 @@
-"""A deployment must opt in before a caller can run SQL through insights.query."""
+"""An explicit opt-out blocks reports at each entry point."""
 
 from __future__ import annotations
 
@@ -12,8 +12,13 @@ from server.insights.app import analysis
 from server.operations.registry import OPERATIONS_BY_NAME
 
 
+@pytest.fixture(autouse=True)
+def disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(analysis.settings, "ch_analysis_enabled", False)
+
+
 @pytest.mark.parametrize("sql", ["SELECT 1", "SELECT count() FROM documents"])
-async def test_default_refuses_even_with_a_ready_analyst(
+async def test_disabled_refuses_even_with_a_ready_analyst(
     monkeypatch: pytest.MonkeyPatch, sql: str
 ) -> None:
     monkeypatch.setattr(analysis, "_ready", True)

@@ -6,8 +6,7 @@ line a member), or where the analyst user may not read one, as a parameter the
 statement's `WITH` unrolls (`param_cte`). Both forms give the same six columns. The
 statement the answer reports, and digests, is the caller's SQL headed by one comment
 line per set that says what the set selects (`statement_of`), so a digest names the sets
-as well as the SQL. A statement that may read the `documents` table, whose titles and
-tags a set's members hold too, is told apart by `may_read_documents`.
+as well as the report. Only the generated report reaches ClickHouse.
 
 Pure: no I/O.
 """
@@ -16,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -46,48 +45,12 @@ TABLE_PREFIX = "docs_"
 # The set the probe of the forms reads.
 PROBE_SET = "probe"
 
-# What a reference skips: a string literal (backslash and doubled-quote escapes), a
-# heredoc literal and a comment, each read as one space; a quoted identifier is kept.
-# Each form left open, by a backslash at the very end too, runs to the end of the
-# statement, so one pass reads any statement in linear time: an opener whose form ended
-# nowhere would be scanned again from each later opener. ClickHouse refuses such a
-# statement anyway.
-_SKIPPED = re.compile(
-    r"(?P<skip>'(?:[^'\\]|\\.?|'')*(?:'|\Z)"
-    r"|\$(?P<tag>[A-Za-z0-9_]*)\$.*?(?:\$(?P=tag)\$|\Z)"
-    r"|(?:--|#!|# )[^\n]*"
-    r"|/\*.*?(?:\*/|\Z))"
-    r"|`(?:[^`\\]|\\.?|``)*(?:`|\Z)"
-    r'|"(?:[^"\\]|\\.?|"")*(?:"|\Z)',
-    re.DOTALL,
-)
-# A set's table right after FROM or JOIN, bare or quoted; a qualified name is another table.
-_REFERENCE = re.compile(
-    r"(?<![A-Za-z0-9_])(?i:FROM|JOIN)\s+(?P<q>[`\"]?)"
-    + TABLE_PREFIX
-    + r"(?P<name>[a-z][a-z0-9_]{0,30})(?P=q)(?![A-Za-z0-9_.`\"])"
-)
+DOC_SET_NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
 
 
-def referenced_sets(sql: str) -> frozenset[str]:
-    """The `<name>` of every `docs_<name>` table `sql` reads: an identifier right after
-    FROM or JOIN, so an alias (`count() AS docs_n`), a column or a CTE's own name
-    (`WITH docs_a AS (...)`) is no reference, and a CTE of that name read after FROM is
-    one. Literals and comments are skipped; backtick- and double-quoted identifiers
-    count. The keywords match in any case and the name's case matters, as it does for a
-    table. A comma join (`FROM t, docs_a`) is not read as one."""
-    code = _SKIPPED.sub(lambda m: " " if m.group("skip") else m.group(0), sql)
-    return frozenset(m.group("name") for m in _REFERENCE.finditer(code))
-
-
-def may_read_documents(sql: str) -> bool:
-    """Whether `sql` may read the `documents` table: its whole text, literals and comments
-    included, holds `documents` in any case, or a backslash. The analyst user holds no
-    grant that reads a table by a computed name (a table function or a dictionary), so a
-    statement reads the table only by spelling its name, which only an escape in a quoted
-    identifier spells without those letters. Nothing is lexed, so no quote or comment form
-    that ClickHouse reads otherwise than a scan would can hide the name."""
-    return "\\" in sql or "documents" in sql.lower()
+def slots(names: Iterable[str]) -> dict[str, str]:
+    """Internal table names are independent of the request's labels."""
+    return {name: f"s{i}" for i, name in enumerate(sorted(set(names)))}
 
 
 def _json_value(value: Any) -> Any:
@@ -175,6 +138,7 @@ def probe_statement(form: DocSetForm) -> str:
 __all__ = [
     "DOC_SETS_MAX_BYTES",
     "DOC_SET_COLUMNS",
+    "DOC_SET_NAME",
     "DOC_SET_STRUCTURE",
     "PARAM_MAX_DOCUMENTS",
     "PROBE_ROW",
@@ -183,12 +147,11 @@ __all__ = [
     "DocSetForm",
     "canonical_line",
     "external_line",
-    "may_read_documents",
     "param_cte",
     "param_value",
     "probe_statement",
-    "referenced_sets",
     "set_byte_share",
+    "slots",
     "statement_of",
     "table",
 ]

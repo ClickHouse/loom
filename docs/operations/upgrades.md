@@ -15,11 +15,13 @@ upgraded to. The two never run at once: a ClickHouse deployment on 1.4 upgrades 
 to this release, then moves to ClickHouse and Postgres, and `loom deployment move` refuses
 stores that are not at its build's version.
 
-`insights.query` is off by default. To keep it available, set
-`LOOM_CH_ANALYSIS_ENABLED=true` on every server and in the environment that runs
-`loom ch-setup`. To keep it off, finish the rollout and drain replicas that still
-accept SQL. The setting takes effect at startup and leaves existing
-[analyst objects](../architecture/assistant.md#the-analysis-op) in place.
+A full server enables [scoped reports](../architecture/assistant.md#the-analysis-op)
+by default. `insights.query` accepts only the report syntax. Replace arbitrary
+SQL before upgrading. Keep `LOOM_CH_ANALYSIS_ENABLED=false` during a rolling
+upgrade if any replica would still accept arbitrary SQL. Drain those replicas
+before enabling reports. An explicit `false` continues to disable the operation.
+If access management is separate, run `loom ch-setup --apply-analyst-sql` from
+the upgraded build to grant the columns used to exclude removed rows.
 
 ## Which release upgrades to which
 

@@ -28225,7 +28225,7 @@ class AutomaticOut(TypedDict, total=False):
 
 
 class KnowledgeQueryInput(TypedDict, total=False):
-    "Calculate over the live snapshots of ingested datasets with a typed"
+    "Use a typed plan to count indexed documents, group items by facet or"
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -28305,7 +28305,7 @@ class QueryOrder(TypedDict, total=False):
 
 
 class KnowledgeQueryBody(TypedDict, total=False):
-    "Calculate over the live snapshots of ingested datasets with a typed"
+    "Use a typed plan to count indexed documents, group items by facet or"
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
