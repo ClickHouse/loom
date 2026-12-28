@@ -227,6 +227,37 @@ async def test_an_unanswered_send_is_handed_back_fenced_and_a_held_back_claim_un
     assert 0 < unsent["due_in"] <= 0.2
 
 
+@pytest.mark.parametrize("ended", ["held_back", "lease_ran_out", "refused"])
+async def test_only_a_claim_held_back_with_no_insert_out_leaves_no_sender_to_wait_for(
+    stores: None, ended: str
+) -> None:
+    """A delivery claimed again is deleted by its completion when each claim before was
+    held back with no insert out, as a new key's whose vectors follow its answer: an
+    erasure would wait the insert bound for a row kept settled. After a claim whose lease
+    ran out or whose send was refused it is kept, whatever later claims held it back."""
+    org = (await _stage(1))[0]["org"]
+    claim = await _claim(org)
+    if ended == "refused":
+        await pg_memory.hold_back(await pg_memory.renew([claim]), started=True)
+    elif ended == "held_back":
+        await pg_memory.hold_back([claim])
+    else:
+        await pg.execute(
+            "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 s' WHERE org = $1",
+            org,
+        )
+    await asyncio.sleep(0.3)
+    await pg_memory.hold_back([await _claim(org)])
+    await asyncio.sleep(0.3)
+    last = await _claim(org)
+    assert last.lease_token == 3
+    await pg_memory.complete(
+        [(last.org, last.namespace, last.seq)], last.targets, tokens=last.lease_token
+    )
+    kept = await pg.fetchval("SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org)
+    assert kept == (0 if ended == "held_back" else 1)
+
+
 async def test_a_claim_takes_no_more_to_send_alone_than_it_has_room_for(stores: None) -> None:
     org = (await _stage(6))[0]["org"]
     claims = await pg_memory.claim_due(10, refused=[], scope=(org, "ns0"))

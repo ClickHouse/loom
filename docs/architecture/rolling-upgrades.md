@@ -25297,6 +25297,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_proposals_sql.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1018. **A claim handed back with no insert out leaves no sender to wait for**
+      (Postgres migration `195_memory_deliveries_quiet_token.sql` adds a column with a
+      default; no wire change). N's `pg_memory.hold_back` records in `quiet_token` the
+      claim that handed a delivery back with none of its inserts out, when no claim before
+      it can have one out, and N's completion deletes a delivery whose claims before its
+      own were all such. N-1 neither reads nor writes the column: a claim it hands back
+      reads on N as one that may still send, so N keeps that delivery settled for the
+      insert bound, and N-1 keeps every delivery claimed more than once. A row kept longer
+      only makes an erasure wait longer, so no gate holds the rollout, and a rollback needs
+      no step. `tests/integration/test_pg_lanes.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

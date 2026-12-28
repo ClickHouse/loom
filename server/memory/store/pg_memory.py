@@ -149,6 +149,9 @@ UNSENT_TOKEN = 0
 # The token of a delivery's first claim: no earlier holder can still be sending, so a
 # completion under it deletes the delivery at once.
 FIRST_TOKEN = UNSENT_TOKEN + 1
+# No former holder of delivery `d` can still be sending: each up to `quiet_token` handed it
+# back with none of its inserts out (`hold_back`), and a commit's delivery starts with none.
+_NO_FORMER_SENDER = "d.lease_token <= d.quiet_token + 1"
 # How long after the start of its commit's transaction a delivery is due, unless its writer
 # holds it for follow-ups (`commit_versions`): the publication lanes send it from then.
 # not a setting: a commit's batching delay, well under one lane pass
@@ -1900,7 +1903,7 @@ async def complete(
     (`server.core.unconfirmed`); a search document's names the model it was built with,
     so its clear goes through `complete_each`.
 
-    A delivery its holder took over from another sender (a token past `FIRST_TOKEN`) is
+    A delivery its holder took over from another sender (`_NO_FORMER_SENDER` is false) is
     not deleted at once: the holder it replaced may still have an insert in flight. It
     stays settled, its lease ending now, and the retention worker sweeps it once that
     sender is waited out (`sweep_settled`)."""
@@ -2099,7 +2102,7 @@ async def _complete_in(
         await conn.execute(
             "WITH emptied AS ("
             f"DELETE FROM loom.memory_deliveries d USING {_HELD_LIST} WHERE {_HELD_MATCH} "
-            f"AND d.targets & ~$5::smallint = 0 AND d.lease_token <= {FIRST_TOKEN} "
+            f"AND d.targets & ~$5::smallint = 0 AND {_NO_FORMER_SENDER} "
             f"RETURNING d.org, d.namespace, d.seq, d.committed_at) {_STAMP_LATE}",
             *keys,
             done,
@@ -2684,13 +2687,23 @@ async def hold_back(claims: Sequence[Claimed], *, started: bool = False) -> None
     sent nothing for, or with `started` ones whose publish started and is still `held`, as a
     refused send's claims waiting for their split, with no outcome recorded. A settled or
     taken-over one is left alone, and with `started` one no longer held: its outcome
-    recorded, or handed back after a silent send (`release_unanswered`)."""
+    recorded, or handed back after a silent send (`release_unanswered`).
+
+    One not `started` has no insert of this claim out. When no holder before it can have
+    one either, the next claim replaces no sender (`quiet_token`): its completion deletes
+    the delivery, and an erasure has nobody to wait out."""
     if not claims:
         return
     where = "d.held AND NOT d.settled" if started else "NOT d.settled"
+    quiet = (
+        ""
+        if started
+        else f"quiet_token = CASE WHEN {_NO_FORMER_SENDER} THEN d.lease_token "
+        "ELSE d.quiet_token END, "
+    )
     await pg.execute(
         _MINE.format(where=where) + "UPDATE loom.memory_deliveries d SET held = false, "
-        "lease_until = now() + make_interval(secs => 0.2) "
+        f"{quiet}lease_until = now() + make_interval(secs => 0.2) "
         "FROM mine WHERE (d.org, d.namespace, d.seq) = (mine.org, mine.namespace, mine.seq)",
         [c.org for c in claims],
         [c.namespace for c in claims],
