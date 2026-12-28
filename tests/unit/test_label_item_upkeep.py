@@ -1,12 +1,15 @@
 """The rows that read for nobody (`server.memory.app.items_gone`) and the label item upkeep
 that finds them (`server.memory.workers.label_item_upkeep`).
 
-A pass walks each org's item-carrying label sets a page at a time, from the cursor the last
-pass left, and leaves its place when its time runs out; a page that fails is read once more
-while the pass has room, and an org whose page fails twice is left for the next walk while
-the others are walked. A check stores a set as gone when an item of it left, as back when
-each item is there again, and writes nothing for a set whose state held; the sets stored as
-gone that are no longer live are stored as back, a page at a time. The worklist lists a
+A pass walks each org's item-carrying label sets a page at a time, each page ending before
+the set whose items would pass its bound, from the cursor the last pass left, and leaves
+its place when its time runs out; a page that fails is read once more while the pass has
+room, and an org whose page fails twice is left for the next walk while the others are
+walked. No pass checks a set until every live replica runs the table's migration. A check
+stores a set as gone when an item of it left, as back when each item is there again, and
+writes nothing for a set whose state held, nor for one of a shadow an unfinished erasure
+may reach; the sets stored as gone that are no longer live are stored as back, a page at a
+time. The worklist lists a
 row kept for the caller to the caller and, to an admin, the labelled rows, the rows kept
 for a writer identity and those kept for a person who left, the longest gone first and
 kept so past its bound; each row kept for a person who left is listed to an admin, the
@@ -32,6 +35,7 @@ from server.auth import fail_closed, namespace_labels
 from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.core import audit_label, ch, ch_params, request_work
 from server.core.label_scope import RETIRED_ITEM, ItemRef, kept_entry
+from server.core.paths import MIGRATIONS_DIR
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.api.ops_unreadable import memory_delete_unreadable
 from server.memory.app import handlers, items_gone
@@ -40,6 +44,7 @@ from server.memory.domain.worklist import Caller
 from server.memory.store import label_item_upkeep as store
 from server.memory.store.label_item_upkeep import CarriedSet, HeadRow
 from server.memory.workers import label_item_upkeep as worker
+from server.observability import degradations
 from server.workers import pass_context
 
 pytestmark = pytest.mark.asyncio
@@ -66,12 +71,13 @@ def _id(n: int) -> str:
 
 
 class _Sets:
-    """Each org's item-carrying label sets in key order, the pages read, the checks made,
-    the orgs cleared, how many page reads of each org fail before one answers, and each
-    org's pages of stale sets."""
+    """Each org's item-carrying label sets in key order, the items a set counts (one unless
+    `items` says), the pages read, the checks made, the orgs cleared, how many page reads of
+    each org fail before one answers, and each org's pages of stale sets."""
 
     def __init__(self, sets: dict[str, list[tuple[str, int]]]) -> None:
         self.sets = sets
+        self.items: dict[tuple[str, int], int] = {}
         self.pages: list[tuple[str, tuple[str, int]]] = []
         self.checked: list[tuple[str, list[int]]] = []
         self.cleared: list[tuple[str, tuple[str, int]]] = []
@@ -87,9 +93,11 @@ class _Sets:
             self.failures[org] -= 1
             raise RuntimeError("the store cannot be read")
         rest = [k for k in self.sets[org] if k > after][:limit]
-        return [CarriedSet(shadow, i, 100 + i, 1) for shadow, i in rest]
+        return [
+            CarriedSet(shadow, i, 100 + i, self.items.get((shadow, i), 1)) for shadow, i in rest
+        ]
 
-    async def check_sets(self, org: str, sets: Sequence[CarriedSet]) -> Counter[str]:
+    async def check_sets(self, org: str, sets: Sequence[CarriedSet], since: int) -> Counter[str]:
         self.checked.append((org, [s.label_set_id for s in sets]))
         return Counter(checked=len(sets), gone=1 if sets else 0)
 
@@ -124,6 +132,10 @@ def sets(monkeypatch: pytest.MonkeyPatch) -> _Sets:
     async def work_refused() -> list[str]:
         return []
 
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        return migration == store.GONE_MIGRATION
+
+    monkeypatch.setattr(worker.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(worker.org_registry, "work_refused", work_refused)
     monkeypatch.setattr(worker.org_registry, "takes_work", lambda org, refused: True)
     monkeypatch.setattr(worker.org_registry, "gate_shut", lambda: False)
@@ -160,6 +172,60 @@ async def test_a_pass_walks_each_org_a_page_at_a_time_and_ends_its_walk(sets: _S
     assert done == {"orgs": 2, "checked": 6, "gone": 4, "back": 0}
     # The walk reached its end: the next pass starts a new one.
     assert ctx.cursor == ""
+
+
+async def test_a_page_ends_before_the_set_whose_items_pass_its_bound(
+    sets: _Sets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when one page checks every item its sets carry however many there are, or when
+    a page cut short of a read that held the org's last set ends the org's walk: a page
+    ends before the set that would take its items past the bound, keeps its first set
+    whatever it carries, and the walk goes on from the last set it kept."""
+    monkeypatch.setattr(store, "PAGE", 10)
+    monkeypatch.setattr(store, "PAGE_ITEMS", 5)
+    sets.items = {("a~derived", 1): 3, ("a~derived", 2): 3, ("b~derived", 1): 6}
+    _bound()
+    try:
+        done = await worker._pass()
+    finally:
+        pass_context.clear()
+    assert sets.checked == [
+        ("acme", [1]),
+        ("acme", [2, 3]),
+        ("acme", [1]),
+        ("acme", [4]),
+        ("globex", [7]),
+    ]
+    assert [after for org, after in sets.pages if org == "acme"] == [
+        ("", 0),
+        ("a~derived", 1),
+        ("a~derived", 3),
+        ("b~derived", 1),
+    ]
+    assert done["checked"] == 6 and "left" not in done
+
+
+async def test_no_set_is_checked_until_every_replica_runs_the_tables_migration(
+    sets: _Sets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the upkeep writes `loom.label_items_gone` while an older build serves:
+    that build's namespace erasure has no step for the table, so a row written then would
+    outlive the namespace it names."""
+    asked: list[int] = []
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        return False
+
+    monkeypatch.setattr(worker.machines, "fleet_at", fleet_at)
+    assert await worker._pass() == {"idle": "rollout"}
+    assert asked == [store.GONE_MIGRATION] and sets.pages == [] and sets.checked == []
+    made = [
+        path.name
+        for path in MIGRATIONS_DIR.glob("*.sql")
+        if "CREATE TABLE IF NOT EXISTS loom.label_items_gone\n" in path.read_text("utf-8")
+    ]
+    assert made == [f"{store.GONE_MIGRATION:03d}_label_items_gone.sql"]
 
 
 async def test_a_pass_out_of_time_leaves_its_place_and_the_next_goes_on_from_it(
@@ -352,7 +418,24 @@ async def test_a_cursor_of_another_shape_starts_a_new_walk() -> None:
 
 
 @pytest.fixture
-def checked(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def erasures(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The org's erasures unfinished since a check's read (`unfinished`, none unless a test
+    names some), and the `since` of each ledger read."""
+    state: dict[str, Any] = {"unfinished": [], "read": []}
+
+    async def unfinished_since(
+        org: str, since_s: int, margin_s: int, **kw: Any
+    ) -> list[dict[str, Any]]:
+        assert kw == {"skip_abandoned": True}
+        state["read"].append(since_s)
+        return state["unfinished"]
+
+    monkeypatch.setattr(items_gone.ledger_reads, "unfinished_since", unfinished_since)
+    return state
+
+
+@pytest.fixture
+def checked(monkeypatch: pytest.MonkeyPatch, erasures: dict[str, Any]) -> dict[str, Any]:
     """Item sets 101 ({P}), 102 ({Q}) and 103 ({P, Q}); the items that left; the states
     stored; and the changes written."""
     state: dict[str, Any] = {
@@ -395,20 +478,58 @@ async def test_a_check_stores_what_changed_and_nothing_for_a_set_whose_state_hel
         CarriedSet(SHADOW, 4, 102, 1),  # never stored, Q is there: nothing
         CarriedSet(SHADOW, 5, 102, 2),  # loads short of its count: an item was erased
     ]
-    found = await items_gone.check_sets("acme", sets)
+    found = await items_gone.check_sets("acme", sets, 1_700)
     assert checked["written"] == [(SHADOW, 1, True), (SHADOW, 2, False), (SHADOW, 5, True)]
     assert found == Counter(checked=5, gone=2, back=1)
     # The items were asked in one read.
     assert len(checked["asked"]) == 1
 
 
-async def test_a_check_of_no_set_reads_nothing(checked: dict[str, Any]) -> None:
-    assert await items_gone.check_sets("acme", []) == Counter()
-    assert checked["asked"] == []
+async def test_a_check_of_no_set_reads_nothing(
+    checked: dict[str, Any], erasures: dict[str, Any]
+) -> None:
+    assert await items_gone.check_sets("acme", [], 1_700) == Counter()
+    assert checked["asked"] == [] and erasures["read"] == []
+
+
+async def test_a_check_writes_nothing_of_a_shadow_an_unfinished_erasure_may_reach(
+    checked: dict[str, Any], erasures: dict[str, Any]
+) -> None:
+    """Fails when a page read before a namespace erasure writes its sets after the erasure
+    deleted the shadow's rows: those rows would outlive the namespace they name. An
+    erasure unfinished since the page was read that may reach the shadow's target (its
+    own, or a list naming it) leaves the shadow's changes unwritten; a user erasure, which
+    deletes no row of the table, and one of another namespace do not. A page that changes
+    nothing reads no ledger."""
+    checked["left"] = {P}
+    sets = [CarriedSet(SHADOW, 1, 101, 1), CarriedSet("ops~derived", 2, 101, 1)]
+    erasures["unfinished"] = [
+        {"scope_type": "user_id", "scope_value": "ana"},
+        {"scope_type": "namespace", "scope_value": "hr"},
+    ]
+    found = await items_gone.check_sets("acme", sets, 1_700)
+    assert checked["written"] == [(SHADOW, 1, True), ("ops~derived", 2, True)]
+    assert erasures["read"] == [1_700] and found["gone"] == 2
+
+    for scope in (
+        {"scope_type": "namespace", "scope_value": "eng"},
+        {"scope_type": "namespace_list", "scope_value": json.dumps({"namespaces": ["eng"]})},
+    ):
+        checked["written"].clear()
+        erasures["unfinished"] = [scope]
+        found = await items_gone.check_sets("acme", sets, 1_700)
+        assert checked["written"] == [("ops~derived", 2, True)], scope
+        assert found["gone"] == 1
+
+    # Every state already stored: nothing to write, no ledger read.
+    erasures["read"].clear()
+    checked["stored"] = {(SHADOW, 1): True, ("ops~derived", 2): True}
+    await items_gone.check_sets("acme", sets, 1_700)
+    assert erasures["read"] == []
 
 
 async def test_a_stored_set_no_longer_live_is_stored_as_back(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, erasures: dict[str, Any]
 ) -> None:
     """Fails when a stale set is left stored as gone, or when a page that holds fewer sets
     than one read takes is not taken as the record's end."""
@@ -436,6 +557,11 @@ async def test_a_stored_set_no_longer_live_is_stored_as_back(
     monkeypatch.setattr(store, "STORED_MAX", 3)
     assert await items_gone.clear_stale("acme", (SHADOW, 0)) == (2, (SHADOW, 3))
     assert read[-1] == ((SHADOW, 0), 3)
+    # A shadow an unfinished erasure may reach: its rows are the erasure's to delete.
+    written.clear()
+    erasures["unfinished"] = [{"scope_type": "namespace", "scope_value": "eng"}]
+    assert await items_gone.clear_stale("acme", (SHADOW, 0)) == (0, (SHADOW, 3))
+    assert written == []
 
 
 # --- The worklist ---------------------------------------------------------------------------
@@ -586,11 +712,14 @@ async def test_an_admin_whose_directory_read_fails_is_listed_a_floor(
         raise RuntimeError("the directory cannot be read")
 
     monkeypatch.setattr(items_gone.decision_owners, "departed_people", unreadable)
-    total, capped, entries = await items_gone.gone_waiting(
-        "acme", "eng", 10, Caller("admin", "ana")
-    )
+    with degradations.scoped() as notes:
+        total, capped, entries = await items_gone.gone_waiting(
+            "acme", "eng", 10, Caller("admin", "ana")
+        )
     assert (total, capped) == (3, True)
     assert _id(4) not in {e.ref for e in entries}
+    # The rows kept for people who left are left out: the answer says it is smaller.
+    assert notes == ["namespace.worklist: departed_unread (label_item_gone)"]
 
 
 async def test_a_bot_and_a_shadow_with_no_gone_set_are_listed_nothing(

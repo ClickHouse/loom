@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import dataclasses
 import shlex
+import time
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -60,8 +61,9 @@ LEFT = "kept_person_inactive"
 
 async def _check(d: Disclosing) -> dict[str, int]:
     """One walk of the org's label sets that carry items, as a pass of the upkeep makes it."""
+    since = int(time.time())
     sets = await upkeep_store.carried_sets(d.w.org, ("", 0), upkeep_store.PAGE)
-    return dict(await items_gone.check_sets(d.w.org, sets))
+    return dict(await items_gone.check_sets(d.w.org, sets, since))
 
 
 async def _listed(d: Disclosing, who: str, kind: str = GONE) -> dict[str, dict[str, Any]]:

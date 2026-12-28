@@ -16,6 +16,7 @@ is empty.
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
@@ -212,9 +213,10 @@ async def test_a_row_whose_item_left_is_found_listed_to_its_person_and_deleted(
     await memory_repo.insert_memory_versions([row])
     namespace_labels.drop_shadow_sets(org, SHADOW)
 
+    since = int(time.time())
     sets = await store.carried_sets(org, ("", 0), store.PAGE)
     assert [(s.shadow, s.label_set_id) for s in sets] == [(SHADOW, set_id)]
-    found = await items_gone.check_sets(org, sets)
+    found = await items_gone.check_sets(org, sets, since)
     assert (found["checked"], found["gone"]) == (1, 1), found
     assert await store.stored_gone(org, ("", 0), store.STORED_MAX) == [(SHADOW, set_id)]
     assert [r.memory_id for r in await store.rows_carrying(org, SHADOW, [set_id])] == [kept]

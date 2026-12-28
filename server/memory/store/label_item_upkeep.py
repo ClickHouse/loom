@@ -20,15 +20,23 @@ from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import Final, NamedTuple
 
-from server.core import ch, ch_params, pg, set_ids
+from server.core import ch, ch_params, label_scope, pg, set_ids
 from server.core.ch_writes import committed_insert_settings
 from server.memory.store import label_item_upkeep_pg as pg_store
 
 GONE: Final = "loom.label_items_gone"
+# The migration that made the table: a build before it has no erasure step for it, so the
+# upkeep writes it only once every live replica runs this one
+# (`tests/unit/test_label_item_upkeep.py` ties the number to the file).
+GONE_MIGRATION: Final = 496
 # not a setting: the orgs one read takes, as the other label upkeep reads take them
 ORGS_MAX: Final = 100_000
 # not a setting: the label sets one step of a pass reads and checks
 PAGE: Final = 1_000
+# The items one step checks: as many as the item rows one request loads. A page ends
+# before the set that would pass it, so a page of sets that each carry thousands of items
+# reads no more of their mirrors, sources and documents than a read may.
+PAGE_ITEMS: Final = label_scope.LABEL_ITEM_ROWS_LOADED_MAX
 # not a setting: a shadow's gone sets one listing reads; past it the listing is capped
 SETS_LISTED_MAX: Final = 10_000
 # not a setting: the rows one listing reads; past it the listing is capped

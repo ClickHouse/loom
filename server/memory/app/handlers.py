@@ -1654,9 +1654,12 @@ async def delete_unread_row(row: Any) -> bool:
     (`items_gone.handle_delete_unreadable`): inside its key's governance removal on
     `memory.delete`'s path, filed under the row's own identity, a tombstone that keeps the
     row's label (`_write_tombstone_row`, over the head read). Nothing of its content is
-    read or answered, no webhook announces it and no value is refused. The tombstone is
-    noted, so the op's audit row, which names the row's id, takes the row's label and is
-    served only to the readers the row is (`audit_label`). While another version of its key
+    read or answered and no webhook announces it. No value is refused, unlike
+    `memory.delete`: the row goes because nobody can read it, not because its writer took
+    its content back, and a refusal would keep that content out of every later write of
+    the writer's scope. The tombstone is noted, so the op's audit row, which names the
+    row's id, takes the row's label and is served only to the readers the row is
+    (`audit_label`). While another version of its key
     stays live, the row's own vectors and chunks go and the key's ledger, record and
     summaries stay; else they go too, the summaries the caller reads left as they are. A
     version only a person may delete is refused 409 before anything is written. A lock on

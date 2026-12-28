@@ -561,8 +561,9 @@ KINDS: tuple[Kind, ...] = (
         reason=(
             "A memory whose label carries an item that left Loom: its document was deleted, "
             "or its source or mirror removed, so no list admits it and nobody reads the "
-            "memory. A memory kept for you is listed to you; a labelled memory, and one kept "
-            "for a person who left, to the namespace's admins. Delete it with "
+            "memory. A memory kept for you is listed to you; a labelled memory, one kept for "
+            "a writer that names no person, and one kept for a person who left, to the "
+            "namespace's admins. Delete it with "
             "memory.delete_unreadable, which reads none of its content; it reads again once "
             "the item is shared again with a list that admits its readers."
         ),
