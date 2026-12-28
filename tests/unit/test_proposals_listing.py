@@ -695,6 +695,25 @@ async def test_at_own_the_barrier_waits_for_the_callers_kept_captures(
     assert waited == [["n", shadow], ["n"]]
 
 
+async def test_at_own_the_conflict_filter_keeps_the_callers_own_kept_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read that keeps a row's `conflict_with` inside the caller's scope
+    leaves out, at per-item `own`, a contradicting row the caller kept, as a read of a
+    table it does not name renders `own` as `none`: its HAVING tests the writer of each
+    row's newest version, which it selects."""
+    from server.memory.store import conflicts
+
+    _own_kept_scope(monkeypatch, shared=(11,))
+    ch = RecordingCH(strict=False)
+    with label_scope.per_item_ceiling(Rows.OWN):
+        await conflicts.ids_in_scope(ch, "o", "n", [_MINE], _OWN_USER)
+    [statement] = ch.calls
+    assert "argMax(actor, version) AS actor" in statement.sql
+    assert "AND actor = {ls_o:String}" in statement.sql
+    assert statement.params["ls_o"] == "human:p"
+
+
 async def test_long_keys_are_bound_in_chunks() -> None:
     """Fails when one statement carries every key of a full listing, which ClickHouse
     refuses past its field limit, or when a slice's counts are lost."""
@@ -1534,6 +1553,28 @@ async def test_a_capture_whose_keep_only_replaces_its_writers_row_records_no_con
         "deploy_day_r3d4e5f": ([_MINE], 1, ["contradicts_fact", "untested", "stale"]),
         "deploy_day_plain": ([], 1, ["contradicts_fact", "untested", "stale"]),
     }
+
+
+async def test_at_own_a_replaced_row_the_caller_kept_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a capture's keep replaces the caller's own kept row and the listing at
+    per-item `own` counts it without naming it, as a check of a table it does not name
+    renders `own` as `none`; or when one at `none`, which reads no row of that set, names
+    it."""
+    shadow = _own_kept_scope(monkeypatch, shared=())
+    kept = _live_peer(_MINE, "human:p", namespace=shadow, label_set_id=12)
+
+    async def peer_heads(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {_MINE: kept}
+
+    monkeypatch.setattr(capture_review, "peer_heads", peer_heads)
+    row = {**_proposed(_TEA, "deploy_day_r3d4e5f", _MINE), "actor": "human:p"}
+    for rows, named in ((Rows.OWN, [_MINE]), (Rows.NONE, [])):
+        page = [MemoryProposal(memory_key=row["memory_key"], memory_id=row["mid"])]
+        with label_scope.per_item_ceiling(rows):
+            await proposals_ops._name_replaced("o", "n", page, [row], WHOLE_NAMESPACE, own=True)
+        assert ([r.memory_id for r in page[0].replaces], page[0].replaces_total) == (named, 1)
 
 
 @pytest.mark.parametrize("sensitivity", ["", "high"])

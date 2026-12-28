@@ -557,7 +557,7 @@ async def _name_replaced(
         gone, edit_only, flagged = split_peers(r, in_scope)
         roles = [t for t in p.tags if t.startswith(memory_stage.ROLE_PREFIX)]
         shown = [(h, False) for h in gone] + [(h, True) for h in edit_only]
-        named = [(h, e) for h, e in shown if label_scope.admits(h, label)]
+        named = [(h, e) for h, e in shown if label_scope.admits(h, label, table="loom.memory")]
         p.replaces = [_replaced(h, roles, by_edit=e) for h, e in named[:REPLACES_SHOWN]]
         p.replaces_total = len(shown)
         p.flagged_total = len(flagged)

@@ -14,6 +14,7 @@ import {
   COPY_LINK,
   DECLINED,
   DECLINE_QUESTION,
+  DRAWN_FROM_ITEMS_LINE,
   DecisionReviewActions,
   LINKED,
   MARKED_WRONG,
@@ -36,7 +37,7 @@ import { ACTIONS_UNREAD_LINE, REVIEWS_OVER_CAP_LINE, REVIEWS_UNREAD_LINE } from 
 // wrong… and Withdraw my confirmation (Reopen on a decision marked wrong) when offered, and
 // a refused action shown closed with the server's own sentence.
 
-vi.mock("./Toast", () => ({ toast: vi.fn(), toastError: vi.fn() }));
+vi.mock("./Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), toastErrorLine: vi.fn() }));
 vi.mock("../api/decisionReview", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/decisionReview")>()),
   reviewDecision: vi.fn(),
@@ -44,7 +45,7 @@ vi.mock("../api/decisionReview", async (importOriginal) => ({
 vi.mock("../api/decisions", () => ({ readDecision: vi.fn() }));
 import { readDecision } from "../api/decisions";
 import { reviewDecision } from "../api/decisionReview";
-import { toast } from "./Toast";
+import { toast, toastErrorLine } from "./Toast";
 
 const SHA = "c".repeat(64);
 const NOT_ON_LIST =
@@ -297,6 +298,30 @@ describe("DecisionReviewActions", () => {
       expect(screen.getByRole("button", { name: "Mark as wrong…" })).toBeInTheDocument();
       cleanup();
     }
+  });
+
+  // The server's sentence names API calls a person in the dashboard cannot send.
+  it("says in its own words that an edit or a mark drawn from restricted documents was not saved", async () => {
+    const drawn = new ApiError({
+      status: 422,
+      code: "VALIDATION_FAILED",
+      message: "Save it with memory.set.",
+      detail: { reason: "derived_from_mirror" },
+    });
+    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    vi.mocked(reviewDecision).mockRejectedValue(drawn);
+    show({ review_actions: ["confirm", "correct", "reject"] });
+    await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
+    const outcome = await screen.findByLabelText("Outcome");
+    await userEvent.type(outcome, " at 80 MB");
+    await userEvent.click(screen.getByRole("button", { name: "Save and confirm" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(DRAWN_FROM_ITEMS_LINE);
+    cleanup();
+    show({ review_actions: ["confirm", "reject"] });
+    await userEvent.click(screen.getByRole("button", { name: "Mark as wrong…" }));
+    await userEvent.type(await screen.findByLabelText(/Reason/), "Not decided here");
+    await userEvent.click(screen.getByRole("button", { name: "Mark as wrong" }));
+    await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith(DRAWN_FROM_ITEMS_LINE, drawn));
   });
 
   it("sends only the fields the editor changed, at the text it shows", async () => {

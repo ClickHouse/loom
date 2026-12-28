@@ -317,9 +317,10 @@ was `caused_by` or `influenced_by`, and the keys of the facts it `depends_on`. I
   that fails to write fails the call with `DEPENDS_ON_NOT_LINKED` after the decision is recorded: the same call again
   restates the decision and writes the edges.
 
-A decision is served to every reader of its namespace and rendered into pull requests, and it carries no per-item
-label. So `decision.record`, `decision.outcome` and a `decision.review` correction sent from a run that read documents
-served through their own access lists ([access lists](../architecture/access-lists.md)), or by a writer within
+A decision is served to every reader of its namespace and rendered into pull requests, its review records' notes and
+reasons are served to the namespace's writers, and neither carries a per-item label. So `decision.record`,
+`decision.outcome` and a `decision.review` correction, note or reject reason sent from a run that read documents served
+through their own access lists ([access lists](../architecture/access-lists.md)), or by a writer within
 `labels_token_run_window_s` of such reads, are refused 422 `derived_from_mirror` and write nothing: save the text with
 `memory.set`, which keeps or labels it for those documents' lists
 ([labels](../architecture/labels.md#decisions-and-user-corrections)).

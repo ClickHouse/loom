@@ -19,7 +19,7 @@ import { navigationHref } from "../lib/state";
 import { CopyButton } from "./CopyButton";
 import { queueQuery, reviewNotice, waitsInQueue } from "./DecisionTrust";
 import { ProposedRevisionView, RevisionChanges } from "./ProposedRevision";
-import { toast, toastError } from "./Toast";
+import { toast, toastError, toastErrorLine } from "./Toast";
 import { Modal, ModalFooter } from "./ui/Modal";
 import { Alert, Unavailable } from "./ui";
 
@@ -61,6 +61,13 @@ export const LINKED = "Linked to a person";
 export const NOT_LINKED = "Not linked to a person";
 const REASON_MAX = 500;
 export const RECORD_UNREAD = "Couldn't read this decision's record. Reload to try again.";
+// A review's text that the person's recent reads of restricted documents may have drawn on
+// (`derived_from_mirror`): the server's sentence names API calls, so it is said here instead.
+export const DRAWN_FROM_ITEMS_LINE =
+  "This text may draw on restricted documents you opened recently, which only the people on their access lists may read, while a decision and its reviews are shown across this namespace. Nothing was saved: add the text as a memory instead, which stays as restricted as those documents, or try again later.";
+
+/** Whether `e` refuses a review's text as drawn from restricted documents. */
+const drawnFromItems = (e: unknown) => e instanceof ApiError && e.detail.reason === "derived_from_mirror";
 
 export interface ReviewFields {
   review_actions?: string[];
@@ -179,6 +186,7 @@ export function DecisionReviewActions({
     } catch (e) {
       if (quiet) throw e;
       if (e instanceof ApiError && e.status === 409) toast(CHANGED_LINE, "info");
+      else if (drawnFromItems(e)) toastErrorLine(DRAWN_FROM_ITEMS_LINE, e);
       else toastError(`${failedLabel(action, rejected)} failed`, e);
     } finally {
       setBusy(false);
@@ -621,13 +629,13 @@ function EditDialog({
       if (sent.length === 0) onClose(true);
       else setSaved({ people, sent });
     } catch (e) {
-      // A text changed since it was read is the drawer's line; any other refusal stays here
-      // in the server's words.
+      // A text changed since it was read is the drawer's line; text drawn from restricted
+      // documents stays here in the dashboard's words, any other refusal in the server's.
       if (e instanceof ApiError && e.status === 409) {
         toast(CHANGED_LINE, "info");
         onClose(false);
         onRefused();
-      } else setError(refusalLine(e));
+      } else setError(drawnFromItems(e) ? DRAWN_FROM_ITEMS_LINE : refusalLine(e));
     }
   };
   const personField = (name: PeopleField, label: string) => {

@@ -19,6 +19,7 @@ from server.auth import fail_closed
 from server.core import request_work
 from server.core.errors import (
     AuthInsufficientError,
+    DerivedFromMirrorError,
     NotFoundError,
     PreconditionFailedError,
     ValidationError,
@@ -27,7 +28,7 @@ from server.core.hashing import served_content_sha256
 from server.core.pg_lease import PublicationPending
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.api.models_decision import CorrectFields
-from server.memory.app import decision
+from server.memory.app import decision, labels
 from server.memory.app import decision_review as dr
 from server.memory.app.decision import WrittenDecision
 from server.memory.domain.lineage import LineageEdge
@@ -380,6 +381,36 @@ async def test_a_participant_who_may_not_edit_is_told_to_send_the_link(m: _Marks
         await _correct(ANA, outcome="Keep both")
     assert e.value.to_detail()["reason"] == "writer_required"
     assert str(e.value).startswith("You attended this meeting, but fixing this decision")
+
+
+async def test_a_review_writing_text_drawn_from_items_is_refused_after_its_checks(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a review writes text per-item reads attribute into the decision's
+    namespace (a correction's fields, a confirm's note, a mark's reason), when a confirm
+    that writes no text is refused, or when a caller the review refuses anyway is told to
+    save the text elsewhere instead."""
+    asked: list[str] = []
+
+    async def drawn(ctx: Any) -> None:
+        asked.append(ctx.op.name)
+        raise DerivedFromMirrorError(labels.DECISION_FROM_ITEMS_TEXT, namespaces=())
+
+    monkeypatch.setattr(dr.labels, "refuse_drawn_from_items", drawn)
+    with pytest.raises(AuthInsufficientError):
+        await _correct(ANA, outcome="Keep both")  # not a writer: refused before the text
+    reviews = (
+        lambda: _correct(outcome="Keep both"),
+        lambda: _review(BEN, note="Checked against the runbook"),
+        lambda: _mark(reason="Not decided here"),
+    )
+    for review in reviews:
+        with pytest.raises(DerivedFromMirrorError):
+            await review()
+    assert asked == ["decision.review"] * 3
+    assert m.op.world.records == [] and m.rewrites == [] and m.status_writes == []
+    await _review(BEN)
+    assert [r.action for r in m.op.world.records] == ["confirm"]
 
 
 async def test_a_confirm_of_the_text_a_correction_replaced_is_refused(m: _Marks) -> None:

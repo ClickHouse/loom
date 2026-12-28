@@ -57,11 +57,13 @@ alternatives not taken; [labels](labels.md) holds the mechanism.
   someone on every item's list who holds the declassify role on each item's collection,
   which a source can turn off ([disclosure](labels.md#disclosure)).
 - **Writes that carry no label.** A decision is stored in the namespace itself, served to
-  every reader and rendered into pull requests, so `decision.record`, `decision.outcome`
-  and a `decision.review` correction refuse decision text the writer's per-item reads
-  attribute and write nothing; `memory.set` saves the same text kept or labelled. A user correction offer is its author's own words about their own
-  sessions, served to that author alone at every `include_per_item` value
-  ([decisions and user corrections](labels.md#decisions-and-user-corrections)).
+  every reader and rendered into pull requests, and its review records are served to the
+  namespace's writers, so `decision.record`, `decision.outcome` and a `decision.review`
+  that writes the caller's text (a correction, a note, a reject's reason) refuse text the
+  writer's per-item reads attribute and write nothing; `memory.set` saves the same text
+  kept or labelled. A user correction offer is served to its author alone, from sessions
+  they took part in, at every `include_per_item` value ([decisions and user
+  corrections](labels.md#decisions-and-user-corrections)).
 
 ## What it covers
 
@@ -95,8 +97,8 @@ states each case.
   admits; a check that fails or cannot be verified admits nothing.
 - A surface that cannot run the check for each of its readers serves no such row.
 - A write of decision text, which cannot carry a label (`decision.record`,
-  `decision.outcome`, a `decision.review` correction), is refused when per-item reads
-  attribute it.
+  `decision.outcome`, a `decision.review` correction, note or reject reason), is refused
+  when per-item reads attribute it.
 - `governance.declassify` never narrows a label that carries items; only a disclosure a
   person on every item's list confirms publishes such a row past those lists.
 - A count of left-out rows reaches an answer only from rows the caller's own check admits,

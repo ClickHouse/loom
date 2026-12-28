@@ -2716,21 +2716,27 @@ admit.
 A decision a writer records and a user correction are stored in the namespace itself,
 never in its derived shadow, with no item set or line, so neither carries an item.
 
-`decision.record`, `decision.outcome` and a `decision.review` correction refuse decision
-text per-item reads attribute, 422 `derived_from_mirror`, and write nothing
+`decision.record`, `decision.outcome` and a `decision.review` that writes the caller's
+text (a correction, a note kept on its record, a reject's reason) refuse text per-item
+reads attribute, 422 `derived_from_mirror`, and write nothing
 (`labels.refuse_drawn_from_items`). A decision, its outcome and its corrected fields are
-served to every reader of its namespace, `memory.for_file` and `decision.precedents`
-among them, and `decision.pr_block` renders them into pull requests. Its record is kept
-only beside its row in the namespace itself ([mined decisions](#mined-decisions)), where
-no item's list is checked, so it can be neither kept nor labelled. The reads that
-attribute the text are those that settle a line: the item entries of its run and of its
-token run (`labels._write_evidence`). While they are not all recorded the call is held 503
-`derivation_pending`, as a memory write is. The refusal counts as a refused write
-(`loom.write.derived_from_mirror`). Its message points at `memory.set`, whose write is
-kept or labelled for those items, and at a run that read none once the writer's reads
-have left `labels_token_run_window_s`. The decisions Loom records itself take their own
-paths: `question.answer` records one only for an answer that carries no item, and keeps
-one that does on its question's line, and a mined decision is labelled from its document.
+served to every reader of its namespace, `memory.for_file` and `decision.precedents` among
+them, and `decision.pr_block` renders them into pull requests; a review record's note and
+reason are served to the namespace's writers. A decision's record is kept only beside its
+row in the namespace itself ([mined decisions](#mined-decisions)), where no item's list is
+checked, so it can be neither kept nor labelled. The reads that attribute the text are
+those that settle a line: the item entries of its run and of its token run
+(`labels._write_evidence`). While they are not all recorded the call is held 503
+`derivation_pending`, as a memory write is. The refusal comes after the call's own checks:
+a decision that is not there still answers 404, and a review the caller may not make
+answers that refusal. A review that writes none of the caller's text (a confirm or
+withdraw with no note, a decline, a repeat) is not refused. The refusal counts as a
+refused write (`loom.write.derived_from_mirror`). Its message points at `memory.set`,
+whose write is kept or labelled for those items, and at a run that read none once the
+writer's reads have left `labels_token_run_window_s`; the dashboard says the same in its
+own words. The decisions Loom records itself take their own paths: `question.answer`
+records one only for an answer that carries no item, and keeps one that does on its
+question's line, and a mined decision is labelled from its document.
 
 A user correction (`loom.memory_user_corrections`, [user
 corrections](../features/memory/user-corrections.md)) is recorded by the session capture,
@@ -2738,11 +2744,11 @@ which stores what it extracts with no computed label (`memory.set_from_messages`
 [derivation census](#derivation-census)), and carries no item either. An offer is a
 person's own correction of their own sessions: what to do instead, in their words, what
 was wrong, restated from those sessions' turns, and the sessions it was given in.
-`memory.user_corrections.list` serves it to its author alone, at every `include_per_item`
-value: leaving it out at `false` would hide from its author only what they said. A
-memory an offer or an event names is named by key and hash alone. An event holds the
-same fields and the turn's excerpt and is served to its author and the namespace's
-admins, as wide as the capture it came from.
+`memory.user_corrections.list` serves it to its author alone, from sessions they took
+part in, so `false` does not hold it back: it is served at every `include_per_item`
+value. A memory an offer or an event names is named by key and hash alone. An event
+holds the same fields and the turn's excerpt and is served to its author and the
+namespace's admins, as wide as the capture it came from.
 
 ## One current version per key
 
@@ -3001,7 +3007,7 @@ content without a computed label yet (the [derivation census](#derivation-census
 them), so they compute no per-item outcome: each revises its row in place under that
 row's label, so a revision of a kept row stays kept and a revision of a shared row stays
 shared. `decision.record`, `decision.outcome` and `decision.review` compute none either,
-and refuse decision text per-item reads attribute ([decisions and user
+and refuse the caller's text per-item reads attribute ([decisions and user
 corrections](#decisions-and-user-corrections)).
 
 A person shares a kept row with `memory.update_by_id` and `per_item_outcome: labelled`

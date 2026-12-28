@@ -732,8 +732,7 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     path. The action runs under the decision's review lease, so two reviews of one
     decision are ordered, and decides on the head read under it. Accept and decline wait
     for every live server to keep one record per mined decision (503
-    `rollout_incomplete`). A correction per-item reads attribute is refused before the
-    lease (`labels.refuse_drawn_from_items`)."""
+    `rollout_incomplete`)."""
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
     row = await _reviewed_row(input.org, input.memory_id)
@@ -762,10 +761,6 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise OverloadedError(
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
-    if input.action == "correct":
-        # A correction rewrites the decision's text, served to every reader of its namespace.
-        ctx = labels.WriteContext.current(row.org, row.namespace, "decision.review")
-        await labels.refuse_drawn_from_items(ctx)
     async with review_lease(row.org, str(row.memory_id)):
         out = await _review(input, row, actor)
     if out.changed and input.action in ("correct", "accept"):
@@ -994,6 +989,18 @@ async def _origin(head: MemoryRow, reads: _ReviewReads) -> str:
     return (await fallback_origins(head.org, {mid: reads.cite})).get(mid, "document")
 
 
+async def _refuse_drawn_text(input: DecisionReviewInput, head: MemoryRow) -> None:
+    """Refuse a review that writes the caller's own text when per-item reads attribute it
+    (`labels.refuse_drawn_from_items`): a correction's fields, served to every reader of
+    the decision's namespace, and a record's note or reason, served to its writers. Run
+    by the writes a new record makes (`_dispatch`, `_accept`), once the review's existence
+    and permission checks passed and before its first write; a decline and a repeat write
+    no text."""
+    if input.action == "correct" or input.note or input.reason:
+        ctx = labels.WriteContext.current(head.org, head.namespace, "decision.review")
+        await labels.refuse_drawn_from_items(ctx)
+
+
 def _repeated(
     action: str,
     records: Sequence[ReviewRecord],
@@ -1048,6 +1055,7 @@ async def _dispatch(
     status, a reopen's status. The record written, the head to converge (None for one gone
     since) and a correction's pending publication, raised once the head converged. `mark`:
     an agent acts for the person (`provenance.hold_mark`)."""
+    await _refuse_drawn_text(input, head)
     if input.action == "correct":
         return await _correct(input, head, records, actor, sha, participant, mark=mark)
     if input.action == "reject":
@@ -1496,6 +1504,7 @@ async def _accept(
     `reviewed`, only over the content and record the caller read; then their `correct`
     record naming the fields it changed, which confirms the new content. The edges that
     name no version name the version it replaces first, as a source's own version does."""
+    await _refuse_drawn_text(input, head)
     p = revision.proposal
     writer = await _live_writer(head)
     if revision.active is None:

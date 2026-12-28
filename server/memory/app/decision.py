@@ -1531,9 +1531,6 @@ def _no_active_decision(org: str, namespace: str, key: str) -> NoActiveDecisionE
 async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcomeOutput:
     from server.memory.app.write import served_sha256
 
-    # The outcome is served with its decision to every reader of the namespace.
-    ctx = labels.WriteContext.current(input.org, input.namespace, "decision.outcome")
-    await labels.refuse_drawn_from_items(ctx)
     ch = get_client()
 
     # Only the record's live writer revises it; record and writer come from one read.
@@ -1560,6 +1557,9 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
     row = await read_row()
     if row is None:
         raise _no_active_decision(input.org, input.namespace, input.memory_key)
+    # The outcome is served with its decision to every reader of the namespace.
+    ctx = labels.WriteContext.current(input.org, input.namespace, "decision.outcome")
+    await labels.refuse_drawn_from_items(ctx)
     # Conditional on the row read with the record, so a delete since then is not written back.
     try:
         written = await rewrite_decision(

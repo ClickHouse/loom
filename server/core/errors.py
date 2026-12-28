@@ -453,8 +453,8 @@ class ValidationError(LoomServerError):
     A copy of a row (`memory.copy_to`, a copy rule, `memory.cross_promote`) answers
     `derived_from_mirror` for a source row drawn from an access mirror or carrying per-item
     entries, which a copy does not carry, and `decision.record`, `decision.outcome` and a
-    `decision.review` correction for decision text per-item reads attribute, which a
-    decision, stored in the namespace itself, cannot carry.
+    `decision.review` correction, note or reject reason for text per-item reads attribute,
+    which a decision and its reviews, stored in the namespace itself, cannot carry.
     `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
     for an upload its derived source needs a declaration for, `derived_from_mirror` for a
     mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
@@ -520,8 +520,8 @@ class DerivationUnknownError(ValidationError):
 class DerivedFromMirrorError(ValidationError):
     """422 VALIDATION_FAILED, reason `derived_from_mirror`: a copy or a source's upload
     whose label would name an access-mirrored namespace (`namespaces`), or carry per-item
-    entries, which it cannot carry, and decision text per-item reads attribute. A write that
-    stores content takes such reads into its per-item entries instead
+    entries, which it cannot carry, and decision or review text per-item reads attribute.
+    A write that stores content takes such reads into its per-item entries instead
     (`PerItemLabelOverLimitError` past the most one row carries)."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str]) -> None:

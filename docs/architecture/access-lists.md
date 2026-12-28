@@ -299,12 +299,13 @@ no item. So an earlier release's client, whose keyed read resolves to every item
 own rows, is served no row another writer labelled with an item. Under `own`, a read of a
 table that names its writer binds the caller's writer to that column: the reads of
 `memory.get`, `memory.bulk_get`, `memory.list`, `memory.keys`, `memory.for_file`,
-`memory.proposals` (its count, listing and previews) and the pinned and recent sections
-of the memory stack name it. The ranked legs of
-`memory.search`, which read embeddings and chunks that name no writer, let in a document
-whose memory row of such a set the caller wrote, by the row's key
-(`label_scope.OWN_ACTOR_KEYS`): a chunk in either spelling of an anonymous user or
-session, and a key's point-write chunk by its agent, user and key alone. A read whose
+`memory.proposals` (its count, listing, previews and replaced rows), the check of the
+contradicting rows a row names (`conflicts.ids_in_scope`, for `memory.proposals`,
+`conflicts.list` and `memory.history`) and the pinned and recent sections of the memory
+stack name it. The ranked legs of `memory.search`, which read embeddings and chunks that
+name no writer, let in a document whose memory row of such a set the caller wrote, by the
+row's key (`label_scope.OWN_ACTOR_KEYS`): a chunk in either spelling of an anonymous user
+or session, and a key's point-write chunk by its agent, user and key alone. A read whose
 statement names neither serves none of the caller's own labelled rows: a read by key and
 a search at another time are among them, and their vector leg lets none in either
 ([past-time reads](../features/memory/past-time-reads.md)). The profile reads its

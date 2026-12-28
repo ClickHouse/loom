@@ -722,6 +722,41 @@ def test_outcome_revises_the_record_and_credits_the_run(env) -> None:
     assert run_call.run_id == "r1"
 
 
+def test_an_outcome_drawn_from_items_is_refused_once_its_decision_is_found(
+    env, monkeypatch
+) -> None:
+    """Fails when decision.outcome writes an outcome per-item reads attribute into a
+    decision, served to every reader of its namespace, or when one sent for a decision
+    that is not there is told to save its text elsewhere instead of answering 404."""
+    from server.core.errors import DerivedFromMirrorError
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import labels
+
+    _ch, calls, h = env
+    asked: list[str] = []
+
+    async def drawn(ctx: Any) -> None:
+        asked.append(ctx.op.name)
+        raise DerivedFromMirrorError(labels.DECISION_FROM_ITEMS_TEXT, namespaces=())
+
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    monkeypatch.setattr(h.labels, "refuse_drawn_from_items", drawn)
+    written = (len(calls["record"]), len(calls["set"]))
+
+    def outcome(key: str) -> Any:
+        body = DecisionOutcomeInput(
+            org="o", namespace="n", memory_key=key, realized_outcome="it held", success=True
+        )
+        return asyncio.run(h.handle_decision_outcome(body))
+
+    with pytest.raises(h.NoActiveDecisionError):
+        outcome("decision:none")
+    with pytest.raises(DerivedFromMirrorError):
+        outcome(d.memory_key)
+    assert asked == ["decision.outcome"]
+    assert (len(calls["record"]), len(calls["set"])) == written and calls["outcome_run"] == []
+
+
 def _resting_one() -> Any:
     from server.knowledge.app.resting_documents import RestingDocuments
     from server.memory.api.models_decision import RestingDocumentOut

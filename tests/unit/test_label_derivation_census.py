@@ -385,8 +385,8 @@ UNLABELLED: dict[str, str] = {
         "in the namespace; a decision per-item reads attribute is refused"
     ),
     "decision.review": (
-        "rewrites a decision's fields from a person's correction; a correction per-item "
-        "reads attribute is refused"
+        "rewrites a decision's fields from a person's correction; a correction, note or "
+        "reject reason per-item reads attribute is refused"
     ),
     "experiment.record": "stores an experiment's record and memory in the namespace",
     "hypothesis.record": "stores a hypothesis's record and memory in the namespace",
