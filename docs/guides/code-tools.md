@@ -431,6 +431,9 @@ does the caller use the result when the audit flag is omitted?” With
 call links and Python sources, the SDK checks the setting name, the
 imported call and the assignment under a missing option. It can also
 match a default for a media type to an assignment on a new object.
+The report can name the environment or describe the default visible
+before a read. The caller must use the same setting or receive that
+specific default.
 Check the suggested files to confirm the runtime behavior.
 
 A question can also describe the two branches of a check. For example,
