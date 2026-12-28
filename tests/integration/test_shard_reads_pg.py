@@ -1,0 +1,172 @@
+"""A content namespace's reads by address on a Postgres database and content shards of the
+test's own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#get-list-and-grep):
+a get serves the written text opened under its source key, and a history read decides
+access by the newest head; a list pages the namespace's heads in key order, leaving out
+what the caller cannot read; a grep narrows by its terms, or pages every document without
+one, and returns each matching line; the head functions answer the written heads; and
+another org's documents of the same names are never read."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from server.core import content_directory
+from server.knowledge.app import content_search, shard_reads
+from server.knowledge.app import content_writer as cw
+from server.knowledge.domain.access_groups import namespace_group, principals
+from server.knowledge.domain.content_batch import Read
+from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.store import shard_heads
+from server.knowledge.store import shard_reads as store
+from server.settings import settings
+from tests.integration._content_shards import Shards, writer_shards
+from tests.integration.test_content_writers_pg import _heads, _namespace, _narrow, _write
+from tests.integration.test_vector_leg_pg import _group
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
+    async with writer_shards(monkeypatch) as found:
+        yield found
+
+
+@pytest.fixture(autouse=True)
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    content_search.reset()
+
+
+def _uri(i: int) -> str:
+    return f"doc://reads-{i}"
+
+
+def _text(i: int) -> str:
+    return f"first line of {i}\nthe zebra crossing\n" if i == 3 else f"plain text {i}\n"
+
+
+async def _docs(entry: content_directory.Entry, count: int) -> None:
+    writes = [_write(entry, _text(i), uri=_uri(i)) for i in range(count)]
+    assert await cw.write(entry.org, entry.namespace, 0, writes) == [None] * count
+
+
+def _sent(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The marker of each statement the reads send, as they are sent."""
+    sent: list[str] = []
+    real = store.run
+
+    async def run(client: Any, sql: str, params: Any, s: Any) -> Any:
+        sent.append(sql.split(" */", 1)[0] + " */")
+        return await real(client, sql, params, s)
+
+    monkeypatch.setattr(store, "run", run)
+    return sent
+
+
+async def test_a_get_serves_the_written_text_and_history_by_the_newest_head(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "sr-get")
+    await _docs(entry, 4)
+    [head] = await _heads(entry, _uri(3))
+    edit = _write(
+        entry, "the edited text\n", Read(head.content_version, head.head_version), uri=_uri(3)
+    )
+    edit = replace(edit, revision=2)
+    assert await cw.write(entry.org, entry.namespace, 0, [edit]) == [None]
+    sent = _sent(monkeypatch)
+    caller = principals()
+    got = await shard_reads.get(entry.org, entry.namespace, _uri(3), caller)
+    assert got.document is not None and got.coverage == []
+    assert (got.document.text, got.document.revision) == ("the edited text\n", 2)
+    assert sent == [store.GET]
+    first = await shard_reads.get(entry.org, entry.namespace, _uri(3), caller, revision=1)
+    assert first.document is not None and first.document.text == _text(3)
+    # Narrowed to ana, the document and its earlier revision leave everyone else's reads.
+    narrow = _narrow(entry)
+    await _group(entry, _uri(3), narrow)
+    for revision in (None, 1):
+        found = await shard_reads.get(
+            entry.org, entry.namespace, _uri(3), caller, revision=revision
+        )
+        assert found.document is None
+    ana = caller | {narrow.members[0].principal}
+    found = await shard_reads.get(entry.org, entry.namespace, _uri(3), ana, revision=1)
+    assert found.document is not None and found.document.text == _text(3)
+    # A document never written answers as missing.
+    missing = await shard_reads.get(entry.org, entry.namespace, "doc://none", caller)
+    assert missing.document is None
+
+
+async def test_a_list_pages_the_readable_heads_in_key_order(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "sr-list")
+    await _docs(entry, 6)
+    narrow = _narrow(entry)
+    await _group(entry, _uri(3), narrow)
+    sent = _sent(monkeypatch)
+    caller = principals()
+    seen: list[str] = []
+    after = None
+    for _ in range(6):
+        page = await shard_reads.list_page(entry.org, entry.namespace, caller, limit=2, after=after)
+        seen += [d.source_uri for d in page.documents]
+        after = page.after
+        if after is None:
+            break
+    by_key = sorted((doc_address(_uri(i)), _uri(i)) for i in range(6) if i != 3)
+    assert seen == [uri for _, uri in by_key]
+    assert set(sent) == {store.LIST}
+    # Widened back, the document is listed again.
+    await _group(entry, _uri(3), namespace_group(entry.ns_id, DIRECT))
+    page = await shard_reads.list_page(entry.org, entry.namespace, caller, limit=10)
+    assert len(page.documents) == 6 and page.after is None
+
+
+async def test_a_grep_narrows_by_its_terms_and_pages_every_document_without_one(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "sr-grep")
+    other = await _namespace(shards, "sr-grep-other")
+    await _docs(entry, 8)
+    await _docs(other, 8)
+    sent = _sent(monkeypatch)
+    caller = principals()
+    found = await shard_reads.grep(entry.org, [entry.namespace], caller, "the zebra crossing")
+    assert [(f.namespace, f.source_uri, f.line, f.text) for f in found.lines] == [
+        ("docs", _uri(3), 2, "the zebra crossing")
+    ]
+    assert found.after is None and sent == [store.GREP_TERMS, store.GREP]
+    # A pattern that holds no whole word reads every document, a page at a time.
+    sent.clear()
+    monkeypatch.setattr(settings, "knowledge_content_grep_page_documents", 3)
+    found = await shard_reads.grep(entry.org, [entry.namespace], caller, "ebra")
+    assert [(f.source_uri, f.line) for f in found.lines] == [(_uri(3), 2)]
+    assert found.scanned == 8 and set(sent) == {store.GREP} and len(sent) == 3
+    # A limit stops at its line and the next page resumes after it.
+    found = await shard_reads.grep(entry.org, [entry.namespace], caller, "text", limit=2)
+    assert len(found.lines) == 2 and found.after is not None
+    rest = await shard_reads.grep(
+        entry.org, [entry.namespace], caller, "text", limit=10, after=found.after
+    )
+    assert len(found.lines) + len(rest.lines) == 7 and rest.after is None
+
+
+async def test_the_head_functions_answer_the_written_heads(shards: Shards) -> None:
+    entry = await _namespace(shards, "sr-heads")
+    await _docs(entry, 3)
+    found = await shard_heads.heads(entry.org, entry.namespace, [_uri(0), _uri(1), "doc://none"])
+    assert sorted(found) == [_uri(0), _uri(1)]
+    [written] = await _heads(entry, _uri(0))
+    assert found[_uri(0)].row["version"] == written.content_version
+    assert found[_uri(0)].row["deleted"] == 0 and found[_uri(0)].row["revision"] == 1
+    revisions = await shard_heads.head_revisions(entry.org, entry.namespace, {_uri(2): 0})
+    assert revisions[_uri(2)].revision == 1 and not revisions[_uri(2)].deleted
+    lists = await shard_heads.head_lists(entry.org, entry.namespace, [_uri(0)])
+    assert lists == {_uri(0): ""}  # a namespace-wide group

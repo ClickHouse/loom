@@ -4841,6 +4841,21 @@ settings:
   # [live]
   # knowledge_content_fusion_depth: 100
 
+  # Heads one `knowledge.list` statement reads on a content shard, in key order from its
+  # cursor, before it answers: a page whose heads the caller cannot read answers short,
+  # with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+  # [live]
+  # knowledge_content_list_scan_heads: 5000
+
+  # Documents grep's narrowing statement finds on one content shard before the pages
+  # read their text; a grep that reads past them narrows again from the last
+  # (docs/architecture/content-shards.md#get-list-and-grep). Not measured. [live]
+  # knowledge_content_grep_candidates: 1000
+
+  # Documents one page of a content grep reads the text of, in one statement a shard
+  # (docs/architecture/content-shards.md#get-list-and-grep). Not measured. [live]
+  # knowledge_content_grep_page_documents: 64
+
   # The share of a search scope a caller can read below which the lexical leg reads more
   # postings a term: this share over the caller's times as many, at most
   # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times

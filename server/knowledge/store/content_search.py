@@ -536,6 +536,40 @@ def _segments(params: dict[str, Any], org_id: int, keys: Sequence[PageKey]) -> l
     ]
 
 
+def head_terms(
+    params: dict[str, Any],
+    scope: AccessScope,
+    check: HeadCheck,
+    *,
+    org_id: int,
+    shown: Collection[UUID] = (),
+    fetch: bool = False,
+) -> list[str]:
+    """The head check's terms over the newest head rows `h` of a statement, beyond their
+    state and their chunks' hidden rule: the group passes the caller's access (fetch-only
+    rows count for a `fetch` by address), main's label scope reads the head, no withholding
+    term of the request matches it and, for `shared_only`, it is shared. Values bound in
+    `params`."""
+    terms = [
+        group_store.access_sql(
+            params,
+            scope,
+            org_id=org_id,
+            groups="SELECT access_group FROM h",
+            fetch=fetch,
+            shown=shown,
+        )
+    ]
+    if check.labels is not None:
+        terms.append(namespaces_sql(check.labels, params, alias="h"))
+    withheld = group_store.withheld_sql(params, scope)
+    if withheld:
+        terms.append(withheld)
+    if check.shared_only:
+        terms.append("h.user_id = '-'")
+    return terms
+
+
 def page_sql(
     org_id: int,
     keys: Sequence[PageKey],
@@ -570,21 +604,9 @@ def page_sql(
     )
     named = ", ".join(f"tupleElement(t, {i}) AS {c}" for i, c in enumerate(columns, start=1))
     heads = f"h AS (SELECT {named} FROM (SELECT arrayJoin(_heads) AS t))"
-    terms = [
-        "h.state = 'live'",
-        group_store.access_sql(
-            params, scope, org_id=org_id, groups="SELECT access_group FROM h", shown=shown
-        ),
-    ]
+    terms = ["h.state = 'live'", *head_terms(params, scope, check, org_id=org_id, shown=shown)]
     if not check.include_hidden:
         terms.append("(c.hidden = 0 OR has(h.hidden_visible, c.hidden_passage))")
-    if check.labels is not None:
-        terms.append(namespaces_sql(check.labels, params, alias="h"))
-    withheld = group_store.withheld_sql(params, scope)
-    if withheld:
-        terms.append(withheld)
-    if check.shared_only:
-        terms.append("h.user_id = '-'")
     head = ", ".join(f"h.{c} AS {c}" for c in _HEAD_COLUMNS)
     passed = (
         "passed AS (SELECT c.ns_id AS ns_id, c.doc_key AS doc_key, "
@@ -639,6 +661,7 @@ __all__ = [
     "candidates",
     "completion",
     "completion_sql",
+    "head_terms",
     "lexical_sql",
     "page",
     "page_sql",
