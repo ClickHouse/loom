@@ -45,6 +45,7 @@ import {
   type LearningStatus,
   proposeRevision,
   type RevisionAdvice,
+  type RevisionMemory,
   getMemoryById,
   listAuditLog,
   parseAuditSubject,
@@ -1840,8 +1841,8 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const [total, setTotal] = useState<ConflictCount | null>(null);
   // The line whose two memories trade sides, so either can be side A: the one decided.
   const [swapped, setSwapped] = useState<string | null>(null);
-  // Side B's key as its card read it by id, for a peer the queue does not list.
-  const [peerRead, setPeerRead] = useState<{ id: string; key: string } | null>(null);
+  // A lookup can display B before the queue lists it. Check that copy against the advice too.
+  const [peerRead, setPeerRead] = useState<RevisionMemory | null>(null);
   const [backlog, setBacklog] = useState<ConflictBacklog | null>(null);
   const [resolverEvents, setResolverEvents] = useState<AuditEntry[]>([]);
   const [historyIncomplete, setHistoryIncomplete] = useState(false);
@@ -2705,10 +2706,10 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   // Side B by key, for the delete's confirm and a decision's notice, as its card names it:
   // the value that replaced a restated one, else the peer the queue lists or the card read
   // by id. None for a peer the card could not read.
-  const peerKey =
-    restate?.successorKey ??
-    (peerId ? byId.get(peerId)?.memory_key : undefined) ??
-    (peerRead !== null && peerRead.id === peerId ? peerRead.key : undefined);
+  const visiblePeer = peerId
+    ? (byId.get(peerId) ?? (peerRead?.memory_id === peerId ? peerRead : undefined))
+    : undefined;
+  const peerKey = restate?.successorKey ?? visiblePeer?.memory_key;
   const displayed =
     peerId && peerKey !== undefined
       ? (byId.get(peerId) ?? { memory_id: peerId, memory_key: peerKey, value: null })
@@ -3151,7 +3152,8 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
           <RevisionHint
             key={JSON.stringify([draftScope, suggestionsAsked, suggestions.has(selectedPair)])}
             target={current}
-            peer={pair}
+            visiblePeer={visiblePeer}
+            peerId={pair?.memory_id}
             refresh={!staleResults && !refreshBesideWarning && (next !== null || !missing) && refreshConflicts}
             multiple={allConflicts}
             automatic={suggestionsAsked && !suggestions.has(selectedPair)}
@@ -3334,8 +3336,8 @@ export function decidedLine(decision: ResolveDecision, a: string, b: string | un
 
 function adviceNotice(
   hint: RevisionAdvice,
-  target: ConflictRow,
-  peer?: ConflictRow,
+  target: RevisionMemory,
+  peer?: RevisionMemory,
 ): { message: string; canRefresh: boolean } | null {
   if (!hint.found)
     return {
@@ -3373,31 +3375,30 @@ function adviceNotice(
 /** A rule-based suggestion for the same decision the buttons offer. */
 function RevisionHint({
   target,
-  peer,
+  visiblePeer,
+  peerId,
   automatic,
   multiple,
   refresh,
 }: {
   target: ConflictRow;
-  peer?: ConflictRow;
+  visiblePeer?: RevisionMemory;
+  peerId?: string;
   automatic: boolean;
   multiple: boolean;
   refresh: ReactNode;
 }) {
   const identity = useIdentity();
   const [hint, setHint] = useState<RevisionAdvice | null>(null);
-  const notice = hint && adviceNotice(hint, target, peer);
+  // Even a decision that covers all of A's conflicts has to match the B on screen.
+  const notice = hint && adviceNotice(hint, target, visiblePeer);
   const mounted = useMounted();
   const [busy, setBusy] = useState(false);
   const region = useRef<HTMLDivElement>(null);
   const ask = async (manual = true) => {
     setBusy(true);
     try {
-      const r = await proposeRevision(
-        { org: identity.org, namespace: identity.namespace },
-        target.memory_id,
-        peer?.memory_id,
-      );
+      const r = await proposeRevision({ org: identity.org, namespace: identity.namespace }, target.memory_id, peerId);
       if (!mounted.current) return;
       setHint(r);
       // The link that had focus is gone; the answer takes it.
@@ -4537,7 +4538,7 @@ function PeerSide({
   beginLookup: () => AbortSignal;
   peerId?: string;
   focusComparison: () => void;
-  onRead: (peer: { id: string; key: string }) => void;
+  onRead: (peer: RevisionMemory | null) => void;
   label?: string;
 }) {
   const identity = useIdentity();
@@ -4545,8 +4546,8 @@ function PeerSide({
   const { row: fetched, error, retry } = useMemoryById(identity.org, listed ? undefined : peerId);
   const read = fetched && fetched.namespace === identity.namespace && fetched.memory_id === peerId ? fetched : null;
   useEffect(() => {
-    if (peerId && read) onRead({ id: peerId, key: read.memory_key });
-  }, [peerId, read, onRead]);
+    onRead(read);
+  }, [read, onRead]);
   const peer = listed ?? read;
   if (!peer) {
     const unavailable =

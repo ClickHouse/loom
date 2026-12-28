@@ -223,6 +223,69 @@ async def test_bulk_review_uses_hashes_from_the_compared_objects(
 
 
 @pytest.mark.asyncio
+async def test_conflict_advice_reads_only_the_context_its_writer_requested(
+    control_plane_url, mint_test_token
+) -> None:
+    """A private copy gives its writer context. It never calls for a conflict decision."""
+    from loom import Agent
+
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._in_process import stores
+    from tests.integration.per_item_world import AGENT, ENG, R1, add_people, email, grant_people
+
+    org = unique_org("conflict-context")
+    token = mint_test_token(
+        org=org,
+        namespaces=[ENG, R1],
+        roles=["writer"],
+        subject="x",
+        is_service_account=False,
+        session_id=f"s-{uuid.uuid4().hex}",
+        first_party=True,
+    )
+    async with stores() as ch:
+        await add_people(ch, org)
+        await grant_people(ch, org, ["x"], role="writer", version=2)
+        copy = await _mirrored_copy.install(
+            org, ENG, "# Pricing\n\nThe price list.\n", AccessList(emails=(email("x"),))
+        )
+    async with Agent(
+        org=org, namespace=ENG, agent=AGENT, base_url=control_plane_url, api_key=token
+    ) as a:
+        scope = {"org": org, "namespace": ENG}
+        doc = await a.transport.post(
+            "/v1/knowledge.get",
+            {
+                **scope,
+                "source_uri": copy.public_uri,
+                "include_per_item": True,
+            },
+        )
+        assert doc["found"] and "The price list." in doc["content"]
+        text = "The list price rises four percent next quarter."
+        key = {**scope, "agent": AGENT, "memory_key": "kept-note"}
+        sent = await a.transport.post("/v1/memory.set", {**key, "value": text})
+        assert sent["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}
+
+        async def ready() -> str | None:
+            kept = await a.transport.post(
+                "/v1/memory.get", {**key, "user_id": "x", "include_per_item": "own"}
+            )
+            return str(kept["memory_id"]) if kept["found"] else None
+
+        mid = await eventually(ready, description="the copy the writer can read")
+        for mode, expected in (("own", True), (False, False)):
+            advice = await a.transport.post(
+                "/v1/conflicts.propose_revision",
+                {**scope, "memory_id": mid, "include_per_item": mode},
+            )
+            assert advice["found"] is expected
+            assert [row["value"] for row in advice["memories"]] == ([text] if expected else [])
+            assert not advice["suggestions"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority can lead its projection")
 @pytest.mark.parametrize("restricted", ["", "target", "peer", "one_way", "settled"])
 async def test_conflict_advice_reads_a_pair_before_it_reaches_the_queue(

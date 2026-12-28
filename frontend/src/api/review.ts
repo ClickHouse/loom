@@ -568,10 +568,12 @@ export interface RevisionSuggestion {
   rationale: string;
 }
 
+export type RevisionMemory = Pick<ConflictRow, "memory_id" | "memory_key" | "value" | "pinned">;
+
 export interface RevisionAdvice {
   found: boolean;
   suggestions: RevisionSuggestion[];
-  memories?: Pick<ConflictRow, "memory_id" | "memory_key" | "value" | "pinned">[];
+  memories?: RevisionMemory[];
   note?: string;
 }
 

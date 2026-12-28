@@ -4611,6 +4611,40 @@ describe("ReviewQueue", () => {
     },
   );
 
+  it.each(["listed", "fetched", "unchanged"])(
+    "checks side B before recommending a decision across conflicts when B is %s",
+    async (scenario) => {
+      const [first, b] = pairOf("a", "b", 8);
+      const c = { ...conflict("c"), pinned: true, conflict_with: [first.memory_id] };
+      const a = { ...first, conflict_with: [b.memory_id, c.memory_id] };
+      const rows = scenario === "fetched" ? [a] : [a, b, c];
+      vi.mocked(listConflicts).mockResolvedValue({ rows, next_before_version: null });
+      vi.mocked(countReview).mockResolvedValue({ total: rows.length, open_conflicts: rows.length === 1 ? 1 : 2 });
+      vi.mocked(getMemoryById).mockResolvedValue({ ...b, found: true, namespace: "ns-a" });
+      vi.mocked(proposeRevision).mockResolvedValue({
+        found: true,
+        suggestions: [{ decision: "contract", rationale: "Keep the pinned memory." }],
+        memories: [a, { ...b, pinned: scenario !== "unchanged" }, c],
+      });
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      await screen.findByText("value of b", {}, WAIT);
+      await user.click(screen.getByRole("button", { name: "Suggest a decision" }));
+      expect(proposeRevision).toHaveBeenCalledExactlyOnceWith(expect.anything(), "id-a", undefined);
+      const status = await screen.findByRole("status", { name: "Suggested decision" }, WAIT);
+      await waitFor(() => expect(status).not.toBeEmptyDOMElement(), WAIT);
+      if (scenario === "unchanged") {
+        expect(status).toHaveTextContent("Drop A");
+      } else {
+        expect(status).toHaveTextContent("This comparison changed");
+        expect(status).not.toHaveTextContent("Drop A");
+        expect(screen.getByRole("button", { name: "Refresh conflicts" })).toBeEnabled();
+      }
+      expect(resolveConflict).not.toHaveBeenCalled();
+    },
+  );
+
   it("does not claim a memory became settled when it became unreadable", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
     vi.mocked(proposeRevision).mockResolvedValue({ found: false, suggestions: [] });

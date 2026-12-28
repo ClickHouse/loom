@@ -384,7 +384,7 @@ async def lookup_target(
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
     r = await ch.query_one(
         f"""
         SELECT memory_id, conflict_with, status
@@ -421,7 +421,7 @@ async def revision_rows(
     peers = [p for p in target.conflict_with if not peer_id or p == peer_id]
     wanted, ids = ch_params.one_of("memory_id", [memory_id, *peers], "ids", of="UUID")
     params: dict[str, Any] = {"org": org, "target": memory_id, **ids}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
     in_scope = scope_and(scope, params)
     return await ch.query_all(
         f"""
