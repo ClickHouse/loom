@@ -677,11 +677,11 @@
       "category": "reference",
       "reason": "Reads history using the thread identity and fixed limits as a read the client makes on its own, without sending transcript text."
     },
-    "integrations/codex-plugin/lib/case-recall.mjs:memory.get:14cb5b06de85fa6f0656:1": {
+    "integrations/claude-code-plugin/lib/case-recall.mjs:memory.get:14cb5b06de85fa6f0656:1": {
       "category": "reference",
       "reason": "Reads the full key the launcher supplied in LOOM_CASE_KEY with the scoped identity and a fixed field list. The prompt can suppress the read locally but contributes no part of the key or request."
     },
-    "integrations/claude-code-plugin/lib/case-recall.mjs:memory.get:14cb5b06de85fa6f0656:1": {
+    "integrations/codex-plugin/lib/case-recall.mjs:memory.get:14cb5b06de85fa6f0656:1": {
       "category": "reference",
       "reason": "Reads the full key the launcher supplied in LOOM_CASE_KEY with the scoped identity and a fixed field list. The prompt can suppress the read locally but contributes no part of the key or request."
     }
@@ -780,8 +780,8 @@
     "sdk/typescript/src/session.ts": "4a1fd44f169097ae4e8bc7cdc3d087da2851abcd4546785bd807554188e686f4",
     "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832",
     "integrations/claude-code-plugin/hooks/loom-prompt-recall.mjs": "90200460b4e4cef6ff861013252b3bcf54a03c32434befb0088a970dbc1dfe58",
-    "integrations/claude-code-plugin/lib/case-recall.mjs": "ec11a537a4fe2832c7ffbe522a617a7dabec22b977575b112a34628ca17ab517",
+    "integrations/claude-code-plugin/lib/case-recall.mjs": "0bd47fa40582c5fc8f544737c7464a06933c87710c93f213766c5aafe417171b",
     "integrations/codex-plugin/hooks/loom-prompt-recall.mjs": "90200460b4e4cef6ff861013252b3bcf54a03c32434befb0088a970dbc1dfe58",
-    "integrations/codex-plugin/lib/case-recall.mjs": "ec11a537a4fe2832c7ffbe522a617a7dabec22b977575b112a34628ca17ab517"
+    "integrations/codex-plugin/lib/case-recall.mjs": "0bd47fa40582c5fc8f544737c7464a06933c87710c93f213766c5aafe417171b"
   }
 }

@@ -126,6 +126,7 @@ for (const client of ["claude-code", "codex"]) {
     const { start, requests, tmp } = await fixture(t, CASE_ROW, "", CASE_ENV);
     const run = (prompt) => start(HOOK, "UserPromptSubmit", { prompt }, client);
     for (const prompt of [
+      "Investigate why the writes stopped.",
       "Investigate OPS-420 instead.",
       "Compare OPS-42 and OPS-43.",
       "loom: no-recall\n" + CASE_PROMPT,
@@ -176,6 +177,11 @@ test("case recall stops on a miss or an unusable answer, without a wider search"
     { found: false },
     { private: true },
     { sensitivity: "high" },
+    { sensitivity: "low", value: { ...CASE_ROW.value, lead: "PIN is 4471" } },
+    { sensitivity: "low", value: { ...CASE_ROW.value, lead: "123-45-6789" } },
+    { sensitivity: "low", value: { ...CASE_ROW.value, lead: "4111 1111 1111 1111" } },
+    { sensitivity: "low", tags: [" Sensitivity:HIGH "] },
+    { tags: undefined },
     { sensitivity: undefined },
     { stage: "undecided" },
     { fact_scope: "session" },

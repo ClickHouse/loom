@@ -14,8 +14,9 @@ export function caseKey(env = process.env) {
 export function caseInPrompt(key, prompt, token) {
   if (key.length > 160 || !/^(?:[\w-]+\/)+[A-Za-z][A-Za-z0-9]*-\d+$/.test(key) || redactSecrets(key, token) !== key)
     return false;
-  const ids = new Set(prompt.match(/(?<![\w-])[A-Za-z][A-Za-z0-9]*-\d+(?![\w-])/g));
-  return ids.size === 1 && ids.has(key.split("/").at(-1));
+  const id = key.split("/").at(-1);
+  const ids = prompt.match(/(?<![\w-])[A-Za-z][A-Za-z0-9]*-\d+(?![\w-])/g);
+  return ids !== null && ids.every((found) => found === id);
 }
 
 const fields = [
@@ -41,10 +42,24 @@ function applies(row, repoIds) {
   if (!["episodic", "semantic"].includes(row.memory_type)) return false;
   if (!["", "low", "medium"].includes(row.sensitivity) || !["", "decided"].includes(row.stage)) return false;
   if (row.fact_scope !== undefined && row.fact_scope !== "everywhere") return false;
+  // A writer can set the high tag independently of the stored level.
+  if (
+    !Array.isArray(row.tags) ||
+    row.tags.some((tag) => typeof tag !== "string" || tag.trim().toLowerCase() === "sensitivity:high")
+  )
+    return false;
   if (!repoIds.length) return true;
-  if (!Array.isArray(row.tags)) return false;
-  const repos = row.tags.filter((t) => typeof t === "string" && t.startsWith("repo:"));
+  const repos = row.tags.filter((t) => t.startsWith("repo:"));
   return !repos.length || repoIds.some((id) => repos.includes(`repo:${id}`));
+}
+
+// The writer can override detection. Besides credentials, keep stated
+// PINs and long numbers such as card and identity numbers out of a lead.
+function sensitiveLead(lead, token) {
+  if (redactSecrets(lead, token) !== lead || /\d(?:[\s.-]*\d){8}/.test(lead)) return true;
+  return (
+    /\d{3}/.test(lead) && /(?:^|[^a-z0-9])(?:pin|pass[ _-]?code|cv[vc]2?|security[ _-]?code)(?![a-z0-9])/i.test(lead)
+  );
 }
 
 // A case match says nothing about whether the old observation still holds.
@@ -68,7 +83,7 @@ function caseText(row, key, { token, minConf, maxChars, repoIds }) {
   )
     return "";
   const lead = row.value.lead;
-  if (typeof lead !== "string" || !lead.trim() || lead.length > 320 || redactSecrets(lead, token) !== lead) return "";
+  if (typeof lead !== "string" || !lead.trim() || lead.length > 320 || sensitiveLead(lead, token)) return "";
   const by =
     typeof row.agent === "string" && /^[\w.-]{1,64}$/.test(row.agent) && redactSecrets(row.agent, token) === row.agent
       ? row.agent
