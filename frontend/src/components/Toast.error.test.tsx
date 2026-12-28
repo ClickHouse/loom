@@ -1,8 +1,10 @@
 // An error toast reads "<context>: <the server's words>" — one lead-in, never two — keeps a
-// code's own sentence, and stays up long enough to read.
-import { act, cleanup, render, screen } from "../test/rtl";
+// code's own sentence, and stays up long enough to read, or with an action until it runs.
+import { act, cleanup, render, screen, within } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/errors";
+import { axeViolations } from "../test/axe";
 import { ToastViewport, errorToastMs, toastError, toastErrorLine } from "./Toast";
 import { committedAnyway } from "../lib/errorWords";
 
@@ -83,6 +85,24 @@ describe("toastError", () => {
     act(() => toastErrorLine("Expand of gamma failed: down.", err("req-2"), { key: "expand" }));
     expect(await screen.findByText("Expand of gamma failed: down.")).toBeInTheDocument();
     expect(screen.queryByText("Expand of beta failed: down.")).toBeNull();
+  });
+
+  // Fails if a caller's own line drops its Retry, or the toast leaves on the error's clock
+  // before a keyboard or screen-reader user reaches the button (WCAG 2.2.1).
+  it("gives a caller's own line its action, which stays until it runs", async () => {
+    vi.useFakeTimers();
+    const { container } = render(<ToastViewport />);
+    const retry = vi.fn();
+    const line = "Could not check where blocks reaches. Nothing was saved. Lost connection to Loom.";
+    act(() => toastErrorLine(line, new TypeError("Failed to fetch"), { action: { label: "Retry", run: retry } }));
+    act(() => vi.advanceTimersByTime(20_000));
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(line);
+    vi.useRealTimers();
+    expect(await axeViolations(container)).toEqual([]);
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("words a failed read as a read: no may-have-committed warning", async () => {

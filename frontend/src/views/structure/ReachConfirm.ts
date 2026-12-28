@@ -76,9 +76,12 @@ export class ReachUnread extends Error {
 
 /** The toast of a dry run that failed short of a refusal: `said` names what could not be
  *  checked and says nothing was saved, and the failure follows worded as a read, since a
- *  dry run writes nothing. */
-export function toastDryRunFailed(said: string, err: unknown): void {
-  toastErrorLine(`${said} ${humanizeError(err, { bare: true, read: true })}`, err);
+ *  dry run writes nothing. `retry`, when given, is its Retry: for a change whose control
+ *  left with the toast that offered it, an Undo. */
+export function toastDryRunFailed(said: string, err: unknown, retry?: () => void): void {
+  const line = `${said} ${humanizeError(err, { bare: true, read: true })}`;
+  if (!retry) return toastErrorLine(line, err);
+  toastErrorLine(line, err, { action: { label: docsText("ui.structure.reach_retry"), run: retry } });
 }
 
 /** What a confirm reads of an org-scope dry run's answer. */

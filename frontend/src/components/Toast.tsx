@@ -132,8 +132,9 @@ export function toastError(context: string, err: unknown, opts: { read?: boolean
 }
 
 /** An error toast whose caller built its own sentence (how much of a batch went through):
- *  the request id underneath and the reading time, as toastError gives every error toast. */
-export function toastErrorLine(msg: string, err: unknown, opts: { key?: string } = {}): void {
+ *  the request id underneath and the reading time, as toastError gives every error toast.
+ *  An `action` (a retry) stays until it runs, as every action toast does. */
+export function toastErrorLine(msg: string, err: unknown, opts: Pick<ToastOpts, "key" | "action"> = {}): void {
   toastWithId(msg, "error", err, opts);
 }
 

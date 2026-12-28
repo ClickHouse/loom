@@ -57,7 +57,7 @@ import { openAssistantSoon, useDock } from "../lib/assistantDock";
 import { useChat } from "./assistant/chatStore";
 import type { Turn } from "./assistant/conversations";
 import { confirmAction } from "../components/ConfirmDialog";
-import { toast, toastError, toastErrorLine } from "../components/Toast";
+import { type ToastAction, toast, toastError, toastErrorLine } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { saveText } from "../lib/download";
 vi.mock("../components/Toast", () => ({
@@ -1102,15 +1102,17 @@ describe("StructureTab team vocabulary", () => {
     const call = vi.mocked(toast).mock.calls.find((c) => c[0] === text);
     return must(call?.[2]?.action, `the action of the toast "${text}"`);
   };
-  /** A press of the Undo of the toast `text` as the toast viewport makes it: its button
-   *  holds the focus while the Undo starts, and the toast leaves after. */
-  const pressUndo = (text: string) => {
+  /** A press of a toast's `action` as the toast viewport makes it: its button holds the
+   *  focus while the action starts, and the toast leaves after. */
+  const pressInToast = (action: ToastAction) => {
     const viewport = document.body.appendChild(document.createElement("div"));
     viewport.setAttribute("data-toast-viewport", "");
     viewport.appendChild(document.createElement("button")).focus();
-    toastAction(text).run();
+    action.run();
     viewport.remove();
   };
+  /** A press of the Undo of the toast `text`. */
+  const pressUndo = (text: string) => pressInToast(toastAction(text));
 
   it("names the section, says what it is for, and counts its terms", async () => {
     signIn("admin");
@@ -3059,6 +3061,89 @@ describe("StructureTab team vocabulary", () => {
         expect(dryRuns(send)).toEqual([true]);
       });
 
+      /** The Retry the toast `text` offers, which says a failed Undo saved nothing. */
+      const retryOf = async (text: string) => {
+        await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith(text, lost, expect.anything()));
+        const call = vi.mocked(toastErrorLine).mock.calls.find((c) => c[0] === text);
+        return must(call?.[2]?.action, `the action of the toast "${text}"`);
+      };
+
+      // Fails if an org Undo of Follow the seed whose dry run failed short of a refusal offers
+      // no Retry: its toast left as the Undo ran, and no row control registers the dropped
+      // copy's fields again. The Retry sends that Undo again, the same fields over the term as
+      // the follow left it, asked with its reach.
+      it("offers Retry when the dry run of an Undo of Follow the seed cannot be read, and restores the copy", async () => {
+        const before = causedBy({ copy_of: "seed", inverse: "led_to", sha256: "e".repeat(64) });
+        const after = causedBy({ sha256: "f".repeat(64) });
+        listed(before);
+        vi.mocked(api.setInherited)
+          .mockResolvedValueOnce({ ...answered(after, before, false), reach })
+          .mockResolvedValueOnce(answered(after, before));
+        vi.mocked(api.registerOntologyTerm)
+          .mockRejectedValueOnce(lost)
+          .mockResolvedValueOnce({ registered: true, written: false, reach, sha256: after.sha256 })
+          .mockResolvedValueOnce({ registered: true, written: true, sha256: "a".repeat(64), entry: before });
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Follow the seed" }));
+        const said = "caused_by follows the seed again in org acme.";
+        await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
+        pressUndo(said);
+        const retry = await retryOf(
+          "Could not check where caused_by reaches. Nothing was saved. Lost connection to Loom.",
+        );
+        expect(retry.label).toBe("Retry");
+        expect(await rowOf("caused_by")).toContainElement(document.activeElement as HTMLElement);
+        expect(asked()).toHaveLength(1);
+        pressInToast(retry);
+        expect(await rowOf("caused_by")).toContainElement(document.activeElement as HTMLElement);
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("caused_by keeps its copy in org acme again.", "ok"));
+        expect(asked().map((a) => a.title)).toEqual([
+          "Follow the seed's caused_by for 14 namespaces?",
+          "Restore the copy of caused_by for 14 namespaces?",
+        ]);
+        const copy = { ...api.RELATION_DEFAULTS, inverse: "led_to" };
+        expect(
+          vi.mocked(api.registerOntologyTerm).mock.calls.map((c) => [c[1].sha256, c[2], c[3]?.dryRun ?? false]),
+        ).toEqual([
+          [after.sha256, copy, true],
+          [after.sha256, copy, true],
+          [after.sha256, copy, false],
+        ]);
+        expect(dryRuns(api.setInherited)).toEqual([true, false]);
+      });
+
+      // Fails if an org Undo of a retire whose dry run failed short of a refusal offers no
+      // Retry, or if the Retry restores other than the Undo would have.
+      it("offers Retry when the dry run of an Undo of a retire cannot be read, and restores the term", async () => {
+        listed(customer());
+        vi.mocked(api.registerOntologyTerm)
+          .mockResolvedValueOnce({ registered: true, written: false, reach, sha256: "e".repeat(64) })
+          .mockResolvedValueOnce({ registered: true, written: true, sha256: "f".repeat(64) })
+          .mockRejectedValueOnce(lost)
+          .mockResolvedValueOnce({ registered: true, written: false, reach, sha256: "f".repeat(64) })
+          .mockResolvedValueOnce({ registered: true, written: true, sha256: "a".repeat(64) });
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await rowOf("customer")).getByRole("button", { name: "Retire customer" }));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired customer.", "ok", expect.anything()));
+        pressUndo("Retired customer.");
+        pressInToast(
+          await retryOf("Could not check where customer reaches. Nothing was saved. Lost connection to Loom."),
+        );
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored customer.", "ok"));
+        expect(asked().at(-1)?.title).toBe("Restore customer for 14 namespaces?");
+        expect(
+          vi.mocked(api.registerOntologyTerm).mock.calls.map((c) => [c[1].sha256, c[2], c[3]?.dryRun ?? false]),
+        ).toEqual([
+          ["e".repeat(64), { status: "tombstoned" }, true],
+          ["e".repeat(64), { status: "tombstoned" }, false],
+          ["f".repeat(64), { status: "accepted" }, true],
+          ["f".repeat(64), { status: "accepted" }, true],
+          ["f".repeat(64), { status: "accepted" }, false],
+        ]);
+      });
+
       // Fails if Accept all on the org's pending starter terms drops the focus while the
       // export and plan of its reach run (Click UI's `loading` disables the button), or says
       // nothing meanwhile.
@@ -3204,78 +3289,102 @@ describe("StructureTab team vocabulary", () => {
         ]);
       });
 
-      // Fails if a multi-term org action whose export or plan, the read of its reach, failed
-      // short of a refusal says the change may have been saved, though only they were sent,
-      // names fewer terms than the plan covers, or asks or writes after it.
-      it.each([
+      /** Each multi-term org action: its terms as listed, exported and planned; its press; the
+       *  sentence of a failed read of its reach; and the lead-in of its own failure. */
+      const multiTerm: [string, () => void, () => Promise<void>, string, string][] = [
         [
           "Accept all",
+          () => pendingStarter(),
           async () => {
-            pendingStarter();
-            vi.mocked(api.exportOntology).mockRejectedValueOnce(lost);
-            render(<StructureTab />);
             await userEvent.click(await screen.findByRole("button", { name: "Accept all 2 terms from engineering@1" }));
           },
           "Could not check where the terms from engineering@1 reach. Nothing was accepted.",
+          "Could not accept the terms from engineering@1",
         ],
         [
           "the parent-type dialog's action",
+          () => typeTree(),
           async () => {
-            typeTree();
-            vi.mocked(api.planOntology).mockRejectedValueOnce(lost);
-            render(<StructureTab />);
             await userEvent.click(within(await rowOf("service")).getByRole("button", { name: "Retire service" }));
             const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
             await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
           },
           "Could not check where service and its subtype reach. Nothing was saved.",
+          "Couldn't change service",
         ],
         [
           "Accept service too",
+          () => typeTree("pending"),
           async () => {
-            typeTree("pending");
-            vi.mocked(api.planOntology).mockRejectedValueOnce(lost);
-            render(<StructureTab />);
             await userEvent.click(
               await screen.findByRole("button", { name: "Accept microservice and its parent type service" }),
             );
           },
           "Could not check where service and microservice reach. Nothing was saved.",
+          "Couldn't change microservice",
         ],
-      ])("says nothing was saved when the reach of %s cannot be read", async (_action, press, said) => {
-        signInOrgAdmin();
-        await press();
-        await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith(`${said} Lost connection to Loom.`, lost));
-        expect(toastError).not.toHaveBeenCalled();
-        expect(confirmAction).not.toHaveBeenCalled();
-        expect(api.applyOntology).not.toHaveBeenCalled();
-      });
+      ];
+
+      // Fails if a multi-term org action whose export or plan, the read of its reach, failed
+      // short of a refusal says the change may have been saved, though only they were sent,
+      // names fewer terms than the plan covers, or asks or writes after it.
+      it.each(
+        multiTerm.flatMap(([action, ...rest]) =>
+          (["export", "plan"] as const).map((read) => [action, read, ...rest] as const),
+        ),
+      )(
+        "says nothing was saved when %s fails at its %s, the read of its reach",
+        async (_a, read, setup, press, said) => {
+          setup();
+          vi.mocked(read === "export" ? api.exportOntology : api.planOntology).mockRejectedValueOnce(lost);
+          signInOrgAdmin();
+          render(<StructureTab />);
+          await press();
+          await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith(`${said} Lost connection to Loom.`, lost));
+          expect(toastError).not.toHaveBeenCalled();
+          expect(confirmAction).not.toHaveBeenCalled();
+          expect(api.applyOntology).not.toHaveBeenCalled();
+        },
+      );
+
+      // Fails if a multi-term org action whose apply failed once its reach was confirmed says
+      // nothing was saved: the apply was sent, and may have been.
+      it.each(multiTerm)(
+        "keeps the change's own failure when the apply of %s fails",
+        async (_a, setup, press, _r, lead) => {
+          setup();
+          vi.mocked(api.applyOntology).mockRejectedValueOnce(lost);
+          signInOrgAdmin();
+          render(<StructureTab />);
+          await press();
+          await waitFor(() => expect(toastError).toHaveBeenCalledWith(lead, lost));
+          expect(toastErrorLine).not.toHaveBeenCalled();
+          expect(confirmAction).toHaveBeenCalledTimes(1);
+          expect(api.applyOntology).toHaveBeenCalledTimes(1);
+        },
+      );
 
       // Fails if Accept all words a refusal of its plan, which the apply would meet too, as a
-      // reach it could not read, or a failed apply, which may have saved, as one that saved
-      // nothing; or if the lead-in ends with a full stop before the failure's colon.
-      const rolloutIncomplete = new ApiError({
-        status: 503,
-        code: "OVERLOADED",
-        message: "rollout incomplete",
-        detail: { reason: "rollout_incomplete" },
-      });
-      it.each([
-        ["its plan is refused", rolloutIncomplete, false],
-        ["its apply fails", lost, true],
-      ])("says the change's own failure when %s", async (_case, err, asks) => {
+      // reach it could not read; or if the lead-in ends with a full stop before the failure's
+      // colon.
+      it("says the change's own failure when the plan of Accept all is refused", async () => {
+        const rolloutIncomplete = new ApiError({
+          status: 503,
+          code: "OVERLOADED",
+          message: "rollout incomplete",
+          detail: { reason: "rollout_incomplete" },
+        });
         pendingStarter();
-        if (asks) vi.mocked(api.applyOntology).mockRejectedValueOnce(err);
-        else vi.mocked(api.planOntology).mockRejectedValueOnce(err);
+        vi.mocked(api.planOntology).mockRejectedValueOnce(rolloutIncomplete);
         signInOrgAdmin();
         render(<StructureTab />);
         await userEvent.click(await screen.findByRole("button", { name: "Accept all 2 terms from engineering@1" }));
         await waitFor(() =>
-          expect(toastError).toHaveBeenCalledWith("Could not accept the terms from engineering@1", err),
+          expect(toastError).toHaveBeenCalledWith("Could not accept the terms from engineering@1", rolloutIncomplete),
         );
         expect(toastErrorLine).not.toHaveBeenCalled();
-        expect(confirmAction).toHaveBeenCalledTimes(asks ? 1 : 0);
-        expect(api.applyOntology).toHaveBeenCalledTimes(asks ? 1 : 0);
+        expect(confirmAction).not.toHaveBeenCalled();
+        expect(api.applyOntology).not.toHaveBeenCalled();
       });
     });
   });

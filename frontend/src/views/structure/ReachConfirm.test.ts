@@ -1,15 +1,18 @@
 /**
  * An org-scope confirm's words above its reach: a memory-facts action says its dry run's
  * consequence, whichever path asks, below any lead the caller gives, and neither is dropped.
- * A dry run's refusal throws as the change's own; any other failure as a reach not read.
+ * A dry run's refusal throws as the change's own; any other failure as a reach not read,
+ * whose toast offers Retry when the caller gives one.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ORG_LAYER, type Reach } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { toastErrorLine } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
-import { confirmReach, ReachUnread, reachConfirmed } from "./ReachConfirm";
+import { confirmReach, ReachUnread, reachConfirmed, toastDryRunFailed } from "./ReachConfirm";
 
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
+vi.mock("../../components/Toast", () => ({ toastErrorLine: vi.fn() }));
 
 const lines = ["Memory facts follow this in 12 namespaces; payments and ops keep their own setting."];
 const reach: Reach = { namespaces: 14, copied: { total: 0, names: [] }, hidden: { total: 0, names: [] }, lines };
@@ -80,5 +83,25 @@ describe("reachConfirmed", () => {
     });
     expect(checking.mock.calls).toEqual([[true], [false]]);
     expect(confirmAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("toastDryRunFailed", () => {
+  const lost = new TypeError("Failed to fetch");
+  const said = "Could not check where blocks reaches. Nothing was saved. Lost connection to Loom.";
+
+  // Fails if a failed dry run whose control is still on the page (a row action, the term
+  // dialog's Save) offers a second retry beside it.
+  it("offers no action without a retry", () => {
+    toastDryRunFailed("Could not check where blocks reaches. Nothing was saved.", lost);
+    expect(vi.mocked(toastErrorLine).mock.calls).toEqual([[said, lost]]);
+  });
+
+  // Fails if the failed dry run of an Undo, whose toast left as it ran, offers no Retry, or
+  // a Retry that runs other than the caller's retry.
+  it("offers Retry, which runs the caller's retry", () => {
+    const retry = vi.fn();
+    toastDryRunFailed("Could not check where blocks reaches. Nothing was saved.", lost, retry);
+    expect(vi.mocked(toastErrorLine).mock.calls).toEqual([[said, lost, { action: { label: "Retry", run: retry } }]]);
   });
 });
