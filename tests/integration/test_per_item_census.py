@@ -18,16 +18,15 @@ run recorded; `decision.record` refuses the decision of a run that read the copy
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import pytest
 
-from server.core.datetimes import naive_utc_now
 from server.core.per_item_scope import Sent
+from tests.integration._indexed_repo import unindexed  # noqa: F401 — fixture reuse
 from tests.integration._per_item_entry import per_item_entry, without_unset
-from tests.integration._resources import grant_rows
 from tests.integration.fixtures.access import (
     COPY_READER,
     OrgCaller,
@@ -38,6 +37,8 @@ from tests.integration.fixtures.access import (
 from tests.integration.per_item_world import AGENT, ENG
 from tests.integration.per_item_world import ROWS as STORED
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
+    Bulk,
+    administer,
     detail,
     labelled_reads,
     per_item,
@@ -69,12 +70,6 @@ BULK_SERVED: dict[str, dict[Sent, set[str]]] = {
     "l": {None: set(), "own": set(), False: set(), True: set(STORED)},
     "x": {None: {KEPT}, "own": {KEPT}, False: set(), True: PER_ITEM_ROWS},
 }
-
-
-def _sent_over_mcp(entry: dict[str, Any]) -> dict[str, Any]:
-    """`entry` as an MCP answer carries it: without its null fields, which the transport
-    leaves out of every answer (`server.transport.lean_results.lean`)."""
-    return {k: v for k, v in entry.items() if v is not None}
 
 
 def _below(version: str) -> str:
@@ -162,7 +157,7 @@ async def test_a_read_and_a_recall_serve_what_include_per_item_asks(
             (
                 {"include_per_item": False},
                 False,
-                _sent_over_mcp(expected_per_item(False, "none", "none", 1)),
+                without_unset(expected_per_item(False, "none", "none", 1)),
             ),
         ):
             found = await mcp("knowledge.search", query=secret, namespace_scope="this", **sent)
@@ -176,7 +171,7 @@ async def _kept(made: Writes, **more: Any) -> None:
     assert wrote["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, wrote
 
 
-def _asked(sent: object) -> dict[str, Any]:
+def _asked(sent: Sent) -> dict[str, Any]:
     """The field a request sends for `sent`: none for None."""
     return {} if sent is None else {"include_per_item": sent}
 
@@ -205,15 +200,17 @@ async def test_a_bulk_read_serves_labelled_rows_only_when_asked(
     w = writes.w
     await _kept(writes)
 
-    async def listed(who: str, sent: object, **body: Any) -> list[tuple[set[str], Any]]:
+    async def listed(who: str, sent: Sent, **body: Any) -> list[tuple[set[str], Any]]:
         """`who`'s `memory.list` of `eng` over each transport, sent `sent` (None: no
         field): the keys it served of bot w's rows and x's kept one, and its entry."""
         asked = _asked(sent)
         found = await _answers(w, who, "memory.list", namespace=ENG, agent=AGENT, **body, **asked)
-        keys = PER_ITEM_ROWS
-        return [({e["memory_key"] for e in a["entries"]} & keys, per_item_entry(a)) for a in found]
+        return [
+            ({e["memory_key"] for e in a["entries"]} & PER_ITEM_ROWS, per_item_entry(a))
+            for a in found
+        ]
 
-    def counted(entry: Any, sent: object, rows: str) -> bool:
+    def counted(entry: Any, sent: Sent, rows: str) -> bool:
         """Whether `entry` names `sent`, no item and `rows` served, and a count of what the
         list left out."""
         if entry is None or entry.get("left_out") is None:
@@ -223,6 +220,7 @@ async def test_a_bulk_read_serves_labelled_rows_only_when_asked(
 
     # Unasked, a bulk read serves none of another writer's labelled rows, and counts at
     # least those rows among what it left out.
+    sent: Sent
     for sent, rows in ((None, "own"), ("own", "own"), (False, "none")):
         for keys, entry in await listed("l", sent):
             assert not keys and counted(entry, sent, rows), (sent, entry)
@@ -239,14 +237,6 @@ async def test_a_bulk_read_serves_labelled_rows_only_when_asked(
             assert kept or entry["left_out"] >= 1, entry
 
 
-# The keys of the per-item rows by the user each is stored under, which `memory.bulk_get`
-# names one at a time.
-USERS = {"-": sorted(STORED), "x": [KEPT]}
-# The key a link from each per-item row leads to, which no row holds: an exported link
-# follows the rows at its ends, so a link stands for the row at its start.
-ANCHOR = "anchor"
-
-
 def _bulk_entries(sent: Sent) -> list[dict[str, Any] | None]:
     """The `include_per_item` entries a bulk read of `eng` sent `sent` may answer, less
     their null fields: unasked, one that counts `P` left out once, whichever rows carry it;
@@ -257,38 +247,21 @@ def _bulk_entries(sent: Sent) -> list[dict[str, Any] | None]:
     return [without_unset(expected_per_item(sent, "none", rows, 1))]
 
 
-async def _linked(w: PerItemWorld) -> None:
-    """x's typed links from each per-item row to `ANCHOR`."""
-    for key in sorted(PER_ITEM_ROWS):
-        body = {"namespace": ENG, "from_key": key, "to_key": ANCHOR, "relation": "related_to"}
-        await w.ok("xw", "memory.link", body)
-
-
 async def _bulk_reads(
     w: PerItemWorld, who: str, sent: Sent
-) -> list[tuple[str, set[str], list[dict[str, Any]]]]:
-    """`who`'s bulk reads of `eng` sent `sent`: by read, the keys it served and its
-    answers. `memory.keys` and `memory.bulk_get` are served over HTTP alone, the second
-    one call per user; `memory.export_evidence` over MCP too, its links naming the rows
-    it served."""
-
-    async def answers(op: str, *, mcp: bool = False, **fields: Any) -> list[dict[str, Any]]:
-        return await _answers(w, who, op, mcp=mcp, namespace=ENG, **fields, **_asked(sent))
-
-    (keyed,) = await answers("memory.keys")
-    got = [
-        answer
-        for user, keys in USERS.items()
-        for answer in await answers("memory.bulk_get", agent=AGENT, user_id=user, memory_keys=keys)
-    ]
-    reads = [
-        ("memory.keys", {k["memory_key"] for k in keyed.get("keys", [])}, [keyed]),
-        ("memory.bulk_get", {key for answer in got for key in answer.get("results", {})}, got),
-    ]
-    exported = await answers("memory.export_evidence", mcp=True, kind="edges")
-    for how, answer in zip(("HTTP", "MCP"), exported, strict=True):
-        linked = {e["from_key"] for e in answer.get("edges", [])}
-        reads.append((f"memory.export_evidence over {how}", linked, [answer]))
+) -> list[tuple[str, set[str], list[dict[str, Any] | None]]]:
+    """`who`'s bulk reads of `eng` sent `sent`: by read, the per-item rows it served and
+    its answers' entries. `memory.keys` and `memory.bulk_get` are served over HTTP alone,
+    the second one call per user; `memory.export_evidence` over MCP too, its links naming
+    the rows it served."""
+    http = Bulk(w, sent, {"X-Loom-SDK": release_build("loom-py")}, who=who)
+    keys, entry = await http.keyed()
+    found, _, entries = await http.bulk()
+    reads = [("memory.keys", keys, [entry]), ("memory.bulk_get", found, entries)]
+    for how, read in (("HTTP", http), ("MCP", Bulk(w, sent, {}, who=who, mcp=True))):
+        edges, entry = await read.edges()
+        linked = {start for start, _ in edges}
+        reads.append((f"memory.export_evidence over {how}", linked, [entry]))
     return reads
 
 
@@ -301,15 +274,13 @@ async def test_each_bulk_read_serves_labelled_rows_only_when_asked(
     exports over HTTP or MCP, sent each `include_per_item` value or none, serve l or x
     other rows than `BULK_SERVED` names, or an answer counts other than `P` once where it
     leaves rows out, or anything when asked."""
-    w = writes.w
     await _kept(writes)
-    await _linked(w)
+    await writes.link(*sorted(PER_ITEM_ROWS))
     for who, token in READERS.items():
         for sent in SENT:
-            for read, keys, answers in await _bulk_reads(w, token, sent):
+            for read, keys, entries in await _bulk_reads(writes.w, token, sent):
                 assert keys & PER_ITEM_ROWS == BULK_SERVED[who][sent], (who, sent, read, keys)
-                for answer in answers:
-                    entry = per_item_entry(answer, unset_dropped=True)
+                for entry in entries:
                     assert entry in _bulk_entries(sent), (who, sent, read, entry)
 
 
@@ -323,25 +294,14 @@ async def test_a_snapshot_holds_labelled_rows_only_when_asked(
     `P` once where it leaves rows out, or anything when asked."""
     w = writes.w
     await _kept(writes)
-    granted = {"status": "active", "granted_at": naive_utc_now(), "granted_by": "ops"}
-    admin = {"org": w.org, "namespace": ENG, "role": "admin", "version": 3, "revoked_at": None}
-    await grant_rows(w.store, [{**admin, **granted, "subject": who} for who in READERS])
     for who in READERS:
-        w.tokens[f"{who}a"] = mint_test_token(
-            org=w.org,
-            namespaces=["*"],
-            roles=["writer", "admin"],
-            subject=who,
-            is_service_account=False,
-            session_id=f"s-{uuid4().hex[:8]}",
-            first_party=True,
-        )
+        await administer(w, mint_test_token, who, f"s-{who}-admin")
     for who in READERS:
         for sent in SENT:
             (snap,) = await _answers(
                 w, f"{who}a", "namespace.snapshot", mcp=False, namespace=ENG, **_asked(sent)
             )
-            held = {m["memory_key"] for m in snap.get("labelled_memories", [])}
+            held = {m["memory_key"] for m in snap["labelled_memories"]}
             entry = per_item_entry(snap, unset_dropped=True)
             assert held == BULK_SERVED[who][sent], (who, sent, held)
             assert entry in _bulk_entries(sent), (who, sent, entry)
@@ -375,7 +335,7 @@ async def test_a_files_read_serves_its_per_item_rows_only_when_asked(
             for answer in await _answers(
                 w, token, "memory.for_file", namespace=ENG, path=PATH, **_asked(sent)
             ):
-                hits = {hit["memory_key"] for hit in answer.get("hits", [])}
+                hits = {hit["memory_key"] for hit in answer["hits"]}
                 assert hits & {KEPT, DECISION} == FILE_SERVED[who][sent], (who, sent, hits)
 
 
@@ -452,24 +412,13 @@ DRAWN = {
 }
 
 
-@pytest.fixture
-def unindexed() -> Iterator[None]:
-    """A registry read that lists no repository: a pull request's block then reads the
-    runs that linked themselves to it."""
-    from server.code.domain.index.repos import set_registry_repos
-
-    set_registry_repos([], frozenset())
-    yield
-    set_registry_repos([], frozenset())
-
-
 async def _linked_run(w: PerItemWorld) -> str:
     """A run of bot w on `REMOTE`, linked to `PR`: its id."""
     begun = {"namespace": ENG, "agent": AGENT, "goal": "Publish the price list."}
     begun |= {"repo": REMOTE, "branch": "price-list"}
     run = str((await w.ok("wr", "run.begin", begun))["run_id"])
     linked = await w.ok("wr", "run.progress", {"namespace": ENG, "run_id": run, "pr_number": PR})
-    assert not linked.get("skipped"), linked
+    assert not linked["skipped"], linked
     return run
 
 
@@ -506,6 +455,6 @@ async def test_a_pr_block_lists_a_plain_decision_and_none_drawn_from_a_copy(
             block = {"namespace": ENG, "repo": REPO, "pr_number": PR, **_asked(sent)}
             for answer in await _answers(w, who, "decision.pr_block", **block):
                 said = json.dumps(answer)
-                listed = [d["key"] for d in answer.get("decisions", [])]
+                listed = [d["key"] for d in answer["decisions"]]
                 assert listed == shown, (who, sent, said[:600])
                 assert not [t for t in DRAWN.values() if t in said], (who, sent, said[:600])
