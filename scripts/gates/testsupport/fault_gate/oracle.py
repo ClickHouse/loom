@@ -755,14 +755,16 @@ def _monotonic(
 
 def _may_hold(ws: Sequence[Write], version: int) -> list[Write]:
     """The writes of one key, in `order`, that a search document of it at `version` may
-    hold: the newest whose version is known up to that one (a copy with new entities has a
-    version above its write's), and each later one of unknown outcome or version that was
-    sent by then."""
+    hold: the one of that version, else the newest known below it (a copy with new entities
+    has a version above its write's) and each later one of unknown outcome or version that
+    was sent by then."""
     known = [w for w in ws if w.version and w.version <= version]
+    if known and known[-1].version == version:
+        return known[-1:]
+    sent = [w for w in ws if (w.sent - 1.0) * 1e9 <= version]
     if not known:
-        return []
-    opened = open_after(ws, known[-1])
-    return [known[-1], *(u for u in opened if (u.sent - 1.0) * 1e9 <= version)]
+        return [w for w in sent if w.unknown() or w.pending()]
+    return [known[-1], *open_after(sent, known[-1])]
 
 
 def invariant_2(
@@ -804,13 +806,15 @@ def invariant_2(
                 name = f"{e.scope_type}:{f.table}"
                 report.derived[name] = report.derived.get(name, 0) + 1
     for v in snapshot.vectors:
-        # A ClickHouse search document names its key alone.
-        named = by_version.get((v.memory_id, v.version))
-        held = _may_hold(by_key.get(v.ident(), ()), v.version) if not v.memory_id else [named]
-        if not held or held[0] is None:
+        if v.memory_id:
+            named = by_version.get((v.memory_id, v.version))
+            held = [named] if named else []
+        else:  # a ClickHouse search document names its key alone
+            held = _may_hold(by_key.get(v.ident(), ()), v.version)
+        if not held:
             continue
         for e in erasures:
-            covered = all(w is not None and e.covers(w) for w in held)
+            covered = all(e.covers(w) for w in held)
             if covered and e.holds_row(v.row, v.table, snapshot.census.get(e.scope_type, [])):
                 report.add(
                     "I2", f"erasure {e.id} {request_ref(held[0])}", f"vector row left in {v.table}"
