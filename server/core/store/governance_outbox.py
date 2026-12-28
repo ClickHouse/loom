@@ -5,11 +5,11 @@ drainer reads one clock."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Final
 
-from server.core import election_fence, pg
+from server.core import election_fence, org_move, pg
 from server.core.ch import CHClient, decision_reads, decision_settings, get_client
 from server.core.datetimes import as_aware_utc
 
@@ -116,16 +116,35 @@ OLDEST_DAY_CH: Final = (
     "SELECT min(partition_id) AS day FROM system.parts "
     "WHERE database = currentDatabase() AND table = 'governance_outbox' AND active"
 )
-OLDEST_DAY_PG: Final = f"SELECT min(committed_at) AS day FROM {TABLE}"
+# The orgs the Postgres day check and its delete leave out: a state that refuses work
+# (`org_move.REFUSES_WORK`), where a move's fence refuses the delete, but for a `moved` row
+# whose move has ended here (removal or an abort cleared its `move_id`). The cell keeps the
+# outbox, and its day delete takes that org's rows as any org's, as the ClickHouse
+# partition drop does; the fence passes that delete.
+_FENCED_TENANCY: Final = (
+    f"FROM loom.tenancy t WHERE t.state IN ({org_move.sql_list(org_move.REFUSES_WORK)}) "
+    "AND NOT (t.state = 'moved' AND t.move_id IS NULL)"
+)
+FENCED_PG: Final = f"SELECT t.org {_FENCED_TENANCY}"
+_UNFENCED: Final = (
+    f'NOT EXISTS (SELECT 1 {_FENCED_TENANCY} AND t.org = governance_outbox.org COLLATE "C")'
+)
+# ORDER BY and LIMIT, not min(): Postgres reads min() over the leave-out's anti join by a
+# scan of the whole table instead of the index.
+OLDEST_DAY_PG: Final = (
+    f"SELECT committed_at AS day FROM {TABLE} WHERE {_UNFENCED} ORDER BY committed_at LIMIT 1"
+)
 DAY_IDS_CH: Final = (
     f"SELECT record_id, committed_at FROM {TABLE} "
     "WHERE committed_at >= {a:DateTime64(6)} AND committed_at < {b:DateTime64(6)} "
     "AND record_id > {after:UUID} ORDER BY record_id LIMIT {limit:UInt32}"
 )
+# The day's check leaves out the orgs a move fenced when it began ($5), and so does the
+# day's delete: it deletes only rows the check read.
 DAY_IDS_PG: Final = (
     f"SELECT record_id, committed_at FROM {TABLE} "
     "WHERE committed_at >= $1 AND committed_at < $2 AND record_id > $3::uuid "
-    "ORDER BY record_id LIMIT $4"
+    "AND org <> ALL($5::text[]) ORDER BY record_id LIMIT $4"
 )
 ROWS_BY_ID_CH: Final = f"""
 SELECT {_READ}
@@ -160,9 +179,11 @@ REPLICA_DELAY_CH: Final = (
     "WHERE database = currentDatabase() AND table = 'governance_outbox'"
 )
 # The rows of one verified day, under the workers term: a deposed term deletes nothing.
+# It leaves out the orgs the check left out ($3), and an org fenced since, whose fence
+# would refuse the delete.
 _DELETE_DAY_PG: Final = (
     f"DELETE FROM {TABLE} WHERE committed_at >= $1 AND committed_at < $2 "
-    f"AND {election_fence.fence(3, 4)}"
+    f"AND org <> ALL($3::text[]) AND {_UNFENCED} AND {election_fence.fence(4, 5)}"
 )
 # The zero UUID, which sorts before every record id: a page that starts at a time.
 FIRST_ID: Final = "00000000-0000-0000-0000-000000000000"
@@ -277,15 +298,28 @@ async def oldest_day(*, in_pg: bool, ch: CHClient | None = None) -> date | None:
     return datetime.strptime(day, "%Y%m%d").date() if day.isdigit() and len(day) == 8 else None
 
 
+async def fenced_orgs() -> list[str]:
+    """The orgs the Postgres day check leaves out now: the drainer binds them into the day's
+    reads and its delete, so the delete leaves out every org the check did."""
+    return [str(r["org"]) for r in await pg.fetch(FENCED_PG)]
+
+
 async def day_ids(
-    day: date, after: str, limit: int, *, in_pg: bool, ch: CHClient | None = None
+    day: date,
+    after: str,
+    limit: int,
+    *,
+    in_pg: bool,
+    ch: CHClient | None = None,
+    fenced: Sequence[str] = (),
 ) -> list[tuple[str, datetime]]:
     """Up to `limit` (record id, committed_at) of the rows of UTC `day` whose id is above
-    `after`, in record id order: a decision read, the check before the day is dropped."""
+    `after`, in record id order: a decision read, the check before the day is dropped. In
+    Postgres, none of the orgs in `fenced`."""
     a = datetime.combine(day, time.min, UTC)
     b = a + timedelta(days=1)
     if in_pg:
-        rows = await pg.fetch(DAY_IDS_PG, a, b, after, limit)
+        rows = await pg.fetch(DAY_IDS_PG, a, b, after, limit, list(fenced))
     else:
         params = {"a": _ch_time(a), "b": _ch_time(b), "after": after, "limit": limit}
         rows = await (ch or get_client()).query_all(
@@ -299,11 +333,14 @@ async def drop_day(day: date, *, ch: CHClient | None = None) -> None:
     await (ch or get_client()).execute(DROP_DAY_CH, {"partition_id": day.strftime("%Y%m%d")})
 
 
-async def delete_journalled(day: date) -> None:
+async def delete_journalled(day: date, fenced: Sequence[str]) -> None:
     """Delete UTC `day`'s rows, every one of which the journal holds, from the Postgres
-    outbox, under the workers term."""
+    outbox, under the workers term: none of the orgs in `fenced`, which `day_ids` left out,
+    nor of an org a move fences now."""
     a = datetime.combine(day, time.min, UTC)
-    await pg.execute(_DELETE_DAY_PG, a, a + timedelta(days=1), *election_fence.fence_args())
+    await pg.execute(
+        _DELETE_DAY_PG, a, a + timedelta(days=1), list(fenced), *election_fence.fence_args()
+    )
 
 
 async def undrained(

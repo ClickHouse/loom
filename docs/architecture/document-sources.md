@@ -666,6 +666,112 @@ private work records a code and no outcome, and a worker row read by anyone but 
 platform administrator keeps the outcome's numbers and flags only, so the source's
 reason is the one to act on.
 
+### A source's containers
+
+A Slack source reads channels, a Linear source of project items reads projects, and a
+GitHub source reads repositories. Each of these containers keeps its own entry under the
+`containers` key of the source's sync-state `detail`, so one that fails holds only itself:
+
+| Field                               | What it holds                                                                                                                                                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `health`                            | `ok`, `failing`, `rate_limited`, `no_access` or `stopped`. Slack writes `ok`, `failing` and `stopped`; Linear writes `ok` and `failing`; GitHub writes `ok`, `no_access`, `rate_limited` and `stopped`. |
+| `synced_through`                    | Every change in the container before this time is in Loom; empty before its first complete read.                                                                                                        |
+| `error`                             | A fixed code of why it is not `ok` (`http_503`, `not_found`, `archived`, `private_unattested`), never the upstream's text.                                                                              |
+| `health_since`, `failures`          | Since when it has had its health, and the turns in a row it was `failing`, `rate_limited` or `no_access`.                                                                                               |
+| `first_seen`                        | When it was first recorded, kept through every change of health.                                                                                                                                        |
+| `failing_items`, `failing_item_ids` | Its documents given up on, after three failed passes or at once when refused or too large, and the first five ids in order.                                                                             |
+
+- **A failing container.** A Slack channel or Linear project whose read fails is recorded
+  `failing` with the client's error code (`http_503`, `channel_not_found`, `not_found`),
+  without the method or query it failed on. So is a channel of a members-access source
+  whose members read fails (`unread`) or finds more than
+  `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` members (`members_over_limit`), and none of its
+  history is read. A GitHub repository the turn cannot read is recorded `no_access` with
+  its state's reason (`http_404`, `private_unattested`, or `renamed` for one the
+  installation lists under another name), and one a rate limit stopped is
+  `rate_limited`, with that code, while the rate limit still ends the turn. Its position (a
+  channel's `since` and `read_from`, a repository's stamps) and its `synced_through` stay
+  where they were before the read that failed, and the other containers go on: a channel
+  whose recent leg reached the present before a later leg of the same turn failed keeps
+  that leg's time. The turn ends `ok`, with `sync.error` saying a container could not be
+  read. It counts as incomplete: the failing container's copies are kept and the stamp
+  stays where it was. A Linear turn then retires nothing, as its list is not whole; a
+  GitHub turn retires nothing of that repository; a Slack turn still applies the other
+  channels' deletions and retires the channels the source dropped. It still settles the
+  sync request it served, a full one included, since the other containers were read: a
+  container that keeps failing holds no request, and a channel a full request found
+  failing is walked again on its own schedule. Unlike a complete turn that found nothing
+  to write, it does not hold the source's next requested turn for a sync interval: the
+  failing container was not read, so a request made once it reads again starts a turn
+  after the request gap. The turn fails only when every container it could read failed
+  (for GitHub, every repository of the source, withdrawn ones aside, one the turn did not
+  reach by its last status), and then it keeps the first one's error and settles no
+  request. `cut_reason` does not count a failing container: the turn was not cut, one of
+  its readers failed.
+- **Synced through.** A Slack channel's time is the start of the leg that reached the
+  present, less the clock skew the leg allows. A leg cut short hands the days below its
+  own to the walk; when the channel's `since` was older than those days (a channel that
+  failed for days, then recovered), they hold messages Loom has not read, so the channel
+  keeps its time until the walk has listed below that `since`. A Linear project's time
+  is the start of the listing, and only when the turn handled every document the
+  listing found. A GitHub repository's time is the start of its listing of changes, less
+  the stamp's margin, once that listing reached its end with no issue waiting. A
+  container in which a document waited this turn, short of the give-up count, keeps its
+  time: that document is not in Loom yet. Once the document is given up, the container
+  advances on its next complete read.
+- **Not reached.** A channel that a turn's legs did not reach, or a repository the turn
+  did not read, keeps its entry as stored, its health included. One the source has that
+  no turn has reached yet is recorded `ok`, never read, and named by its id until a turn
+  reads its name. A turn whose follow or propose item was not resolved, or read only part
+  of the app's channel listing, keeps the channels those items read among the source's,
+  so it drops only a channel item the source no longer holds.
+- **Stopped.** A channel that turned private, was shared with another organisation, was
+  archived or deleted, or that the app was removed from is `stopped`, with its status as
+  the code, and so is a repository withdrawn from the installation (`withdrawn`). Every
+  surface leaves it out of the source's time, so it never holds the source behind. A
+  channel the app was removed from still fails the turn, as the step that fixes it,
+  inviting the app back, is the administrator's. An archived channel is looked up every
+  turn, since it can be restored; a turn whose lookup of it fails records it `failing`,
+  as it cannot tell whether the channel reads again.
+- **The source's time.** A source with containers is synced through the earlier of its
+  `last_synced_at` and the earliest live container's time. A container never read whole
+  counts from when it was first recorded (`first_seen`), however often its health
+  changed since. The source's health (a read's coverage, the lagging container, its
+  Health → Sources row) and its catalogue card use that time, so a source whose one
+  channel lags reads `behind` once that channel passes the bound, while its status stays
+  `ok`. The freshness gauges date it the same way: it counts in
+  `loom.knowledge.source.behind` for its kind, and `LoomSourceSyncBehind` fires for that
+  kind, with no source or container label. The card's content clock runs from that time
+  too, its last turn taken as the last that ended `ok`, not from the last complete turn,
+  which a failing container keeps from moving while it fails, however recently each
+  container was read; a failed turn moves it no more than it moves the last complete
+  turn. A mirrored source's entries are under its mirror, which its card reads for a
+  platform administrator; its namespace row, which a read's coverage and every other
+  reader's card read, keeps their earliest time (`containers_synced_through`), a time
+  with no name or id, so every surface reads it `behind` at the same time.
+- **Surfaces.** `knowledge.source.list` and `inspect` answer `sync.containers` (at most
+  50: failing ones first, then the one synced longest ago, stopped ones last) and
+  `sync.containers_total`, and name the container past the freshness bound longest in
+  `sync.lagging_container`; `knowledge.source.list_org` names it in each row's
+  `lagging_container`, by the same rule and bound. A Linear project is named by its id,
+  because the turn reads no project name, and a GitHub repository by its `owner/name`.
+  The health line of `loom knowledge source list` ends with the container behind longest.
+  The dashboard shows a table of the containers in the source's details and a `Behind:`
+  line on its Library → Sources row and in the State cell of its Health → Sources row. A
+  mirrored source shows none of them, as it shows none of its counts.
+- **Failing items.** Each turn records each document's container (the project that
+  listed it, or the channel or repository its file id names), and the record counts the
+  `file_waits` entries given up on under their container; the map keeps its one entry
+  per document. A container the turn did not record `ok` (one that failed, stopped or
+  was not reached) keeps its stored count.
+- **Other kinds.** Google Drive and Notion list a source as one stream, a changes feed or
+  a search, and a failing document already holds their stamp only until the give-up
+  count, so they have no container to keep apart. A Linear source of team or workspace
+  items, a recording source and a source a worker syncs report the turn as a whole. A
+  Linear source updated from projects to team or workspace items drops its project
+  entries, and their earliest time on a mirrored source's namespace row, at the update
+  and at each turn: no turn would move them again.
+
 ### What a quiet turn asks of the upstream
 
 A quiet turn is a turn of a source that already completed one, with no request waiting,
@@ -4811,16 +4917,16 @@ The sync turn (`server/knowledge/app/source_sync_slack.py`) checks the token, it
 workspace, the legal holds, the exclusion list and each channel before it reads a
 message. A channel's status moves as follows:
 
-| Stored status                                                                | Slack answers                                      | New status                                                 |
-| ---------------------------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------- |
-| `ok`, `archived` or none                                                     | public, unshared, the app a member, not archived   | `ok`                                                       |
-| same                                                                         | archived                                           | `archived`                                                 |
-| same                                                                         | the app is not a member                            | `not_in_channel`; the turn fails `not_in_channel: #<name>` |
-| same                                                                         | private, or `missing_scope` naming `groups:`       | `channel_private`, `stopped_at` set                        |
-| same                                                                         | shared with another organisation                   | `channel_external`, `stopped_at` set                       |
-| same                                                                         | `channel_not_found`, confirmed by one history read | `channel_not_found`                                        |
-| same                                                                         | `channel_not_found`, then any other answer         | unchanged; the turn fails                                  |
-| `channel_private`, `channel_external`, `not_in_channel`, `channel_not_found` | not asked                                          | unchanged                                                  |
+| Stored status                                                                | Slack answers                                      | New status                                                                                                            |
+| ---------------------------------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `ok`, `archived` or none                                                     | public, unshared, the app a member, not archived   | `ok`                                                                                                                  |
+| same                                                                         | archived                                           | `archived`                                                                                                            |
+| same                                                                         | the app is not a member                            | `not_in_channel`; the turn fails `not_in_channel: #<name>`                                                            |
+| same                                                                         | private, or `missing_scope` naming `groups:`       | `channel_private`, `stopped_at` set                                                                                   |
+| same                                                                         | shared with another organisation                   | `channel_external`, `stopped_at` set                                                                                  |
+| same                                                                         | `channel_not_found`, confirmed by one history read | `channel_not_found`                                                                                                   |
+| same                                                                         | `channel_not_found`, then any other answer         | unchanged; recorded `failing` (`channel_not_shown`) this turn; the turn fails only when every readable channel failed |
+| `channel_private`, `channel_external`, `not_in_channel`, `channel_not_found` | not asked                                          | unchanged                                                                                                             |
 
 The app's channels come from `users.conversations` (at most five pages), so a channel the
 list holds costs no lookup. A `Retry-After` ends the turn `rate_limited` and pauses the
@@ -5210,10 +5316,13 @@ channel item or one the follow item reads, whose last check read it `ok`), and t
 that moves it dates the source's last complete listing (`last_full_at`) at its own end,
 as a full turn that completes dates it for most other kinds, and a complete turn that
 ends a repository's full listing once every repository has had one dates it for a
-[GitHub source](#a-github-source). `complete` says whether it served the request: a
-plain request once leg 1 ran, a full one (`sync_now(full=true)`) once every readable
-channel's walk started after it. A generic `complete` would never settle while one
-channel lacks the app.
+[GitHub source](#a-github-source). It sets `TurnResult.unserved` at its end, which says
+whether it served the request: a plain request once leg 1 ran, a full one
+(`sync_now(full=true)`) once the walk of every readable channel that did not fail this
+turn started after it. A turn stopped short, or one in which every readable channel
+failed, serves neither. `complete` is a served turn in which no channel failed, so a
+failed channel still holds the stamp and retirements. The generic rule would never
+settle a request while one channel lacks the app.
 
 ### Governance on a Slack turn
 
@@ -5805,9 +5914,11 @@ namespace only on a person's statement that its readers are the channels' audien
   members (`slack.member_access`); a member whose identity is not read yet is left out,
   which narrows the list, and the turn notes it: a channel whose identities do not all
   fit one turn is listed with those read, and wider at the next turn. A failed members
-  read marks the channel `unread` and fails the turn; a channel past
-  `knowledge_source_acl_max_entries` members is not read (`members_over_limit`) and
-  admits nobody without holding the listing back. Then every stored copy of the source,
+  read marks the channel `unread`; a channel past `knowledge_source_acl_max_entries`
+  members is not read (`members_over_limit`) and admits nobody without holding the
+  listing back. Either fails that channel alone, a
+  [failing container](#a-sources-containers) with the state as its code, and the turn
+  only when every channel failed. Then every stored copy of the source,
   searchable or not, is compared with the list the storage authority holds and
   rewritten where it differs (`source_sync_mirror.refresh_lists`, which reads
   `LISTS_READ_BATCH` copies a read): its channel's list read this turn,
@@ -6188,9 +6299,11 @@ deployment's operator creates and installs:
     (`http_<status>` or `unreachable`), its state's `stuck` records the listing (the
     cursor it starts from, `stamp` or `full_since`), the size, the tries, that reason and
     when the first turn stuck there (`at`, kept while no page of that listing answers),
-    and the turn fails
-    `listing_stuck: <owner>/<name> page <n> at size <s> after <t> tries (<reason>)`, the
-    page counted from where this turn's listing started. The issues of the pages before
+    and its container is `no_access` with that reason. A turn that could read none of its
+    repositories fails
+    `listing_stuck: <owner>/<name> page <n> at size <s> after <t> tries (<reason>)` when
+    that one was the first it tried, the page counted from where this turn's listing
+    started. The issues of the pages before
     are written, and the stamp stays at the last whole page, so the next turn's listing
     starts with the same page. A stuck listing reaches no end, so it records no full
     listing, starts no sweep and retires nothing of its repository, and the repository's
@@ -6234,7 +6347,8 @@ deployment's operator creates and installs:
   `repositories`, with `backfill_stamp`, the full listing's cursor while a backfill is
   `backfilling` or `deferred`. The source's `no_access` holds the names of the
   repositories that are `no_access` (20 at most), which `ops.incidents` names beside the
-  failing source. A turn logs one line per repository with its counts and status, and one
+  source once its turn failed; a source that still reads its other repositories is not
+  failing, and reads `behind` once the unreadable one passes its bound. A turn logs one line per repository with its counts and status, and one
   per retirement with its candidates by rule, the copies retired and deferred and what the
   lookups answered, never a title or a body.
 - **Retirement.** A stored issue is retired only on evidence of its own, once a turn,
@@ -6298,9 +6412,13 @@ deployment's operator creates and installs:
   turn cannot read, or whose listing fails, is `no_access` with a reason (`http_<status>`
   for GitHub's answer, `unreachable`, `too_large`, `bad_answer` for an answer that could
   not be read, or `private_unattested`): it keeps its stamp and copies, nothing of it is
-  retired, the others are read, and the turn fails naming it
-  (`no_access: <owner>/<name>`), which `ops.incidents` lists. A later turn that reads it
-  shows it `ok` again, even while one of its issues waits.
+  retired, the others are read, and its container fails alone
+  ([a source's containers](#a-sources-containers)). The turn fails naming the first such
+  repository (`no_access: <owner>/<name>`), which `ops.incidents` lists, only when none
+  of the source's repositories reads, withdrawn ones aside: each the turn read is
+  `no_access`, and so is each it did not reach, by the status it last recorded. A turn
+  the pass bound cut after one unreadable repository fails no source whose others read.
+  A later turn that reads it shows it `ok` again, even while one of its issues waits.
 - **Boards.** After its repositories, a turn that no rate limit or refused credential
   ended lists the boards its items select and, under `board_rules`, the owners' boards
   for proposals, and links each stored item on a selected board to the board with
@@ -7035,6 +7153,93 @@ suppression first:
   connection, `connection.list` answers the dashboard link
   `<public base>/settings/connected-accounts?kind=<kind>` to hand back.
 
+## State notices
+
+A namespace webhook that names `source.state_changed` is told when a source shown to
+every reader of its namespace enters a failing sync state or leaves one
+([change webhooks](../features/memory/writing.md#change-webhooks)). A mirrored source
+sends none: a namespace's webhook must not learn of a source its readers do not all see.
+Of the rest, only a shared or worker source sends, the modes whose status
+`knowledge.source.list` shows every administrator of the namespace: a connected source's
+status is its owner's and a crawl source's a current operator's, and a mode a later build
+writes sends nothing from this one (`source_state_notices.record`).
+
+- **States.** A source's notice state is its shown status (`sources.shown_status`, so a
+  governance block reads `blocked`) when that status is in `sync_health.FAILING`, and `ok`
+  when the source synced or its failure was cleared: never run or cleared, ok, importing,
+  provider removed. `credential_revoked`, a token refused as revoked for a day, reads
+  `credential_invalid`, the refusal it goes on from, so the day sends nothing whatever the
+  sync health sets hold. A move between two failing statuses is a transition too. A turn
+  that a rate limit or an unanswered budget store stopped (`rate_limited` or
+  `upstream_budget_unavailable`, and a worker source's `failed` turn with reason
+  `rate_limited`) reads `ok` when it listed or wrote a document first (`documents_seen` or
+  `changed`; for a worker source, `counts.listed` or `counts.uploaded` of the turn's last
+  commit, the one that writes its status): the upstream answered it. One that listed and
+  wrote nothing has no notice state, nor has a worker commit partway through the turn
+  after it, whose counts are of that later turn. It sends nothing and leaves the record
+  as it is, so a failing source whose first call meets a rate limit between two failures
+  sends no recovery. A turn held because its upstream did not answer its fetches
+  (`dependency_hold` with an `upstream` hold, `sources.dependency_hold_of`) does the same
+  until it wrote a document (`changed`), so a listing that answers while every fetch fails
+  is no recovery. A hold of another dependency (the embedder, the database, an extractor
+  service) reads `ok`, as sync health reads it. A status outside `sync_health.KNOWN`, which
+  a newer build wrote during a rolling upgrade, sends nothing and leaves the record too,
+  so an older replica never reads a newer failing status as a recovery.
+- **Where sync health reads differently.** The notice reads only the status a write
+  records, while the Library row, the catalogue card, Health → Sources and a read's
+  coverage also read the time since the last sync:
+  - A worker source's rate-limited turn ends `failed`, which those surfaces read as not
+    syncing for a worker source (`source_worker_schedule.source_freshness`), while its
+    notice treats it as a native `rate_limited` turn. A worker source whose every turn
+    meets a rate limit on its first call reads not syncing there and sends no failure
+    notice.
+  - A worker source whose worker stops committing reads not syncing once a day passes
+    with no verified turn (`source_worker_schedule.SILENT_SECONDS`). No write rewrites
+    its status, so no notice is sent; the worker's next commit is compared with the
+    record as any write is.
+  - A native source whose turns a rate limit, an unanswered budget store or its
+    upstream's hold stop before they write keeps the notice state it had, while those
+    surfaces read it paused while its budget's pause runs and otherwise by the age of its
+    last sync: a source the notice reads as failing can read current there.
+- **Where.** The writes that end a turn or edit a status record the notice in the detail
+  they write (`source_state_notices.DueNotice.recorded`): a native turn's `_write_state`, a
+  worker source's commit and `edit_sync_detail`, through which a scheduled probe records
+  its outcome and a passing probe or check releases a source whose upstream API was turned
+  off. The record is made inside the sources lease, against the detail read under it, and
+  the event is announced once the write returned and the lease is released
+  (`source_state_notices.sent_on_exit`): a write that fails sends nothing, and two writers
+  never both send one move. Once the write returned, the event
+  is announced whatever ends the call after it (a lease release, a later step, a
+  cancelled request, whose send runs to its end through `shielded.finish_cleanup`), since
+  the stored record holds the move back from every later write. A status another write
+  sets, such as a governance pass's block, is sent by the next of these writes.
+- **At most once.** The record is written before the event is announced, so an
+  announcement whose outbox insert fails, or a write that landed although its call
+  raised, loses that event; the source's next move sends the next one.
+- **The record.** The detail keeps `notified: {state, at, sent}`, the state the last
+  notice was sent for, written in the same version as the status it describes. Each
+  write compares its notice state with `notified.state` (`ok` when there is none), not
+  with the previous status, so a move that one write held back is sent by the next. An
+  older build writes the key back as it read it and sends nothing, so a status it writes
+  during a rolling upgrade is sent by this build's next write (rule 22 of
+  [rolling upgrades](rolling-upgrades.md)).
+- **The window.** `sent` maps each transition (`ok>failed`) to when it was last sent. A
+  transition sent within `source_probe_interval_seconds` is not sent again and leaves the
+  record as it was, so a flapping source sends at most one notice of each direction per
+  interval, and the first write after it catches up. A worker source's commit into a
+  status that starts no turn until a person acts (`source_worker_schedule.needs_person`:
+  `needs_reconnect`, `blocked` or `upstream_disabled` with no request waiting, or
+  `revoked`) is sent within the interval too: no write follows it to catch up, and only
+  the person's act ends it, so it cannot flap. Entries older than the interval are
+  dropped at every write of a status that has a notice state.
+- **The event.** Its id is the first 32 hex characters of the SHA-256 of the webhook id,
+  the event type, the source id, both states and the transition's time: a write path that
+  announces the same transition again keeps the id, and each webhook has its own. The
+  outbox row carries `source_id`, `source_state` and `previous_state` and no memory key,
+  so the delivery worker reads no memory history for it. The body names the source by its
+  id, which `knowledge.source.list` answers, and carries no name, error or upstream text.
+  A namespace erasure deletes the rows with the namespace's other outbox rows.
+
 ## Data model
 
 ClickHouse, additive migrations:
@@ -7400,6 +7605,13 @@ statements and census keys against these, and its tests pin each one:
   N prompt turn writes a newer `last_synced_at`, which counts as recent. Under
   ClickHouse-only N runs on the leader alone, as N-1 does. No gate holds the rollout
   ([rolling upgrades](rolling-upgrades.md#the-rules)).
+- **Containers.** The entries are a key of a state row both builds write, so they need
+  no migration. A build without them fails the turn when one container fails and
+  writes the key back as it read it. A build that reads them takes the source's time
+  from entries an older build's turns left unchanged, so a source that only older
+  builds synced reads `behind` until a newer build's turn reads its containers again
+  ([a source's containers](#a-sources-containers); rule 1021 of
+  [rolling upgrades](rolling-upgrades.md)).
 
 Each implementing pull request adds its rule to [rolling upgrades](rolling-upgrades.md),
 and pins this section's N-1 behaviour with a test that runs today's `check`, `rotate`,
@@ -7429,6 +7641,11 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 - The gate of `add`, `update`, `check`, `sync_now` and `remove` takes `writer`, with
   `admin` checked by the handler for shared and crawl sources; `rotate` is refused for a
   connected source.
+- A Slack, Linear or GitHub turn in which one channel, project or repository fails ends
+  `ok`, with a code in `sync.error`, and only a turn in which every one failed ends
+  `failed`. Incidents and
+  failure counts do not count such a turn; the source reads `behind` once that
+  container passes the freshness bound ([a source's containers](#a-sources-containers)).
 
 ## Settings
 

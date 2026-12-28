@@ -37,6 +37,7 @@ test runner.
 | Web CPU                  | What does each call cost a web process's main thread, and does capacity grow with the processes?         | `web_cpu_per_op.py`                                                                                                                                                            |
 | Document scale           | Does each document search leg hold its bar in one large namespace?                                       | `documents_scale.py`                                                                                                                                                           |
 | Document growth          | How does each document figure grow with the corpus, under both storage authorities?                      | `documents_scale_ladder.py`                                                                                                                                                    |
+| Vector method settings   | Which value does each vector search method's setting take at a capacity class?                           | `documents_scale_class.py`                                                                                                                                                     |
 | Erasure scale            | How long do a speaker erasure, a document purge and a retention sweep take, and what do they read?       | `erasure_scale.py`                                                                                                                                                             |
 | Slack backfill           | How long does a Slack source's first year take to read at Slack's published method tiers?                | `slack_backfill.py` (offline)                                                                                                                                                  |
 | Graph read cost          | What do the graph reads read and take on a hub and on ten million relations?                             | `graph_read_cost.py`                                                                                                                                                           |
@@ -83,6 +84,11 @@ cluster `default`; for a server with no such cluster, repeat the flag for each n
 point, under both storage authorities, and fits each figure's growth exponent, so a figure
 that would cross its bar before 10^10 documents shows at sizes a host can load
 ([running it](./running.md#documents-scale-ladder)).
+
+`documents_scale_class.py` measures, per vector class, the value each vector search
+method's setting takes at a capacity class (`10m` or `100m`) on a listed corpus, and
+stores the measured values as those settings with `--apply-settings`
+([class run](./results.md#class-run)).
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)

@@ -1197,7 +1197,7 @@ def test_the_compact_context_descriptions_on_the_plugin_listing(monkeypatch):
             if field in props:
                 assert len(props[field].get("description", "")) <= 120, (name, field)
     head = tools["loom_op"]["description"][:COMPACT_DESCRIPTION_MAX_CHARS]
-    for named in ('"op": "help"', "insights.query", "doc_sets", "loom_search", "loom_fetch"):
+    for named in ('"op": "help"', "knowledge.query", "text matches", "loom_search", "loom_fetch"):
         assert named in head, named
 
 

@@ -15,6 +15,7 @@ import logging
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, get_args
 
@@ -752,10 +753,6 @@ def _context_description(op_name: str) -> str:
 
     return (
         CONTEXT_TOOL_DESCRIPTIONS[op_name]
-        .replace(
-            "{text_count}",
-            "Use insights.query to count text matches. " if settings.analysis_runs() else "",
-        )
         .replace("{top_k_max}", str(settings.search_top_k_max))
         .replace("{items_max}", str(settings.knowledge_fetch_max_items))
         .replace("{seeds_max}", str(settings.knowledge_links_traverse_max_seeds))
@@ -792,11 +789,28 @@ def _curated_description(toolset: str, op_name: str) -> str | None:
     return tiered or _TOOL_DESCRIPTIONS.get(op_name)
 
 
+_guided_tools: ContextVar[frozenset[str] | None] = ContextVar("guided_tools", default=None)
+
+
+@contextmanager
+def guided_tool_names(selection: str) -> Iterator[None]:
+    """Use the same tools for suggested follow-up calls as for listing and dispatch."""
+    from server.operations.agent_connection import EXTRA, LOOKUP
+
+    token = _guided_tools.set(LOOKUP | EXTRA[selection])
+    try:
+        yield
+    finally:
+        _guided_tools.reset(token)
+
+
 def listed_tool_names(toolset: str | None, schema_profile: str | None = None) -> set[str]:
     """The tool names a `tools/list` on ``toolset`` shows. ``schema_profile`` is
     the URL's own value, as `listing_plane` reads it."""
     from server.settings import settings
 
+    if selected := _guided_tools.get():
+        return set(selected)
     resolved = resolve_toolset(toolset, settings.mcp_toolset)
     plugin = plugin_listing(resolved, schema_profile)
     return _listing(resolved, plane=listing_plane(resolved, schema_profile), plugin=plugin)[1]
@@ -1164,8 +1178,57 @@ def _name_ops_in_descriptors(
                 d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
 
 
+def _identity_and_listing_fields(
+    input_schema: dict[str, Any], op: Operation, toolset: str, *, guided: bool
+) -> dict[str, Any]:
+    """Expose the identity fields this client needs to address a row."""
+    if is_assistant(toolset):
+        dropped = {"namespace"} if namespace_from_connection(op.name) else set()
+        input_schema = _without(
+            input_schema,
+            set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS | dropped,
+        )
+        if isinstance(input_schema.get("properties"), dict):
+            input_schema["properties"] = capped_list_properties(op.name, input_schema["properties"])
+        input_schema = _with_identity(input_schema, op, _ASSISTANT_IDENTITY_ARGS)
+    elif op.name == "memory.get":
+        # A search hit's `next` names the row's agent, user and session: one key holds a
+        # row per writer and session, and the key alone reads the newest. The field
+        # descriptions say to pass them: a compact profile keeps one sentence of each
+        # and drops the tool description's ARGS line.
+        input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+    if guided and op.name == "memory.update":
+        input_schema = _with_identity(
+            input_schema,
+            op,
+            {
+                "agent": "Narrow to this writer ('-' and '*' leave it open).",
+                "user_id": "Narrow to this user ('-' leaves it open).",
+                "session_id": "Narrow to this session ('-' leaves it open).",
+            },
+        )
+    if guided and op.name == "memory.set":
+        # A handoff names the shared row and declares its sources, including
+        # an explicit empty list for a sample supplied from outside Loom.
+        input_schema = _with_identity(
+            _without(input_schema, {"per_item_outcome"}),
+            op,
+            {
+                "agent": "Writer name the next reader uses for this key.",
+                "user_id": "Use '-' for a team finding.",
+                "session_id": "Use '-' for a finding shared across sessions.",
+            },
+        )
+    else:
+        input_schema = _listed_input_fields(input_schema, op.name, toolset)
+    return input_schema
+
+
 async def _tools_descriptor(
-    *, schema_profile: str | None = None, toolset: str | None = None
+    *,
+    schema_profile: str | None = None,
+    toolset: str | None = None,
+    selected: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build the MCP tools/list response.
 
@@ -1183,12 +1246,15 @@ async def _tools_descriptor(
     toolset = resolve_toolset(toolset, settings.mcp_toolset)
     profile = resolve_schema_profile(schema_profile, settings.mcp_schema_profile)
     descriptors: list[dict[str, Any]] = []
-    plane = listing_plane(toolset, schema_profile)
+    # The guided client already chose a fixed set. A checkout header cannot narrow it.
+    plane = "" if selected is not None else listing_plane(toolset, schema_profile)
     code_only = plane == "code"
     ops, listed = _listing(toolset, plane=plane, plugin=plugin_listing(toolset, schema_profile))
     writes = routes_writes(toolset)
     context = has_context(toolset)
     for op in ops:
+        if selected is not None and op.mcp_tool_name not in selected:
+            continue
         custom = _curated_description(toolset, op.name)
         if custom:
             desc = _without_dead_pointers(custom, op.name, listed, writes=writes)
@@ -1204,24 +1270,9 @@ async def _tools_descriptor(
             # The curated text is the guidance; the model docstring beside it
             # is developer prose.
             input_schema = strip_model_docstring(input_schema)
-        if is_assistant(toolset):
-            dropped = {"namespace"} if namespace_from_connection(op.name) else set()
-            input_schema = _without(
-                input_schema,
-                set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS | dropped,
-            )
-            if isinstance(input_schema.get("properties"), dict):
-                input_schema["properties"] = capped_list_properties(
-                    op.name, input_schema["properties"]
-                )
-            input_schema = _with_identity(input_schema, op, _ASSISTANT_IDENTITY_ARGS)
-        elif op.name == "memory.get":
-            # A search hit's `next` names the row's agent, user and session: one key holds a
-            # row per writer and session, and the key alone reads the newest. The field
-            # descriptions say to pass them: a compact profile keeps one sentence of each
-            # and drops the tool description's ARGS line.
-            input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
-        input_schema = _listed_input_fields(input_schema, op.name, toolset)
+        input_schema = _identity_and_listing_fields(
+            input_schema, op, toolset, guided=selected is not None
+        )
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
@@ -1249,7 +1300,12 @@ async def _tools_descriptor(
         if profile == "full":  # the one profile that sends it
             descriptor["outputSchema"] = _op_output_schema(op)
         descriptors.append(descriptor)
-    if toolset != RECALL_TOOLSET and not is_assistant(toolset) and (not code_only or context):
+    if (
+        selected is None
+        and toolset != RECALL_TOOLSET
+        and not is_assistant(toolset)
+        and (not code_only or context)
+    ):
         descriptors.extend(
             _synthetic_tool_descriptors(toolset, listed, writes=writes, full=profile == "full")
         )

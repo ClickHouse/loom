@@ -712,6 +712,7 @@ async def test_clickhouse_only_reads_nothing_and_never_resolves_the_content_mode
 ) -> None:
     configured.setattr(pg, "enabled", lambda: False)
     configured.setattr(settings, "content_embedding_model", "not-a-prefix")
+    configured.setattr(settings, "content_embedding_previous_model", "org/embed-1024@rev1")
     assert await model_switch.start_at_boot() == []
     assert directory.placed_reads == 0
 
@@ -733,13 +734,55 @@ async def test_a_cell_with_content_namespaces_refuses_a_content_model_it_cannot_
         await model_switch.start_at_boot()
 
 
-async def test_a_boot_refuses_a_namespace_serving_a_model_it_cannot_embed_with(
-    directory: _Directory, configured: pytest.MonkeyPatch
+@pytest.mark.parametrize("old", ["prefix:1024:text-embedding-3-large", "org/embed-1024@rev1"])
+async def test_a_boot_switches_a_namespace_serving_a_model_it_cannot_embed_with(
+    directory: _Directory,
+    configured: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    old: str,
 ) -> None:
-    """A change of `embedding_model` leaves a namespace serving the old model's prefix,
-    which no embedder of this process can embed a query or a queued chunk with: the boot
-    stops before it points any row at the new model."""
-    directory.place("team", 1, "prefix:1024:text-embedding-3-large")
-    with pytest.raises(ValueError, match="content namespaces serve 'prefix:1024:text-emb"):
+    """A change of `embedding_model`, or a move off the endpoint's model, leaves a namespace
+    serving a model no embedder of this process can embed a query or a queued chunk with:
+    the boot logs it and starts its switch to the configured model, and the process
+    boots."""
+    directory.place("team", 1, old)
+    with caplog.at_level("WARNING", logger=model_switch.__name__):
+        (team,) = await model_switch.start_at_boot()
+    assert team.models == (old, NEW) and directory.models("team") == (old, NEW)
+    (record,) = caplog.records
+    assert old in record.getMessage() and "no vector leg" in record.getMessage()
+
+
+async def test_a_namespace_serving_the_previous_model_switches_and_logs_nothing(
+    directory: _Directory, configured: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A move off an endpoint model that `content_embedding_previous_model` keeps: the
+    namespace's queries still embed with it, so the boot only starts its switch."""
+    old = "org/embed-1024@rev1"
+    configured.setattr(settings, "content_embedding_previous_model", old)
+    configured.setattr(settings, "content_embedding_previous_base_url", "http://previous:8080/v1")
+    directory.place("team", 1, old)
+    with caplog.at_level("WARNING", logger=model_switch.__name__):
+        (team,) = await model_switch.start_at_boot()
+    assert team.models == (old, NEW) and not caplog.records
+
+
+@pytest.mark.parametrize("placed", [True, False])
+@pytest.mark.parametrize(
+    ("url", "refusal"),
+    [("", "set together"), ("content-embedder-previous:8080/v1", "HTTP\\(S\\) API root")],
+)
+async def test_a_previous_model_without_a_valid_endpoint_stops_the_boot(
+    directory: _Directory, configured: pytest.MonkeyPatch, placed: bool, url: str, refusal: str
+) -> None:
+    """The boot refuses the previous model before it reads whether the cell has content
+    namespaces."""
+    if placed:
+        directory.place("team", 1, OLD)
+    configured.setattr(settings, "content_embedding_previous_model", "org/embed-1024@rev1")
+    configured.setattr(settings, "content_embedding_previous_base_url", url)
+    with pytest.raises(ValueError, match=refusal):
         await model_switch.start_at_boot()
-    assert directory.models("team") == ("prefix:1024:text-embedding-3-large",)
+    assert directory.placed_reads == 0
+    if placed:
+        assert directory.models("team") == (OLD,)

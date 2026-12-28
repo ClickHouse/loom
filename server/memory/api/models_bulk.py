@@ -318,6 +318,12 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput, PerItem
     )
     # Ceiling on the extraction call; default gives headroom for ~40+ facts.
     max_tokens: int = Field(default=4096, ge=128, le=8192, json_schema_extra=MCP_HIDDEN)
+    # Select "quality" for more detail or "compact" for shorter facts, or omit to use
+    # memory_extract_profile (default "balanced"), except with record_schema, which
+    # rejects any explicit profile.
+    extract_profile: Literal["balanced", "quality", "compact"] | None = Field(
+        default=None, json_schema_extra=MCP_HIDDEN
+    )
     # Optional second-pass extractor judge (adds an LLM call); off by default.
     judge_extraction: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Typed extraction. When set, the extractor produces ONE record matching the
@@ -394,6 +400,8 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput, PerItem
         if self.proposed and self.session_id == SENTINEL:
             raise ValueError("proposed holds one session's memories: send session_id")
         reviewed = self.proposed or self.expire_offered_before is not None
+        if self.record_schema is not None and self.extract_profile is not None:
+            raise ValueError("extract_profile does not apply to record_schema")
         if reviewed and self.record_schema is not None:
             raise ValueError("proposed and expire_offered_before do not apply to record_schema")
         return self

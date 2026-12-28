@@ -58,6 +58,9 @@ export interface WordView {
   proven_at: string | null;
   /** Why it is unproven; "" when proven, and always "" for anyone but an admin. */
   reason: string;
+  /** On a proven `person_listing` alone, to every reader: whether each person's listing holds
+   *  every item they can open. Null on any other word; an older server sends none. */
+  enumeration_complete?: boolean | null;
 }
 
 /** A rung of the mode ladder: `none`, `live`, `cache` (with `ttl_s`), `rolling` (with

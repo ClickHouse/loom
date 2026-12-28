@@ -138,7 +138,7 @@ from server.memory.domain.search_sql import (
 from server.memory.domain.search_types import SearchQuery, _CHClient
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
-from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX, fact_candidates
 from server.memory.store import chunk_vector_index as chunk_repo
 from server.memory.store import vector_copy as copy_repo
 from server.memory.store import vector_index as repo
@@ -372,19 +372,12 @@ def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
 
 
 def _candidate_count(limit: int) -> int | None:
-    """The candidates a graph read of a statement of `limit` rows asks for, at most
-    `vector_index_candidate_ceiling`. The statement orders as the scan does, by the value
-    distance on either axis, where a key row ranks nothing: the read asks for twice
-    `vector_hnsw_rescore_multiplier` candidates a row, and four at least, since half of
-    them may be key rows. None when the statement's rows pass half the ceiling: a read of
-    the ceiling's candidates, half of them key rows, would name fewer keys than the
-    statement holds, and the search would pay for the graph read and the keyed read
-    before it scans. A page a clamped read leaves short falls to the scan (`fact_rows`)."""
-    ceiling = settings.vector_index_candidate_ceiling
-    if 2 * limit > ceiling:
-        return None
-    count = max(vi.candidate_count(limit, settings.vector_hnsw_rescore_multiplier), 2 * limit)
-    return min(2 * count, ceiling)
+    """The candidates a graph read of a statement of `limit` rows asks for at this
+    deployment's settings (`vector_index.fact_candidates`). A page a clamped read leaves
+    short falls to the scan (`fact_rows`)."""
+    return fact_candidates(
+        limit, settings.vector_hnsw_rescore_multiplier, settings.vector_index_candidate_ceiling
+    )
 
 
 async def plan_leg(
@@ -426,7 +419,7 @@ async def _plan_leg(
         return _scanned(q, scan, graph)
     if (q.org, q.namespace, q.scope) in _skips:
         return _scanned(q, scan, vi.SKIP_FAILED)
-    wanted = _candidate_count(fact_limit(q))
+    wanted = _candidate_count(fact_limit(q.top_k))
     if wanted is None:
         return _scanned(q, scan, vi.SKIP_PAGE_SIZE)
     narrowed = await _narrowed_count(
@@ -591,7 +584,7 @@ async def _clustered(
     skip_key = (q.org, q.namespace, f"{IVF_SCOPE}{q.scope}")
     if skip_key in _skips:
         return _scanned(q, scan, vi.SKIP_FAILED)
-    wanted = _candidate_count(fact_limit(q))
+    wanted = _candidate_count(fact_limit(q.top_k))
     if wanted is None:
         return _scanned(q, scan, vi.SKIP_PAGE_SIZE)
     narrowed = await _narrowed_count(

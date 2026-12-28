@@ -1,10 +1,13 @@
 """The writes of `loom.decision_proposals` (`server.memory.store.decision_proposals`): a
-new proposal stored whole, and a state change that lands only over the version read."""
+new proposal stored whole and read back as stored, with the class of its statement, and a
+state change that lands only over the version read and copies that class."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
+
+import pytest
 
 from server.memory.domain.lineage import Quote
 from server.memory.store import decision_proposals as store
@@ -19,6 +22,7 @@ def _proposal(**over: Any) -> store.Proposal:
         proposal_id="p1",
         base_record_id="r1",
         record_json='{"outcome": "ship it later"}',
+        source_class="external",
         said_at=_SAID,
         doc_namespace="docs",
         source_uri="thread.md",
@@ -41,7 +45,20 @@ async def test_insert_stores_every_column_and_stamps_a_version() -> None:
     assert set(row) == set(store.COLUMNS)
     assert row["org"] == "o" and row["memory_key"] == "decision:k" and row["doc_user_id"] == "u1"
     assert row["state"] == "pending" and row["base_record_id"] == "r1" and row["version"] > 0
-    assert '"ship it later"' in row["quotes"]
+    assert '"ship it later"' in row["quotes"] and row["source_class"] == "external"
+
+
+@pytest.mark.parametrize("stated", ["external", "derived", "imported", ""])
+async def test_a_proposal_reads_back_as_it_was_stored(stated: str) -> None:
+    """Fails when the row a proposal is stored as, or the proposal read from that row,
+    drops the class of its statement, which an accept reads from the proposal. '' is a
+    proposal stored with no class."""
+    ch = RecordingCH()
+    stored = _proposal(source_class=stated, version=7)
+    await store.insert("o", stored, ch=ch)
+    (row,) = ch.inserted(store.TABLE)
+    ch.on("FROM loom.decision_proposals FINAL", [row])
+    assert await store.by_id("o", stored.key, "p1", ch=ch) == stored
 
 
 async def test_a_state_change_lands_over_the_version_read_and_is_read_back() -> None:
@@ -52,6 +69,8 @@ async def test_a_state_change_lands_over_the_version_read_and_is_read_back() -> 
     assert "FINAL" in write.sql and "version = {ver:UInt64}" in write.sql
     assert write.params["ver"] == 7 and write.params["state"] == "superseded"
     assert "{state:String}" in write.sql and "version + 1" in write.sql
+    # The class is named once in the inserted columns and once copied as stored.
+    assert write.sql.count("source_class") == 2
     assert back.params["pid"] == "p1"
 
 

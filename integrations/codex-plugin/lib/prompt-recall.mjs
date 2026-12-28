@@ -115,7 +115,7 @@ export function recallBoundMs() {
 }
 // The line the recall opens with. The server knows a transcript that quotes a
 // recall back by it (server/memory/domain/loom_output.py), so it stays as written.
-const RECALL_HEADER = "Loom recall for this prompt:";
+export const RECALL_HEADER = "Loom recall for this prompt:";
 
 export const RECALLED_TAG = "loom-recalled-data";
 // The tag name's letters alone: what neutraliseTagName looks for.

@@ -442,16 +442,18 @@ async def _part_budget(
 @dataclass(frozen=True)
 class _Documents:
     """What the documents class reads beyond its state rows: the namespace's state, the
-    serving model and its query width, the width the graph table declares, the live
-    chunk rows an index holds (`rows`: under a retention, those not past their expiry,
-    `days` after their time) and those the coded copy holds (`live`: every one until a
-    TTL merge removes it), and the index table its index is in (`placed`, None before
-    it is placed: `rules.placed_table`)."""
+    serving model and its query width, the width and the quantization the graph table
+    declares (with none, the deployment's width and the quantization a table created now
+    declares for it), the live chunk rows an index holds (`rows`: under a retention,
+    those not past their expiry, `days` after their time) and those the coded copy holds
+    (`live`: every one until a TTL merge removes it), and the index table its index is in
+    (`placed`, None before it is placed: `rules.placed_table`)."""
 
     index: vi.IndexState
     model: str
     width: int
     dims: int
+    quantization: str
     rows: int
     live: int
     days: int
@@ -461,14 +463,17 @@ class _Documents:
 async def _documents(org: str, namespace: str) -> _Documents:
     embedder = get_embedder()
     model = embedder.model_name
-    dims = await index_state.declared_width(DOCUMENT_INDEX) or settings.embedding_dim
+    width, declared = await index_state.declared_index(DOCUMENT_INDEX)
+    dims = width or settings.embedding_dim
+    quantization = declared or vector_index_ddl.quantization(dims, "documents")
     # A build copies no chunk past its expiry (`server/knowledge/store/vector_index.py`).
     scope = (org, namespace)
     days = (await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope}))[scope]
     live = await repo.live_chunks(org, namespace, model=model)
     rows = await repo.live_chunks(org, namespace, model=model, days=days) if days else live
     index = await index_state.fresh_build_state(DOCUMENT_INDEX, org, namespace)
-    return _Documents(index, model, embedder.dim, dims, rows, live, days, rules.placed_table(index))
+    placed = rules.placed_table(index)
+    return _Documents(index, model, embedder.dim, dims, quantization, rows, live, days, placed)
 
 
 def _stamp_time(value: Any) -> datetime | None:
@@ -486,15 +491,16 @@ def _figure(recall: Any) -> str:
     return "" if (value := _recall(recall)) is None else f"{value:.2f}"
 
 
-def _loaded(index: vi.IndexState, part_rows: list[int], dims: int) -> tuple[int, str]:
+def _loaded(index: vi.IndexState, part_rows: list[int], docs: _Documents) -> tuple[int, str]:
     """The namespace's graphs' loaded bytes and how they were counted: the figure its
     build row records as its own, else the block model of its parts at the index's
-    declared width `dims`. A row the release before this one wrote records none of its
-    own (`IndexState.loaded_bytes`), so its figure, which can sum every org's graphs,
-    is never reported."""
+    declared width and quantization (`docs`). A row the release before this one wrote
+    records none of its own (`IndexState.loaded_bytes`), so its figure, which can sum
+    every org's graphs, is never reported."""
     recorded = index.loaded_bytes()
     if recorded is None:
-        return budget.graph_model_bytes(part_rows, dims), budget.BLOCK_CAPACITY
+        modelled = budget.graph_model_bytes(part_rows, docs.dims, docs.quantization)
+        return modelled, budget.BLOCK_CAPACITY
     observed = index.detail.get(vi.LOADED_BY) == budget.OBSERVED
     return recorded, budget.OBSERVED if observed else budget.BLOCK_CAPACITY
 
@@ -622,7 +628,7 @@ async def _graph(
     ready = not (disabled or unasked) and rules.graph_ready(
         index, model=docs.model, width=docs.width
     )
-    memory_bytes, counted_by = _loaded(index, parts["part_rows"], docs.dims)
+    memory_bytes, counted_by = _loaded(index, parts["part_rows"], docs)
     # A row the release before this one wrote as failed for the index cache names none.
     limit = str(index.detail.get(vi.LIMIT) or "") if reason in (vi.QUEUED, vi.HELD) else ""
     progress = None
@@ -1309,7 +1315,8 @@ async def _dry_run(
     conversation search reads the shadow's turns in its target's statement, so a set of
     `exact` on conversations' `derived` also takes every search that reads the shadow to
     full precision over the target's turns (`class_index.nearest`), which it does not
-    price. The table whose parts it counts gives the part budget too
+    price. Each graph is priced at the quantization its class's graph table declares.
+    The table whose parts it counts gives the part budget too
     (`budget.part_budget`). A cleared override whose class default is a graph or
     clusters costs the class's scan, which reads the scope
     (`reference.unbuilt_default`), but where it leaves the documents default's graph
@@ -1325,7 +1332,12 @@ async def _dry_run(
     unbuilt = change.unbuilt_default or (change.value == vi.DEFAULT and method == vi.IVF)
     if unbuilt:
         method = methods.class_scan(cls)
-    dims = docs.dims if docs is not None else get_embedder().dim
+    if docs is not None:
+        dims, quantization = docs.dims, docs.quantization
+    else:
+        dims = get_embedder().dim
+        _, declared = await index_state.declared_index(state_spec(cls))
+        quantization = declared or vector_index_ddl.quantization(dims, cls)
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
     part_table = ""
@@ -1370,7 +1382,7 @@ async def _dry_run(
         rows=rows,
         written_7d=written,
         dim=dims,
-        quantization=vector_index_ddl.quantization(dims),
+        quantization=quantization,
         connections=vector_index_ddl.MAX_CONNECTIONS,
         own_parts=own_parts,
         table_parts=table_parts,

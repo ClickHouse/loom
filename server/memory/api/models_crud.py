@@ -1552,6 +1552,12 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # assistant alone. Hidden from the MCP listing: agents meet undecided rows labelled in
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Only the rows kept in your own scope, whoever wrote them: those of the namespace's
+    # derived shadow whose label holds your person's kept entry and that you still read, as
+    # the session-start line counts them. None for a caller that reads as no person or for
+    # an audience; 503 `label_state_unavailable` where the list would be short. Hidden from
+    # the MCP listing: the dashboard's Kept status reads with it.
+    kept_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Only deleted rows within the 14-day grace window, and rows past an expiry that deletes
     # them (`expired`), newest first whatever `sort_by` says; `restore_refused` marks a
     # row a restore would refuse, for a caller with the role a restore needs. Hidden from

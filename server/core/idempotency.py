@@ -67,7 +67,15 @@ from typing import Any
 
 from cryptography.exceptions import InvalidTag
 
-from server.core import audit_label, election_fence, governance_journal, leases, pg, request_work
+from server.core import (
+    audit_label,
+    election_fence,
+    governance_journal,
+    leases,
+    org_registry,
+    pg,
+    request_work,
+)
 from server.core.background import TaskSet
 from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.credential_fields import carries_credential
@@ -1028,6 +1036,9 @@ async def record_marker(
     )
 
 
+_UNFENCED = org_registry.pg_unfenced_sql("idempotency.org")
+
+
 async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` idempotency keys past their retention, oldest first from `after`
     (the retention worker's cursor; None: the head of the index): a retry with one of them
@@ -1038,7 +1049,7 @@ async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int,
         "WITH gone AS (DELETE FROM loom.idempotency WHERE ctid IN ("
         "  SELECT ctid FROM loom.idempotency WHERE expires_at < now() "
         "  AND expires_at >= coalesce($2::timestamptz, '-infinity') "
-        f"  AND {election_fence.fence(3, 4)} "
+        f"  AND {_UNFENCED} AND {election_fence.fence(3, 4)} "
         "  ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING expires_at) "
         "SELECT count(*), max(expires_at) FROM gone",
         limit,
@@ -1055,7 +1066,7 @@ async def expired_age(after: datetime | None = None) -> float:
     age = await pg.fetchval(
         "SELECT extract(epoch FROM now() - expires_at) FROM loom.idempotency "
         "WHERE expires_at < now() AND expires_at >= coalesce($1::timestamptz, '-infinity') "
-        "ORDER BY expires_at LIMIT 1",
+        f"AND {_UNFENCED} ORDER BY expires_at LIMIT 1",
         after,
     )
     return float(age or 0)

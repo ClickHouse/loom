@@ -128,7 +128,12 @@ _CHAIN_READ = (
     "from a decision, why reaches the decisions it restates or revises and its versions, "
     "impact the decisions that restate or revise it, each node naming its `memory_key`."
 )
-_SQL_READ = "Run one read-only SQL SELECT over the cataloged tables and any named document sets"
+_SQL_READ = (
+    "Run a report SELECT over one catalog table or docs_<name>. Use AND between "
+    "WHERE comparisons and selected names or AS aliases in GROUP BY and ORDER BY. "
+    "Compare doc_sets with SELECT (SELECT count() FROM docs_a), "
+    "(SELECT count() FROM docs_b). Each report is scoped"
+)
 _SQL_CITED = (
     "show the statement its result returns, comment lines included, else the SQL as sent, "
     "in a fenced sql block, which is its citation."
@@ -137,6 +142,12 @@ _SQL_CITED = (
 # other tool, since that tool may not be offered (a deployment where insights.query does
 # not run, `settings.analysis_runs`, is not offered the SQL tool, and `agent._arguments`
 # refuses a call to it).
+DOCUMENT_COUNT = (
+    'Count readable indexed documents in the home namespace with datasets:[{kind:"documents"}], '
+    'aggregates:[{fn:"count",name:"n"}]. Optional where filters use '
+    '{column:{column:"text"},op:"contains",value:"..."} (case insensitive, 200 characters '
+    "at most) or source_uri with starts_with. Cite receipt.sql in a fenced sql block. "
+)
 DESCRIPTIONS = {
     "memory.search": (
         "Search this namespace's memories by meaning and keywords; each hit carries "
@@ -179,15 +190,14 @@ DESCRIPTIONS = {
         "with the path and line span a code citation names."
     ),
     "insights.catalog": (
-        "List the tables a read-only SQL statement over this namespace may read, each "
+        "List this namespace's report tables, each "
         "column's type and meaning, and the caps a statement runs under."
     ),
-    "insights.query": f"{_SQL_READ}, held to this namespace; {_SQL_CITED}",
-    "knowledge.query": (
-        "Count or summarise documents by their facets with a typed plan, no SQL: "
-        "`datasets` holding a facets dataset, then `group_by` and `aggregates`; show the "
-        "statement its result returns in `receipt.sql` in a fenced sql block, which is its "
-        "citation; group by every field one question compares in one plan, as plans of one "
+    "insights.query": f"{_SQL_READ} to this namespace; {_SQL_CITED}",
+    "knowledge.query": DOCUMENT_COUNT
+    + (
+        "For declared facets, use a facets dataset and group by every field one "
+        "question compares in one plan, as plans of one "
         "shape return one statement, which cites none of them when their fields or values "
         "differ; `truncated` true means more groups matched than were returned."
     ),
@@ -216,8 +226,8 @@ DESCRIPTIONS = {
 }
 # The tools an answer is offered outside corpus mode (`corpus.CORPUS_CARDS`), whatever its
 # question: each described op but `search.query`, which a corpus answer searches through
-# instead (`corpus.ROSTER`), and `knowledge.query`, which only a corpus answer over
-# sources that declare facets counts with (`corpus.roster`). They lead the prompt prefix
+# instead (`corpus.ROSTER`), and `knowledge.query`, which counts readable documents
+# in corpus mode. They lead the prompt prefix
 # the provider caches, so they must not depend on what is asked. Only the host's first
 # reads (`initial`) follow the question.
 ROSTER: Final[frozenset[str]] = frozenset(DESCRIPTIONS) - {"search.query", "knowledge.query"}
@@ -250,8 +260,7 @@ _OVER_A_SET = {
         "A node of another namespace of this answer's set names its `namespace`."
     ),
     "insights.query": (
-        f"{_SQL_READ}, held to the namespace of this answer's set that `namespace` names; "
-        f"{_SQL_CITED}"
+        f"{_SQL_READ} to the namespace of this answer's set that `namespace` names; {_SQL_CITED}"
     ),
 }
 

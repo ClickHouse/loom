@@ -853,13 +853,17 @@ linker never retires a live memory on its behalf. `conflict_check_cap` set to th
 entries it writes: the conflict check reaches every entry whatever
 `bulk_conflict_check_max_entries` says. `reinforce=False`: no restatement, merge or identity
 duplicate records an `evidence` event, so a re-run reinforces nothing.
-`chunk_long_values=True`: each row the batch stores whose value its excerpt does not hold
-whole is also cut into `memory_chunks` under the key's `memory.set:<key>` session
+`chunk_long_values=True`: each row the batch stores whose stored JSON runs past the
+1,200-character excerpt, less the excerpt's ` (#<key>)` suffix where it has one, is also
+cut into `memory_chunks` under the key's `memory.set:<key>` session
 (`set_chunks.write_set_chunks_fail_open`, over the stored row's label columns), fail-open,
 as `memory.set` writes a long value's, so search's chunk plane lifts the row by a passage
-past its excerpt. The chunk writes run in a task beside the batch's follow-ups, which stay
-in the request's task, since the caller reads a context variable they set
-(`last_value_updates_linked`); a failed follow-up is raised once the chunks are in. An
+past its excerpt. The stored JSON writes each non-ASCII character as a six-character
+escape, so a non-ASCII value is chunked from about 200 characters, though its excerpt holds
+up to 1,200 of them. The chunk writes run in a task beside the batch's follow-ups, which
+stay in the request's task, since the caller reads a context variable they set
+(`last_value_updates_linked`); a failed follow-up is raised once the chunks are in, and a
+cancelled request cancels the chunk writes and waits only until they stop. An
 entry written alone for its label is a `memory.set`, which writes its own. The answer's
 `chunked` counts the written entries whose chunks were stored (on a dry run, which writes
 none, those whose chunk step would cut the text, `set_chunks.planned`), and `clipped` those
@@ -4387,6 +4391,12 @@ mutation removes residual orphan vectors below the clear's version. Locked or ne
 are excluded by their identity hashes; past 2,500 identities the cleanup uses hash buckets to bound each
 command. A write above the cutoff keeps its memory and vectors. Counts and events include
 only tombstones confirmed as the current heads.
+
+A document source's state write announces `source.state_changed`
+([state notices](document-sources.md#state-notices)) the same way. Its outbox row carries
+`source_id`, `source_state` and `previous_state` and no memory key, so the worker checks
+no key history before sending it; under the Postgres authority its job's payload carries
+the three.
 
 The `memory_webhook_deliver` worker reads the registry, marks dead in one statement each
 the events of webhooks removed in the last `memory_webhook_removal_window_leases` lease

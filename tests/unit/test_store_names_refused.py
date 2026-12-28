@@ -711,7 +711,14 @@ _MIRROR_ONLY = {
     # registry, a code store's included
     "server/core/content_directory.py",
     "server/core/naming.py",  # the helpers themselves
+    # a request's ledger row names no mirror, so a mirror's vector leg is left out of it; a
+    # code store's leg is kept under the store's name, as a namespace's is under its own
+    "server/core/request_work.py",
     "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
+    # a mirror reads no method row: it serves its one method, the scan of the access lists
+    # that may admit the reader; a code store's scope reads its rows as any namespace's
+    # does, and the check that no build begins a default's graph reads both forms
+    "server/core/vectors/index/methods.py",
     # an export serves no derived row or decision stored in a mirror, whose access lists it
     # does not check; one stored elsewhere is served only from a namespace the export
     # authorized or the gate's admin check admits, and neither admits a code store
@@ -750,6 +757,9 @@ _MIRROR_ONLY = {
     # a source media job in a mirror is charged to the mirror, and kept only while its
     # source mirrors into that live mirror
     "server/knowledge/app/media_sources.py",
+    # a copy row's access set is that of its document's access list, which is stored only
+    # in a mirror; a code store holds no document
+    "server/knowledge/app/mirror_access_sets.py",
     "server/knowledge/app/mirrors.py",  # the mirror registry
     "server/knowledge/app/private_sync.py",  # a mirror's spend is filed under the mirror, booked to its source
     "server/knowledge/app/source_access.py",  # the registry's own answers
@@ -757,6 +767,10 @@ _MIRROR_ONLY = {
     # their own access lists; a source's home is its namespace or its mirror, never a store
     "server/knowledge/app/source_worker_turns.py",
     "server/knowledge/app/vector_reuse.py",  # a mirror's write reuses the vectors of its other copies
+    # a mirror's threshold slots are kept under the mirror's name and reported under the
+    # namespace that owns it, which the mirror registry names; the watch keeps no slot
+    # for a code store
+    "server/knowledge/app/vector_search_report.py",
     "server/knowledge/domain/legal_holds.py",  # a mirror is read through its namespace's holds, their source targets alone
     # a mirror's document chunks keep their vectors, which its per-item read ranks; a code
     # store holds no document chunk
@@ -765,6 +779,9 @@ _MIRROR_ONLY = {
     "server/knowledge/store/legal_holds.py",  # a mirror's holds are its namespace's
     "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents
     "server/knowledge/store/source_retirements.py",  # a retirement's namespace is no mirror; its home may be one
+    # the watch sizes a mirror's scope at its live owner's address, which the mirror
+    # registry names, and gives a code store's scope no address
+    "server/knowledge/workers/vector_method_watch.py",
     "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
     "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
     "server/memory/app/decision_evidence.py",  # a mirrored copy's turns are read as private work, with sequential consistency

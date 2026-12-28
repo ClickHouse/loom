@@ -22,7 +22,7 @@ import pytest
 
 from server.auth import authz, machines
 from server.core import instances, naming
-from server.core.schema import preflight
+from server.core.schema import preflight, vector_index_ddl
 from server.core.vectors.index import budget, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -326,8 +326,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         assert table == DOCUMENT_INDEX.index_table
         return dict.fromkeys(scopes, w.ttl_days)
 
-    async def declared_width(spec: vi.IndexSpec, **_: Any) -> int:
-        return WIDTH
+    async def declared_index(spec: vi.IndexSpec, **_: Any) -> tuple[int, str]:
+        return WIDTH, vector_index_ddl.width_quantization(WIDTH)
 
     async def read_slots(spec: vi.IndexSpec, slots: Any, **_: Any) -> list[dict[str, Any]]:
         return [r for r in w.generation if r["slot"] in slots]
@@ -395,7 +395,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(index_state, "write_slot", write_slot)
     monkeypatch.setattr(index_state, "write_reset", write_reset)
     monkeypatch.setattr(index_state, "write_scope_reset", write_scope_reset)
-    monkeypatch.setattr(index_state, "declared_width", declared_width)
+    monkeypatch.setattr(index_state, "declared_index", declared_index)
     monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
     monkeypatch.setattr(repo, "live_chunks", live_chunks)
     monkeypatch.setattr(repo, "written_7d", written_7d)

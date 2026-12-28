@@ -481,6 +481,16 @@ from each part's rows, the vector width, the quantization and the connectivity. 
 bytes a part holds on disk are not used: a loaded graph is larger, by a factor that
 changes with its size.
 
+A graph's quantization is `b1` from 3,072 dimensions and `i8` below, unless its class
+names another: `LOOM_VECTOR_HNSW_QUANTIZATION_<CLASS>` (`DOCUMENTS`, `MEMORY`, `CODE`,
+`CONVERSATIONS`, `ENTITIES`, `TRACKER` or `OTHER`) takes `b1`, on a width that is a
+multiple of 8, or `i8`. A class's graph tables are declared at it when the class's
+first table is created and when the embeddings are rebuilt; a table created while the
+class has another takes the quantization that one declares, so a graph table and the
+staging table it fills from never differ. Set it before the first migration, or rebuild
+the embeddings after a change. The budget prices each graph at the quantization its table
+declares, so a change takes effect at the rebuild.
+
 A set that queues a graph is refused (422) while the graph would pass the budget, or
 `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` of it for the org, and the sentence names the
 setting and the graph's own need, and no other namespace. Graphs grow as a namespace
@@ -945,6 +955,12 @@ off), and the index builds drop every index's storage about 90 seconds after the
 read the setting. The chosen methods stay: with the budget unset or above `0` again
 each index is built from nothing. What ClickHouse must be given for the index is in
 [deployment](../operations/deployment.md#document-vector-index).
+
+The thresholds, the codes-first shortlist multiplier, the graph's search and filter
+settings and quantization, the probe-list settings, the part budget, the index minimum
+and the scans' concurrent-read threshold can be measured for a deployment's capacity
+class and stored as these settings by the documents class run
+([class run](../benchmarks/results.md#class-run)).
 
 Three more settings set the report's shares of a threshold:
 `LOOM_VECTOR_METHOD_REPORT_SHARE` (`0.8`), `LOOM_VECTOR_METHOD_CHECK_SHARE` (`1.0`) and

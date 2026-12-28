@@ -33,6 +33,7 @@ from server.knowledge.api.models_query import (
     QueryResultColumn,
 )
 from server.knowledge.app import facet_reads
+from server.knowledge.domain.docset import DocSetFilter, docset_sql
 from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.facet_query import resolve_facets
 from server.knowledge.domain.query import param_text
@@ -55,8 +56,9 @@ from tests.unit._assistant_script import (
 )
 
 SOURCE = {"type": "source", "namespace": NAMESPACE, "name": "handbook", "kind": "web"}
-# The tools every corpus answer is offered; the facet query tool joins them.
+# The corpus roster before the deployment and audience gates.
 ROSTER = {
+    "knowledge.query",
     "search.query",
     "knowledge.get",
     "insights.catalog",
@@ -238,12 +240,10 @@ def _offered(ops: frozenset[str]) -> dict[str, dict[str, Any]]:
 # ---- the roster
 
 
-def test_the_corpus_roster_counts_by_facet_only_when_its_sources_declare_facets() -> None:
-    assert corpus.roster() == corpus.ROSTER == ROSTER
-    assert corpus.roster(facets=True) == ROSTER | {"knowledge.query"}
-    for roster in (corpus.roster(), corpus.roster(facets=True)):
-        assert not roster & {"knowledge.search", "knowledge.list", "knowledge.grep"}
-        assert "memory.search" not in roster
+def test_the_corpus_roster_counts_documents_even_without_facets() -> None:
+    assert corpus.ROSTER == ROSTER
+    assert not corpus.ROSTER & {"knowledge.search", "knowledge.list", "knowledge.grep"}
+    assert "memory.search" not in corpus.ROSTER
     assert "knowledge.query" not in context.ROSTER
 
 
@@ -252,13 +252,13 @@ def test_the_sql_tool_is_offered_only_when_enabled(
     monkeypatch: pytest.MonkeyPatch, sql: bool
 ) -> None:
     monkeypatch.setattr(settings, "ch_analysis_enabled", sql)
-    offered = _offered(corpus.roster(facets=True))
+    offered = _offered(corpus.ROSTER)
     assert "loom_knowledge_query" in offered
     assert ("loom_insights_query" in offered) is sql
 
 
 def test_each_counting_tool_offers_exactly_its_inputs(declared: Declared) -> None:
-    offered = _offered(corpus.roster(facets=True))
+    offered = _offered(corpus.ROSTER)
     assert set(offered["loom_insights_query"]["properties"]) == {"sql", "limit", "doc_sets"}
     plan = set(offered["loom_knowledge_query"]["properties"])
     assert plan == ASSISTANT_OP_INPUTS["knowledge.query"]
@@ -285,6 +285,18 @@ def test_a_call_naming_document_sets_outside_the_sql_tool_is_refused(
 ) -> None:
     with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
         asyncio.run(tool_call(_tools(), tool, {**args, "doc_sets": {}}, origin="model_tool"))
+
+
+def test_a_corpus_without_facets_only_offers_document_counts(declared: Declared) -> None:
+    answer = _tools()
+    answer.document_counts_only = True
+    (tool,) = answer.descriptors({"knowledge.query"})
+    schema = tool["function"]["parameters"]
+    assert set(schema["properties"]) == {"datasets", "aggregates", "where"}
+    assert schema["$defs"]["QueryDataset"]["properties"]["kind"]["enum"] == ["documents"]
+    assert schema["$defs"]["QueryAggregate"]["properties"]["fn"]["enum"] == ["count"]
+    with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+        asyncio.run(tool_call(answer, "loom_knowledge_query", PLAN, origin="model_tool"))
 
 
 def test_a_facet_query_is_sent_the_row_bound_whatever_the_model_names(
@@ -323,7 +335,7 @@ def test_a_corpus_search_reads_the_answers_own_namespace_whatever_the_model_send
 def test_the_corpus_tools_with_facets_and_sql_fit_their_prompt_budget(
     declared: Declared,
 ) -> None:
-    offered = _tools().descriptors(corpus.roster(facets=True))
+    offered = _tools().descriptors(corpus.ROSTER)
     assert {"loom_knowledge_query", "loom_insights_query"} <= {
         d["function"]["name"] for d in offered
     }
@@ -347,7 +359,7 @@ def test_no_offered_tool_lists_a_title_its_input_model_generates(declared: Decla
     generates, at any depth: the model reads each property's name, and the budget above
     counts every title."""
     answer = _tools()
-    every = context.ROSTER | corpus.roster(facets=True) | {"live.query"}
+    every = context.ROSTER | corpus.ROSTER | {"live.query"}
     for live_sql in (False, True):
         answer.live_sql = live_sql
         offered = {
@@ -374,16 +386,18 @@ def test_declared_facets_offer_the_facet_tool_and_list_the_fields(
     assert declared.asked == [(ORG, [NAMESPACE])]
 
 
-def test_unread_facets_leave_the_facet_tool_out_and_say_so(
+def test_unread_facets_keep_document_counts_and_say_the_fields_are_unread(
     monkeypatch: pytest.MonkeyPatch, declared: Declared, caplog: pytest.LogCaptureFixture
 ) -> None:
     declared.answer = RuntimeError("facet rules unreachable")
     with caplog.at_level(logging.WARNING, logger=catalogue.__name__):
         for _ in range(2):
             _, _, played = _answer(monkeypatch, [ABSTAIN])
-            assert "loom_knowledge_query" not in played.offered[0]
+            assert "loom_knowledge_query" in played.offered[0]
             assert corpus_context.FACETS_UNREAD in played.system[0]
-            assert "loom_knowledge_query" not in played.system[0]
+            assert "Count documents by text or URI prefix with loom_knowledge_query" in _flat(
+                played.system[0]
+            )
     # A failed read is not kept: the second answer read again.
     assert len(declared.asked) == 2
     # Each failure is a warning naming the error's class, never its text.
@@ -393,12 +407,12 @@ def test_unread_facets_leave_the_facet_tool_out_and_say_so(
     ]
 
 
-def test_no_declared_field_offers_no_facet_tool_and_adds_no_line(
+def test_no_declared_field_keeps_document_counts_and_adds_no_facet_line(
     monkeypatch: pytest.MonkeyPatch, declared: Declared
 ) -> None:
     declared.answer = {}
     _, _, played = _answer(monkeypatch, [ABSTAIN])
-    assert "loom_knowledge_query" not in played.offered[0]
+    assert "loom_knowledge_query" in played.offered[0]
     assert "Facet fields" not in played.system[0]
 
 
@@ -489,6 +503,47 @@ def test_an_answer_over_found_facet_rows_must_cite_the_plan_statement() -> None:
     assert evidence.support(uncited, receipts, []) == rule.UNSUPPORTED
     cited = f"{uncited}\n\n{_fenced(PLAN_SQL)}"
     assert evidence.support(cited, receipts, citations_of(cited, receipts)) == rule.SUPPORTED
+
+
+def test_a_statement_shared_by_different_document_filters_verifies_neither_count() -> None:
+    runs = []
+    for i, value in enumerate(("timeout", "refused")):
+        where, params = docset_sql(DocSetFilter(contains=value))
+        sql = facet_query_store.document_count(where, mirrors=False)
+        result = {"receipt": {"sql": sql, "params": params}, "rows": [[i]], "complete": True}
+        runs.append(Receipt("knowledge.query", {}, result, "model_tool", i))
+    (cited,) = citations_of(_fenced(sql), runs)
+    assert not cited.verified and cited.reason == REASON_TEXT["params_ambiguous"]
+
+
+def test_a_corpus_answer_counts_and_cites_without_facets_or_sql(
+    monkeypatch: pytest.MonkeyPatch, declared: Declared
+) -> None:
+    declared.answer = {}
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    plan = {
+        "datasets": [{"kind": "documents"}],
+        "aggregates": [{"fn": "count", "name": "n"}],
+    }
+    sql = facet_query_store.document_count(["hidden = 0"], mirrors=False)
+
+    def answer(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name != "loom_knowledge_query":
+            return {}
+        assert {k: args[k] for k in plan} == plan
+        return {
+            "columns": [{"name": "n", "type": "number"}],
+            "rows": [[3]],
+            "complete": True,
+            "receipt": {"sql": sql, "params": {}, "plan": plan, "items": 3},
+        }
+
+    text = f"Three documents.\n\n{_fenced(sql)}"
+    _, events, played = _answer(
+        monkeypatch, [Turn(calls=[("loom_knowledge_query", plan)]), text], tools_answer=answer
+    )
+    assert "loom_insights_query" not in played.offered[0]
+    assert _citations(events)["support"] == rule.SUPPORTED
 
 
 def test_a_corpus_answer_counts_by_facet_and_cites_the_plan_statement(
@@ -695,24 +750,18 @@ def test_the_corpus_block_names_the_counting_tools_it_offers_and_no_statement() 
     base = {"search.query": "loom_search", "knowledge.get": "loom_fetch"}
     counting = {"insights.query": "loom_insights_query", "knowledge.query": "loom_knowledge_query"}
     both = _flat(instructions.corpus_block({**base, **counting}))
-    assert (
-        "Count documents by what their text holds with loom_insights_query and doc_sets, and "
-        "break documents down by facet with loom_knowledge_query, in one plan grouped by "
-        "every field the question compares, never a plan per field or value; cite the "
-        "statement each result returns in a fenced sql block. When a document set reports "
-        'truncated, say the count is a lower bound ("at least N"). When a result reports '
-        "truncated, say more rows matched than it lists."
-    ) in both
+    assert "Count documents by text or URI prefix with loom_knowledge_query" in both
+    assert "use loom_insights_query with doc_sets for other document aggregations" in both
+    assert "compare filters in one call" in both
+    assert 'say the count is a lower bound ("at least N")' in both
     facets = _flat(instructions.corpus_block({**base, "knowledge.query": "kq"}))
-    assert (
-        "Break documents down by facet with kq, in one plan grouped by every field the "
-        "question compares, never a plan per field or value; cite the statement each result "
-        "returns in a fenced sql block. When a result reports truncated, say more rows "
-        "matched than it lists."
-    ) in facets
-    # A facet count is exact whatever its result left out: only a document set's is a
-    # lower bound.
-    assert "doc_sets" not in facets and "lower bound" not in facets
+    assert "Count documents by text or URI prefix with kq using kind documents" in facets
+    assert "break documents down by facet with kq" in facets
+    assert "Report an incomplete count as a lower bound" in facets
+    assert "Run one such count per answer" in facets
+    assert "separate document filters cannot be compared" in facets
+    assert "cite the statement each result returns in a fenced sql block" in facets
+    assert "doc_sets" not in facets and "loom_insights_query" not in facets
     neither = _flat(instructions.corpus_block(base))
     assert "lower bound" not in neither and "fenced sql" not in neither
     for block in (both, facets, neither):

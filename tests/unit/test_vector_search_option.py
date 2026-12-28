@@ -2322,7 +2322,7 @@ async def test_a_row_of_the_release_before_reports_the_namespaces_own_model(
     deployment = 9_876_543_210
     world.indexed(vi.FAILED, reason=vi.CACHE_TOO_SMALL, cache_bytes=1000, graph_bytes=deployment)
     world.parts = {**world.parts, "parts": 2, "n": 500, "part_rows": [300, 200]}
-    monkeypatch.setattr(budget, "graph_model_bytes", lambda rows, dim: 4321)
+    monkeypatch.setattr(budget, "graph_model_bytes", lambda rows, dim, quantization: 4321)
 
     scope = _scope(await _status())
 

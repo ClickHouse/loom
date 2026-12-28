@@ -339,6 +339,33 @@ def test_a_failed_members_read_leaves_every_list_unread_and_writes_no_listing(
     assert _requests(world, "conversations.history") == []
 
 
+@pytest.mark.parametrize("failure", ["unread", "members_over_limit"])
+def test_a_channel_whose_members_list_is_unread_or_too_long_fails_alone(
+    world: _World,
+    docs: _Docs,
+    mirror: _Mirror,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    """Fails when one channel whose members read failed, or found it past
+    knowledge_source_acl_max_entries, fails the turn, or is left `ok` in the source's
+    containers: the source's other channel was read, and that one's history was not."""
+    world.slack.channel(OTHER, "secret-two", private=True)
+    world.slack.members[OTHER] = [CAT]
+    _added(world, MEMBERS, items=[{"type": "channel", "id": c} for c in (SECRET, OTHER)])
+    src = _stored(world)
+    if failure == "unread":
+        world.slack.queue("conversations.members", refused("internal_error"))
+    else:
+        monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 3)
+    result = _turn(world, src, monkeypatch)
+    assert result.status == "ok" and source_sync.TurnMark.CONTAINER_FAILED in result.marks
+    containers = _own(world, src)["containers"]
+    assert (containers[SECRET]["health"], containers[SECRET]["error"]) == ("failing", failure)
+    assert containers[OTHER]["health"] == "ok"
+    assert set(_requests(world, "conversations.history")) == {OTHER}
+
+
 @pytest.mark.parametrize(
     ("method", "listed"), [("conversations.info", False), ("conversations.members", True)]
 )

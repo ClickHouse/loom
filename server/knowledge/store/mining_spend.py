@@ -59,7 +59,7 @@ async def add(
     )
 
 
-async def today(
+async def for_day(
     org: str, sources: Sequence[tuple[str, str]], day: date, *, ch: _CHClient | None = None
 ) -> dict[str, float]:
     """source id -> what the budget counts of its spend on `day` (UTC), for each of
@@ -78,4 +78,4 @@ async def today(
     return {str(r["sid"]): float(r["spent"]) for r in rows}
 
 
-__all__ = ["BUDGETED", "LINEAGE", "MINING", "REDERIVE", "TABLE", "add", "today"]
+__all__ = ["BUDGETED", "LINEAGE", "MINING", "REDERIVE", "TABLE", "add", "for_day"]

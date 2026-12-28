@@ -37,7 +37,7 @@ from server.knowledge.domain.email_thread import MEDIA_TYPE as EMAIL_THREAD_MEDI
 from server.knowledge.domain.entry_links import ENTRY_FACETS_MAX, ENTRY_LINKS_MAX
 from server.knowledge.domain.group_cap import GROUP_MEMBERS_MAX
 from server.knowledge.domain.issue_thread import MEDIA_TYPE as ISSUE_THREAD_MEDIA_TYPE
-from server.knowledge.domain.source_contract import LINK_PATTERN_MAX, WORDS, Word
+from server.knowledge.domain.source_contract import LINK_PATTERN_MAX, PERSON_LISTING, WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
 from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS, MAX_DATE_CHARS
 from server.knowledge.domain.source_worker_observations import (
@@ -426,6 +426,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `mailbox_evidence` is stored. `issue_thread_put`: a put takes an issue thread's record
     # and composes it. `email_thread_put`: a put takes an email thread's record and composes
     # it, refusing a thread from a mailbox the source's guard does not admit.
+    # `person_listing`: a commit's `qualification` may name the word, its proven result
+    # with `enumeration_complete`.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -660,6 +662,19 @@ class KnowledgeSourceWorkerWordResult(ClosedModel):
         pattern=r"^[A-Za-z0-9_./-]*$",
         description="The name of the fixtures directory the word was judged on; '' for none.",
     )
+    enumeration_complete: bool | None = Field(
+        None,
+        description="On a proven person_listing result only: whether each person's listing "
+        "holds every item that person can open.",
+    )
+
+    @model_validator(mode="after")
+    def _flag_on_a_proven_person_listing(self) -> KnowledgeSourceWorkerWordResult:
+        if self.enumeration_complete is not None and (
+            self.word != PERSON_LISTING or self.outcome != "proven"
+        ):
+            raise ValueError("enumeration_complete is sent on a proven person_listing alone")
+        return self
 
 
 class KnowledgeSourceWorkerCheck(ClosedModel):

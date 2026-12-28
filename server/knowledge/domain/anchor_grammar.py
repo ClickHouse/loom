@@ -49,10 +49,9 @@ from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLo
 from server.memory.domain import pr_block
 from server.memory.domain.instruction_lines import LEARNED, MARKER_RE, SETUP_END, SETUP_START
 
-# Raised by one each time what a parse yields changes, so stored records re-parse. 7: a
-# parse writes the decisions pairs in fm_links; a build writes 7 only once every replica
-# reads them (`parse_version_for`).
-PARSE_VERSION = 7
+# Version 8 refreshes stored links after a change to multiline spans and comments.
+# A closed decision gate still writes version 6 (see parse_version_for).
+PARSE_VERSION = 8
 # The first version whose records found automatic anchors and say whether they were on.
 AUTO_SINCE_PARSE_VERSION = 2
 # The first version whose parses write the decisions pairs: the version before it yields

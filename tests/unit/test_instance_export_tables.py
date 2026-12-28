@@ -207,6 +207,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.agent_events_private",
             "loom.agent_turn_usage",
             "loom.audit_log",
+            "loom.citation_credits",
             "loom.compliance_exports",
             "loom.consolidation_runs",
             "loom.document_mark_events",
@@ -599,9 +600,10 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
     ),
     "the source deployment's own record of an org: its cell row, sign-in connections, SCIM "
     "tokens and token issuers, which the target org keeps for itself, its authority "
-    "migration and the evidence of its erasures": frozenset(
+    "migration, its moves between cells and the evidence of its erasures": frozenset(
         {
             "loom.authority_mover_scopes",
+            "loom.cell_move_units",
             "loom.erased_documents",
             "loom.erased_memories",
             "loom.erased_messages",

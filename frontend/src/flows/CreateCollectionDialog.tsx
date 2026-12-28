@@ -6,7 +6,7 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { type CollectionCreated, createCollection, type CollectionEntry } from "../api";
 import { toast } from "../components/Toast";
-import { Modal, ModalFooter } from "../components/ui/Modal";
+import { Modal, ModalFooter, type ModalProps } from "../components/ui/Modal";
 import { Alert, fieldError } from "../components/ui";
 import {
   distinctTitle,
@@ -84,6 +84,9 @@ interface Props {
   parentAudience?: (parent: string) => ReactNode;
   /** As the dialog closes: prevent the event to keep the focus off what opened it. */
   onCloseAutoFocus?: (e: Event) => void;
+  /** The layer of the dialog it opens over (`Modal`'s `layer`): on that layer and mounted after
+   *  it, it is drawn above it. */
+  layer?: ModalProps["layer"];
 }
 
 /**
@@ -105,6 +108,7 @@ export function CreateCollectionDialog({
   onCreated,
   parentAudience,
   onCloseAutoFocus,
+  layer,
 }: Props) {
   const [title, setTitle] = useState("");
   const [ownAddress, setOwnAddress] = useState(false);
@@ -184,6 +188,7 @@ export function CreateCollectionDialog({
       title="New collection"
       description="Only grants open a collection. You become its admin."
       className="w-full max-w-[520px]"
+      layer={layer}
       onCloseAutoFocus={onCloseAutoFocus}
     >
       <form

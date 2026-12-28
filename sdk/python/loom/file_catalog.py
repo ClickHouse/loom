@@ -22,9 +22,11 @@ from loom.file_intent import (
     sentences,
 )
 from loom.file_intervals import names_boundary
+from loom.file_java_conditions import needs_condition
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
 from loom.file_ownership import needs_copy
+from loom.file_reported_owner import request as reported_owner
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -311,6 +313,7 @@ class FileCatalog:
             or needs_recovery(query, self)
             or reports_tie(query, self._owners)
             or names_boundary(query)
+            or needs_condition(self, query)
         ):
             return ()
         anchors = _ordered_anchors(query)
@@ -324,6 +327,8 @@ class FileCatalog:
             ):
                 return ()
             named = self._linked(anchors)
+            if len(named) == 2 and reported_owner(self, query):
+                return ()
             choices = named or connected(query, anchors, self._owners, self._links)
             if names_annotation(query, choices) or self._missing_class(query, choices):
                 return ()

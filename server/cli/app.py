@@ -31,6 +31,7 @@ from server.cli.import_clickgap import _add_clickgap_import_parser
 from server.cli.import_native_memory import _add_native_import_parser
 from server.cli.import_recall import _add_recall_import_parser
 from server.cli.install import _INSTALL_HELP, _add_install_flags, _cmd_install
+from server.cli.install import main as _install_main
 from server.cli.login import (
     VERIFY_CHAIN,
     add_login_parsers,
@@ -391,6 +392,8 @@ def main(argv: list[str] | None = None) -> int:
         from server.cli import compliance_chain
 
         return compliance_chain.main(raw[2:])
+    if raw[:1] == ["install"]:
+        return _install_main(raw[1:])
     parser = argparse.ArgumentParser(
         prog="loom",
         description="Loom — vendor-neutral agent memory plane on ClickHouse. `compliance` "

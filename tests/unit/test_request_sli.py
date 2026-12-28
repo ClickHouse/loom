@@ -1542,6 +1542,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
         ("server/code/app/symbol/symbol.py", "_dependency_presence", never),
+        # (the namespaces a repository entry's settings name: one whose grant cannot be read is
+        # left out, `identity: dependency_unverified`, and the status answers)
+        ("server/code/app/repo_settings.py", "shown_settings", never),
         # (a remote's indexed branches, naming only namespaces the caller reads)
         ("server/code/app/repo_admin.py", "_indexed_branches", never),
         # (a repository's branches to retire; a role it cannot verify answers a 503)

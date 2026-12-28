@@ -78,7 +78,9 @@ put with one makes the mirror. A reader of the namespace reads such a copy only 
 its list admits the reader and is younger than the source's bound
 (docs/architecture/access-lists.md). Such a source is offered, and the claim answers
 `access_lists` among its `server_features`, only once every live process stores lists,
-and `discoverability`, a list's class, once every live process reads that too.
+and `discoverability`, a list's class, once every live process reads that too. The claim
+lists `person_listing` once every live process reads a report that names the word, so a
+worker sends that result only then.
 
 A claim is `w1.<row version>.<32 random bytes>`, or `i1.` for an identity turn, which
 reads a source's users and groups (`identity_stream`) and ends with the last page of
@@ -204,6 +206,7 @@ from server.knowledge.app import (
     source_profile,
     source_push_turns,
     source_retirements,
+    source_state_notices,
     source_tiers,
     source_unread,
     suppression,
@@ -254,7 +257,12 @@ from server.knowledge.domain.mail_guard import (
     MAIL_UNREADABLE,
     MailUnreadable,
 )
-from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
+from server.knowledge.domain.source_contract import (
+    PERSON_LISTING,
+    WORDS,
+    WordResult,
+    check_link_pattern,
+)
 from server.knowledge.domain.source_controls import (
     HOLDS_UNREADABLE,
     RETENTION_UNREADABLE,
@@ -615,6 +623,8 @@ async def handle_knowledge_source_worker_claim(
         features.append(issue_thread.PUT_FEATURE)
     if await instances.fleet_at_cached(email_thread.EMAIL_THREAD_SHAPE_MIGRATION):
         features.append(email_thread.PUT_FEATURE)
+    if await instances.fleet_at_cached(conformance.PERSON_LISTING_MIGRATION):
+        features.append(PERSON_LISTING)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
@@ -1604,11 +1614,17 @@ def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
 async def _commit(
     input: KnowledgeSourceWorkerCommitInput,
 ) -> tuple[Turn, KnowledgeSourceWorkerCommitOutput]:
-    """Record the commit `input`: the turn it proved and the answer."""
+    """Record the commit `input`: the turn it proved and the answer. A commit that moved
+    the source into or out of a failing state sends its notice once the state is written,
+    whatever ends the call after it (`source_state_notices`)."""
     _check_commit(input)
     report = _reader_report(input)
     revoked = input.done and input.error == "access_revoked"
-    async with _SetUpkeep() as upkeep, source_ops.sources_lease(input.org, input.namespace):
+    async with (
+        source_state_notices.sent_on_exit() as due,
+        _SetUpkeep() as upkeep,
+        source_ops.sources_lease(input.org, input.namespace),
+    ):
         turn = await current(
             input.org,
             input.namespace,
@@ -1739,14 +1755,7 @@ async def _commit(
             probe=probe,
         )
         after = _api_version_noted(after, input, turn.config.profile_digest, now)
-        await store.write_state(
-            src.org,
-            src.namespace,
-            src.name,
-            source_id=src.source_id,
-            state_value=turn.stored.get("state_value", ""),
-            detail=after,
-        )
+        await _write_commit_state(turn, after, due)
         await _probe_retired(turn, qualified)
         _count_qualification(
             src, after, answer.qualification, before=detail, digest=turn.config.profile_digest
@@ -1768,6 +1777,28 @@ async def _commit(
         turn, input, recorded, held=held, revoked=revoked, whole=whole, observed=observed
     )
     return turn, answer
+
+
+async def _write_commit_state(
+    turn: Turn, after: dict[str, Any], due: source_state_notices.DueNotice
+) -> None:
+    """Write the commit's sync state `after`, with the notice it records
+    (`DueNotice.recorded`). A status only a person ends starts no turn, so no later commit
+    would send a notice the spacing held back: its notice is sent within the spacing too."""
+    src = turn.src
+    with due.recorded(
+        src,
+        after,
+        waits_for_person=schedule.needs_person(schedule.turn_state(after), src.version),
+    ):
+        await store.write_state(
+            src.org,
+            src.namespace,
+            src.name,
+            source_id=src.source_id,
+            state_value=turn.stored.get("state_value", ""),
+            detail=after,
+        )
 
 
 def _revision_digest(turn: Turn) -> str:

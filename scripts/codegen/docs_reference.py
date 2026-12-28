@@ -205,7 +205,7 @@ def render_operations() -> str:
         "document run again), and an op of "
         "any other kind runs again; **Listed under `all`** says whether an MCP "
         "connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with "
-        "`LOOM_MCP_CODE_TOOLS=true`). The `insights.query` row assumes SQL is off, "
+        "`LOOM_MCP_CODE_TOOLS=true`). The `insights.query` row assumes reports are on, "
         "its default. It is listed and callable only with `LOOM_CH_ANALYSIS_ENABLED=true` "
         "on a full server. Other ops marked `no` are still callable by name or "
         "through `loom_op`; an op marked `hidden` is not served over MCP, except where "
@@ -1243,6 +1243,7 @@ FOOTPRINT_VARIANTS: tuple[_Listing, ...] = (
 # loads with, so the page does not follow the environment of the process that renders
 # it; `tests/unit/test_docs_reference.py` fails when a listing reads one more.
 LISTING_SETTINGS = (
+    "storage",
     "ch_analysis_enabled",
     "mcp_toolset",
     "mcp_schema_profile",
