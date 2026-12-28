@@ -63,7 +63,13 @@ CHUNKS_PER_DOC = 4
 # What the preload writes in each scope a fault erases: the kinds of write it erases.
 _SEEDS = {
     "user_id": ("memory.set", "memory.update_by_id", "memory.bulk_set", "conversation.append"),
-    "namespace": ("memory.set", "memory.bulk_set", "conversation.append", "knowledge.upsert"),
+    "namespace": (
+        "memory.set",
+        "memory.update_by_id",
+        "memory.bulk_set",
+        "conversation.append",
+        "knowledge.upsert",
+    ),
     "session": ("conversation.append",),
 }
 _WORDS = (
