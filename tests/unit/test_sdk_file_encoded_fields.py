@@ -451,7 +451,7 @@ def test_a_report_can_name_the_source_first(subject: str) -> None:
         ("item=&", "item=none&"),
         ("single key", "different key"),
         ("those values", "the keys"),
-        ("encode", "discard"),
+        ("I encode", "I discard"),
         ("key?", "key in another module?"),
     ],
 )
@@ -459,7 +459,7 @@ def test_a_submission_needs_one_repeated_key_and_the_reported_values(old: str, n
     read = Mock(side_effect=AssertionError)
     local = _catalog(_FORM).defer_sources(read, expected_commit=_REV)
     assert old in _SENT and local
-    assert local.shortlist(_SENT.replace(old, new), expected_commit=_REV) == ()
+    assert local.shortlist(_SENT.replace(old, new, 1), expected_commit=_REV) == ()
     read.assert_not_called()
 
 
@@ -477,3 +477,17 @@ def test_a_submission_needs_one_repeated_key_and_the_reported_values(old: str, n
 def test_a_received_filename_must_come_from_the_specified_object(old: str, new: str) -> None:
     assert old in _OBJECT_FIRST
     _check(_UPLOAD, _OBJECT_FIRST.replace(old, new), (), links=_LINK)
+
+
+def test_the_two_reports_match_with_the_required_calls() -> None:
+    _check(_FORM, _SENT, _PAIR)
+    _check(_UPLOAD, _OBJECT_FIRST, _PAIR, links=_LINK)
+
+
+@pytest.mark.parametrize("count", ["per list item", "for every element", "for each value"])
+def test_a_key_repeats_across_items_only(count: str) -> None:
+    start = _SENT.partition("map those values")[0]
+    _check(_FORM, start + f"repeat the same field key {count}?", _PAIR)
+    multiple = start + "map those values into multiple copies of one key"
+    _check(_FORM, multiple + "?", _PAIR)
+    _check(_FORM, multiple + f" {count}?", ())

@@ -59,10 +59,10 @@ _TEXT = re.compile(
 _RESULT = r"(?:them|those values|the result|those strings)"
 _REPEAT = re.compile(
     r"(?:[Ww]here|[Hh]ow) does (?:the )?(?:url-?encoded )?form encoder "
-    rf"(?:(?:use {_RESULT} to )?(?:repeat|reuse|duplicate) (?:the |a )?(?:same )?|"
+    rf"(?:(?:use {_RESULT} to )?(?:repeat|reuse|duplicate) (?:the |a )?(?:same )?(?:field )?key"
+    r"(?: (?:for each|for every|per) (?:list )?(?:item|value|element))?|"
     rf"(?:turn|convert|map) {_RESULT} into (?:multiple|several|repeated) "
-    r"(?:occurrences|copies) of (?:one|a single|the same) )"
-    r"(?:field )?key(?: (?:for each|for every|per) (?:list )?(?:item|value|element))?"
+    r"(?:occurrences|copies) of (?:one|a single|the same) (?:field )?key)"
 )
 _FILENAME = re.compile(
     r"(?:[Tt]he|[Mm]y|[Oo]ur|[Aa]) multipart (?:upload|request|receiver|part|field) "
