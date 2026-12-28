@@ -38,11 +38,12 @@
 //   { held: true }
 //       nothing of its own. After any job the flusher resends the writes
 //       held for an unreadable record that are due (resendHeld): a post the
-//       server holds so (heldFor, lib/held-writes.mjs) is kept whole, as the
-//       last request carried it, and its cursor is not rolled back, so the
-//       window is never read again from the transcript. A post of an op its
-//       session holds an earlier write of is held behind it, unsent, and its
-//       cursor stays too.
+//       server holds so (heldFor, lib/held-writes.mjs), a memory window's
+//       included, is kept whole, as the last request carried it, with the
+//       job's derivation, and its cursor is not rolled back, so the window is
+//       never read again from the transcript. A post of an op its session
+//       holds an earlier write of is held behind it, unsent, and its cursor
+//       stays too.
 //
 // hooks/loom-record.mjs hands a whole hook payload to a detached copy of
 // itself the same way (spawnDetached). That file is not a flusher job: the
@@ -323,11 +324,12 @@ const isPathId = (v) => typeof v?.path === "string" && typeof v.id === "string";
  *   cursor.write(path, n)
  *   release(path, id)       — removes the job's cursor lease
  *   noteRecording(appends, replies) — what the replies said about recording
- *   hold(op, body, {headers, session, res?, derivation?}) — keeps a post the
- *                             server held for an unreadable record, with the
- *                             answer `res` that held it, or one held behind an
- *                             earlier write, unsent, with the job's derivation
- *                             (holdWrite); true when kept
+ *   hold(op, body, {headers, derivation, res}) — keeps a post, with the job's
+ *                             derivation, that the server held for an
+ *                             unreadable record, with the answer `res` that
+ *                             held it, or that is held behind an earlier
+ *                             write, unsent (`res` null; holdWrite); true when
+ *                             kept
  *   waiting(op, session)    — whether the session holds an earlier write of op
  *                             (heldAhead)
  *   appendsStartBy          — epoch ms after which no append starts
@@ -359,11 +361,8 @@ export async function runFlushJob(
   // Sent ahead of the session's earlier held write of its op, a post would land
   // first: it is held behind it, unsent, and goes in its turn (resendHeld). One
   // that cannot be kept goes now.
-  const behind = posts.map(
-    (p) =>
-      waiting(p.op, sid) &&
-      Boolean(hold(p.op, p.body, { headers: p.headers ?? null, session: sid, derivation: job.derivation ?? null })),
-  );
+  const holding = (p, res = null) => ({ headers: p.headers ?? null, derivation: job.derivation ?? null, res });
+  const behind = posts.map((p) => waiting(p.op, sid) && Boolean(hold(p.op, p.body, holding(p))));
   const send = (p) => sendCited((op, body) => post(op, body, p.headers), p.op, p.body, sid, noRun);
   // A job with no cursor has nothing to put back, so a refused post would be lost: one
   // refused for now goes again once the server's wait is over.
@@ -376,9 +375,7 @@ export async function runFlushJob(
   // A post held for an unreadable record goes again as it was sent (resendHeld).
   const held = sent.map(
     (r, i) =>
-      behind[i] ||
-      (heldFor(results[i]) &&
-        Boolean(hold(posts[i].op, r.value.sent, { headers: posts[i].headers ?? null, session: sid, res: results[i] }))),
+      behind[i] || (heldFor(results[i]) && Boolean(hold(posts[i].op, r.value.sent, holding(posts[i], results[i])))),
   );
   const postsOk = outcomes.length > 0 && outcomes.every((o) => o === "ok");
   // A deferred window's queue id, for its save's report and for a later save
@@ -425,9 +422,12 @@ export const RESEND_MAX = 8;
  * session's writes of one op go one at a time, oldest first, and stop at the
  * first that stays held or is not due by `now`, so none lands before an earlier
  * one or before its own wait; the queues go side by side (dueHeld). Each is
- * claimed first (claimHeld), so two flushers never send one twice. A write
- * held behind an earlier one, never sent, goes through the citation it names
- * (sendCited), and is kept as that send carried it. By the answer:
+ * claimed first (claimHeld), so two flushers never send one twice, and goes
+ * through the derivation of the job that held it (sendCited), as its first
+ * send did: a cited run the server has no record of, a `labels: []` the bot
+ * rules refuse and a `proposed` capture its reads attribute each go once more
+ * as that send's fallback sends them. It is kept as the last request carried
+ * it. By the answer:
  *   ok                 dropped: it landed
  *   held again, or refused for now (refusedForNow: 429, `retryable: true`)
  *                      kept, its wait doubled, and never shorter than the
@@ -446,11 +446,9 @@ export async function resendHeld(
   const counts = { sent: 0, held: 0, dropped: 0 };
   let left = RESEND_MAX;
   const sendOne = async ({ op, body, headers, derivation }) => {
-    const send = (o, b) => post(o, b, headers ?? undefined);
+    const { sid, noRun } = citingOf(derivation);
     try {
-      if (!derivation) return { res: await send(op, body), sent: body };
-      const { sid, noRun } = citingOf(derivation);
-      return await sendCited(send, op, body, sid, noRun);
+      return await sendCited((o, b) => post(o, b, headers ?? undefined), op, body, sid, noRun);
     } catch {
       return { res: CLIENT_ERROR, sent: body };
     }
@@ -477,17 +475,10 @@ export async function resendHeld(
           settleHeld(file, claim, null);
           continue;
         }
-        // Kept, and the rest of its queue waits behind it. A write the server
-        // answered was sent: it is kept as the request carried it.
+        // Kept as the last request carried it, and the rest of its queue waits behind it.
         counts.held += 1;
-        const { derivation, ...kept } = entry;
         const attempts = later ? entry.attempts + 1 : entry.attempts;
-        settleHeld(file, claim, {
-          ...kept,
-          ...(outcome === "unreached" ? derivation && { derivation } : { body: sent }),
-          attempts,
-          next_ms: Date.now() + heldWaitMs(attempts, res),
-        });
+        settleHeld(file, claim, { ...entry, body: sent, attempts, next_ms: Date.now() + heldWaitMs(attempts, res) });
         return;
       }
     }),

@@ -25,8 +25,9 @@
 // tell, and gets no more of that op while the session cites none for the same
 // cause. One the server holds because what labels it cannot be read (a 503
 // `derivation_pending` or `run_label_unavailable`) is kept whole, with the
-// headers that named its hook call, and sent again, unchanged, by the flusher
-// the next compaction, Stop or session end starts (lib/held-writes.mjs).
+// headers that named its hook call and its citation, and sent again, unchanged,
+// through that citation by the flusher the next compaction, Stop or session
+// end starts (lib/held-writes.mjs).
 //
 // Two planes: the observations, the crystallize and the recalled-key stash
 // are memory; the outcome of a code lookup (`code.outcome`: the file the
@@ -73,7 +74,7 @@ import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { likelyUsedLib } from "../lib/recall-gate.mjs";
 import { dueHeld, heldFor, holdWrite } from "../lib/held-writes.mjs";
-import { derivationRefusedIn, runCitation, sendCited } from "../lib/run-citation.mjs";
+import { derivationOf, derivationRefusedIn, runCitation, sendCited } from "../lib/run-citation.mjs";
 import { appendRecalledStash, retainFor, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
@@ -515,7 +516,8 @@ async function main() {
     sendCited((o, b) => postFireAndForget(o, b, opts), op, body, payload.session_id, citation)
       .then(({ res, sent }) => {
         if (!heldFor(res)) return;
-        holdWrite(op, sent, { session: payload.session_id || "", headers: hookCallHeaders(), res, serverUrl, token });
+        const derivation = derivationOf(payload.session_id, citation);
+        holdWrite(op, sent, { derivation, headers: hookCallHeaders(), res, serverUrl, token });
       })
       .catch(() => {});
   };

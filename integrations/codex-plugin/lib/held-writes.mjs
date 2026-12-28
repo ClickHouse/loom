@@ -3,21 +3,23 @@
 // label state of what the write read) or `run_label_unavailable` stored
 // nothing, and the same request passes once that record reads again. A hook
 // write answered so, and not marked `retryable: false`, is kept whole in a
-// durable file of its own (lib/durable-state.mjs, kind `held`): a capture or a
-// brief. (The server marks such an answer to a session memory window, whose op
-// is not idempotent, `retryable: false`, so its turns are read again instead.)
-// It is kept with the body and headers it was last sent with, and the flusher
-// (hooks/loom-flush.mjs) that a later hook starts sends it again unchanged
-// (resendHeld in lib/flush-job.mjs): never rebuilt from the transcript, which
-// would send turns the held write did not hold.
+// durable file of its own (lib/durable-state.mjs, kind `held`): a capture, a
+// brief or a session memory window, whose op is not idempotent, but the server
+// gives those answers before it stores anything. (A write held for good by
+// reads its run lost is marked `retryable: false`: a window so answered is read
+// again from the transcript instead.) It is kept with the body and headers it
+// was last sent with and the citation of the job that sent it (`derivation`),
+// and the flusher (hooks/loom-flush.mjs) that a later hook starts sends it
+// again through that citation (resendHeld in lib/flush-job.mjs, sendCited),
+// with the fallbacks of its first send: never rebuilt from the transcript,
+// which would send turns the held write did not hold.
 //
 // One session's held writes of one op form a queue: they go again one at a
 // time, oldest first, so a brief is revised with its windows in the order
 // they were made, and a flusher post of an op its session holds an earlier
-// write of is held behind it, unsent (heldAhead), with the citation it was to
-// be sent with (`derivation`). A queue waits while its oldest write is not due
-// or another flusher is sending one of its writes (a claim), and a resend stops
-// at the first of its writes not due.
+// write of is held behind it, unsent (heldAhead). A queue waits while its
+// oldest write is not due or another flusher is sending one of its writes (a
+// claim), and a resend stops at the first of its writes not due.
 //
 // A held write goes again only to the server and token it was sent with (the
 // token kept as a fingerprint, never itself), only while its session reads on
@@ -119,20 +121,19 @@ function listHeld(serverUrl, token, env) {
 const queueKey = ({ session, op }) => `${session}\n${op}`;
 
 /** Keep the write `body` of `op` for a resend to `serverUrl` with `token`, with
- *  the `headers` it was sent with, for `session` ("" for none) of `client` (the
- *  host whose session rule judges it), after the wait the answer `res` that held
- *  it names (heldWaitMs). A write held behind an earlier one of its queue, never
- *  sent, has no `res` and names the job's `derivation`, the citation its first
- *  send goes through. False when it was not kept: HELD_MAX writes are held
- *  already, or the file could not be written. */
+ *  the `headers` it was sent with and the `derivation` of its job (its session,
+ *  and why it cites no run), for `client` (the host whose session rule judges
+ *  it), after the wait the answer `res` that held it names (heldWaitMs). A write
+ *  held behind an earlier one of its queue, never sent, has no `res`: it goes in
+ *  its turn. False when it was not kept: HELD_MAX writes are held already, or
+ *  the file could not be written. */
 export function holdWrite(
   op,
   body,
   {
-    session = "",
+    derivation = null,
     headers = null,
     res = null,
-    derivation = null,
     client = hookClient(),
     serverUrl,
     token,
@@ -149,13 +150,13 @@ export function holdWrite(
     body,
     ...(headers && typeof headers === "object" && { headers }),
     ...(derivation && typeof derivation === "object" && { derivation }),
-    session: String(session ?? ""),
+    session: String(derivation?.session_id ?? ""),
     client: String(client),
     server: String(serverUrl),
     token: fingerprint(token),
     attempts: 0,
     held_ms: now,
-    next_ms: now + (derivation ? 0 : heldWaitMs(0, res)),
+    next_ms: now + (res ? heldWaitMs(0, res) : 0),
   });
 }
 

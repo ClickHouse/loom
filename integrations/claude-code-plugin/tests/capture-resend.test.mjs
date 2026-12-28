@@ -1,8 +1,8 @@
 // A write the server holds because the record of the session's reads cannot be
 // read (503 `derivation_pending`, or `run_label_unavailable`) is kept whole and
-// sent again, unchanged, once it is due: never rebuilt from the transcript. One
-// session's held writes of one op go one at a time, oldest first, and a later
-// post of that op waits behind them.
+// sent again once it is due, through the citation of the job that held it:
+// never rebuilt from the transcript. One session's held writes of one op go one
+// at a time, oldest first, and a later post of that op waits behind them.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -80,6 +80,15 @@ const entries = (env) =>
     .map((name) => readDurable(path.join(heldDir(env), name)).value);
 
 const OBSERVATION = { org: "acme", namespace: "dev", agent: "claude-code", content: "ran the tests", tags: ["t"] };
+/** A flusher job's derivation for session `sid`'s writes, which cite their run. */
+const cites = (sid) => ({ session_id: sid, cause: "" });
+/** The 422 of a write that cites a run, or declares `labels: []`, its writer may not. */
+const refusal = (reason) => ({ status: 422, body: { detail: { code: "VALIDATION_FAILED", reason } } });
+/** A cursor file kept in memory, starting at `at`. */
+function memoryCursor(at) {
+  const cursor = new Map([["/c", String(at)]]);
+  return { cursor, io: { read: (p) => cursor.get(p) ?? "", write: (p, n) => cursor.set(p, String(n)) } };
+}
 
 test("only a 503 for an unreadable record that a resend can pass holds a write", () => {
   assert.equal(heldFor(pending()), true);
@@ -100,8 +109,7 @@ test("only a 503 for an unreadable record that a resend can pass holds a write",
 });
 
 test("a post the server holds is kept as it was sent and its cursor is not rolled back", async () => {
-  const cursor = new Map([["/c", "40"]]);
-  const io = { read: (p) => cursor.get(p) ?? "", write: (p, n) => cursor.set(p, String(n)) };
+  const { cursor, io } = memoryCursor(40);
   const held = [];
   const body = { org: "acme", namespace: "dev", key: "auto/web/main", text: "Goal: ship the parser." };
   const job = {
@@ -109,7 +117,7 @@ test("a post the server holds is kept as it was sent and its cursor is not rolle
     cursorPath: "/c",
     advanceTo: 40,
     rollbackTo: 10,
-    derivation: { session_id: "s1", cause: "" },
+    derivation: cites("s1"),
   };
   const out = await runFlushJob(structuredClone(job), {
     post: async () => pending(),
@@ -118,11 +126,11 @@ test("a post the server holds is kept as it was sent and its cursor is not rolle
   });
   assert.deepEqual(out.outcomes, ["refused"]);
   assert.deepEqual(held, [
-    ["session.brief_save", body, { headers: { "x-loom-repo": "r" }, session: "s1", res: pending() }],
+    ["session.brief_save", body, { headers: { "x-loom-repo": "r" }, derivation: cites("s1"), res: pending() }],
   ]);
   assert.equal(cursor.get("/c"), "40", "the next window starts after the held one");
   // A hold that could not be kept rolls back as any refusal does, and so does a 503 no resend
-  // passes, as the server answers a memory window, whose op is not idempotent.
+  // passes: the write of a run that lost reads.
   for (const [answer, hold] of [
     [pending(), () => false],
     [pending({ retryable: false }), () => true],
@@ -137,7 +145,7 @@ test("a held write goes again unchanged once due, with its wait doubled while th
   const { env } = home();
   const now = 1_000_000;
   assert.equal(
-    holdWrite("observe.record", OBSERVATION, { session: "", serverUrl: SERVER, token: TOKEN, now, env }),
+    holdWrite("observe.record", OBSERVATION, { res: pending(), serverUrl: SERVER, token: TOKEN, now, env }),
     true,
   );
   const [entry] = entries(env);
@@ -271,7 +279,7 @@ test("a held write of a session now off the record, or held a week ago, is dropp
   assert.equal(heldMayGo({ session: "s-off", held_ms: now }, { now, env }), false);
   assert.equal(heldMayGo({ session: "s-on", held_ms: now }, { now, env }), true);
   assert.equal(heldMayGo({ session: "", held_ms: now - 8 * 24 * 3600 * 1000 }, { now, env }), false);
-  holdWrite("observe.record", OBSERVATION, { session: "s-off", serverUrl: SERVER, token: TOKEN, env, now });
+  holdWrite("observe.record", OBSERVATION, { derivation: cites("s-off"), serverUrl: SERVER, token: TOKEN, env, now });
   let posts = 0;
   const post = async () => (posts++, OK);
   const counts = await resendHeld(post, { serverUrl: SERVER, token: TOKEN, env, now: now + 30_000 });
@@ -289,7 +297,8 @@ test("a held write of a session the session rule flagged is dropped, by the rule
   assert.equal(heldMayGo(held("s-cc", "claude-code"), { now, env }), false);
   assert.equal(heldMayGo(held("s-cc", "codex"), { now, env }), true);
   // The client that held a write is kept with it: a flusher of the other client judges it so.
-  holdWrite("observe.record", OBSERVATION, { session: "s-cx", client: "codex", serverUrl: SERVER, token: TOKEN, env });
+  const derivation = cites("s-cx");
+  holdWrite("observe.record", OBSERVATION, { derivation, client: "codex", serverUrl: SERVER, token: TOKEN, env });
   assert.equal(entries(env)[0].client, "codex");
 });
 
@@ -299,10 +308,16 @@ test("one session's held briefs go one at a time, oldest first, and stop at the 
   const { env } = home();
   const opts = { serverUrl: SERVER, token: TOKEN, env, mayGo: () => true };
   for (const n of [2, 1]) {
-    holdWrite("session.brief_save", brief(n), { session: "s1", serverUrl: SERVER, token: TOKEN, env, now: n });
+    holdWrite("session.brief_save", brief(n), {
+      derivation: cites("s1"),
+      serverUrl: SERVER,
+      token: TOKEN,
+      env,
+      now: n,
+    });
   }
   // Another session's brief is a queue of its own.
-  holdWrite("session.brief_save", brief(9), { session: "s2", serverUrl: SERVER, token: TOKEN, env, now: 3 });
+  holdWrite("session.brief_save", brief(9), { derivation: cites("s2"), serverUrl: SERVER, token: TOKEN, env, now: 3 });
   assert.deepEqual(
     dueHeld({ ...opts, now: 60_000 }).map((queue) => queue.map(({ entry }) => entry.body.text)),
     [["window 1", "window 2"], ["window 9"]],
@@ -329,8 +344,8 @@ test("a queue waits while its oldest write is not due or another flusher sends o
   const { env } = home();
   const opts = { serverUrl: SERVER, token: TOKEN, env };
   const res = pending({ retry_after_s: 7200 });
-  holdWrite("session.brief_save", brief(1), { ...opts, session: "s1", res, now: 1 });
-  holdWrite("session.brief_save", brief(2), { ...opts, session: "s1", now: 2 });
+  holdWrite("session.brief_save", brief(1), { ...opts, derivation: cites("s1"), res, now: 1 });
+  holdWrite("session.brief_save", brief(2), { ...opts, derivation: cites("s1"), now: 2 });
   assert.deepEqual(dueHeld({ ...opts, now: 60_000 }), [], "the second is due, the first is not");
   const [first] = dueHeld({ ...opts, now: 7_300_000 })[0];
   assert.ok(claimHeld(first.file));
@@ -343,8 +358,9 @@ test("a queue waits while its oldest write is not due or another flusher sends o
 test("a later write of a queue waits out its own wait once the writes before it landed", async () => {
   const { env } = home();
   const opts = { serverUrl: SERVER, token: TOKEN, env };
-  holdWrite("session.brief_save", brief(1), { ...opts, session: "s1", now: 1 });
-  holdWrite("session.brief_save", brief(2), { ...opts, session: "s1", res: pending({ retry_after_s: 7200 }), now: 2 });
+  const derivation = cites("s1");
+  holdWrite("session.brief_save", brief(1), { ...opts, derivation, res: pending(), now: 1 });
+  holdWrite("session.brief_save", brief(2), { ...opts, derivation, res: pending({ retry_after_s: 7200 }), now: 2 });
   const sent = [];
   const landing = async (_op, body) => (sent.push(body.text), OK);
   const resend = (now) => resendHeld(landing, { ...opts, now, mayGo: () => true });
@@ -360,9 +376,8 @@ test("a later write of a queue waits out its own wait once the writes before it 
 });
 
 test("a post of an op its session holds an earlier write of is held behind it, unsent", async () => {
-  const cursor = new Map([["/c", "40"]]);
-  const io = { read: (p) => cursor.get(p) ?? "", write: (p, n) => cursor.set(p, String(n)) };
-  const derivation = { session_id: "s1", cause: "" };
+  const { cursor, io } = memoryCursor(40);
+  const derivation = cites("s1");
   const job = {
     posts: [{ op: "session.brief_save", body: brief(2), headers: { "x-loom-repo": "r" } }],
     cursorPath: "/c",
@@ -382,7 +397,7 @@ test("a post of an op its session holds an earlier write of is held behind it, u
   assert.equal(posts, 0);
   assert.deepEqual(out.outcomes, ["unknown"]);
   assert.deepEqual(held, [
-    ["session.brief_save", brief(2), { headers: { "x-loom-repo": "r" }, session: "s1", derivation }],
+    ["session.brief_save", brief(2), { headers: { "x-loom-repo": "r" }, derivation, res: null }],
   ]);
   assert.equal(cursor.get("/c"), "40", "its window is never read again");
   // One that cannot be kept goes now.
@@ -390,26 +405,75 @@ test("a post of an op its session holds an earlier write of is held behind it, u
   assert.equal(posts, 1);
 });
 
-test("a write held behind an earlier one goes in its turn through its citation, and is kept as that send carried it", async (t) => {
+test("a held write goes again through the citation of the job that held it, and is kept as that send carried it", async (t) => {
   const { env } = home();
   const opts = { serverUrl: SERVER, token: TOKEN, env };
-  holdWrite("session.brief_save", brief(1), { ...opts, session: "s1", res: pending(), now: 1 });
   const sid = `held-cited-${process.pid}`;
   t.after(() => removeFile(sessionStatePath("derivation", sid, { ext: ".jsonl" })));
-  const derivation = { session_id: sid, cause: "" };
-  const cited = { ...brief(2), derived_from_run: "cc-gone" };
-  holdWrite("session.brief_save", cited, { ...opts, session: "s1", derivation, now: 2 });
-  const unknownRun = { status: 422, body: { detail: { code: "VALIDATION_FAILED", reason: "derivation_unknown" } } };
+  const derivation = cites(sid);
+  // Held after a 503, citing a run the server no longer has a record of.
+  const cited = { ...brief(1), derived_from_run: "cc-gone" };
+  holdWrite("session.brief_save", cited, { ...opts, derivation, res: pending(), now: 1 });
+  // Held behind it unsent, declaring content from outside Loom after the session read another namespace.
+  const declared = { ...brief(2), labels: [] };
+  holdWrite("session.brief_save", declared, { ...opts, derivation, now: 2 });
   const sent = [];
-  const answers = [OK, unknownRun, pending()];
+  const answers = [refusal("derivation_unknown"), OK, refusal("derivation_required"), pending()];
   const post = async (op, body) => (sent.push(body), answers.shift());
   const counts = await resendHeld(post, { ...opts, mayGo: () => true, now: 60_000 });
   assert.deepEqual(counts, { sent: 1, held: 1, dropped: 0 });
-  // The cited run the server has no record of goes once more without it, as any first send does.
+  // Each goes once more as its first send's fallback sends it: without the run, without `labels`.
   const { derived_from_run: _run, ...uncited } = cited;
-  assert.deepEqual(sent, [brief(1), cited, uncited]);
+  const { labels: _labels, ...undeclared } = declared;
+  assert.deepEqual(sent, [cited, uncited, declared, undeclared]);
   const [kept] = entries(env);
-  assert.deepEqual([kept.body, kept.derivation, kept.attempts], [uncited, undefined, 1]);
+  assert.deepEqual([kept.body, kept.derivation, kept.attempts], [undeclared, derivation, 1]);
+});
+
+const WINDOW = {
+  org: "acme",
+  namespace: "dev",
+  agent: "claude-code",
+  session_id: "s-review",
+  messages: [{ role: "user", content: "Use the staging bucket for fixtures." }],
+  proposed: true,
+};
+
+test("a memory window the server holds is resent through its citation, and one its reads attribute under review goes once more kept", async () => {
+  const { env } = home();
+  const opts = { serverUrl: SERVER, token: TOKEN, env };
+  const { cursor, io } = memoryCursor(40);
+  const job = {
+    posts: [{ op: "memory.set_from_messages", body: WINDOW }],
+    cursorPath: "/c",
+    advanceTo: 40,
+    rollbackTo: 10,
+    derivation: cites("s-review"),
+  };
+  // Nothing is stored yet, so the server marks the window's hold retryable.
+  const hold = (op, body, kept) => holdWrite(op, body, { ...kept, ...opts });
+  await runFlushJob(structuredClone(job), { post: async () => pending(), cursor: io, hold });
+  assert.equal(cursor.get("/c"), "40", "its turns are never read again from the transcript");
+  assert.deepEqual(
+    entries(env).map(({ op, body, derivation }) => [op, body, derivation]),
+    [["memory.set_from_messages", WINDOW, cites("s-review")]],
+  );
+  // Once the record reads, the reads attribute the window, and a review cannot hold what they drew on.
+  const review = { status: 403, body: { detail: { code: "AUTH_INSUFFICIENT", reason: "review_required" } } };
+  const sent = [];
+  const answers = [review, OK];
+  const post = async (op, body) => (sent.push(body), answers.shift());
+  assert.deepEqual(await resendHeld(post, { ...opts, mayGo: () => true, now: Date.now() + 31_000 }), {
+    sent: 1,
+    held: 0,
+    dropped: 0,
+  });
+  const { proposed: _proposed, ...unproposed } = WINDOW;
+  assert.deepEqual(sent, [WINDOW, { ...unproposed, per_item_outcome: "kept" }]);
+  assert.deepEqual(heldFiles(env), []);
+  // A window held for good by reads its run lost is read again from the transcript.
+  await runFlushJob(structuredClone(job), { post: async () => pending({ retryable: false }), cursor: io, hold });
+  assert.deepEqual([cursor.get("/c"), heldFiles(env)], ["10", []]);
 });
 
 test("a flusher starts no resend past its bound", async () => {

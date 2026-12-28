@@ -186,25 +186,30 @@ is JSON on stdin.
 - **A write held for an unreadable record goes again unchanged.** A post the
   server answers 503 `derivation_pending` or `run_label_unavailable` (what
   labels it could not be read, so nothing was stored) and does not mark
-  `retryable: false` is kept whole, as last sent, in its own file under
-  `~/.loom/state/held/` (`lib/held-writes.mjs`): a capture, with the headers
-  that named its hook call, or a brief. A flusher post kept so keeps its
-  cursor where it is, and so does a later post of the same op for the same
-  session, held behind it unsent. A memory window, a save's included, is not
-  held: its op is not idempotent, so the server marks such an answer
-  `retryable: false`, its cursor is put back and a save reports it failed, as
-  for any refusal. The flusher the next compaction, Stop or session end
-  starts, and every flusher after its job while a request bound remains before
-  its exit, sends the due ones again to the server and token they were held
-  for, waiting 30 s and doubling to an hour, never sooner than the answer's
-  `retry_after_s`. One session's held writes of one op go one at a time,
-  oldest first, and stop at the first that stays held or is not due, so a
-  brief is revised with its windows in order and no write goes before its own
-  wait. One the server holds again, answers 429 or marks `retryable: true`
-  stays; one that landed, was refused or may have been kept is dropped, and so
-  is one held seven days ago or whose session now reads off the record or
-  flagged by the session rule of the client that held it. At most 100 are
-  held.
+  `retryable: false` is kept whole, as last sent, with the citation of its
+  send, in its own file under `~/.loom/state/held/` (`lib/held-writes.mjs`):
+  a capture, with the headers that named its hook call, a brief or a memory
+  window. A window's op is not idempotent, but the server answers those
+  reasons before it stores anything, so a window is held too; a save whose
+  window is held reports the save failed, and its turns go again with the
+  window. A flusher post kept so keeps its cursor where it is, and so does a
+  later post of the same op for the same session, held behind it unsent. A
+  write held for good by reads its run lost is answered `retryable: false`
+  and is not held: a window's cursor is put back, as for any refusal. The
+  flusher the next compaction, Stop or session end starts, and every flusher
+  after its job while a request bound remains before its exit, sends the due
+  ones again to the server and token they were held for, through the citation
+  they were held with (`sendCited`): a cited run the server has no record of,
+  a `labels: []` the bot rules refuse and a `proposed` window its reads
+  attribute go once more as on a first send. A held write waits 30 s, doubling
+  to an hour, never sooner than the answer's `retry_after_s`. One session's
+  held writes of one op go one at a time, oldest first, and stop at the first
+  that stays held or is not due, so a brief is revised with its windows in
+  order and no write goes before its own wait. One the server holds again,
+  answers 429 or marks `retryable: true` stays; one that landed, was refused
+  or may have been kept is dropped, and so is one held seven days ago or whose
+  session now reads off the record or flagged by the session rule of the
+  client that held it. At most 100 are held.
 - **Conversation turns land in transcript order.** The server stamps a turn
   when its `conversation.append` arrives, so the flusher sends a Stop's turns
   one at a time, starts none after four request bounds, and stops at the
