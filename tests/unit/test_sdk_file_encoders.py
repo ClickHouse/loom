@@ -122,9 +122,9 @@ def test_ineligible_encoder_groups_do_not_require_a_checkout() -> None:
 
 def test_stale_helper_bounds_do_not_confirm_precedence() -> None:
     catalog = _catalog(_FILES, ())
-    local = catalog.with_sources(
-        {**_FILES, _PATH: "\n" + _SOURCE.removesuffix("\n")}, expected_commit=_REV
-    )
+    # Move the helper alone. The dispatch function must still match the index.
+    shifted = "\n" + _SOURCE.replace("return xml\n\n", "return xml\n", 1)
+    local = catalog.with_sources({**_FILES, _PATH: shifted}, expected_commit=_REV)
     assert local
     assert not local.shortlist(_ASK, expected_commit=_REV)
 
