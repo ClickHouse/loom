@@ -622,14 +622,14 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     """Fails when a function of `search.py` that holds a statement over `loom.chunks`
     does not take its WHERE from `_where`, or from `_held_where` and `_leaving_out`
     together, or when the unchecked `_common_where` is named anywhere but in `_held_where`,
-    in the mirrored search's two statements, whose namespaces hold no assigned source, in
-    `cut_where`, the scope of the read that counts the namespaces an audience cut, in
-    `_label_nearest`, which counts the shadow rows it withheld for their label, and in
-    `_copy_where`, the same scope over the copy rows, which `_scanned` leaves the withheld
-    documents out of as it does the chunks' and `_cut_scan` does not. The two counts scan through
-    `_nearest_keys`, which answers keys and distances alone and which nothing else calls:
-    they serve no row and count each whatever the state of its copies. A leg added later
-    cannot read without the check."""
+    in the mirrored search's two statements, whose copies are each judged by the age of
+    their own access list (`ReadPlan.current`), in `cut_where`, the scope of the read that
+    counts the namespaces an audience cut, in `_label_nearest`, which counts the shadow
+    rows it withheld for their label, and in `_copy_where`, the same scope over the copy
+    rows, which `_scanned` leaves the withheld documents out of as it does the chunks' and
+    `_cut_scan` does not. The two counts scan through `_nearest_keys`, which answers keys
+    and distances alone and which nothing else calls: they serve no row and count each
+    whatever the state of its copies. A leg added later cannot read without the check."""
     # A function nested in another is read as part of it.
     functions = {
         node.name: node

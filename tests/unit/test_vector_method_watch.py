@@ -1548,9 +1548,10 @@ def test_an_unread_restricted_set_answers_no_entry(
         return ["*"], False
 
     monkeypatch.setattr(report_app, "restricted_hidden", unread)
-    with degradations.scoped() as notes:
+    with degradations.scoped():
         assert _report(world, org="acme").entries == []
-    assert ["restricted_unread" in e for e in map(str, notes)] == [True]
+        (note,) = degradations.current()
+    assert "restricted_unread" in note
 
 
 def test_a_watch_that_has_not_passed_lately_is_stale(monkeypatch: pytest.MonkeyPatch) -> None:
