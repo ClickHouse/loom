@@ -29,7 +29,11 @@ from server.core.vectors.index import budget, ivf, methods, vector_centroids
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VectorClass
 from server.core.vectors.index.domain import IVF, IndexSpec
-from server.core.vectors.index.router_cache import ROUTER_CACHE_SECONDS, RouterCache
+from server.core.vectors.index.router_cache import (
+    ROUTER_CACHE_SECONDS,
+    RouterCache,
+    loaded_weight,
+)
 
 # The centroids this process keeps, in bytes, of every class. A generation holds at most
 # TRAIN_SAMPLE_BYTES / 2 / SAMPLE_PER_CLUSTER float32 values (`ivf.clusters_for` caps
@@ -45,7 +49,7 @@ _routers: RouterCache[Key, ivf.Centroids] = RouterCache(
         ROUTER_CACHE_SECONDS,
         name="vector.ivf_routers",
         maxsize=4096,
-        weigh=lambda c: 0 if c is None else int(c.matrix.nbytes),
+        weigh=loaded_weight(lambda c: int(c.matrix.nbytes)),
         maxweight=ROUTER_CACHE_BYTES,
     ),
     unread=lambda key: f"ivf centroids of {log_value(key[2])} unread; read as one cluster",

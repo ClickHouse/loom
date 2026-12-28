@@ -57,6 +57,7 @@ from server.core.vectors.index.domain import COPY_NAMESPACES, copy_set_id_sql
 from server.core.vectors.index.domain import FILL_SECONDS as FILL_SECONDS
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
+from server.knowledge.domain.shadow_clusters import rows_by_set
 from server.knowledge.domain.vector_copy import (
     COPY_COLUMNS,
     complete,
@@ -1318,8 +1319,7 @@ async def set_rows(
 ) -> dict[int, int]:
     """The shadow's copy rows of `model` by label set, set 0 among them, of every cluster
     (`set_sizes`)."""
-    sizes = await set_sizes(org, shadow, model=model, ch=ch)
-    return {set_id: sum(by.values()) for set_id, by in sizes.items()}
+    return rows_by_set(await set_sizes(org, shadow, model=model, ch=ch))
 
 
 async def clustered_models(org: str, shadow: str, *, ch: _CHClient | None = None) -> list[str]:

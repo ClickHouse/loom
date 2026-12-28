@@ -72,15 +72,20 @@ def plan(
     return runs
 
 
-def probes_cut(sizes: Mapping[int, int], probes: int, scan_rows: int) -> bool:
+def probes_cut(sizes: Mapping[int, int], probes: int, scan_rows: int, checked: int) -> bool:
     """Whether a clustered set's fresh tier costs a read probes: routed to the set's
     largest clusters (`sizes`, rows by cluster id, its fresh tier at 0), the clamp keeps
-    fewer of `probes` beside the fresh tier than with none, as the build leaves the set
-    (`ivf.clamp`), so the read drops probes the recall check's read kept."""
+    fewer of `probes` beside the fresh tier now than beside the `checked` rows the recall
+    check's read found there (`ivf.clamp`), so the read drops probes that read kept."""
     largest = sorted((c for c in sizes if c), key=lambda c: -sizes[c])[:probes]
     kept, _ = ivf.clamp(largest, sizes, scan_rows)
-    built, _ = ivf.clamp(largest, {**sizes, 0: 0}, scan_rows)
-    return len(kept) < len(built)
+    passed, _ = ivf.clamp(largest, {**sizes, 0: checked}, scan_rows)
+    return len(kept) < len(passed)
+
+
+def rows_by_set(sizes: Mapping[int, Mapping[int, int]]) -> dict[int, int]:
+    """Each label set's rows of every cluster, of `sizes` (rows by set, then cluster)."""
+    return {set_id: sum(by.values()) for set_id, by in sizes.items()}
 
 
 def runs_of(held: object) -> list[SetRun]:

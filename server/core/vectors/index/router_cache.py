@@ -31,11 +31,18 @@ ROUTER_CACHE_SECONDS: Final = 600.0
 UNREAD_SECONDS: Final = 5.0
 
 
+def loaded_weight[V](weigh: Callable[[V], int]) -> Callable[[V | None], int]:
+    """The weight of what a `RouterCache` keeps: `weigh` of a loaded value, and 0 for
+    the none a failed or empty load keeps, so a store that fails takes no room."""
+    return lambda held: 0 if held is None else weigh(held)
+
+
 class RouterCache[K: Hashable, V]:
     """The routers of one kind of read, by key, kept in `held`: a cache of
-    ROUTER_CACHE_SECONDS that weighs a none as 0, built at module level under its own
-    name, as every process cache is (`ttl_cache.CACHE_NAMES`). `unread` words a failed
-    load of a key, and what a read takes then, for the log alone."""
+    ROUTER_CACHE_SECONDS weighed by `loaded_weight`. The caller builds it at module
+    level under its own name and hands it in, as every process cache is built
+    (`ttl_cache.CACHE_NAMES`). `unread` words a failed load of a key, and what a read
+    takes then, for the log alone."""
 
     def __init__(self, held: TtlCache[K, V | None], *, unread: Callable[[K], str]):
         self._held = held

@@ -80,6 +80,7 @@ from server.erasure.store.mutations import (
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    CENTROIDS_NS_EQ,
     CHANGE_REQUEST_DECIDED,
     CHANGE_REQUEST_PERSON,
     CHUNK_KEYS_IN,
@@ -1170,9 +1171,14 @@ async def delete_vector_centroids_by_namespace(
     ch: _CHClient | None = None,
 ) -> int:
     """Every centroid of the scope's clustered vector copies, of every class, scope and
-    generation."""
+    generation, and the clusters of each derived shadow it names, which the shadow's
+    target holds (`CENTROIDS_NS_EQ`)."""
     return await delete_scoped(
-        "loom.vector_centroids", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        "loom.vector_centroids",
+        org=org,
+        scope_where=CENTROIDS_NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
     )
 
 

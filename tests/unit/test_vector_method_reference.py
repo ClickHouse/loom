@@ -195,16 +195,14 @@ def test_a_derived_shadows_clusters_are_counted_within_its_label_sets() -> None:
     assert "one_cluster" not in _codes(clustered)
 
 
-def test_a_derived_shadows_split_names_the_rows_every_read_takes_whole() -> None:
-    """The sets that train no clusters, set 0 and every one below the threshold, are the
-    rows a read takes whole beside the clusters of the others."""
-    sets = {0: 5_000_000, 1: 1_320_000, 3: 3_000_000}
-    split = reference.shadow_split(sets, dim=3072, scan_rows=2_200_000, target=10_000)
-    assert split == (300, 6_320_000)
-    assert reference.shadow_split({0: 10}, dim=3072, scan_rows=2_200_000, target=10_000) == (
-        0,
-        10,
-    )
+def test_a_derived_shadows_clustered_sets_are_those_at_the_threshold() -> None:
+    """Each set that holds the threshold trains its own clusters, named by its rows and
+    clusters in set order; set 0 and every smaller set train none, and a read takes them
+    whole."""
+    sets = {0: 5_000_000, 1: 1_320_000, 3: 3_000_000, 4: 2_200_000}
+    clustered = reference.clustered_sets(sets, dim=3072, scan_rows=2_200_000, target=10_000)
+    assert clustered == ((3_000_000, 300), (2_200_000, 220))
+    assert reference.clustered_sets({0: 10}, dim=3072, scan_rows=2_200_000, target=10_000) == ()
 
 
 def test_the_dead_row_cadence_reads_the_planes_rule() -> None:

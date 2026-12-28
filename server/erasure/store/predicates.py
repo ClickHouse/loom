@@ -20,9 +20,10 @@ import sys
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from server.core.naming import SHADOW_SUFFIX
+from server.core.naming import SHADOW_SUFFIX, target_sql
 from server.core.pg_registry import folded
 from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
+from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.erasure.domain.scopes import (
     ERASED,
     MEMORY_ACTS,
@@ -57,6 +58,17 @@ NS_IN = "namespace IN {ns:Array(String)}"
 # item's mirror. A namespace list rewrites it to `IN` as NS_EQ (`ns_list_predicate`).
 MIRROR_NS_EQ = "mirror = {ns:String}"
 MIRROR_NS_IN = "mirror IN {ns:Array(String)}"
+# The clusters of a derived shadow the scope names, which its target holds as its
+# centroids of the scope `derived` (`vector_ivf_maintenance.drop_shadow_clusters`). Any
+# other name is its own target, whose rows NS_EQ holds already. A namespace list
+# rewrites it to `IN` as NS_EQ (`ns_list_predicate`).
+SHADOW_CLUSTERS_EQ = f"scope = '{DERIVED_SCOPE}' AND namespace = {target_sql('{ns:String}')}"
+SHADOW_CLUSTERS_IN = (
+    f"scope = '{DERIVED_SCOPE}' AND namespace IN "
+    f"arrayMap(n -> {target_sql('n')}, {{ns:Array(String)}})"
+)
+# The scope's rows of `loom.vector_centroids`: its namespaces' and its shadows' clusters.
+CENTROIDS_NS_EQ = f"({NS_EQ} OR {SHADOW_CLUSTERS_EQ})"
 
 
 def table_session_pred(table: str) -> str:

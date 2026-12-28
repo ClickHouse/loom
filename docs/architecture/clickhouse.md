@@ -4083,11 +4083,12 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
 
 - **Centroids** (`vector_centroids`) leave by lightweight deletes: the `ivf` build
   and a split delete the generations below the one they serve once no search routes by
-  them, the `vector_centroids.delete` step deletes every generation of a namespace, and
-  the `chunk_ivf.recentre` step every document generation but the serving one of each
-  namespace it re-centres that holds another (only the one it replaced, where it erases
-  no row), and every one of the namespaces whose
-  unserved clusters of an earlier release's copy back-fill it reaches
+  them, the `vector_centroids.delete` step deletes every generation of a namespace and
+  of each derived shadow the erasure names, which its target holds under the scope
+  `derived`, as its census counts them, and the `chunk_ivf.recentre` step every
+  document generation but the serving one of each namespace it re-centres that holds
+  another (only the one it replaced, where it erases no row), and every one of the
+  namespaces whose unserved clusters of an earlier release's copy back-fill it reaches
   ([clusters of the coded copy](#clusters-of-the-coded-copy)).
 
 - **Access sets** (`vector_access_sets`) and an access mirror's copy rows leave by

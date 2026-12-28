@@ -1416,17 +1416,26 @@ def _shadow(world: World, sets: dict[int, int]) -> None:
 
 
 @pytest.mark.parametrize(
-    ("whole", "state", "share"),
-    [(200_000, None, None), (2_000_000, "over", 1.2727)],
+    ("sets", "runs", "state", "share"),
+    [
+        ({0: 200_000, 1: 3_000_000}, [[1, 1, 300]], None, None),
+        ({0: 2_000_000, 1: 3_000_000}, [[1, 1, 300]], "over", 1.2727),
+        ({0: 200_000, 1: 3_000_000, 2: 3_000_000}, [[1, 1, 300], [2, 301, 600]], "report", 0.8182),
+    ],
 )
 def test_a_clustered_shadow_is_judged_by_its_targets_generation_row(
-    world: World, whole: int, state: str | None, share: float | None
+    world: World,
+    sets: dict[int, int],
+    runs: list[list[int]],
+    state: str | None,
+    share: float | None,
 ) -> None:
-    """A documents shadow serving `ivf` is judged by the clusters and probes its target's
-    `generation/documents/derived` row records, each set no cluster takes read whole
-    beside them: a set of 3,000,000 rows in 300 clusters read at 80 probes takes 800,000
-    rows, under the report share beside 200,000 rows of set 0 and over the threshold
-    beside 2,000,000."""
+    """A documents shadow serving `ivf` is judged by the runs of clusters and the probes
+    its target's `generation/documents/derived` row records, each set no cluster takes
+    read whole beside them: a set of 3,000,000 rows in 300 clusters read at 80 probes
+    takes 800,000 rows, under the report share beside 200,000 rows of set 0 and over the
+    threshold beside 2,000,000. A read routes its probes within each clustered set, so
+    two such sets take 800,000 rows each."""
     gen = methods.generation_value(3, "a1b2c3d4")
     world.values[False] = SlotValues(
         {
@@ -1441,10 +1450,10 @@ def test_a_clustered_shadow_is_judged_by_its_targets_generation_row(
             "namespace": "support",
             "slot": methods.SHADOW_GENERATION_SLOT,
             "value": gen,
-            "detail": {"clusters": 300, "probes": 80},
+            "detail": {"clusters": 300 * len(runs), "probes": 80, "sets": runs},
         }
     ]
-    _shadow(world, {0: whole, 1: 3_000_000})
+    _shadow(world, sets)
 
     run(world)
 

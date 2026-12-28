@@ -1439,23 +1439,30 @@ async def test_a_recorded_delete_recentres_the_serving_clusters_under_the_same_i
 
 
 @pytest.mark.parametrize(
-    ("sizes", "begins"),
+    ("sizes", "checked", "begins"),
     [
-        ({1: {10: 60, 11: 60, 0: 10}, 2: {0: 40}}, False),
-        ({1: {10: 60, 11: 60, 0: 10}, 2: {0: 150}}, True),
-        ({1: {10: 60, 11: 60, 0: 200}}, True),
-        ({1: {10: 40, 11: 40, 0: 20}}, False),
-        ({1: {10: 40, 11: 40, 0: 30}}, True),
+        ({1: {10: 60, 11: 60, 0: 10}, 2: {0: 40}}, 0, False),
+        ({1: {10: 60, 11: 60, 0: 10}, 2: {0: 150}}, 0, True),
+        ({1: {10: 60, 11: 60, 0: 200}}, 0, True),
+        ({1: {10: 40, 11: 40, 0: 20}}, 0, False),
+        ({1: {10: 40, 11: 40, 0: 30}}, 0, True),
+        ({1: {10: 40, 11: 40, 0: 30}}, 30, False),
+        ({1: {10: 40, 11: 40, 0: 30}}, 10, True),
     ],
 )
 async def test_the_hourly_look_begins_again_once_a_set_grows_into_clusters(
-    monkeypatch: pytest.MonkeyPatch, sizes: dict[int, dict[int, int]], begins: bool
+    monkeypatch: pytest.MonkeyPatch,
+    sizes: dict[int, dict[int, int]],
+    checked: int,
+    begins: bool,
 ) -> None:
     """A set not clustered that reaches the threshold, or a clustered set whose fresh
     tier holds more rows than its clusters, begins the build again; so does one whose
-    fresh tier, short of that, leaves the clamp fewer probes than the set as built: 30
-    fresh rows beside two clusters of 40 pass the threshold of 100, where 20 do not, and
-    two clusters of 60 take one probe whatever the fresh tier. Else the row is written
+    fresh tier, short of that, leaves the clamp fewer probes than it left the recall
+    check's read beside the fresh tier the serve recorded (`checked`): 30 fresh rows
+    beside two clusters of 40 pass the threshold of 100 where the check read none or 10,
+    and 20 do not; a check that read the 30 rows passed with the one probe they leave.
+    Two clusters of 60 take one probe whatever the fresh tier. Else the row is written
     again, so the next look is an hour on."""
     monkeypatch.setattr(thresholds, "scan_rows", lambda cls: 100)
     monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", 50)
@@ -1465,7 +1472,9 @@ async def test_the_hourly_look_begins_again_once_a_set_grows_into_clusters(
             methods.SHADOW_BUILD_SLOT: _build(
                 vi.READY, age_ms=vi.AUDIT_SECONDS * 1000, generation=7, sets=[[1, 10, 11]]
             ),
-            methods.SHADOW_GENERATION_SLOT: _named(7, sets=[[1, 10, 11]]),
+            methods.SHADOW_GENERATION_SLOT: _named(
+                7, sets=[[1, 10, 11]], **{app.FRESH: [[1, checked]]}
+            ),
         },
     )
     world.generations = {7: _generation(10, 11)}

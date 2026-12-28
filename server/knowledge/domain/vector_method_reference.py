@@ -245,23 +245,22 @@ def clusters(
     if method != vi.IVF:
         return None
     if set_rows is not None:
-        return shadow_split(set_rows, dim=dim, scan_rows=scan_rows, target=target)[0] or None
+        sets = clustered_sets(set_rows, dim=dim, scan_rows=scan_rows, target=target)
+        return sum(k for _n, k in sets) or None
     if rows < scan_rows:
         return None
     return ivf.clusters_for(rows, target, dim)[0]
 
 
-def shadow_split(
+def clustered_sets(
     set_rows: Mapping[int, int], *, dim: int, scan_rows: int, target: int
-) -> tuple[int, int]:
-    """The clusters an `ivf` build of a derived shadow trains within its label sets
-    (`set_rows`, its rows by set), each set that holds the class's scan threshold apart
-    (`shadow_clusters.plan`), and the rows of every other set, set 0 among them, which
-    train none and which every read takes whole."""
+) -> tuple[tuple[int, int], ...]:
+    """The label sets an `ivf` build of a derived shadow clusters (`set_rows`, its rows
+    by set), as (rows, clusters) in set order: each set that holds the class's scan
+    threshold, trained apart (`shadow_clusters.plan`). Every other set, set 0 among
+    them, trains none and every read takes it whole."""
     runs = shadow_clusters.plan(set_rows, min_rows=scan_rows, target_rows=target, dim=dim, first=1)
-    clustered = {run.set_id for run in runs}
-    whole = sum(n for set_id, n in set_rows.items() if set_id not in clustered)
-    return sum(run.clusters for run in runs), whole
+    return tuple((set_rows[run.set_id], run.clusters) for run in runs)
 
 
 def memory_bytes(method: Method, scope: Scope, *, routed: int | None) -> int:

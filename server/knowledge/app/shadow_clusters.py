@@ -48,8 +48,8 @@ clustered copies (`vector_index_build._after_pass`):
   delete outside the lease took rows from has every centroid moved to the mean of its
   rows left (`_recentre`); an hourly look begins it again once a set not clustered
   reaches the threshold or a clustered set's fresh tier outgrows its clusters or costs
-  a read probes the clamp kept for the set as built (no assignment drains a shadow's
-  fresh tier), and else counts each set's fresh tier again into the build row
+  a read probes the clamp kept for the set's recall check (no assignment drains a
+  shadow's fresh tier), and else counts each set's fresh tier again into the build row
   (`fresh_rows`). The generations below the serving one are deleted once no read can
   route by them.
 - A target whose method is not `ivf` any more has its shadow's generation named in no
@@ -103,7 +103,11 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.core.vectors.index.domain import IndexState
-from server.core.vectors.index.router_cache import ROUTER_CACHE_SECONDS, RouterCache
+from server.core.vectors.index.router_cache import (
+    ROUTER_CACHE_SECONDS,
+    RouterCache,
+    loaded_weight,
+)
 from server.embedding import get_embedder
 from server.knowledge.app import shadow_copy, vector_ivf_build, vector_ivf_maintenance
 from server.knowledge.app.vector_ivf_build import (
@@ -247,7 +251,7 @@ class _Turn:
         """The shadow's copy rows of the serving model by label set, then by cluster
         (`copy_repo.set_sizes`), and each set's rows of every cluster."""
         sizes = await copy_repo.set_sizes(self.org, self.shadow, model=self.env.model)
-        return sizes, {s: sum(by.values()) for s, by in sizes.items()}
+        return sizes, domain.rows_by_set(sizes)
 
     def reset_detail(self) -> dict[str, Any]:
         """The detail of a build that begins: numbered above every generation the
@@ -1047,11 +1051,14 @@ async def _settled(t: _Turn) -> str:
 async def _audit(t: _Turn) -> str:
     """The hourly look at a ready shadow: it begins again once a set no cluster takes
     reaches the threshold, a clustered set's fresh tier holds more rows than its
-    clusters or costs a read probes the clamp kept for the set as built
-    (`domain.probes_cut`: no assignment drains a shadow's fresh tier), or the store lost
-    its serving generation; else the row is written again with each clustered set's fresh tier
-    counted now, so the next look is an hour on."""
+    clusters or costs a read probes the clamp kept for the set's recall check, whose
+    fresh tier the `generation` row records from the serve (`domain.probes_cut`: no
+    assignment drains a shadow's fresh tier), or the store lost its serving generation;
+    else the row is written again with each clustered set's fresh tier counted now, so
+    the next look is an hour on."""
     sizes, rows = await t.set_sizes()
+    named = t.env.row(t.org, t.target, methods.SHADOW_GENERATION_SLOT)
+    checked = fresh_rows(dict(named.get("detail") or {}), {}, t.serving)
     clustered = {r.set_id for r in t.runs}
     scan_rows = thresholds.scan_rows(_CLASS)
     planned = domain.plan(
@@ -1067,7 +1074,7 @@ async def _audit(t: _Turn) -> str:
         s
         for s in clustered
         if 2 * (sizes.get(s) or {}).get(0, 0) > rows.get(s, 0)
-        or domain.probes_cut(sizes.get(s) or {}, probes, scan_rows)
+        or domain.probes_cut(sizes.get(s) or {}, probes, scan_rows, checked.get(s, 0))
     ]
     lost = bool(t.serving) and not await vector_centroids.has_generation(
         t.org, t.target, _CLASS, DERIVED_SCOPE, t.serving
@@ -1200,7 +1207,7 @@ _routers: RouterCache[Key, domain.ShadowClusters] = RouterCache(
         ROUTER_CACHE_SECONDS,
         name="knowledge.shadow_clusters",
         maxsize=1024,
-        weigh=lambda c: 0 if c is None else sum(int(x.matrix.nbytes) for x in c.by_set.values()),
+        weigh=loaded_weight(lambda c: sum(int(x.matrix.nbytes) for x in c.by_set.values())),
         maxweight=ROUTER_CACHE_BYTES,
     ),
     unread=lambda key: f"shadow clusters of {log_value(key[1])} unread; its sets are read whole",
