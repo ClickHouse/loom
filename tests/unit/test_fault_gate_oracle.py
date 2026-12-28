@@ -580,6 +580,82 @@ def test_a_vector_row_of_a_covered_write_fails() -> None:
     _fails(world, "I2", "request 1")
 
 
+@pytest.mark.parametrize(
+    ("version", "rewritten", "left"),
+    [
+        (100, False, True),
+        (101, False, True),  # the extractor's copy of the document
+        (900, True, False),  # a write after the erasure
+        (99, False, False),  # older than any write of the workload
+    ],
+)
+def test_a_search_document_left_of_a_covered_write_fails(
+    version: int, rewritten: bool, left: bool
+) -> None:
+    """It names its key, not its write."""
+    world = _world()
+    _erased(world)
+    if rewritten:
+        world.writes.append(_set(30, "k-1", at=900.0, version=900))
+    world.snapshot.census["user_id"].append("loom.memory_embeddings")
+    names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    row = dict(zip(names, world.writes[0].ident(), strict=True))
+    world.snapshot.vectors.append(VectorRow("ch1", "loom.memory_embeddings", row, "", version))
+    found = [v.ref for v in world.judge().violations if "vector row" in v.detail]
+    assert found == (["erasure 50 request 1 (memory.set fg-a/ns-1/k-1)"] if left else [])
+
+
+@pytest.mark.parametrize(
+    ("sent", "status", "code", "left"),
+    [
+        (900.0, 0, "CONNECTION", 1),
+        (900.0, 503, "PUBLICATION_PENDING", 1),
+        (90.0, 503, "PUBLICATION_PENDING", 2),  # the erasure covers both writes
+        (90.0, 0, "CONNECTION", 1),  # it may have committed after the erasure
+    ],
+)
+def test_a_search_document_a_write_of_unknown_version_may_hold_is_judged_by_it(
+    sent: float, status: int, code: str, left: int
+) -> None:
+    """The document of a key written again after its erasure is no row left of it; a copy of
+    the first write, older than the second's send, is."""
+    world = _world()
+    first = world.writes[0] = replace(world.writes[0], version=int(10.05e9))
+    _erased(world)
+    world.snapshot.census["user_id"].append("loom.memory_embeddings")
+    later = _set(30, "k-1", at=sent, version=0, status=status, code=code, memory_id="")
+    world.writes.append(replace(later, unknown_outcome=not status, committed=bool(status) or None))
+    names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    row = dict(zip(names, first.ident(), strict=True))
+    for version in (int(sent * 1e9), first.version + 1):  # its own, and a copy of the first
+        world.snapshot.vectors.append(VectorRow("ch1", "loom.memory_embeddings", row, "", version))
+    found = [v for v in world.judge().violations if "vector row" in v.detail]
+    assert len(found) == left
+
+
+@pytest.mark.parametrize("first_known", [True, False])
+def test_an_erased_writes_own_search_document_fails_beside_a_write_of_unknown_version(
+    first_known: bool,
+) -> None:
+    """Its version names its write though another was open then, and a key all of whose
+    writes the erasure covers has none that may stay, whatever their versions."""
+    world = _world()
+    first = replace(world.writes[0], version=int(10.05e9))
+    other = _set(30, "k-1", at=10.2, version=0, status=0, code="CONNECTION", memory_id="")
+    if not first_known:
+        first = replace(first, version=0, status=503, code="PUBLICATION_PENDING", committed=True)
+        other = replace(first, id=30, sent=10.2, answered=10.3)
+    world.writes[0] = first
+    world.writes.append(other)
+    _erased(world)
+    world.snapshot.census["user_id"].append("loom.memory_embeddings")
+    names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    row = dict(zip(names, first.ident(), strict=True))
+    world.snapshot.vectors.append(VectorRow("ch1", "loom.memory_embeddings", row, "", int(10.05e9)))
+    found = [v.ref for v in world.judge().violations if "vector row" in v.detail]
+    assert len(found) == 1 and "request 1 " in found[0]
+
+
 def test_an_unreadable_sealed_row_in_a_plain_table_fails() -> None:
     world = _world()
     world.snapshot.unreadable.append("pg:loom.jobs fg-a/7")
