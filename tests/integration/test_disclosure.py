@@ -351,6 +351,12 @@ async def test_a_source_that_allows_no_disclosure_refuses_it(
         {"namespace": ENG, "name": "mirrored", "disclosure": "off"},
     )
     assert r.status_code == 200 and not r.json().get("ignored_args"), r.text
+    # A read of the source answers the option its controls store.
+    seen = await d.call("admin", "knowledge.source.inspect", {"namespace": ENG, "name": "mirrored"})
+    assert seen.status_code == 200 and seen.json()["disclosure"] == "off", seen.text
+    listed = await d.call("admin", "knowledge.source.list", {"namespace": ENG})
+    assert listed.status_code == 200, listed.text
+    assert {s["name"]: s["disclosure"] for s in listed.json()["sources"]}["mirrored"] == "off"
     _refused(await d.preview(memory_id), 403, reason="disclosure_not_allowed")
     assert not await d.writes.served("r", "off-note")
 

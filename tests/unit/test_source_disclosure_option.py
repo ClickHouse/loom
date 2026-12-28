@@ -2,7 +2,8 @@
 admin's change to a mirrored source, sent alone, refused until every live replica reads
 the option, journalled before the write when it turns disclosure off and after it when it
 allows it again, a refused record of the first refusing the change and one of the second
-leaving it stored; a value the source already holds writes nothing."""
+leaving it stored; a value the source already holds writes nothing. A list or an inspect
+of the source answers the option its controls store."""
 
 from __future__ import annotations
 
@@ -19,7 +20,11 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceInspectInput,
+    KnowledgeSourceListInput,
+    KnowledgeSourceUpdateInput,
+)
 from server.knowledge.app import sources as app
 from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION, Controls, StoredControls
 from server.knowledge.domain.sources import MIRRORED_ACCESS
@@ -169,3 +174,36 @@ def test_a_writer_is_refused(steps: list[tuple[str, str]], monkeypatch: pytest.M
     with pytest.raises(AuthInsufficientError):
         _send(disclosure="off")
     assert steps == []
+
+
+# Fails when a read of a mirrored source answers the field's default for an option its
+# controls store as `off`: a mirrored source has no governance view to fill the field from.
+def test_a_list_and_an_inspect_answer_the_option_a_mirrored_source_stores(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    src = fake.rows[(ORG, NS, NAME)]
+    asked: list[list[str]] = []
+
+    async def read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        asked.append(list(names))
+        return {NAME: {"source_id": src.source_id, "disclosure": "off"}}
+
+    monkeypatch.setattr(controls_store, "read_controls", read_controls)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert [e.disclosure for e in listed.sources] == ["off"]
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME)
+    assert asyncio.run(app.handle_knowledge_source_inspect(body)).disclosure == "off"
+    # One statement a read, for the mirrored sources alone.
+    assert asked == [[NAME], [NAME]]
+    # A row of an earlier source of the name is not this source's option.
+    stale = {NAME: {"source_id": "other", "disclosure": "off"}}
+
+    async def read_stale(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        return stale
+
+    monkeypatch.setattr(controls_store, "read_controls", read_stale)
+    assert asyncio.run(app.handle_knowledge_source_inspect(body)).disclosure == "declassify_role"
