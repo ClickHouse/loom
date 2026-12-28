@@ -116,8 +116,10 @@ class Writes:
             await self.w.ok("xw", "memory.link", body)
 
     async def served(self, who: str, key: str, **more: Any) -> bool:
-        """Whether `who`'s `memory.get` of `key` in `eng` serves it."""
-        body = {"namespace": ENG, "agent": AGENT, "memory_key": key, **more}
+        """Whether `who`'s `memory.get` of `key` in `eng` serves it, asked for every row
+        `who`'s access admits: a client that sends no build reads its own alone."""
+        body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "include_per_item": True}
+        body |= more
         return bool((await self.w.ok(who, "memory.get", body))["found"])
 
     async def lose_reads(self) -> None:

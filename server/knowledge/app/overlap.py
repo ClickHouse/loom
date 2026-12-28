@@ -27,10 +27,10 @@ from server.auth import authz
 from server.core.ch import sequential_reads
 from server.core.logging_config import log_value
 from server.knowledge.api.models_sources import KnowledgeSourceOverlap
-from server.knowledge.app import source_covering
+from server.knowledge.app import source_covering, source_draw
 from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.sources import (
-    MIRRORED_ACCESS,
+    MIRROR_ACCESS,
     KnowledgeSource,
     copy_tag,
     mirror_uri_suffix,
@@ -59,19 +59,19 @@ async def after_turn(
     `registrations` those of its tenant its cover read. Never raises."""
     if src.kind not in source_covering.TENANT_KINDS:
         return
+    from server.knowledge.app import source_sync  # it imports this module
+
     if src.credential_mode == "connected":
         # Its turn kept it in its state, learned with the token the turn held.
         tenant = str(turn.kind_state.get(source_covering.TENANT_STATE) or "")
     elif not source_covering.central(src):
         return
-    elif src.tenant_key or turn.status != "ok":
+    elif src.tenant_key or not source_sync.ends_ok(turn):
         tenant = src.tenant_key
     else:
         tenant = await _learned(src, deadline)
     if not tenant:
         return
-    from server.knowledge.app import source_sync  # it imports this module
-
     try:
         if not await source_sync.ended_full_listing(src, state, turn):
             return
@@ -87,9 +87,12 @@ async def after_turn(
 
 async def _learned(src: KnowledgeSource, deadline: float) -> str:
     """The tenant key of `src`, a central source whose options hold none, asked of its
-    upstream by `deadline` and written into its row; '' when it does not answer."""
+    upstream by `deadline` and written into its row; '' when it does not answer. It is
+    asked in a draw scope of its own on the turn's budget: a budget store outage met there
+    sticks to that scope, so it leaves the tenant unlearned and the turn as it ended."""
     try:
-        tenant = await source_covering.shared_tenant(src, deadline=deadline)
+        with source_draw.sync_scope(src, deadline=deadline):
+            tenant = await source_covering.shared_tenant(src, deadline=deadline)
         if tenant:
             await _keep_tenant(src, tenant)
     except Exception as e:  # noqa: BLE001 — an unlearned tenant is asked again after the next turn
@@ -104,17 +107,17 @@ async def _counted(
     """{other registration's source id: items it and `src` both hold} for the other
     central registrations of `tenant`, the first MAX_REGISTRATIONS by namespace and name:
     `found`, those a connected turn's cover read, else read here; no statement when there
-    are none. None while `src` is mirrored and `mirror` unknown."""
+    are none. None while `src` keeps its copies in the mirror and `mirror` is unknown."""
     own = _copies(src, mirror)
     if own is None:
         return None
     from server.knowledge.app import mirrors  # it imports this module through sources
 
     if found is None:
-        found = await source_covering.registrations_of(src.org, tenant)
+        found = await source_covering.tenant_registrations(src.org, tenant)
     others = [r for r in found if r.source_id != src.source_id][:MAX_REGISTRATIONS]
     homes = await mirrors.single_live_mirrors(
-        src.org, (r.namespace for r in others if r.access == MIRRORED_ACCESS)
+        src.org, (r.namespace for r in others if r.access in MIRROR_ACCESS)
     )
     counts: dict[str, int] = {}
     for other in others:
@@ -126,9 +129,9 @@ async def _counted(
 
 def _copies(src: KnowledgeSource, mirror: str) -> documents.CopySet | None:
     """Where `src`'s live copies are and how its addresses end: its namespace, or for a
-    mirrored source `mirror`, its namespace's mirror; None for a mirrored one whose
-    mirror is not known."""
-    if src.access != MIRRORED_ACCESS:
+    source whose copies live in the mirror (`MIRROR_ACCESS`) `mirror`, its namespace's
+    mirror; None for such a source whose mirror is not known."""
+    if src.access not in MIRROR_ACCESS:
         return documents.CopySet(src.namespace, copy_tag(src), "")
     if not mirror:
         return None

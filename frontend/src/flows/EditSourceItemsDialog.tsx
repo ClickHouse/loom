@@ -53,13 +53,14 @@ import {
   pullsOffLine,
   replaceDatabaseRow,
   repositoryProblems,
-  rollingChoice,
+  rollingDaysHelp,
+  rollingDaysMax,
+  rollingDaysProblem,
   rollingDaysValid,
-  ROLLING_DAYS_HELP,
+  rollingForm,
   ROLLING_DAYS_LABEL,
-  ROLLING_DAYS_MAX,
   ROLLING_DAYS_MIN,
-  ROLLING_DAYS_PROBLEM,
+  ROLLING_NO_WINDOW_HELP,
   ROLLING_REDERIVE_HELP,
   ROLLING_REDERIVE_LABEL,
   sameFields,
@@ -73,6 +74,7 @@ import {
   storedHistoryFields,
   storedIgnoreLists,
   storedPatternItem,
+  termsAttested,
   trackerItemSets,
   trackerItemText,
   trackerOptions,
@@ -226,14 +228,22 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [comments, setComments] = useState(storedComments);
   const commentsChanged = comments !== storedComments;
   // A shared Drive source's window and re-derive switch likewise; null: the source has
-  // neither (a connected or crawl source keeps the defaults).
-  const [storedRolling, setStoredRolling] = useState(() => rollingChoice(source));
-  const [rollingText, setRollingText] = useState(storedRolling === null ? "" : String(storedRolling.days));
+  // neither (a connected or crawl source keeps the defaults). An attested source that keeps
+  // no window holds no days: its field starts empty, and a value starts a window.
+  const [storedRolling, setStoredRolling] = useState(() => rollingForm(source));
+  const [rollingText, setRollingText] = useState(String(storedRolling?.days ?? ""));
   const [rederive, setRederive] = useState(storedRolling?.rederive ?? null);
-  const rollingValid = storedRolling === null || rollingDaysValid(rollingText);
-  const rollingDays = storedRolling !== null && rollingValid ? Number(rollingText.trim()) : null;
-  const rollingDaysChanged = storedRolling !== null && rollingDays !== null && rollingDays !== storedRolling.days;
-  const rederiveChanged = storedRolling !== null && rederive !== null && rederive !== storedRolling.rederive;
+  // A terms attestation lifts the 30-day limit, to 365 days.
+  const termsLifted = termsAttested(source);
+  // An empty field leaves a source with no window as it is.
+  const rollingBlank = storedRolling?.days === null && !rollingText.trim();
+  const rollingValid = storedRolling === null || rollingBlank || rollingDaysValid(rollingText, termsLifted);
+  const rollingDays = storedRolling !== null && !rollingBlank && rollingValid ? Number(rollingText.trim()) : null;
+  const rollingDaysChanged = rollingDays !== null && rollingDays !== storedRolling?.days;
+  // The switch belongs to a window: the one stored, or the one the field starts.
+  const windowed = storedRolling?.days != null || rollingDays !== null;
+  const rederiveChanged =
+    windowed && storedRolling !== null && rederive !== null && rederive !== storedRolling.rederive;
   // A shared page store source's unshare bound likewise, in hours and minutes; null: the
   // source holds none (another source, or a server that does not answer it).
   const [storedUnshare, setStoredUnshare] = useState(() => unshareBoundOf(source));
@@ -484,7 +494,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   if (following) problems.push(...followPatternProblems(includeText, excludeText));
   if (proposing) problems.push(...proposePatternProblems(proposeIncludeText, proposeExcludeText));
   if (storedDays !== null && !daysValid) problems.push(BACKFILL_PROBLEM);
-  if (!rollingValid) problems.push(ROLLING_DAYS_PROBLEM);
+  if (!rollingValid) problems.push(rollingDaysProblem(termsLifted));
   if (!unshareValid) problems.push(UNSHARE_BOUND_PROBLEM);
   if (setChanges.some((item) => !(item.include as string[]).length))
     problems.push("Each team or workspace reads at least one data set.");
@@ -737,9 +747,9 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       const freshComments = commentsChoice(fresh);
       setStoredComments(freshComments);
       setComments(freshComments);
-      const freshRolling = rollingChoice(fresh);
+      const freshRolling = rollingForm(fresh);
       setStoredRolling(freshRolling);
-      setRollingText(freshRolling === null ? "" : String(freshRolling.days));
+      setRollingText(String(freshRolling?.days ?? ""));
       setRederive(freshRolling?.rederive ?? null);
       const freshUnshare = unshareBoundOf(fresh);
       setStoredUnshare(freshUnshare);
@@ -1093,18 +1103,18 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
                   value={rollingText}
                   onChange={(v: string) => setRollingText(v)}
                   min={ROLLING_DAYS_MIN}
-                  max={ROLLING_DAYS_MAX}
+                  max={rollingDaysMax(termsLifted)}
                   aria-label={ROLLING_DAYS_LABEL}
                   aria-describedby="source-rolling-help"
                 />
               </div>
             </div>
             <p id="source-rolling-help" className="mt-1 text-xs text-text-muted">
-              {ROLLING_DAYS_HELP}
+              {storedRolling.days === null ? ROLLING_NO_WINDOW_HELP : rollingDaysHelp(termsLifted)}
             </p>
           </div>
         )}
-        {rederive !== null && (
+        {rederive !== null && windowed && (
           <div>
             <Switch
               label={ROLLING_REDERIVE_LABEL}

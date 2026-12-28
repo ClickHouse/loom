@@ -249,7 +249,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "code.repo.update": ("sdk_method",),
+    "code.repo.update": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.repo_group.delete": (
         "sdk_method",
         "dashboard",
@@ -1054,6 +1057,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.source.parse_links": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.source.presenter_set": (
         "sdk_method",
         "dashboard",
     ),
@@ -2341,6 +2348,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "webhook.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "webhook.register": (

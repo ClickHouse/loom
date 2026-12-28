@@ -1,0 +1,28 @@
+{
+  "op": "knowledge.source.add",
+  "answer": {
+    "name": "acme-decks",
+    "kind": "gdrive",
+    "namespace": "bench",
+    "items": [
+      {
+        "type": "folder",
+        "id": "1AbCdEfGhIjKlMnOp"
+      }
+    ],
+    "config": {},
+    "dry_run": true,
+    "probe": {
+      "documents": 12,
+      "more": false,
+      "sample": ["Quarterly review"]
+    },
+    "access_rule": {
+      "reader_policy": "collection_wide",
+      "reason": "",
+      "stores_copy": true,
+      "later_matches": true,
+      "limits": []
+    }
+  }
+}

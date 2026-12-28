@@ -16,10 +16,11 @@ monotonic deadline and the caller's reach:
 
 1. **Classify.** Every leg is checked before any starts, all checks at once: the caller
    reads the registration's namespace, and the operation's audience when it names one
-   (`not_found` otherwise); the reach could be read (`unavailable: reach_unverified`
-   otherwise); a leg that reads a person's account runs only for whom its credential
-   mode allows (`skipped: owner` or `skipped: identity` otherwise,
-   [below](#whom-a-leg-runs-as)); the registration's environment tier matches the
+   (`not_found` otherwise, but `skipped: audience` for a namespace the caller reads and
+   the request's audience does not, [below](#reach)); the reach could be read
+   (`unavailable: reach_unverified` otherwise); a leg that reads a person's account runs
+   only for whom its credential mode allows (`skipped: owner` or `skipped: identity`
+   otherwise, [below](#whom-a-leg-runs-as)); the registration's environment tier matches the
    deployment's or an override covers the pair (`unavailable: tier_mismatch` otherwise,
    [environment tiers](security.md#environment-tiers)), asked before its check's age,
    which a held registration's checks stop renewing; the registration serves
@@ -469,7 +470,19 @@ An operation's `audience` admits every reader when empty, else a caller holding
 `role:writer` or `role:admin` on the namespace, or the caller named by `subject:<s>`.
 Under an audience that narrows the request, only an operation whose `audience` is empty
 admits (`audience_admits`): the request's audience reads as a viewer and is no subject,
-whatever the caller holds.
+whatever the caller holds. `admits` refuses a namespace the audience does not read, and
+`cut_for_audience` tells one the caller reads from one it does not: it asks the whole gate
+(`authz.row_reach`) for the caller alone (`reach.caller_only`), a bot's working namespace
+and the namespace's default label included, and notes one the caller reads withheld for
+the audience (`reach.note_withheld`). The narrowed gate notes a namespace before its label
+step, so its note does not show that the caller reads it. In a namespace the caller reads,
+a leg reads `skipped: audience` and a `live.query` call answers it naming no source, so its
+coverage leg tells the asker that the audience withheld live evidence; in one the caller
+cannot read, one whose default label names a namespace the caller does not read included,
+both read `not_found`, as an operation that does not exist does. The caller reads the
+namespace, so the skip tells it nothing it could not read. A caller-alone read that fails
+answers as a namespace the caller cannot read, `not_found`: the audience gate refused the
+namespace, so the call reads nothing there either way.
 A reach that cannot be read refuses: a missing or unreadable token, or a role check that
 raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
 

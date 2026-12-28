@@ -106,7 +106,7 @@ class SessionQuery:
     top_k: int
     # The words leg's weight in hybrid fusion; the meaning leg weighs 1.
     lexical_weight: float
-    # The token's read ceiling (`request_scope`).
+    # The request's read scope (`request_scope`).
     scope: ReadFilters
     # Only the turns whose metadata names this repository id. The embeddings carry none,
     # so a search with it reads by words alone.

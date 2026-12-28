@@ -432,21 +432,30 @@ async def _holds(key: Key) -> list[str]:
     return sorted(state.holds)
 
 
-async def _sync_draw(key: Key) -> dict[str, Any]:
-    """One draw of the principal `sync` on `key`, as a native sync turn's: whether it was
-    granted, and else why and for how long."""
+async def _draw(
+    key: Key, cls: Literal["live", "sync"] = "sync", principal: str = "sync"
+) -> dict[str, Any]:
+    """One draw of `principal` in the `cls` class on `key`, a native sync turn's unless
+    they are named: whether it was granted, and else why, for how long and until when the
+    budget's pause runs (epoch seconds; None for no pause)."""
     from server.core import upstream_budget
     from server.core.upstream_budget import BudgetKey, Deny
 
-    got = await upstream_budget.acquire(BudgetKey(*key), 1, "sync", principal="sync")
+    got = await upstream_budget.acquire(BudgetKey(*key), 1, cls, principal=principal)
     if isinstance(got, Deny):
-        return {"granted": False, "reason": got.reason, "retry_after_s": got.retry_after_s}
-    return {"granted": True, "reason": "", "retry_after_s": 0.0}
+        until = None if got.paused_until is None else got.paused_until.timestamp()
+        return {
+            "granted": False,
+            "reason": got.reason,
+            "retry_after_s": got.retry_after_s,
+            "paused_until": until,
+        }
+    return {"granted": True, "reason": "", "retry_after_s": 0.0, "paused_until": None}
 
 
 _OPS: dict[str, Callable[..., Awaitable[Any]]] = {
     "state": _state,
     "call_and_report": _call_and_report,
     "holds": _holds,
-    "sync_draw": _sync_draw,
+    "draw": _draw,
 }

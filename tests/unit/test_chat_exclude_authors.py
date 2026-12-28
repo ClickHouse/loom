@@ -18,6 +18,7 @@ from server.core import ifc
 from server.knowledge.domain import removals, slack
 from server.knowledge.domain import source_controls as sc
 from server.knowledge.domain.slack import ANSWER_APP_AUTHOR, ANSWER_APP_EVENT, Person
+from server.knowledge.domain.sources import KnowledgeSource
 
 CID = "C0123ABCD"
 AT = datetime(2031, 3, 4, 10, 0, tzinfo=UTC)
@@ -101,22 +102,14 @@ def test_a_named_member_or_bot_is_left_out() -> None:
 def test_a_stored_list_this_build_does_not_write_is_unreadable(
     authors: Any, readable: bool
 ) -> None:
+    from server.knowledge.store import source_controls as store
+
+    src = KnowledgeSource(org="o", namespace="n", name="chat", kind="slack", source_id=SID)
+    controls = sc.Controls(SID, retention_days=30)
+    # The row the store builds, with the stored list written over its column.
     row = {
-        "source_id": SID,
-        "retention_days": 30,
-        "retention_scope": "",
-        "follow_store": 0,
-        "recording_links": 0,
-        "optout_reaction": "",
-        "secret_policy": "",
-        "secret_allow_patterns": [],
+        **store.controls_row(src, controls, "", actor="ana", version=7),
         "exclude_authors": authors,
-        "bot_threads_exclude": 0,
-        "bot_threads_keep_channels": [],
-        "bot_threads_keep_authors": [],
-        "backfill_days": None,
-        "disclosure": "",
-        "version": 7,
     }
     if readable:
         stored = sc.decode_controls(row, kind="slack", source_id=SID)

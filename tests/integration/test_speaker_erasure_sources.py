@@ -377,10 +377,10 @@ def test_an_included_mirror_line_loses_the_persons_words_and_counts_for_a_platfo
         assert rows and all(ASK in content for content in rows), (where, rows)
     assert PINNED in chats.contents(chats.mirror)
     line = {"code": chats.mirror, "choice": "include"}
-    assert status["mirror_lines"] == [{**line, "count": None}], status
+    assert status["mirror_lines"] == [{**line, "count": None, "derived": None}], status
     read = {"org": org, "erasure_id": status["erasure_id"]}
     by_platform = _speakers.post(control_plane_url, platform, "erasure.status", read)
-    assert by_platform["mirror_lines"] == [{**line, "count": 1}], by_platform
+    assert by_platform["mirror_lines"] == [{**line, "count": 1, "derived": 0}], by_platform
 
 
 def test_a_left_mirror_line_keeps_its_copies_and_the_namespace_is_still_erased(
@@ -399,9 +399,9 @@ def test_a_left_mirror_line_keeps_its_copies_and_the_namespace_is_still_erased(
     rows = chats.thread_rows(ns, chats.home)
     assert rows and all(ASK in content for content in rows), rows
     assert chats.heads(chats.mirror) == kept
-    assert status["mirror_lines"] == [{"code": chats.mirror, "choice": "leave", "count": None}], (
-        status
-    )
+    assert status["mirror_lines"] == [
+        {"code": chats.mirror, "choice": "leave", "count": None, "derived": None}
+    ], status
 
 
 ANSWER_CORRECTED = "Yes, the export ships on Thursday after the review."
@@ -590,7 +590,7 @@ def test_the_persons_code_rows_lose_their_text_and_a_later_sync_writes_none_back
         ch_client, "loom.code_pr_history", "title, body_excerpt, files, merge_commit_sha", org, ns
     )
     assert [r for r in history if r[0] == 41] == [
-        (41, "", "", ["services/upload/retry.py"], "f" * 40)
+        (41, "", "", ["services/upload/retry.py"], b"f" * 40)
     ], history
     assert all(_OTHER in r[1] for r in history if r[0] == 42), history
     reviews = _code_rows(ch_client, "loom.code_pr_reviews", "body", org, ns)

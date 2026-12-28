@@ -321,6 +321,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.answer_feedback",  # its own predicate: an answer's record, by any namespace read
         # its own predicate: a task's rows, by its namespace or an item's; a state table here
         "loom.decision_strata",
+        "loom.decision_mining",  # its own predicate: a document's mining state, by either namespace
         "loom.document_anchors",  # beside loom.documents rows, ordered by code namespace
         "loom.document_mark_events",  # beside loom.documents rows, ordered by repository
         "loom.decision_sources",  # its own predicate: a decision's edges, by either namespace
@@ -358,6 +359,8 @@ def test_every_table_the_lookup_reads_is_ordered_by_org_and_namespace() -> None:
         # a row per commit and pull request a run reports, kept until erasure: the org's
         # run history
         "loom.code_run_links": "org, repo_id",
+        # a row per state of each request a person of the org opened to publish a kept row
+        "loom.publication_requests": "org, request_id",
     }
     projected = {
         "loom.sso_links": "org, namespace",

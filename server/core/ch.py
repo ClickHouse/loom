@@ -803,11 +803,89 @@ def _driver_release() -> str:
         return ""
 
 
+_DRIVER_RELEASE = _driver_release()
+
+# clickhouse-connect 1.14 runs three Python scans over each statement's text, and each
+# answer depends on the text alone, so `_cache_sql_scans` caches them by text. Delete
+# through the `_cache_sql_scans()` call, with test_ch_sql_scans.py, once the driver caches
+# these answers itself or runs the scans in C.
+_SQL_SCAN_DRIVERS = ("1.14.0",)
+# not a setting: bounds the workaround's memory; deleted with it
+_SQL_SCAN_CACHE_SIZE = 2048
+# not a setting: bounds one entry's memory; deleted with the workaround
+_SQL_SCAN_MAX_CHARS = 16_384
+
+
+def _cacheable(query: Any) -> bool:
+    """Whether a scan's answer for `query` is cached: a str (a bytes text holds binary
+    values) of up to `_SQL_SCAN_MAX_CHARS` characters, sent outside `uncaptured()` (whose
+    texts may hold a secret) and `as_analyst()` (a caller's SQL, rarely sent twice)."""
+    return (
+        type(query) is str
+        and len(query) <= _SQL_SCAN_MAX_CHARS
+        and not _uncaptured_var.get()
+        and _analyst_var.get() is None
+    )
+
+
+def _cached_by_text[T](scan: Callable[[Any], T]) -> Callable[[Any], T]:
+    """`scan` with its answers cached by text (`_cacheable`)."""
+    cached = functools.lru_cache(maxsize=_SQL_SCAN_CACHE_SIZE)(scan)
+
+    @functools.wraps(scan)
+    def scan_cached(query: Any) -> T:
+        return cached(query) if _cacheable(query) else scan(query)
+
+    return scan_cached
+
+
+def _cached_bind_matches(
+    scan: Callable[[str, Collection[str]], list[tuple[str, str]]],
+) -> Callable[[str, Collection[str]], list[tuple[str, str]]]:
+    """`_server_bind_matches` with its answers cached by text (`_cacheable`). The names of
+    binary values change the answer, so a call that has some (Loom sends none) is scanned
+    each time. Each caller gets a list of its own."""
+
+    @functools.lru_cache(maxsize=_SQL_SCAN_CACHE_SIZE)
+    def cached(query: str) -> tuple[tuple[str, str], ...]:
+        return tuple(scan(query, ()))
+
+    @functools.wraps(scan)
+    def bind_matches(query: str, binary_names: Collection[str]) -> list[tuple[str, str]]:
+        if binary_names or not _cacheable(query):
+            return scan(query, binary_names)
+        return list(cached(query))
+
+    return bind_matches
+
+
+def _cache_sql_scans() -> None:
+    """Put the cached scans in each driver module that imported the driver's. Another
+    driver release is left alone."""
+    if _DRIVER_RELEASE not in _SQL_SCAN_DRIVERS:
+        return
+    from clickhouse_connect.driver import _backendclient, asyncclient, binding, client, query
+
+    swaps = {
+        "_server_bind_matches": _cached_bind_matches(binding._server_bind_matches),
+        "_query_is_read_only": _cached_by_text(binding._query_is_read_only),
+        "_strip_trailing_semicolons": _cached_by_text(binding._strip_trailing_semicolons),
+    }
+    # Not `_backend.httpcommon`: it also scans a command's text joined to the command's
+    # data, which must not be cached.
+    for module in (binding, query, client, asyncclient, _backendclient):
+        for name, scan in swaps.items():
+            if name in vars(module):
+                setattr(module, name, scan)
+
+
+_cache_sql_scans()
+
+
 # The driver releases whose own resend of a batch is read and run by a test through the
 # real driver: `_GuardedBatch` counts a resend only as those make it. On any other release
 # a resend could go unseen, so no refused batch counts and its write keeps its fences.
 _RESEND_COVERED_DRIVERS = ("1.14.0",)
-_DRIVER_RELEASE = _driver_release()
 
 
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
@@ -968,7 +1046,8 @@ _POOL_WAITING = _Waiting()
 _SHARE_WAITING = _Waiting()
 # Reads whose body the client pulls at its own pace (`raw_stream`) wait on this
 # gate instead, so slow downloads cannot take the pool's slots. The connector
-# has room for them beside the pool.
+# has room for them beside the pool. The slots keep the tenant reserve, as the
+# pool does, under the tenant key the stream is opened under.
 STREAM_SLOTS = 4
 # Heartbeat statements (`server/core/instances.py`) wait on this gate instead of
 # the request pool, so a busy request pool cannot starve liveness writes and reads.
@@ -1461,12 +1540,19 @@ DEADLINE_MESSAGE = "rmt carry deadline"
 _FENCE_MAX_S = 60
 
 
+def unscoped_write_limit_s() -> float:
+    """The longest any process's write runs on the server: the configured write timeout,
+    or `_FENCE_MAX_S` when it sets none. A bound on another process's write reads this,
+    which no statement bound of the caller's scope shortens."""
+    limit = float(settings.ch_timeout_write_s)
+    return _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+
+
 def write_limit_s() -> float:
     """The longest a leased write runs on the server, and a carried one sent with no
-    longer limit of its own: the configured write timeout, or `_FENCE_MAX_S` when it sets
-    none. A positive scoped statement bound can only shorten this receiver limit."""
-    limit = float(settings.ch_timeout_write_s)
-    bound = _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+    longer limit of its own: `unscoped_write_limit_s`. A positive scoped statement bound
+    can only shorten this receiver limit."""
+    bound = unscoped_write_limit_s()
     scoped = statement_timeout_var.get()
     return min(bound, _setting_seconds(scoped)) if scoped > 0 else bound
 
@@ -1478,6 +1564,23 @@ def start_guard(deadline_ms_sql: str) -> str:
         f"throwIf(toUnixTimestamp64Milli(now64(3)) > {deadline_ms_sql}, "
         f"{sql_string(DEADLINE_MESSAGE)}) = 0"
     )
+
+
+# A condition a leased insert in this task carries beside its start guard (`insert_guard`):
+# a content writer's head insert lands only while its namespace's placement admits it.
+_insert_guard_var: ContextVar[str] = ContextVar("ch_insert_guard", default="")
+
+
+@contextmanager
+def insert_guard(condition: str) -> Iterator[None]:
+    """Every leased insert in this block lands only while `condition` holds when its query
+    starts: a `throwIf` that refuses it, built from literals alone, since a guarded batch's
+    statement takes no parameters. Only a leased insert carries it (`rmt_carry.under_lease`)."""
+    token = _insert_guard_var.set(condition)
+    try:
+        yield
+    finally:
+        _insert_guard_var.reset(token)
 
 
 class LateSendError(BackendUnavailableError):
@@ -1506,7 +1609,9 @@ def _fenced_condition(table: str, stored: frozenset[str] | None, deadline: float
         else f"throwIf(({_stray_columns_sql(table, stored)}) != 0, "
         f"{sql_string(FENCE_MESSAGE)}) = 0 AND "
     )
-    return f"{fence}{start_guard(str(round(deadline * 1000)))}"
+    guard = _insert_guard_var.get()
+    extra = f" AND {guard}" if guard else ""
+    return f"{fence}{start_guard(str(round(deadline * 1000)))}{extra}"
 
 
 def _fenced_statement(table: str, columns: list[str], type_names: list[str], condition: str) -> str:
@@ -1720,7 +1825,7 @@ class CHClient:
     _retired: dict[int, AsyncClient]
     _slots: TenantPool | None
     _share_slots: TenantPool | None
-    _stream_slots: asyncio.Semaphore
+    _stream_slots: TenantPool
     _heartbeat_slots: asyncio.Semaphore
     _proof_slots: asyncio.Semaphore
     # What `server.knowledge.store.mirror_latch` shares between requests: for each kind of
@@ -1757,7 +1862,7 @@ class CHClient:
             share = max(1, limit // 2)
             d["_slots"] = TenantPool(lambda: limit) if limit > 0 else None
             d["_share_slots"] = TenantPool(lambda: share) if limit > 0 else None
-        d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
+        d.setdefault("_stream_slots", TenantPool(lambda: STREAM_SLOTS))
         d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
         d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
         d.setdefault("proof_waiting", {})
@@ -2332,6 +2437,17 @@ class CHClient:
         await self._guard_schema("raw_bytes", sql, "read")
         return bytes(await self._with_retry("raw_bytes", _q, cls="read"))
 
+    async def _acquire_stream_slot(self, key: str) -> None:
+        """One of the `STREAM_SLOTS` for `key`, waited for up to `ch_pool_wait_ms` (0: until
+        one is free), or 503 OVERLOADED. A method of its own: inside `raw_stream` the name
+        `settings` is the statement's."""
+        wait_ms = int(settings.ch_pool_wait_ms)
+        if not await self._stream_slots.enter(wait_ms / 1000.0 if wait_ms > 0 else None, key):
+            raise OverloadedError(
+                "every streaming read of this process is busy; retry shortly",
+                retry_after_s=_POOL_RETRY_AFTER_S,
+            )
+
     @asynccontextmanager
     async def raw_stream(
         self,
@@ -2343,7 +2459,10 @@ class CHClient:
         """A SELECT's output as raw byte chunks (`FORMAT RawBLOB` for one String value), for
         a body too large to buffer. Opening is retried like any read; the stream holds one
         of the `STREAM_SLOTS` until the block exits, not a pool slot, since the client sets
-        how long that takes. `settings` are this statement's own ClickHouse settings."""
+        how long that takes. The slot counts against the tenant key the stream is opened
+        under (`current_key`): a request's org where its tenant slot or its route set one,
+        else `-`. A stream counts on no scan slot, because it stays open while the rows it
+        yields are checked. `settings` are this statement's own ClickHouse settings."""
 
         if session := _coordination_session.get():
             session.closed = True
@@ -2370,7 +2489,8 @@ class CHClient:
 
         self._ensure_state()
         await self._guard_schema("raw_stream", sql, "read")
-        await acquire_slot(self._stream_slots, "streaming read")
+        key = current_key()
+        await self._acquire_stream_slot(key)
         try:
             stream = await self._retry_ladder("raw_stream", _open, cls="read")
             async with stream:
@@ -2383,7 +2503,7 @@ class CHClient:
                 for gen in held:
                     await self._retire_if_done(gen)
             finally:
-                self._stream_slots.release()
+                self._stream_slots.give(key)
 
     async def execute(
         self,

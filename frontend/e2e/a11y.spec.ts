@@ -1312,6 +1312,18 @@ test.describe("open overlays", () => {
     expect(await violations(page)).toEqual([]);
   });
 
+  test("a repository's Settings tab", async ({ page }) => {
+    const repos = codeReposFixture().map((r) =>
+      r.branch === "25.7" ? r : { ...r, my_status: "member" as const, my_role: "viewer" as const },
+    );
+    await installApi(page, { codeRepos: repos });
+    await page.goto("/repositories?repo=code-clickhouse&tab=settings");
+    await expect(page.getByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("table", { name: "This branch settings" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Change Depends on" })).toHaveCount(0);
+    expect(await violations(page)).toEqual([]);
+  });
+
   test("a repository's Agent use tab", async ({ page }) => {
     const repos = codeReposFixture().map((r) =>
       r.branch === "25.7" ? r : { ...r, my_status: "member" as const, my_role: "viewer" as const },
@@ -1943,6 +1955,146 @@ for (const width of [1400, 375]) {
       await page.getByRole("menuitem", { name: "Settings…" }).click();
       const dialog = page.getByRole("dialog", { name: "Settings · col-handbook" });
       await expect(dialog.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");
+      expect(await violations(page)).toEqual([]);
+    });
+  });
+}
+
+// Health's Index methods, with rows of this org each linked to the settings that change
+// them and another org's row, and a namespace's Vector search tab with a table a class and
+// its change dialog, at desktop and phone width.
+for (const width of [1400, 375]) {
+  test.describe(`Health's Index methods and the Vector search tab at ${width} px`, () => {
+    test.use({ viewport: { width, height: 900 } });
+    const entry = {
+      org: "dev",
+      namespace: NAMESPACE,
+      label: "",
+      vector_class: "documents",
+      scope: "",
+      scope_kind: "namespace",
+      configured: "codes_first",
+      serving: "codes_first",
+      threshold_state: "report",
+      not_helping: false,
+      share: 0.92,
+      binding: "vector_rows",
+      scan_cpu_share: 0.31,
+      scope_vectors: 980_000,
+      projected_p95_ms: 230,
+      cpu_ms_per_search: 460,
+      filtered_share: 0.04,
+      rate_source: "ledger",
+      recommended: ["hnsw"],
+      cost: { storage_bytes: 1, memory_bytes: 1_288_490_188, build_seconds: 2_400 },
+      flags: ["method_threshold_passed"],
+      evaluated_at: "2026-01-01T00:00:00Z",
+    };
+
+    test("Index methods with a current org's rows and another org's", async ({ page }) => {
+      await installApi(page);
+      await page.route("**/v1/knowledge.vector_search_report", (route) =>
+        route.fulfill({
+          json: {
+            entries: [
+              entry,
+              { ...entry, vector_class: "memory", scope: "shared", scope_kind: "memory" },
+              { ...entry, org: "acme", namespace: "ops" },
+            ],
+            next_cursor: null,
+            last_pass_at: new Date().toISOString(),
+            report_share: 0.8,
+          },
+        }),
+      );
+      await page.goto("/admin/health?tab=indexmethods");
+      const table = page.getByRole("table", { name: "Index methods" });
+      await expect(table.getByRole("link", { name: `Open the Vector search settings of ${NAMESPACE}` })).toHaveCount(2);
+      await expect(table.getByText("Switch to acme to change it")).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("the Vector search tab's tables and its change dialog", async ({ page }) => {
+      await installApi(page);
+      await page.route("**/v1/namespace.get", (route) =>
+        route.fulfill({
+          json: {
+            found: true,
+            namespace: NAMESPACE,
+            owner_email: "e2e@example.com",
+            description: "",
+            tags: [],
+            active: true,
+            visibility: "private",
+            kind: "memory",
+            consolidation_enabled: false,
+            conflict_threshold: null,
+            created_at: "",
+            updated_at: "",
+          },
+        }),
+      );
+      const scope = {
+        scope: "",
+        label: "",
+        configured: "codes_first",
+        serving: "codes_first",
+        phase: "ready",
+        source: "default",
+        reason: "",
+        detail: "",
+        refused: {},
+        threshold: null,
+      };
+      const status = {
+        classes: ["documents", "memory"].map((c) => ({
+          vector_class: c,
+          default: "codes_first",
+          exact_tables: [],
+          embedding_model: "text-embedding-3-small",
+          embedding_dim: 1536,
+          vector_copy: null,
+          scopes: [c === "memory" ? { ...scope, scope: "shared" } : scope],
+        })),
+        can_change_defaults: false,
+        org_budget: { memory_share: 0.42, parts_share: null },
+      };
+      const dryRun = {
+        method: "hnsw",
+        partitions: 1,
+        parts: 3,
+        table_parts: 40,
+        part_budget: 2_500,
+        memory_bytes: 790_835_200,
+        storage_bytes: 8_053_063_680,
+        build_seconds: 1_740,
+        rebuild_seconds: 1_740,
+        cold_load_seconds: 12,
+        p95_ms: 9,
+        cpu_ms_per_search: 14,
+        org_share: 0.5,
+        warnings: [],
+      };
+      await page.route("**/v1/knowledge.vector_search_status", (route) => route.fulfill({ json: status }));
+      await page.route("**/v1/knowledge.vector_search_set", (route) =>
+        route.fulfill({ json: { ...status, dry_run: dryRun, changed: false } }),
+      );
+      await page.goto(`/spaces?namespace=${NAMESPACE}&settings=open&settings_tab=vector_search`);
+      const settings = page.getByRole("dialog", { name: `Settings · ${NAMESPACE}` });
+      await expect(settings.getByRole("table", { name: "Documents" })).toBeVisible();
+      await expect(settings.getByRole("table", { name: "Memory" })).toBeVisible();
+      // Each Change button names the class and the scope it changes.
+      const names = await settings
+        .getByRole("button", { name: /^Change method/ })
+        .evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label")));
+      expect(names).toEqual(["Change method: Documents, Whole namespace", "Change method: Memory, Shared memories"]);
+      await page.waitForLoadState("networkidle");
+      expect(await violations(page)).toEqual([]);
+      await settings.getByRole("button", { name: names[1] ?? "" }).click();
+      const change = page.getByRole("dialog", { name: names[1] ?? "" });
+      await change.getByRole("radio", { name: "Graph index (HNSW)" }).click();
+      await expect(change.getByRole("button", { name: "Confirm" })).not.toHaveAttribute("aria-disabled");
       expect(await violations(page)).toEqual([]);
     });
   });

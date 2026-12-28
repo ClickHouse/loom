@@ -6,16 +6,8 @@
   "expect": {
     "person_listing": {
       "opens": {
-        "a": [
-          "doc-0001",
-          "doc-0003",
-          "doc-0004"
-        ],
-        "b": [
-          "doc-0002",
-          "doc-0003",
-          "doc-0005"
-        ]
+        "a": ["doc-0001", "doc-0003", "doc-0004"],
+        "b": ["doc-0002", "doc-0003", "doc-0005"]
       },
       "exposed": {
         "item": "doc-0002",
@@ -28,10 +20,7 @@
       },
       "invariant": {
         "item": "doc-0003",
-        "persons": [
-          "a",
-          "b"
-        ]
+        "persons": ["a", "b"]
       }
     }
   }

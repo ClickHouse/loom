@@ -1223,13 +1223,13 @@ def note_vector_leg(
     method: str,
     skipped: str | None,
     would_skip: str | None,
-    stage: str = "search",
+    leg_stage: str = "search",
 ) -> None:
     """One vector leg over a scope: the method that ranked it, why it is not its own
     method (`skipped`), why a graph could not serve it whatever the scope's method
     (`would_skip`: a filter, label removals, a past record time, or a read across scopes)
-    and the stage that read it (`search`, or `conflict` for a write's conflict check). A
-    leg is named by the address its control sets it by: a derived shadow's as its
+    and the stage that read it (`leg_stage`: `search`, or `conflict` for a write's conflict
+    check). A leg is named by the address its control sets it by: a derived shadow's as its
     target's scope `derived`, and a mirror's not at all, as no ledger row names a mirror.
     No bag bound: nothing happens."""
     bag = current()
@@ -1237,7 +1237,7 @@ def note_vector_leg(
         return
     if naming.is_shadow(namespace):
         namespace, scope = naming.target_of(namespace), "derived"
-    fields = (namespace, cls, scope, method, skipped or "-", would_skip or "-", stage)
+    fields = (namespace, cls, scope, method, skipped or "-", would_skip or "-", leg_stage)
     bag.vector_legs.append("|".join(fields))
 
 

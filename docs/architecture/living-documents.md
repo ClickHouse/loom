@@ -1608,11 +1608,16 @@ model, so a re-run after the fixes finds nothing.
 not indexed yet (`not_indexed`): those have no indexed head to resolve at. A pending
 backticked name waits out its window with no finding.
 
-**Links.** A parse stores the Markdown links of the text in the record's `md_links`
+**Links.** Parse version 8 refreshes the stored links of unchanged documents on the
+regular reconciliation pass once the decision links gate is open. During a rolling
+upgrade, a reader of version 7 accepts a version 8 record. A write at version 7
+can still leave a false link until that pass. No migration is needed.
+
+A parse stores the Markdown links of the text in the record's `md_links`
 (`md_links.links`): inline and reference links outside fenced code, HTML blocks (the line
-that opens one included), code spans, comments and the passages the original hid
-([hidden text](#hidden-text)), at most 500, each with its section
-key, line, target as written and one or two addresses; a text with more sets
+that opens one included), code spans and comments (over the lines of one paragraph too)
+and the passages the original hid ([hidden text](#hidden-text)), at most 500, each with
+its section key, line, target as written and one or two addresses; a text with more sets
 `md_links_cut`. A link's key is its ordinal in `md_links`, its place in the text, so the
 same link twice on a line is two places and a long target never lengthens a cursor. A
 repository document's relative link to a Markdown file is the file's document address
@@ -2513,11 +2518,9 @@ closed on any error. Closed, a parse writes version 6 (`anchor_grammar.parse_ver
 with no new pair, each entry `not_linked_yet`, and adds no edge; an undeclared edge still
 ends and a dropped part still closes, so a version-6 record never sits beside an edge its
 text no longer names. A version-6 record whose frontmatter cannot be read keeps the pairs
-of the record before it, so they still name its live edges when the gate opens and the
-record reads current. Open, a version-6 record whose frontmatter names decisions
-(`anchor_grammar.names_decisions`: a `decisions` property, a skipped one or a
-`decisions` link warning) is behind its text (`anchor_grammar.parse_current`), and every
-other version-6 record stays current. The reconcile queues one `decisions_behind` focus
+of the record before it so they still name its live edges. Once the gate opens, the
+regular pass refreshes records written before version 8, including records whose
+frontmatter names no decisions. The reconcile queues one `decisions_behind` focus
 item per org (`anchor_reconcile._queue_decisions_behind`, on the org's first turn that
 reads the gate open, and again after a page of the org reads it closed), served before
 the org's rest, so a resting org links them within a pass. In place of a second item, a
@@ -2528,7 +2531,7 @@ while the gate reads closed. The item pages those records with
 `document_parses.decisions_behind_page`, which names `org` and `parse_version` in an
 explicit `PREWHERE`, since ClickHouse moves no condition of a `FINAL` read there; a key it
 returns from an older version is read again by `needs`.
-Once every such record is version 7, an item costs one scan of the org's prefix of
+Once every such record is at least version 7, an item costs one scan of the org's prefix of
 `document_parses` before its short page ends it.
 
 **Confirm.** A confirm entry with `seen_decision` (or a `mark_id` of a decision mark) is

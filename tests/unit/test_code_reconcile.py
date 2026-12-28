@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
 from server.code.app.index.gitrepo import DiffEntry
-from server.code.app.index.reconcile import find_stale_paths, heal
+from server.code.app.index.reconcile import HealResult, find_stale_paths, heal
 from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
 from tests.unit.code_fixtures import repo_config
 
@@ -167,14 +168,11 @@ async def test_worker_reconcile_is_interval_gated_and_writes_the_state_row(monke
         retired: dict[str, str] = {}
         missing: dict[str, str] = {}
 
-    class _Healed:
-        files, chunks_moved, symbols_moved, errors = 2, 5, 4, 0
-
     async def find(*a, **k):
         return _Found()
 
     async def do_heal(*a, **k):
-        return _Healed()
+        return HealResult(files=2, chunks_moved=5, symbols_moved=4, attempted=2)
 
     with (
         patch("server.code.app.index.reconcile.find_stale_paths", new=find),
@@ -709,8 +707,6 @@ def test_without_a_scope_nothing_is_missing_and_head_is_not_listed_for_it():
 
 
 def test_heal_names_the_paths_it_indexed_nothing_for():
-    from types import SimpleNamespace
-
     class _Emb:
         model_name = "m"
 
@@ -743,7 +739,7 @@ def test_heal_names_the_paths_it_indexed_nothing_for():
 
 
 def test_backfill_ingests_up_to_the_limit_and_returns_what_ingest_refused():
-    from server.code.app.index.reconcile import HealResult, backfill_missing
+    from server.code.app.index.reconcile import backfill_missing
 
     seen: list[list[str]] = []
 
@@ -762,12 +758,14 @@ def test_backfill_ingests_up_to_the_limit_and_returns_what_ingest_refused():
 
 
 @pytest.mark.asyncio
-async def test_reconcile_backfills_missing_paths_after_the_stale_heal_and_records_refusals(
+async def test_reconcile_backfills_missing_paths_before_the_stale_heal_and_records_refusals(
     monkeypatch,
 ):
+    """A path with no row answers nothing and a stale one answers older content, so the
+    missing paths take the heal budget first, even when the stale paths alone would use all
+    of it."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
-    from server.code.app.index.reconcile import HealResult
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
@@ -780,11 +778,11 @@ async def test_reconcile_backfills_missing_paths_after_the_stale_heal_and_record
         )
 
     class _Found:
-        stale = ["src/a.cpp"]
-        stale_count, paths_total, commits_distinct, commits_checked = 1, 10, 1, 1
+        stale = ["src/a.cpp", "src/b.cpp", "src/c.cpp"]
+        stale_count, paths_total, commits_distinct, commits_checked = 3, 10, 1, 1
         commits_failed, truncated, took_ms = 0, False, 1
         retired = {"gone.bin": "b9"}
-        missing = {"dev/x.py": "b1", "logo.bin": "b2", "later.py": "b3"}
+        missing = {"dev/x.py": "b1", "logo.bin": "b2"}
 
     find_kw: dict[str, Any] = {}
     heals: list[list[str]] = []
@@ -796,10 +794,17 @@ async def test_reconcile_backfills_missing_paths_after_the_stale_heal_and_record
     async def do_heal(repo, cfg, head, paths, **k):
         heals.append(list(paths))
         skipped = [p for p in paths if p.endswith(".bin")]
-        return HealResult(files=len(paths), attempted=len(paths), skipped_paths=skipped)
+        return HealResult(
+            files=len(paths),
+            attempted=len(paths),
+            skipped_paths=skipped,
+            read_hits=1,
+            read_misses=2,
+        )
 
     repo = _Repo([])
     repo.refused = {"old": "b0", "gone.bin": "b9"}
+    result = ingest_budget.CodeIngestResult()
     with (
         patch("server.code.app.index.reconcile.find_stale_paths", new=find),
         patch("server.code.app.index.reconcile.heal", new=do_heal),
@@ -808,23 +813,171 @@ async def test_reconcile_backfills_missing_paths_after_the_stale_heal_and_record
             new=lambda: type("E", (), {"model_name": "m"})(),
         ),
     ):
-        await w._maybe_reconcile(repo, _Cfg(), HEAD, ingest_budget.CodeIngestResult())
+        await w._maybe_reconcile(repo, _Cfg(), HEAD, result)
     assert find_kw["refusals"] == {"old": "b0", "gone.bin": "b9"}
     assert find_kw["in_scope"]("dev/x.py")
-    assert heals == [["src/a.cpp"], ["dev/x.py", "logo.bin"]], "stale first, then the budget left"
+    assert heals == [["dev/x.py", "logo.bin"], ["src/a.cpp"]], "missing first"
+    assert (result.files_planned, result.files_done) == (3, 3)
+    assert (result.read_hits, result.read_misses) == (2, 4)  # both heals' resolution reads
     detail = json.loads(repo.state["reconcile"]["detail"])
-    assert detail["missing"] == 1 and detail["backfilled"] == 1
+    assert (detail["missing"], detail["backfilled"], detail["healed"]) == (0, 1, 1)
+    assert repo.state["reconcile"]["value"] == "2"  # the stale paths left
     assert repo.refused == {"old": "b0", "logo.bin": "b2"} and "unindexable" not in detail
     assert repo.retired == {"gone.bin": "b9"}
 
 
-@pytest.mark.asyncio
-async def test_a_reconcile_that_refuses_every_missing_path_counts_no_missing(monkeypatch):
-    """A first index whose unruly files are all refused records no heal debt: each was
-    taken on, answered, and recorded as refused."""
+def _found(missing: dict[str, str], stale: list[str], gone: list[str] | None = None) -> Any:
+    """A `find_stale_paths` answer over 10 paths at one commit."""
+    return SimpleNamespace(
+        stale=stale,
+        missing=missing,
+        stale_count=len(stale),
+        paths_total=10,
+        commits_distinct=1,
+        commits_checked=1,
+        commits_failed=0,
+        truncated=False,
+        took_ms=1,
+        retired={},
+        gone=gone or [],
+    )
+
+
+async def _reconcile(monkeypatch, found: Any, heal_fn: Any, *, count: int) -> Any:
+    """One reconcile that measures `found`, runs `heal_fn` as both heals with a count of
+    `count`, and records the paths it sends to the tombstone step: (repo, pass result,
+    tombstoned)."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
-    from server.code.app.index.reconcile import HealResult
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", count)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+    repo, result, tombstoned = _Repo([]), ingest_budget.CodeIngestResult(), []
+
+    async def find(*a, **k):
+        return found
+
+    async def tombstone(_repo, _cfg, _head, paths):
+        tombstoned.extend(paths)
+        return []
+
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    with (
+        patch("server.code.app.index.reconcile.find_stale_paths", new=find),
+        patch("server.code.app.index.reconcile.heal", new=heal_fn),
+        patch("server.code.app.index.ingest_pass._tombstone_gone", new=tombstone),
+        patch(
+            "server.embedding.embedder.get_embedder",
+            new=lambda: type("E", (), {"model_name": "m"})(),
+        ),
+    ):
+        await w._maybe_reconcile(repo, cfg, HEAD, result)
+    return repo, result, tombstoned
+
+
+@pytest.mark.asyncio
+async def test_missing_paths_past_the_heal_budget_leave_the_stale_and_gone_paths_waiting(
+    monkeypatch,
+):
+    """More missing paths than one run ingests take the whole budget: no stale path is
+    healed and no gone path tombstoned in that run."""
+    heals: list[list[str]] = []
+
+    async def do_heal(repo, cfg, head, paths, **k):
+        heals.append(list(paths))
+        return HealResult(files=len(paths), attempted=len(paths))
+
+    found = _found({"x.py": "b1", "y.py": "b2", "z.py": "b3"}, ["src/a.cpp"], gone=["old.py"])
+    repo, result, tombstoned = await _reconcile(monkeypatch, found, do_heal, count=2)
+    assert heals == [["x.py", "y.py"]]
+    assert tombstoned == []
+    assert (result.files_planned, result.files_done, result.partial) == (2, 2, False)
+    detail = json.loads(repo.state["reconcile"]["detail"])
+    assert (detail["missing"], detail["backfilled"], detail["healed"]) == (1, 2, 0)
+    assert detail["gone"] == 1
+    assert repo.state["reconcile"]["value"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_a_missing_path_the_backfill_fails_leaves_its_slot_to_the_stale_heal(monkeypatch):
+    """A missing path whose ingest fails without a refusal spends no slot of the count: the
+    stale heal gets it, so failing missing paths do not starve the stale ones."""
+    heals: list[list[str]] = []
+
+    async def do_heal(repo, cfg, head, paths, **k):
+        heals.append(list(paths))
+        if paths == ["x.py", "y.py"]:  # the backfill: y.py fails to ingest
+            return HealResult(files=1, errors=1, attempted=2)
+        return HealResult(files=len(paths), attempted=len(paths))
+
+    found = _found({"x.py": "b1", "y.py": "b2"}, ["src/a.cpp", "src/b.cpp"])
+    repo, _, _ = await _reconcile(monkeypatch, found, do_heal, count=2)
+    assert heals == [["x.py", "y.py"], ["src/a.cpp"]]
+    detail = json.loads(repo.state["reconcile"]["detail"])
+    assert (detail["backfilled"], detail["missing"], detail["healed"]) == (1, 1, 1)
+    assert repo.state["reconcile"]["value"] == "1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("missing", "stale", "counts", "stale_left"),
+    [
+        ({"x.py": "b1", "y.py": "b2", "z.py": "b3"}, ["src/a.cpp"], (2, 1, 0), "1"),
+        ({}, ["src/a.cpp", "src/b.cpp", "src/c.cpp"], (0, 0, 1), "2"),
+    ],
+    ids=["backfill", "stale heal"],
+)
+async def test_a_heal_the_pass_budget_stopped_runs_no_heal_after_it_and_still_tombstones(
+    monkeypatch, missing, stale, counts, stale_left
+):
+    """The pass budget stops the first heal of the run, the backfill or the stale heal,
+    after two of its three paths: no stale heal runs after a stopped backfill, the gone path
+    is still tombstoned within what the heal left of the count (a tombstone reads no file),
+    and the pass row counts the stopped heal's paths and records its cut. `counts` is the
+    detail's (missing, backfilled, healed)."""
+    heals: list[list[str]] = []
+
+    async def do_heal(repo, cfg, head, paths, **k):
+        heals.append(list(paths))
+        return HealResult(files=1, attempted=2, partial=True)
+
+    found = _found(missing, stale, gone=["old.py"])
+    repo, result, tombstoned = await _reconcile(monkeypatch, found, do_heal, count=5)
+    first_heal = list(missing) if missing else stale
+    assert heals == [first_heal]
+    assert tombstoned == ["old.py"]
+    assert (result.files_planned, result.files_done, result.resume) == (3, 2, "o/n:heal@2/3")
+    detail = json.loads(repo.state["reconcile"]["detail"])
+    assert (detail["missing"], detail["backfilled"], detail["healed"]) == counts
+    assert detail["gone"] == 1
+    assert repo.state["reconcile"]["value"] == stale_left
+
+
+@pytest.mark.asyncio
+async def test_a_reconcile_that_finds_only_missing_paths_logs_what_it_backfilled(
+    monkeypatch, caplog
+):
+    """With no stale path the reconcile still logs its line: the paths it backfilled, those
+    ingest refused and the paths still missing."""
+
+    async def do_heal(repo, cfg, head, paths, **k):
+        return HealResult(files=len(paths), attempted=len(paths))
+
+    found = _found({"x.py": "b1", "y.py": "b2", "z.py": "b3"}, [])
+    with caplog.at_level("WARNING", logger="loom.workers.code_ingest"):
+        await _reconcile(monkeypatch, found, do_heal, count=2)
+    assert "0 of 10 paths stale" in caplog.text
+    assert "healed 0; 2 backfilled, 0 refused, 1 still missing" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_reconcile_that_refuses_every_missing_path_counts_no_missing(monkeypatch, caplog):
+    """A first index whose unruly files are all refused records no heal debt: each was
+    taken on, answered, and recorded as refused, and its line counts them."""
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as ingest_budget
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
@@ -857,9 +1010,11 @@ async def test_a_reconcile_that_refuses_every_missing_path_counts_no_missing(mon
             "server.embedding.embedder.get_embedder",
             new=lambda: type("E", (), {"model_name": "m"})(),
         ),
+        caplog.at_level("WARNING", logger="loom.workers.code_ingest"),
     ):
         await w._maybe_reconcile(repo, _Cfg(), HEAD, ingest_budget.CodeIngestResult())
     detail = json.loads(repo.state["reconcile"]["detail"])
+    assert "healed 0; 0 backfilled, 2 refused, 0 still missing" in caplog.text
     assert detail["missing"] == 0, "a refused file was answered, not left owed"
     assert repo.refused == {"logo.bin": "b1", "model.gguf": "b2"}
     assert detail["backfilled"] == 0
@@ -1120,7 +1275,6 @@ async def test_the_missing_count_keeps_only_the_paths_the_backfill_did_not_take_
     whole missing population."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
-    from server.code.app.index.reconcile import HealResult
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
@@ -1170,7 +1324,6 @@ async def test_a_pass_that_refuses_more_than_2000_paths_records_every_one(monkey
     so none is missing to the next measure of the same commit."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
-    from server.code.app.index.reconcile import HealResult
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
@@ -1275,7 +1428,6 @@ async def test_the_count_does_not_subtract_a_path_that_was_never_ingested(monkey
     refusal the record keeps; subtracting both over-counts what is owed."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
-    from server.code.app.index.reconcile import HealResult
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
@@ -1329,7 +1481,6 @@ async def test_cancelled_peers_stay_owed_and_do_not_look_indexed(monkeypatch):
     dropped were never in `files`, `errors` or `skipped_paths`, so they stay owed."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
-    from server.code.app.index.reconcile import HealResult
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)

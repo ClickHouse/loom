@@ -122,7 +122,8 @@ async def _version(
                     version,
                     c,
                     model,
-                    vector,
+                    vector.values.tolist(),
+                    vector.scale,
                     bytes(32),
                     hidden=False,
                     hidden_passage=0,
@@ -196,7 +197,8 @@ async def test_reuse_reads_one_versions_vectors_and_writes_them_under_the_new_di
                     version,
                     c,
                     OLD,
-                    vector,
+                    vector.values.tolist(),
+                    vector.scale,
                     input_digest(key, text),
                     hidden=False,
                     hidden_passage=0,
@@ -347,6 +349,7 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
         parameters={"ns_id": team.ns_id, "model": NEW},
     )
     for doc, version, chunk in live:
+        vector = _vector(1024)
         row = store.vector_row(
             team.org_id,
             team.ns_id,
@@ -354,7 +357,8 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
             version,
             chunk,
             NEW,
-            _vector(1024),
+            vector.values.tolist(),
+            vector.scale,
             bytes(32),
             hidden=False,
             hidden_passage=0,

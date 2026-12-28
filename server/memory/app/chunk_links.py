@@ -4,8 +4,10 @@ loom.memory_chunk_sources holds one row per chunk x parent memory key x overlapp
 evidence turn. Every memory extracted from a session is a parent of every chunk of
 that session, so the table grows as the cross product. Every writer of the links
 and the export's read go through this module; the read shape is a module constant
-for the analyzer test. The one other read is of the turns a chunk with no live
-parent copies, for memory.ask's probation (`store.lookups.held_by_copied_turns`).
+for the analyzer test. The two other reads are of the turns a chunk with no live
+parent copies, for memory.ask's probation (`store.lookups.held_by_copied_turns`), and
+of the chunks that copy the turns a person erasure deletes with a fact stored apart
+(`store.apart_turns`).
 """
 
 from __future__ import annotations

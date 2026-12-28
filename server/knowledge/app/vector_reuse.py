@@ -6,7 +6,7 @@ The key is the sha256 of the embedding input (`chunking.embed_input_digest`), th
 row's `embed_input_sha256`, read under the write's own org, namespace, model and width: no
 namespace, org or model reuses another's vector, and a retired, erased or held chunk's
 vector is never read. The vectors are read from the namespace's coded copy, and from the
-chunks of a readable shadow, which has none (`vector_copy.holds`).
+chunks of a readable shadow, whose copy may lack one (`vector_copy.complete`).
 The lookup reads first the write's own addresses that hold a document, which answers a
 re-send, a revision, an edit and a re-chunk, then the namespace for the few inputs still
 missing (a text moved to another address), where that read stays under
@@ -154,7 +154,7 @@ async def _lookup(
     failed = False
     try:
         # A readable shadow keeps its chunks' vectors; every other namespace's are its copy's.
-        from_copy = vector_copy.holds(namespace)
+        from_copy = vector_copy.complete(namespace)
         listed = set(source_uris)
         if copies_of and is_mirror_name(namespace):
             # The other sources' copies are read in the statement of the write's own

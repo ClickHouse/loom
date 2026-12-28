@@ -113,6 +113,10 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
+    ("server/knowledge/store/decision_mining.py", "ask_compare"): (
+        "the decision mining queue, outside namespace retention: another link scope's ask "
+        "writes each asked row again whole in its own (org, namespace)"
+    ),
     ("server/knowledge/store/decision_mining.py", "queue_ripe"): (
         "the decision mining queue, outside namespace retention: a held budget writes each "
         "pending or requeued ripe row again whole in its own (org, namespace)"
@@ -170,6 +174,10 @@ COMPUTED_TARGETS = {
         "its staging table: a copy within a namespace copies each chunk's stamps into the "
         "row of the same (org, namespace), and a revision copy sets the target's stamps, "
         "the ones its chunk copy sets"
+    ),
+    ("server/knowledge/store/vector_index.py", "_from_shadow"): (
+        "the document index's rows of a revision copied out of a derived shadow into a graph "
+        "table: binds the target's stamps, the ones its chunk copy sets"
     ),
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"

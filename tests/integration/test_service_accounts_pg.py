@@ -166,6 +166,7 @@ _EVERY_FLAG: dict[str, Any] = {
     "require_audience": True,
     "companion_writer": "writer-bot",
     "declares_derivation": True,
+    "isolates_contexts": True,
     "delegation": "consented",
     "public_client": True,
     "client_id_url": "https://bot.example.com/client.json",
@@ -509,6 +510,7 @@ async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
         "require_audience": True,
         "companion_writer": "writer-bot",
         "declares_derivation": True,
+        "isolates_contexts": True,
     }
 
     assert await machines.forget_namespace(org, "docs", ch=ch) == [name]

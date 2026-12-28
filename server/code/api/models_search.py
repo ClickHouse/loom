@@ -30,7 +30,7 @@ from server.code.api.models_common import (
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, PerItemEcho
 from server.memory.domain.rerank_names import CodeSearchRerankName, RerankName
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_HIDDEN, MCP_HIDDEN
@@ -297,7 +297,7 @@ class CodeSearchInput(
         return bool(self.namespaces or self.repo_group.strip())
 
 
-class CodeSearchOutput(_LessonsOut, AudienceEcho):
+class CodeSearchOutput(_LessonsOut, AudienceEcho, PerItemEcho):
     # File lessons omitted by symbol focus, a token budget, truncation or supersession.
     lessons_left_out: int = 0
 

@@ -52,6 +52,7 @@ def _deployment(monkeypatch: pytest.MonkeyPatch) -> None:
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         return "PRIMER"
 

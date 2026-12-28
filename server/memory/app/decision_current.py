@@ -49,9 +49,11 @@ from server.memory.store import (
     build_revision_row,
     decision_sources,
     get_by_key,
+    identity_key,
     insert_versions_over_heads,
     next_version,
     records,
+    retire_vectors_for_keys,
     serialize_value,
     version_over,
     written_now,
@@ -205,7 +207,8 @@ async def retire_versions(
     ordinal is read while their records stand, so it never falls back to a revision one
     of them holds. A settle that writes leaves a `decision.version` audit row. Answers
     the current record id; None, with nothing written, when no version would remain: the
-    caller deletes the row."""
+    caller deletes the row. A row left stating nothing keeps no vector of the text it
+    stated (`_retire_emptied`)."""
     held = await held_versions(org, namespace, key)
     with own_write_reads():
         history = await records.held_decision_record_history(org, namespace, [key])
@@ -245,6 +248,8 @@ async def retire_versions(
         if purging:
             subject["purged_record_ids"] = sorted(set(purging))
         await audit_version(org, namespace, subject)
+    if states_nothing(record):
+        await _retire_emptied(org, namespace, key)
     return chosen
 
 
@@ -394,6 +399,19 @@ async def _move_row(
         label=label,
     )
     return True
+
+
+async def _retire_emptied(org: str, namespace: str, key: str) -> None:
+    """Retire the vectors older than the decision's emptied row, with tombstones that hold no
+    text, so no search finds it by the text it stated. It runs once the settle is written and
+    audited, outside the row's commit, so a retirement that fails raises; every settle of a
+    stripped current version runs it, so the next one makes it again. A row that states a
+    text is left."""
+    ident = extractor_identity(org, namespace)
+    with decision_reads(), own_write_reads():
+        row = await get_by_key(ident, key, scope=WHOLE_NAMESPACE, fresh=True, strong=True)
+        if row is not None and row.value == "":
+            await retire_vectors_for_keys([(identity_key(row), int(row.version))], bare=True)
 
 
 async def _empty_row(row: MemoryRow, payload: Mapping[str, Any]) -> bool:

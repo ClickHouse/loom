@@ -1230,17 +1230,25 @@ First step: `/v1/health` (`memory_links_behind`) names the cause, and the
 
 ## LoomCodeContentDrift
 
-More entries than the chart's floor and share of the ingest tier's entries have more
-stale paths than one reconcile pass heals (`LOOM_CODE_RECONCILE_HEAL_PER_PASS`), for 3
-hours: content drifts faster than the hourly reconcile repairs it, or the heal fails, so
-positional answers (`code.symbol` lines, `code.enclosing`) are wrong for those files.
-Every tier lag can read 0 meanwhile, since a watermark counts commits walked, not rows
-refreshed.
+More entries than the chart's floor and share of the ingest tier's entries have more stale
+paths left after their last reconcile than one reconcile ingests
+(`LOOM_CODE_RECONCILE_HEAL_PER_PASS`), for 3 hours: content drifts faster than the hourly
+reconcile repairs it, the heal fails, or files missing from the index take the reconcile's
+budget first, so positional answers (`code.symbol` lines, `code.enclosing`) are wrong for
+those files. Every tier lag can read 0 meanwhile, since a watermark counts commits walked,
+not rows refreshed.
 
-First step: the `code_ingest` worker's log for a failing heal.
-`loom code reconcile --namespace NS` lists an entry's stale paths and `--heal`
-re-ingests them ([repairs](code-index-operations.md#repairs)). Heals that succeed and
-still fall behind need a larger `LOOM_CODE_RECONCILE_HEAL_PER_PASS`.
+First step: the `code_ingest` worker's reconcile line for the entry, which gives the paths
+it healed, backfilled, refused and left missing, and its log for a failing heal.
+`loom code reconcile --namespace NS` lists an entry's stale paths and `--heal` re-ingests
+them ([repairs](code-index-operations.md#repairs)). When the paths healed, backfilled and
+refused reach `LOOM_CODE_RECONCILE_HEAL_PER_PASS` and the entry still falls behind, raise
+that setting. When they stop short of it, and the `code_ingest` row in `loom.worker_status`
+for the pass that ran the reconcile has a `heal@` cut for the entry in the `resume` of its
+`detail`, the pass ran out of time first: `LOOM_CODE_INGEST_MAX_PASS_SECONDS` and
+`LOOM_CODE_INGEST_PASS_BUDGET_FRACTION` give it more. While commits wait, so does a larger
+`LOOM_CODE_INGEST_WALK_BUDGET_SHARE`, the share of the pass the commit phase leaves to the
+steps after it, the reconcile among them.
 
 ## LoomVectorIndexBudget
 
@@ -1453,7 +1461,7 @@ an `ivf` copy's is the larger of the rows its probed clusters hold against the s
 threshold and its clusters against the router's 32,768; a graph's is the largest of its
 loaded bytes against the org's share of the index memory, its parts against
 `vector_index_part_budget` and its rebuild time against 22 hours. The
-private memory scope also counts its write-time conflict check's p95 against 200 ms. 0.8
+`private` memory scope also counts its write-time conflict check's p95 against 200 ms. 0.8
 is the default of `vector_method_report_share`; a deployment that changes the setting
 reads the scopes listed at its own share in the report. The watch changes no method.
 
@@ -1819,6 +1827,45 @@ cleanup, is still behind and fires.
 
 The alert stops once every such erasure has completed, or its ledger row is older than 89
 days.
+
+## LoomDerivedTableDeletedShare
+
+More than `knowledge_derived_deleted_share_alert` (0.10 by default) of a link, alias, facet
+or entity table's rows are tombstones, and the table holds more than 100,000 of them, for
+two hours (gauges `loom.derived_table.deleted_share` and `loom.derived_table.deleted_rows`
+by `table`). A retracted link, a removed alias or facet and a retired entity record are
+tombstone rows: a merge keeps the newest version of each key, the tombstone included, so
+they stay, and every scan and `FINAL` read of the table reads them. The
+`knowledge_derived_share` worker reads each table once an hour under the workers' lease, and
+the process that runs it (the workers child by default, else the workers-lease holder) alone
+reports the gauges; its last pass's shares are in `loom workers status`.
+
+Causes: a source whose items are retracted and asserted again on every pass (a reference or
+facet rule whose output changes between passes, an upstream that renames its items); a
+profile change whose backfill retracted the earlier rules' links; a source or catalogue
+removed in bulk.
+
+First step: the namespaces that hold the tombstones (`state = 'retired'` in place of
+`removed != 0` for `entity_records`):
+
+```sql
+SELECT org, namespace, countIf(removed != 0) AS deleted, count() AS rows
+FROM loom.item_links GROUP BY org, namespace ORDER BY deleted DESC LIMIT 20
+```
+
+Then the derivation counts of that namespace's sources (`links_written` and
+`links_retracted` in `loom.item_derivations`): a source that retracts about as many as it
+writes on every pass churns, and its rule or upstream is the fix. Loom removes a link,
+alias or facet tombstone only in a privacy purge of its document or an erasure, and a
+retired entity record only in an erasure. The link, alias and facet rows of documents
+removed for privacy (a source removed with its documents, a source whose credential stayed
+revoked, retention, a delete in their store, an exclusion rule, an opt-out) go within the
+purge's 24 hours ([LoomDocumentPurgeBehind](#loomdocumentpurgebehind)), so the share a
+removed source leaves falls by itself. The share a bulk retraction leaves stays until its
+documents are purged or erased, and the share of `entity_records` after a catalogue's
+records are retired stays until an erasure runs. Raise
+`knowledge_derived_deleted_share_alert` with `loom settings set` when a share is expected
+to stay.
 
 ## LoomPostgresPoolSaturated
 
@@ -2710,19 +2757,33 @@ A source's last successful turn is older than its freshness bound: the sync inte
 `LOOM_KNOWLEDGE_SOURCE_AGE_OBJECTIVE_FACTOR`, or for a source assigned to a worker subject
 the time its copies may go unverified. A source that never succeeded counts from when it
 was added. Every turn stamps `last_synced_at`, a failed or held one too, so the time a
-source last succeeded is kept apart (`last_ok_at` in its sync state). The sync pass
+source last succeeded is kept apart (`last_ok_at` in its sync state). A source that reads
+channels, projects or repositories is no later than the earliest of them that still reads
+([a source's containers](../architecture/document-sources.md#a-sources-containers)), so it
+is behind once one of them passes the bound, though its turns end `ok`. The sync pass
 publishes the count per kind from the states it reads; sources an admin paused are left
-out. The alert's label names the kind alone, never a source or an org.
+out. The alert's label names the kind alone, never a source, a container or an org.
 
 First step: Health → Sources, as an org admin, lists every source with its state, the last
-turn's status and error, and for a status that names its remedy what to do; as a namespace
-admin, `loom knowledge source list` shows the same within one namespace, and prints a line
-on stderr for each source whose upstream API is turned off.
+turn's status and error, and for a status that names its remedy what to do. A source
+behind through one container says `Behind: <container>` in its State cell, and its details
+in Library → Sources list every container with its health and error code. As a namespace
+admin, `loom knowledge source list` shows the same within one namespace, ends a source's
+health line with `, behind in <container>`, and prints a line on stderr for each source
+whose upstream API is turned off.
 
 Causes and remedies:
 
 - A failing status (`failed`, `credential_invalid`, `needs_reconnect`, `blocked`): the
   status and error name it; rotate the credential, reconnect, or fix what the error says.
+- Status `ok`, behind through one container: a Slack channel, Linear project or GitHub
+  repository fails on every turn while the others are read, or one never completed a read.
+  The row's `Behind:` line, `sync.lagging_container` in `knowledge.source.list`, names it,
+  and its entry in `sync.containers` gives its health and error code (`http_503`,
+  `not_found`, `http_404`, `private_unattested`). Fix the access the code names, such as
+  the key's or the installation's reach, or remove the item from the source. A channel or
+  repository that is `stopped` (archived, private, withdrawn from the installation) never
+  holds the source behind.
 - `upstream_disabled`: the upstream's admin turned its API off. No turn runs until a
   namespace admin updates the source or asks for a sync, or a check of the source that
   reads the upstream API passes (`loom knowledge source check`). Ask an admin of the

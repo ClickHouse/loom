@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -14,12 +15,15 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.knowledge.app import mirrors, overlap, source_covering, source_sync
+from server.clients import upstream_draw
+from server.core import upstream_budget
+from server.knowledge.app import mirrors, overlap, source_covering, source_draw, source_sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import TurnResult
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, OBSERVED_ACCESS, KnowledgeSource
 from server.knowledge.store import documents
 from server.knowledge.store import sources as source_store
+from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG = "acme"
 TENANT = "linear:org-1"
@@ -158,6 +162,19 @@ async def test_a_mirrored_source_counts_from_its_mirror(world: _World) -> None:
     assert turn.kind_state[overlap.OVERLAPS_KEY] == {"sid-docs": 7, "sid-ledger": 0}
 
 
+async def test_an_observed_registration_is_counted_in_its_namespaces_mirror(
+    world: _World,
+) -> None:
+    """Fails when an observed registration, whose copies live in its namespace's mirror as
+    a mirrored one's do, is counted in its namespace, which holds none of them."""
+    world.sources = [WIKI, dataclasses.replace(TEAMS, access=OBSERVED_ACCESS), LEDGER]
+    turn = _turn(full=True)
+    await overlap.after_turn(WIKI, {}, turn, deadline=0.0)
+    assert turn.kind_state[overlap.OVERLAPS_KEY] == {"sid-teams": 3, "sid-ledger": 0}
+    theirs = documents.CopySet(MIRROR, "source-id:sid-teams", "#sid-teams")
+    assert [b for _, b in world.counted][0] == theirs
+
+
 async def test_a_shared_source_without_a_tenant_learns_and_keeps_it(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -202,6 +219,39 @@ async def test_a_shared_source_learns_its_tenant_after_any_turn_that_ends_ok(
     await overlap.after_turn(unknown, {}, quiet, deadline=0.0)
     assert asked == ["lin_api_key"] and [s.tenant_key for s in world.inserted] == [TENANT]
     assert overlap.OVERLAPS_KEY not in quiet.kind_state and world.counted == []
+
+
+async def test_a_budget_store_outage_while_the_tenant_is_asked_leaves_the_turn_ok(
+    world: _World, monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeBudgets
+) -> None:
+    """The tenant is asked in a draw scope of its own: an outage there leaves the turn's
+    scope as it was, and a turn whose own scope met one asks for no tenant."""
+    unknown = dataclasses.replace(WIKI, tenant_key="")
+    world.sources = [unknown, TEAMS]
+    asked: list[str] = []
+
+    async def tenant_id(kind: str, credential: Any, config: dict[str, Any]) -> str:
+        asked.append(credential)
+        await upstream_draw.draw()
+        return "org-1"
+
+    async def credential_for(src: KnowledgeSource, *, deadline: float) -> str:
+        return "lin_api_key"
+
+    monkeypatch.setattr(source_covering, "tenant_id", tenant_id)
+    monkeypatch.setattr(source_ops, "credential_for", credential_for)
+    upstream_budgets.down = True
+    deadline = time.monotonic() + 60
+    with source_draw.sync_scope(unknown, deadline=deadline) as draws:
+        turn = _turn()
+        await overlap.after_turn(unknown, {}, turn, deadline=deadline)
+        assert asked == ["lin_api_key"] and world.inserted == []
+        assert not draws.unavailable and source_sync.ends_ok(turn)
+        with pytest.raises(upstream_budget.Unavailable):
+            await upstream_draw.draw()
+        assert draws.unavailable and not source_sync.ends_ok(turn)
+        await overlap.after_turn(unknown, {}, turn, deadline=deadline)
+    assert asked == ["lin_api_key"]
 
 
 async def test_a_rotation_during_the_turn_keeps_its_own_tenant(

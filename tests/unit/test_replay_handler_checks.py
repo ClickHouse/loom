@@ -2129,16 +2129,16 @@ _UNNOTED_CALLERS = {
         "keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
     ),
     ("server/auth/namespace_labels.py", "_spellings"): (
-        "reads the spellings an open publication request may name its holder by. The requests "
-        "found decide which version of a kept row a read shows (`_requested`), not a namespace "
-        "the call acts on; every other call they decide keeps no stored answer (one that names "
-        "`disclosure`, `memory.publish_decline`), is read-only (`memory.get_by_id`, the reads "
-        "that answer what their caller may do with a row's items, `governance.labelled_list`, "
-        "`namespace.worklist`) or is no op (`/v1/whoami`)"
+        "reads the spellings the caller may be named by in an open publication request; it "
+        "admits nobody (`requested` checks each request)"
     ),
     ("server/auth/reach.py", "_person_reach"): (
         "reads what the person a request's audience names reads, which narrows the request "
         "(`authz._audience_step`); it admits nobody"
+    ),
+    ("server/auth/sharing.py", "person_role"): (
+        "reads the grants of a person who is not calling, a connected source's owner, for a "
+        "sync pass (`source_covering._owner_reads`); it admits no caller"
     ),
     ("server/auth/sharing.py", "_claim_limits"): (
         "reads the token's claim alone (`authz.names_namespace`) for the limits it sets"

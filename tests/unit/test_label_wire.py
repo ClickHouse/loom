@@ -23,7 +23,7 @@ from server.memory.domain.labels import Refusal
 from server.operations.applied_fields import APPLIED_FIELDS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.mcp_refusals import refusal_body
-from tests.unit.test_label_derivation_census import IN_NAMESPACE
+from tests.unit.test_label_derivation_census import IN_NAMESPACE, UNLABELLED
 
 MIRROR = "acl-0123456789abcdef01234567"
 
@@ -189,6 +189,7 @@ def test_the_ops_that_take_label_fields_compute_the_label() -> None:
         "working_memory.replace": "handle_working_memory_replace_op",
         "knowledge.source.worker.put": "handle_knowledge_source_worker_put",
         "memory.record.write": "handle_memory_record_write_op",
+        "working_memory.compact": "handle_working_memory_compact_op",
     }
     per_entry = {
         op.name
@@ -205,8 +206,11 @@ def test_the_ops_that_take_label_fields_compute_the_label() -> None:
         "knowledge.source.worker.put_batch",
     }
     marked = {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content or op.ingest}
-    # An op that stores its row in the namespace itself computes the label unmarked.
-    assert set(labelled) | per_entry == marked | set(IN_NAMESPACE)
+    # An op that stores its row in the namespace itself computes the label unmarked, and
+    # one that stores no label computes it only to refuse a labelled write.
+    refuses_labelled = {"working_memory.compact"}
+    assert refuses_labelled <= set(UNLABELLED)
+    assert set(labelled) | per_entry == marked | set(IN_NAMESPACE) | refuses_labelled
 
 
 _ENTRY_LABELS = ("derived_from", "derived_from_complete", "derived_from_run", "labels")

@@ -1042,9 +1042,10 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 ### Link filters
 
-`linked_to` keeps the documents a link reaches from one item, and `not_linked` leaves out
-the documents that hold a link of the relations it names, as they filter
-`knowledge.search` ([link filters](./knowledge.md#link-filters)). The knowledge section
+`linked_to` keeps the documents a link reaches from one item or board, only by the links
+whose attributes hold the values its `attributes` names when it names any, and
+`not_linked` leaves out the documents that hold a link of the relations it names, as they
+filter `knowledge.search` ([link filters](./knowledge.md#link-filters)). The knowledge section
 applies them before it ranks; memory, profile, conversations, tracker, catalogue cards
 and live sources hold no links a filter reads, so each is `skipped` with `filtered_out`,
 which leaves the answer `complete`. The filters are compiled before any section runs:

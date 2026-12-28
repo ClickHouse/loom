@@ -70,6 +70,13 @@ EXEMPT: dict[str, str] = {
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
     "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
     "loom.document_rules": "the name's document rules (a repository id and a switch); no content, and the namespace erasure deletes them",
+    "loom.content_batch_logs": (
+        "a content writer's batches, kept 8 days to replay onto a restored shard: keyed by "
+        "the directory's ids and no name. No read serves them: a writer that takes a bucket's "
+        "lease reads the newest one to close the batch it left open. The erasure step that "
+        "will delete a namespace's rows and give the name a fresh `ns_id` (`content.drop`) is "
+        "not built yet, so until then they leave with the table's TTL"
+    ),
     "loom.document_removals": (
         "removal records: an address, its hash and a cause, no content; a record acts only "
         "on the doc_ids it removed, and a later owner's documents carry new ones"
@@ -79,6 +86,23 @@ EXEMPT: dict[str, str] = {
         "and the deciding principals, no content; a job acts only for the source id it was "
         "written for, which a later owner's source does not carry, and the namespace "
         "erasure deletes them"
+    ),
+    "loom.decision_mining": (
+        "where the decision mining of a source's documents stands: addresses, revisions, "
+        "times and codes, no text; read only by the source id or the document address it was "
+        "written for, and the namespace erasure deletes the rows of both. A later owner's "
+        "registered source has an id of its own; the id of a name's uploads is made from the "
+        "name, so a row left for an upload an earlier owner removed still says where the "
+        "mining of that text at that address ended, which is not mined again, and may name "
+        "decision keys to compare"
+    ),
+    "loom.decision_mining_spend": (
+        "a source's daily spend on mining and on stating decisions again after a removal: "
+        "sums, call counts and removal ids, no address or text; read only by the source id "
+        "it was written for. A later owner's registered source has an id of its own; the id of "
+        "a name's uploads is made from the name, so its uploads' daily budget counts what an "
+        "earlier owner's spent the same UTC day, and nothing else of it is served. Aged out "
+        "after 400 days"
     ),
     "loom.knowledge_source_controls": _SOURCE_CONTROLS,
     "loom.knowledge_source_changes": _SOURCE_CONTROLS,
@@ -345,10 +369,12 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.content_deliveries": "a content send in flight; a random token and a lease end",
     "loom.content_namespaces": (
-        "the content directory's row of a name: its numeric id and shards, no content; the "
-        "namespace erasure gives the name a fresh id (`content_directory.renumber`), so a "
-        "later owner reads none of the earlier id's documents, and the row outlives the "
-        "name's content, so reading it would keep every placed name in use"
+        "the content directory's row of a name: its numeric id and shards, no content. The "
+        "server registers no creation hook, so no name has a row to inherit until a "
+        "deployment switches to content shards. The erasure step that gives a name a fresh "
+        "id (`content_directory.renumber`) is not built yet and must exist before that "
+        "switch. The row outlives the name's content, so reading it would keep every placed "
+        "name in use"
     ),
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (
@@ -394,6 +420,10 @@ PG_EXEMPT: dict[str, str] = {
     # deletes them with those rows.
     "loom.label_sets": "label state: set ids and label entries, no content",
     "loom.label_removals": "label state: removal entries, no content",
+    "loom.publication_requests": (
+        "a request to publish a kept row of the shadow it names: ids, a content hash, the "
+        "people asked, no content; it admits a holder only to that version of the row"
+    ),
     "loom.run_read_items": (
         "read back only by run key (`reads_of`), so no read serves them to an owner of the "
         "name; item addresses, no content, kept `run_reads_retention_days`"

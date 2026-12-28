@@ -29,13 +29,18 @@ import server.observability.budgets as budgets
 import tests.unit.test_restricted_access_row_by_id as by_id_cases
 from server.auth import authz
 from server.core import idempotency, request_work
+from server.core.errors import AuthInsufficientError
+from server.core.label_scope import ItemRef
 from server.identity.domain.read_scope import honours_read_scope
+from server.memory.api.models_labels import Disclosure
+from server.memory.app import disclosure
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.transport import post_rows
 from tests.unit.nesting_transports import probe
 from tests.unit.test_ledger_row_handler_namespace import (
+    _ASKS_THE_RULES,
     _FINDS_IT_FOR,
     _MID,
     _UNHELD,
@@ -58,6 +63,7 @@ from tests.unit.test_restricted_access_row_by_id import (
 
 _FOUND = {"found": True}
 _MISSING = {"found": False}
+_ITEM = ItemRef("docs~mirror", "doc://plan")  # an item of a mirrored document
 _TRANSPORTS = pytest.mark.parametrize("transport", ["http", "mcp"])
 
 
@@ -459,39 +465,58 @@ def test_a_narrowed_token_is_refused_before_the_cache(
 # A function `_FINDS_IT_FOR` lists that looks the id's namespace up only to refuse the
 # call there: (file, function) -> the function its caller answers through once it returns,
 # which drops the namespace the lookup noted. It hands its caller no namespace and a
-# refusal keeps no stored answer, so no stored answer records that namespace as its row's.
+# refusal keeps no stored answer, so no stored answer records that namespace as the row's.
 # The answer of a call that goes on records the lookup's check with the role it asked, and
 # a repeat is asked that role there (`tests/unit/test_replay_handler_checks.py`).
 _ONLY_REFUSES_THERE = {("server/memory/app/share.py", "refuse_unwritten"): "_no_live_row"}
+# A function `_FINDS_IT_FOR` lists that looks the id's namespace up as a viewer, for a
+# call its caller need only read the row to make: (file, function) -> the check its caller
+# awaits before any answer but the one for an id no namespace holds. That check refuses a
+# caller who does not hold the op's role on the namespace the call writes to, so no answer
+# is served on the lookup's role alone. A stored answer records the namespace the lookup
+# noted, and a repeat is asked the op's role there, as for every op by id.
+_READS_THE_ROW_THERE = {
+    ("server/memory/app/disclose_row.py", "_read_row"): (
+        "server/memory/app/disclosure.py",
+        "decide",
+    )
+}
+
+
+def _called(call: ast.Call) -> str:
+    """The name `call` calls a function by: an attribute's last name, or a bare name."""
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
 
 
 def _checks_of_the_rows_namespace(op: Operation) -> list[ast.Call]:
     """Each call in the functions that find the namespace of the row `op` acts on that
-    looks the id's namespace up or passes `files_row=True` to its check. A function of
-    `_ONLY_REFUSES_THERE` is left out: no stored answer records the namespace it looks up
-    as the row's."""
+    looks the id's namespace up or passes `files_row=True` to its check. The functions
+    are the handler, or the lookup `_FINDS_THE_ROW_IN` names for it, every other function
+    `_ASKS_THE_RULES` lists for the op, and the finders `_FINDS_IT_FOR` lists for any of
+    those, or for a finder already among them. A function of `_ONLY_REFUSES_THERE` or of
+    `_READS_THE_ROW_THERE` is left out: a case of its own checks each."""
     handler = inspect.unwrap(op.handler)
     where = (inspect.getmodule(handler).__name__.replace(".", "/") + ".py", handler.__name__)  # type: ignore[union-attr]
+    read = {function for function, name in _ASKS_THE_RULES.items() if name == op.name}
+    assert where in read, op.name
+    while more := {f for f, callers in _FINDS_IT_FOR.items() if callers & read} - read:
+        read |= more
+    reviewed = {*_ONLY_REFUSES_THERE, *_READS_THE_ROW_THERE}
     sources = [_source_that_finds_the_row(op)]
-    for (file, finder), callers in _FINDS_IT_FOR.items():
-        if where in callers and (file, finder) not in _ONLY_REFUSES_THERE:
-            module = inspect.getmodule(handler)
-            assert file == where[0]
-            sources.append(inspect.getsource(getattr(module, finder)))
+    sources += [inspect.getsource(_function_of(f)) for f in sorted(read - reviewed - {where})]
     calls: list[ast.Call] = []
     for source in sources:
         for node in ast.walk(ast.parse(textwrap.dedent(source))):
             if not isinstance(node, ast.Call):
                 continue
-            func = node.func
-            called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
             files_row = any(
                 keyword.arg == "files_row"
                 and isinstance(keyword.value, ast.Constant)
                 and keyword.value.value is True
                 for keyword in node.keywords
             )
-            if called == "namespace_for_id" or files_row:
+            if _called(node) == "namespace_for_id" or files_row:
                 calls.append(node)
     return calls
 
@@ -503,7 +528,9 @@ def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None
     own, which is the role a repeat is checked at; or when one is served to a token
     narrowed below the namespace. A lookup that only refuses the call
     (`_ONLY_REFUSES_THERE`) asks a role of its own and is left out: no stored answer
-    records its namespace as the row's. `memory.instructions_sync`, `credentials.list` and
+    records its namespace as the row's. A lookup for a call its caller need only read the
+    row to make (`_READS_THE_ROW_THERE`) asks viewer and is left out too: its caller
+    answers nothing on that role alone. `memory.instructions_sync`, `credentials.list` and
     `delegation.revoke` admit their caller by their handler's own checks, on several
     namespaces or on none, and note no single namespace a repeat could be checked on, so
     they keep no stored answer. `assistant.feedback.submit` notes the answer's home
@@ -557,17 +584,12 @@ def _awaits(statement: ast.stmt, name: str) -> bool:
     """Whether `statement` is a bare `await` of a call to the function `name`."""
     awaited = statement.value if isinstance(statement, ast.Expr) else None
     call = awaited.value if isinstance(awaited, ast.Await) else None
-    func = call.func if isinstance(call, ast.Call) else None
-    return name in (getattr(func, "attr", None), getattr(func, "id", None))
+    return isinstance(call, ast.Call) and _called(call) == name
 
 
 def _calls(tree: ast.AST, name: str) -> int:
     """How many calls to the function `name` the parsed source `tree` holds."""
-    return sum(
-        isinstance(node, ast.Call)
-        and name in (getattr(node.func, "attr", None), getattr(node.func, "id", None))
-        for node in ast.walk(tree)
-    )
+    return sum(isinstance(node, ast.Call) and _called(node) == name for node in ast.walk(tree))
 
 
 def test_a_lookup_that_only_refuses_leaves_a_stored_answer_no_namespace() -> None:
@@ -597,8 +619,65 @@ def test_a_lookup_that_only_refuses_leaves_a_stored_answer_no_namespace() -> Non
                 textwrap.dedent(inspect.getsource(_function_of((where[0], answer))))
             ).body[0]
             assert isinstance(answered, (ast.FunctionDef, ast.AsyncFunctionDef)), where
-            dropped = [ast.unparse(statement) for statement in answered.body]
-            assert "request_work.drop_row_namespace()" in dropped, (where, answer)
+            statements = [ast.unparse(statement) for statement in answered.body]
+            assert "request_work.drop_row_namespace()" in statements, (where, answer)
+
+
+def test_a_lookup_as_a_viewer_is_answered_past_the_ops_role_or_as_for_no_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a function that calls a finder of `_READS_THE_ROW_THERE` returns
+    before its own statement that awaits the check named beside the finder, other than
+    right after it drops the noted namespace, which is the answer for an id no namespace
+    holds; or when that check passes a caller who does not hold the op's role on the
+    namespace it is asked for, or asks another role there: the call would be answered
+    on the role the lookup asked, below the op's own."""
+    asked: list[tuple[str, Role]] = []
+
+    async def row_in_scope(org: str, namespace: str, role: Role, **kw: Any) -> bool:
+        asked.append((namespace, role))
+        return False
+
+    async def ready() -> bool:
+        return True
+
+    async def may_disclose(org: str, items: Any, *, decision: bool = False) -> bool:
+        return True
+
+    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(disclosure.labels, "per_item_ready", ready)
+    monkeypatch.setattr(disclosure, "person_session", lambda: True)
+    monkeypatch.setattr(disclosure, "may_disclose", may_disclose)
+    for (file, finder), check in _READS_THE_ROW_THERE.items():
+        assert _function_of(check) is disclosure.decide  # the check this case calls
+        for where in _FINDS_IT_FOR[(file, finder)]:
+            (function,) = ast.parse(textwrap.dedent(inspect.getsource(_function_of(where)))).body
+            assert isinstance(function, ast.AsyncFunctionDef), where
+            # A statement of the function's own body, so every return below it follows it.
+            (checked,) = [statement for statement in function.body if _calls(statement, check[1])]
+            assert isinstance(checked, ast.Assign | ast.Expr), where
+            # Awaited where it stands: a call left unawaited or behind a condition decides nothing.
+            awaited = checked.value
+            assert isinstance(awaited, ast.Await) and isinstance(awaited.value, ast.Call), where
+            before = [
+                ast.unparse(block[at - 1]) if at else ""
+                for node in ast.walk(function)
+                for block in (getattr(node, name, None) for name in ("body", "orelse", "finalbody"))
+                if isinstance(block, list)
+                for at, statement in enumerate(block)
+                if isinstance(statement, ast.Return) and statement.lineno < checked.lineno
+            ]
+            assert set(before) <= {"request_work.drop_row_namespace()"}, (where, before)
+            op = OPERATIONS_BY_NAME[_ASKS_THE_RULES[where]]
+            subject = disclosure.Subject(
+                op=op.name, org="o", target="n", items=(_ITEM,), memory_id=_MID, version=1
+            )
+            sent = Disclosure(target="n", disclose_items=[])
+            with pytest.raises(AuthInsufficientError) as refused:
+                asyncio.run(disclosure.decide(subject, sent, dry_run=True, preview_sha256=None))
+            assert refused.value.extra["reason"] == "disclosure_not_allowed", where
+            assert asked == [("n", op.required_role)], where
+            asked.clear()
 
 
 def _stored_with(op: Any, monkeypatch: pytest.MonkeyPatch, note: Any) -> list[str]:

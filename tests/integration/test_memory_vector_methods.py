@@ -173,9 +173,16 @@ class _Memories:
         return dict(r.json())
 
     async def write(self, texts: dict[str, str], *, agent: str = AGENT) -> None:
-        entries = [{"memory_key": key, "value": text} for key, text in texts.items()]
+        entries = [{"memory_key": k, "value": text, "labels": []} for k, text in texts.items()]
         out = await self.op("memory.bulk_set", agent=agent, entries=entries)
         assert all(w["version"] for w in out["written"]), out
+
+    async def write_long(self, texts: dict[str, str]) -> None:
+        """Each long text through `memory.set`, which cuts it into chunks as well:
+        `memory.bulk_set` stores no chunk."""
+        for key, text in texts.items():
+            out = await self.op("memory.set", memory_key=key, value=text, labels=[])
+            assert out["version"], out
 
     async def search(self, query: str, **over: Any) -> dict[str, Any]:
         """A semantic search without reranking or a floor on current results: a page of
@@ -697,7 +704,7 @@ async def _chunk_graphs_ready(ns: _Memories) -> dict[int, dict[str, Any]]:
     """The long memories written and their chunks held, then the namespace's memory and
     chunk graphs ready: the scan's answer to a passage of each memory of `QUERIED_LONG`,
     taken before, which ranks that memory first."""
-    await ns.write({_long_key(i): _long_text(i) for i in range(LONG)})
+    await ns.write_long({_long_key(i): _long_text(i) for i in range(LONG)})
     await eventually(
         lambda: ns.held(LONG), max_wait=30, interval=0.5, description="every memory held"
     )
@@ -783,7 +790,7 @@ async def test_a_long_memory_set_again_is_ranked_by_its_new_chunks(
     ns = _Memories(client, me)
     await _chunk_graphs_ready(ns)
     i = QUERIED_LONG[0]
-    await ns.write({_long_key(i): _revised_text(i)})
+    await ns.write_long({_long_key(i): _revised_text(i)})
     revised = _revised_text(i)[1600:2000]
     answer = await eventually(
         lambda: _through_chunk_graph(ns, ch_client, revised),
@@ -828,7 +835,7 @@ async def test_a_clustered_ivf_scope_serves_the_scans_pages_through_both_copies(
     ns = _Memories(client, me)
     memories = KEYS + LONG
     await ns.write({_key(i): _text(i) for i in range(KEYS)})
-    await ns.write({_long_key(i): _long_text(i) for i in range(LONG)})
+    await ns.write_long({_long_key(i): _long_text(i) for i in range(LONG)})
     await eventually(
         lambda: ns.held(memories), max_wait=30, interval=0.5, description="every memory held"
     )
@@ -893,7 +900,7 @@ async def test_a_clustered_ivf_scope_serves_the_scans_pages_through_both_copies(
         assert "index_fallback" not in str(answer.get("degraded")), answer["degraded"]
 
     # The server reads the `band` rows with the `build` rows that serve.
-    await ns.write({_long_key(LONG): _long_text(LONG)})
+    await ns.write_long({_long_key(LONG): _long_text(LONG)})
 
     async def filed() -> dict[str, dict[str, Any]] | None:
         async with _in_process.stores() as ch:

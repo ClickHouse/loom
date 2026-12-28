@@ -325,7 +325,7 @@ def test_once_every_process_mines_apart_the_counts_are_those_the_mining_pass_kep
 
     monkeypatch.setattr(app.instances, "fleet_at_cached", fleet)
     monkeypatch.setattr(decision_mining, "kept_counts", kept)
-    monkeypatch.setattr(mining_view.mining_spend, "today", spent)
+    monkeypatch.setattr(mining_view.mining_spend, "for_day", spent)
     monkeypatch.setattr(decision_mining, "backfilling", backfilling)
     entry = _listed()["design-decks"]
     sync = entry.sync

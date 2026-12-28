@@ -1914,10 +1914,12 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "tracker.namespaces": "the trackers a duplicate check or a tracker search read",
     },
     "code.search": {
+        "applied": _APPLIED,
         "lessons": "the memories about the top hits' files, beside the hits",
         "legs_timed_out": _SKIPPED,
     },
     "code.symbol": {
+        "applied": _APPLIED,
         "lead": "the first definition's callers and tests",
         "candidates": "source pointers when nothing resolved, which are no find",
         "uses": "the lines that mention the definitions' name",
@@ -1949,7 +1951,7 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "named in `field_classes_custom`, which a grant may list; not the grants of `rows`",
     },
     "namespace.audit": {"skipped": _SKIPPED},
-    "namespace.validate": {"skipped": _SKIPPED},
+    "namespace.validate": {"applied": _APPLIED, "skipped": _SKIPPED},
     "namespace.tune": {
         "skipped": _SKIPPED,
         "code_skipped": "why the code source drafted less, beside `skipped`",

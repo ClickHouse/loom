@@ -2241,3 +2241,111 @@ def test_a_fix_names_the_entry_it_replaces_as_one_word(tmp_path: Path) -> None:
         "codex",
         "--name=-staging",
     ]
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_doctor_checks_the_tools_with_the_registered_reader_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: str,
+) -> None:
+    reader = _jwt(sub="reader", org="acme", namespaces=["support"], ns_roles={"support": "viewer"})
+    url = "https://loom.test/mcp?toolset=recall&schema_profile=compact&connect=notes"
+    served = ["loom_memory_get", "loom_search"]
+
+    def probe(address, body, token, timeout):
+        assert address == url and token == reader and body["method"] == "tools/list"
+        return 200, {"result": {"tools": [{"name": name} for name in served]}}
+
+    monkeypatch.setattr(dc, "mcp_post", probe)
+
+    def post(base, op, body, token, timeout):
+        assert op == "namespace.list_mine" and token == reader
+        return 200, {
+            "token_roles_read": True,
+            "rows": [
+                {
+                    "namespace": "support",
+                    "token_role": "viewer",
+                    "kind": "memory",
+                    "status": "active",
+                }
+            ],
+        }
+
+    def run():
+        if client == "codex":
+            return dc.codex_checks(
+                tmp_path, "https://loom.test", env={"READER": reader}, post_json=post
+            )
+        return dc.claude_code_checks(tmp_path, "https://loom.test", env={}, post_json=post)
+
+    if client == "codex":
+        (tmp_path / ".codex").mkdir()
+        (tmp_path / ".codex" / "config.toml").write_text(
+            '[mcp_servers.old]\nurl = "https://loom.test/mcp?toolset=coding"\n'
+            f'[mcp_servers.loom]\nurl = "{url}"\nbearer_token_env_var = "READER"\n'
+        )
+    else:
+        (tmp_path / ".claude").mkdir()
+        entry = {"url": url, "headers": {"Authorization": "Bearer " + reader}}
+        old = {"url": "https://loom.test/mcp?toolset=coding"}
+        (tmp_path / ".claude.json").write_text(
+            json.dumps({"mcpServers": {"old": old, "loom": entry}})
+        )
+    checks = run()
+    name = f"client:{client}:tools"
+    assert _grades(checks)[name] == "PASS" and "read only" in _detail(checks, name)
+    assert _grades(checks)[f"client:{client}:plugin"] == "PASS"
+    assert _grades(checks)[f"client:{client}:registrations"] == "WARN"
+    served.append("loom_op")
+    assert _grades(run())[name] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"namespaces": ["*"], "roles": ["viewer"]},
+        {"namespaces": ["team"], "ns_roles": {"team": "writer"}},
+        {"namespaces": ["team", "secret"], "roles": ["viewer"]},
+    ],
+)
+def test_guided_reader_rejects_a_broader_credential(monkeypatch, claims):
+    from server.operations.agent_connection import LOOKUP
+
+    def probe(*args):
+        return 200, {"result": {"tools": [{"name": t} for t in LOOKUP]}}
+
+    monkeypatch.setattr(dc, "mcp_post", probe)
+    check = dc._check_listing("n", "https://loom.test", "toolset=recall", _jwt(**claims), LOOKUP)
+    assert check[1] == "FAIL"
+
+
+def test_guided_code_limit_fix_preserves_the_registration() -> None:
+    url = "https://loom.test/mcp?toolset=recall&schema_profile=compact"
+    assert dc.connection_tools(url) is None
+    assert dc.codex_limits_check([("team", {"url": url + "&connect=notes"})]) == []
+    checks = dc.codex_limits_check([("team", {"url": url + "&connect=project"})])
+    fix = _detail(checks, "client:codex:mcp-limits")
+    assert "loom install" not in fix
+    assert "[mcp_servers.team.tools.loom_code_read]" in fix
+    assert "loom_op" not in fix
+
+
+def test_guided_project_checks_current_membership_and_kind() -> None:
+    claims = {
+        "namespaces": ["team", "code-demo"],
+        "ns_roles": {"team": "writer", "code-demo": "viewer"},
+    }
+    team = {"namespace": "team", "kind": "memory", "status": "active", "token_role": "writer"}
+    code = {"namespace": "code-demo", "kind": "code", "status": "active", "token_role": "viewer"}
+
+    def problem(rows: list[dict[str, str]], read: bool = True) -> str:
+        failure = dc._grant_problem("entry", claims, {"rows": rows, "token_roles_read": read})
+        return failure[1] if failure else "PASS"
+
+    assert problem([code, team]) == "PASS"
+    assert problem([team, code], False) == "WARN"
+    assert problem([team]) == "FAIL"
+    assert problem([team, {**code, "kind": "tracker"}]) == "FAIL"
+    assert problem([{**team, "token_role": "viewer"}, code]) == "FAIL"

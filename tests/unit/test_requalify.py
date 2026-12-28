@@ -328,7 +328,7 @@ def test_a_lost_word_drops_the_computed_rung_at_once() -> None:
     def rung(detail: dict[str, Any]) -> str:
         caps, _ = conformance.qualified(src, detail)
         computed = modes.mode(
-            caps, data_set, Terms("allowed"), None, team_namespace=False, permissioned=False
+            caps, data_set, Terms("allowed"), None, team_namespace=False, access="namespace"
         ).computed
         return computed.name
 

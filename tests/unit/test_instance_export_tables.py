@@ -371,6 +371,11 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.sql_access",
         }
     ),
+    "a person's presents of their own connected account to an observed source: the "
+    "manifest lists the source to register again, and each person presents to it again on "
+    "the target by their own act, after its notice": frozenset(
+        {"loom.knowledge_source_presenters"}
+    ),
     "a decision's review records, each naming its reviewer: a carried decision keeps its "
     "attestation (`verified_by`), which the target folds as its confirmation while it holds "
     "no record (`review_state.adopted`), and the target's people review it again": frozenset(

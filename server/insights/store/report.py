@@ -22,7 +22,15 @@ def _filter(params: dict[str, Value], condition: Filter) -> str:
     return f"{test} ({args})" if condition.op == "IN" else f"{test} {args}"
 
 
-def _field(field: Field) -> str:
+def _field(params: dict[str, Value], slots: dict[str, str], field: Field) -> str:
+    if field.cases:
+        # A set has six columns: its subquery selects the one a member is matched by.
+        tests = [
+            f"source_uri IN (SELECT source_uri FROM {doc_sets.table(slots[name])}), "
+            f"{_bind(params, label)}"
+            for name, label in field.cases
+        ]
+        return f"multiIf({', '.join(tests)}, {_bind(params, field.other)})"
     expression = field.column
     for function in reversed(field.functions):
         expression = f"{function}({expression})"
@@ -52,7 +60,9 @@ def statement(report: Report, db: str, org: str, namespace: str) -> tuple[str, d
         source = doc_sets.table(slots[report.sets[0]])
     else:
         return "SELECT 1", params
-    columns = ", ".join(f"{_field(field)} AS _r{i}" for i, field in enumerate(report.fields))
+    columns = ", ".join(
+        f"{_field(params, slots, field)} AS _r{i}" for i, field in enumerate(report.fields)
+    )
     prefix = "SELECT DISTINCT" if report.distinct else "SELECT"
     sql = f"{prefix} {columns} FROM {source}"
     if report.by_tag:
