@@ -11,7 +11,7 @@ each question is cut the same way. Two recall@10 figures, averaged over the ques
 - int8: the exact int8 scan's top 10 against the exact float top 10 at the prefix. It
   passes at `INT8_FLOOR` or above, 0.005 below the 0.991-0.994 measured on 16k-380k
   chunks: a scan closer to the float one passes too.
-- codes: the windows with the best `code_score` of the question's 4-bit levels against
+- codes: the windows with the best `code_scores` of the question's 4-bit levels against
   their sign codes, the top `CANDIDATES`, rescored by int8, against the exact int8 top 10.
   It passes at `CODES_FLOOR` or above. The top `NARROW` is reported beside it, the depth
   the vector leg's first round rescores.

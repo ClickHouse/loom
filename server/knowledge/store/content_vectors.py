@@ -7,7 +7,7 @@ chunk, model)`, so a keyed read names its content version first."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import numpy as np
 
@@ -35,28 +35,32 @@ _LIVE = (
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "GROUP BY doc_key, content_version HAVING argMax(state, head_version) = 'live'"
 )
-# Each chunk of a live version, whether it has a vector under the model and whether it is
-# queued for one, with the identity of its segment.
-# The union's flags are named apart from the aggregates, which would shadow them.
+# Each chunk of a live version during a change of model, whether it has a vector under the
+# serving model and under the new one and whether it is queued under the new one, with the
+# identity of its segment. The union's flags are named apart from the aggregates, which
+# would shadow them.
 _CHUNKS = (
-    "SELECT doc_key, content_version, chunk, max(s) AS seg, max(v) AS vec, max(q) AS queued, "
-    "anyIf(org, s = 1) AS org, anyIf(namespace, s = 1) AS namespace, "
+    "SELECT doc_key, content_version, chunk, max(s) AS seg, max(sv) AS served, max(v) AS vec, "
+    "max(q) AS queued, anyIf(org, s = 1) AS org, anyIf(namespace, s = 1) AS namespace, "
     "anyIf(agent, s = 1) AS agent, anyIf(user_id, s = 1) AS user_id, "
     "anyIf(session_id, s = 1) AS session_id FROM ("
-    "SELECT doc_key, content_version, chunk, 1 AS s, 0 AS v, 0 AS q, org, namespace, "
+    "SELECT doc_key, content_version, chunk, 1 AS s, 0 AS sv, 0 AS v, 0 AS q, org, namespace, "
     "agent, user_id, session_id FROM segments "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     f"AND (doc_key, content_version) IN ({_LIVE}) "
-    "UNION ALL SELECT doc_key, content_version, chunk, 0, 1, 0, '', '', '', '', '' FROM vectors "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String} "
-    "UNION ALL SELECT doc_key, content_version, chunk, 0, 0, 1, '', '', '', '', '' "
+    "UNION ALL SELECT doc_key, content_version, chunk, 0, model = {serving:String}, "
+    "model = {model:String}, 0, '', '', '', '', '' FROM vectors "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND model IN ({serving:String}, {model:String}) "
+    "UNION ALL SELECT doc_key, content_version, chunk, 0, 0, 0, 1, '', '', '', '', '' "
     "FROM embed_queue "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String}"
     ") GROUP BY doc_key, content_version, chunk"
 )
-_WITHOUT_VECTOR = (
-    "/* content:chunks_without_vector */ SELECT count() AS missing, "
-    f"countIf(queued = 0) AS unqueued FROM ({_CHUNKS}) WHERE seg = 1 AND vec = 0"
+_BACKFILL = (
+    "/* content:chunks_without_vector */ SELECT countIf(served = 1 AND vec = 0) AS behind, "
+    "countIf(served = 0) AS unserved, countIf(vec = 0) AS unembedded, "
+    f"countIf(vec = 0 AND queued = 0) AS unqueued FROM ({_CHUNKS}) WHERE seg = 1"
 )
 # Queued at their version's own time, so a drain that takes the newest first takes the
 # namespace's new writes ahead of them.
@@ -202,19 +206,38 @@ async def any_queued(client: ch.ContentShardClient, org_id: int, ns_id: int, mod
     return bool(await client.query_all(_ANY_QUEUED, _space(org_id, ns_id, model)))
 
 
-async def without_vector(
-    client: ch.ContentShardClient, org_id: int, ns_id: int, model: str
-) -> tuple[int, int]:
-    """The namespace's live chunks on the shard with no vector under `model`, and those of
-    them not queued for one: an exact read of its segments, heads, vectors and queue."""
-    rows = await client.query_all(_WITHOUT_VECTOR, _space(org_id, ns_id, model))
-    return (int(rows[0]["missing"]), int(rows[0]["unqueued"])) if rows else (0, 0)
+class Backfill(NamedTuple):
+    """An exact read of a namespace's live chunks on a shard while it changes model."""
+
+    # With a vector under the serving model and none under the new one.
+    behind: int
+    # With no vector under the serving model.
+    unserved: int
+    # With no vector under the new model, and of those, the ones not queued for one.
+    unembedded: int
+    unqueued: int
 
 
-async def requeue(client: ch.ContentShardClient, org_id: int, ns_id: int, model: str) -> int:
+def _switch(org_id: int, ns_id: int, serving: str, model: str) -> dict[str, Any]:
+    return {**_space(org_id, ns_id, model), "serving": serving}
+
+
+async def backfill(
+    client: ch.ContentShardClient, org_id: int, ns_id: int, serving: str, model: str
+) -> Backfill:
+    """What the namespace's space under `model` on the shard lacks beside its space under
+    `serving`: an exact read of its segments, heads, vectors and queue."""
+    (row,) = await client.query_all(_BACKFILL, _switch(org_id, ns_id, serving, model))
+    return Backfill(*(int(row[name]) for name in Backfill._fields))
+
+
+async def requeue(
+    client: ch.ContentShardClient, org_id: int, ns_id: int, serving: str, model: str
+) -> int:
     """Queue under `model` each live chunk of the namespace on the shard that has no vector
-    under it and is not queued for one: the chunks queued."""
-    return await client.execute(_REQUEUE, _space(org_id, ns_id, model), dedup=False)
+    under it and is not queued for one, during its change from `serving`: the chunks
+    queued."""
+    return await client.execute(_REQUEUE, _switch(org_id, ns_id, serving, model), dedup=False)
 
 
 async def delete_space(

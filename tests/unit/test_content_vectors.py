@@ -16,6 +16,7 @@ import pytest
 from server.core.vectors.prefix import project
 from server.embedding import content as content_embedding
 from server.embedding.fake import FakeNGramEmbedder
+from server.embedding.prefix import PrefixEmbedder
 from server.knowledge.app import content_vectors as reuse_app
 from server.knowledge.app.content_vectors import NewChunk, Version
 from server.knowledge.domain import content_vectors as cv
@@ -236,6 +237,7 @@ async def test_a_document_with_no_live_version_reads_nothing() -> None:
 
 @pytest.fixture
 def provider(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    monkeypatch.setattr(settings, "embedding_provider", "")
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     monkeypatch.setattr(settings, "embedding_dim", 3072)
     monkeypatch.setattr(settings, "content_embedding_model", "")
@@ -277,6 +279,33 @@ def test_a_content_model_wider_than_the_model_or_of_another_model_is_refused(
     with pytest.raises(ValueError, match=refusal):
         settings.content_model()
     assert refusal in str(settings.content_model_refusal(named))
+
+
+def test_the_content_model_of_the_fake_embedder_cuts_the_label_it_stores(
+    provider: pytest.MonkeyPatch,
+) -> None:
+    """The fake embedder stores its vectors as `fake-ngram-<embedding_dim>` whatever
+    `embedding_model` says, so the content model names that label, and the prefix embedder
+    over it takes the model a placement and a boot accept and refuses the one they
+    refuse."""
+    provider.setattr(settings, "embedding_model", "fake-ngram-1024")
+    served = FakeNGramEmbedder(dim=3072)
+    assert served.model_name == "fake-ngram-3072"
+    assert settings.content_model() == "prefix:1024:fake-ngram-3072"
+    assert PrefixEmbedder(base=served, spec=settings.content_model()).dim == 1024
+    assert settings.content_model_refusal("prefix:1024:fake-ngram-1024") is not None
+    with pytest.raises(ValueError):
+        PrefixEmbedder(base=served, spec="prefix:1024:fake-ngram-1024")
+
+
+def test_the_content_model_of_a_local_model_named_otherwise_cuts_local(
+    provider: pytest.MonkeyPatch,
+) -> None:
+    provider.setattr(settings, "embedding_provider", "local")
+    provider.setattr(settings, "embedding_model", "bge-small")
+    provider.setattr(settings, "embedding_dim", 384)
+    assert settings.content_model() == "prefix:384:local"
+    assert settings.content_model_refusal("prefix:384:bge-small") is not None
 
 
 def test_the_content_model_is_not_a_live_setting() -> None:

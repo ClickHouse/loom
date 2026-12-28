@@ -1,13 +1,14 @@
-"""Content namespaces' vectors of record and their change of model on a Postgres database and
-ClickHouse shard databases of the test's own (LOOM_PG_DSN, LOOM_CH_*)
+"""Content namespaces' vectors of record and their change of model on a Postgres database
+and ClickHouse shard databases of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 (docs/architecture/content-shards.md#vectors-of-record,
 docs/architecture/content-shards.md#a-change-of-model): a placement names the content model;
-a writer's reuse reads one version's vectors through the key prefix and writes them back under
-the new version's digest; a switch queues the live chunks the new model lacks, flips once
-they have vectors, and deletes the old model's vectors (by a patch part, with no mutation),
-codes, centres and queued chunks of that namespace alone, under its journal path; and a boot
-that changes the model again retires a switch's space, which a step deletes before the next
-switch starts."""
+a writer's reuse reads one version's vectors through the key prefix and writes them back
+under the new version's digest; a switch queues the live chunks the new model lacks, flips
+once the new space holds every chunk the serving one does, a chunk written meanwhile and
+queued under both included, and deletes the old model's vectors (by a patch part, with no
+mutation), codes, centres and queued chunks of that namespace alone, under its journal path;
+and a boot that changes the model again retires a switch's space, which a step deletes
+before the next switch starts."""
 
 from __future__ import annotations
 
@@ -276,7 +277,7 @@ def _walk(node: Any) -> list[dict[str, Any]]:
     return found
 
 
-async def test_a_switch_flips_once_every_live_chunk_has_a_new_vector_and_deletes_the_old_space(
+async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_and_deletes_it(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, ch_client: Any
 ) -> None:
     org = unique_org("cv-switch")
@@ -363,6 +364,25 @@ async def test_a_switch_flips_once_every_live_chunk_has_a_new_vector_and_deletes
         "namespace": "team",
     }
     await client.insert("metering", [drained])
+    # A document written meanwhile: its chunk is queued and counted under both models, with
+    # no vector yet, so neither space has it and the flip does not wait for it.
+    await _head(client, team, 3, VERSION + 3, "live", 1)
+    await _version(client, team, 3, VERSION + 3, 1, ())
+    for model in (OLD, NEW):
+        written = {
+            "org_id": team.org_id,
+            "ns_id": team.ns_id,
+            "doc_key": _doc(3),
+            "content_version": VERSION + 3,
+            "chunk": 0,
+            "model": model,
+            "org": org,
+            "namespace": "team",
+            "agent": "writer",
+        }
+        await client.insert("embed_queue", [written])
+        counted = {**drained, "metric": store.unembedded_metric(model), "value": 1}
+        await client.insert("metering", [counted])
 
     parts = {
         str(name)
@@ -380,6 +400,9 @@ async def test_a_switch_flips_once_every_live_chunk_has_a_new_vector_and_deletes
     for table in ("vectors", "vector_codes", "vector_centres", "embed_queue"):
         assert await _count(client, table, team, OLD) == 0, table
     assert await _count(client, "vectors", team, NEW) == len(live)
+    # Document 3's chunk still counts under NEW; OLD's count went with its space.
+    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == 1
+    assert await store.unembedded(client, team.org_id, team.ns_id, OLD) == 0
     assert await _count(client, "vectors", wiki, OLD) == 2
     assert await _count(client, "vector_codes", wiki, OLD) == 2
     assert await _count(client, "vector_centres", wiki, OLD) == 1

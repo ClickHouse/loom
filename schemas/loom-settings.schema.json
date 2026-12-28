@@ -3239,7 +3239,7 @@
         "content_embedding_model": {
           "default": "",
           "type": "string",
-          "description": "Content namespaces' embedding model under the Postgres authority (docs/architecture/content-shards.md#vectors-of-record): \"\" is `prefix:1024:<embedding_model>`, the model's vectors cut to 1,024 dims and renormalised, or its own width when narrower; `prefix:<dims>:<embedding_model>` names another width, at most the model's. A change switches each content namespace to it from the next boot."
+          "description": "Content namespaces' embedding model under the Postgres authority (docs/architecture/content-shards.md#vectors-of-record): \"\" is `prefix:1024:<served>`, the served embedder's vectors cut to 1,024 dims and renormalised, or its own width when narrower, where `<served>` is the label it stores vectors under (`embedding_model` for a provider's model); `prefix:<dims>:<served>` names another width, at most the model's. A change switches each content namespace to it from the next boot."
         },
         "content_model_switches": {
           "default": 4,

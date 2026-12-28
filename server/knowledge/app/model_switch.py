@@ -12,9 +12,11 @@ time:
 - `retired` names the models whose space is being deleted: the old serving model after a
   flip, or a model a boot abandoned. `advance` deletes them once a read of the row confirms
   it still retires them, then clears them.
-- Once `metering` and an exact read of the shards agree that every live chunk has a vector
-  under the second model, `advance` names it alone and retires the old one, in one
-  compare-and-set, then deletes the old space.
+- Once `metering` and an exact read of the shards agree that the second model's space holds
+  every live chunk the serving space holds, `advance` names it alone and retires the old
+  one, in one compare-and-set, then deletes the old space. A chunk written meanwhile, queued
+  under both, holds it back only while the serving space has its vector and the new one not
+  yet.
 
 A boot decides, under the switches' lock (`start_at_boot`): every switching row is pointed
 at the configured content model, the model it switched to retired, and the rows that are
@@ -69,43 +71,52 @@ async def start_at_boot() -> list[Entry]:
                 "another width of it"
             )
     async with content_directory.writing() as w:
-        written = await content_directory.start_switches(
-            w, model, settings.content_model_switches, redirect=True
-        )
+        written = await content_directory.redirect_switches(w, model)
+        written += await content_directory.start_switches(w, model, settings.content_model_switches)
     if written:
         log.info("content model switch: %d namespaces pointed at the content model", len(written))
     return written
 
 
-async def _covered(entry: Entry, model: str) -> bool:
-    """Whether every live chunk of the namespace has a vector under `model`. Not while a
-    shard's `metering` count is above 0 and it has chunks queued under the model; else an
-    exact read of each shard counts its live chunks without a vector, queues those not
-    queued yet, and moves the count to what it found, so a count that drifted either way
-    is put right."""
+async def _covered(entry: Entry) -> bool:
+    """Whether the space of the model `entry` switches to holds every live chunk the serving
+    space holds. A chunk written meanwhile is queued under both, so neither space has it
+    until the drain embeds it. Not while a shard's `metering` counts more chunks without a
+    vector under the new model than under the serving one (the difference is the backfill
+    still to do) and it has chunks queued under the new one; else an exact read of each
+    shard counts the live chunks with a serving vector and no new one, queues under the new
+    model those without a vector not queued yet, and moves both models' counts to what it
+    found, so a count that drifted either way is put right."""
+    serving, model = entry.models
     clients = [await content_directory.client(s) for s in entry.shard_ids()]
     counts = []
     for client in clients:
-        counted = await store.unembedded(client, entry.org_id, entry.ns_id, model)
-        if counted > 0 and await store.any_queued(client, entry.org_id, entry.ns_id, model):
+        counted = [
+            await store.unembedded(client, entry.org_id, entry.ns_id, m) for m in entry.models
+        ]
+        if counted[1] > counted[0] and await store.any_queued(
+            client, entry.org_id, entry.ns_id, model
+        ):
             return False
         counts.append(counted)
     covered = True
     for client, counted in zip(clients, counts, strict=True):
-        missing, unqueued = await store.without_vector(client, entry.org_id, entry.ns_id, model)
-        if unqueued:
-            await store.requeue(client, entry.org_id, entry.ns_id, model)
-        if missing != counted:
-            await store.count_unembedded(
-                client,
-                entry.org_id,
-                entry.ns_id,
-                model,
-                missing - counted,
-                org=entry.org,
-                namespace=entry.namespace,
-            )
-        covered = covered and not missing
+        found = await store.backfill(client, entry.org_id, entry.ns_id, serving, model)
+        if found.unqueued:
+            await store.requeue(client, entry.org_id, entry.ns_id, serving, model)
+        missing = (found.unserved, found.unembedded)
+        for m, was, now in zip(entry.models, counted, missing, strict=True):
+            if now != was:
+                await store.count_unembedded(
+                    client,
+                    entry.org_id,
+                    entry.ns_id,
+                    m,
+                    now - was,
+                    org=entry.org,
+                    namespace=entry.namespace,
+                )
+        covered = covered and not found.behind
     return covered
 
 
@@ -139,17 +150,17 @@ async def _retire(entry: Entry) -> Entry:
 
 async def advance(entry: Entry) -> Entry:
     """Take the next step of `entry`'s change of model, as its row names it: delete the
-    spaces it retires, or queue the chunks the new space lacks, or flip to it once it
-    covers every live chunk and delete the old one. The row as it then stands; `entry`
-    itself when there is no step to take, or when another step or a boot changed the row
-    first. A namespace that is not `active` waits."""
+    spaces it retires, or queue the chunks the new space lacks, or flip to it once it holds
+    every live chunk the serving space holds and delete the old one. The row as it then
+    stands; `entry` itself when there is no step to take, or when another step or a boot
+    changed the row first. A namespace that is not `active` waits."""
     if entry.state != "active" or (len(entry.models) < 2 and not entry.retired):
         return entry
     if entry.retired:
         return await _retire(entry)
-    serving, model = entry.models
-    if not await _covered(entry, model):
+    if not await _covered(entry):
         return entry
+    serving, model = entry.models
     async with content_directory.writing() as w:
         flipped = await content_directory.set_models(w, entry, (model,), (serving,))
     if flipped is None:

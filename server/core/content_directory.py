@@ -668,16 +668,21 @@ _START = (
 )
 
 
-async def start_switches(
-    w: Writing, model: str, limit: int, *, redirect: bool = False
-) -> list[Entry]:
-    """Start switching to `model` the active rows that serve another model and are not
-    switching, while at most `limit` rows switch: those naming two models or retiring one.
-    With `redirect` (a boot's choice), first point every switching row at `model`. The
-    rows written."""
+async def redirect_switches(w: Writing, model: str) -> list[Entry]:
+    """Point every switching row, one naming two models or retiring one, at `model`: a
+    boot's choice. The rows written."""
     await w.conn.execute(_SWITCH_LOCK)
-    rows = list(await w.conn.fetch(_REDIRECT, model)) if redirect else []
-    rows += await w.conn.fetch(_START, model, limit)
+    return await _written(w, await w.conn.fetch(_REDIRECT, model))
+
+
+async def start_switches(w: Writing, model: str, limit: int) -> list[Entry]:
+    """Start switching to `model` the active rows that serve another model and are not
+    switching, while at most `limit` rows switch. The rows written."""
+    await w.conn.execute(_SWITCH_LOCK)
+    return await _written(w, await w.conn.fetch(_START, model, limit))
+
+
+async def _written(w: Writing, rows: Sequence[Mapping[str, Any]]) -> list[Entry]:
     written = [await _entry_of(w.conn, str(row["org"]), row) for row in rows]
     for org in dict.fromkeys(e.org for e in written):
         await w.bump(org)

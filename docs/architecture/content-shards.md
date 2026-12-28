@@ -568,17 +568,19 @@ no lease and runs no mutation.
 ## Vectors of record
 
 A content namespace embeds with `content_embedding_model`, read only under the Postgres
-authority: `prefix:<dims>:<embedding_model>`, the served model's vectors cut to their first
-`dims` coordinates and renormalised, at most the model's width. When the setting is empty
-it is `prefix:1024:<model>`, the width a 1,024-dimension prefix passed on five BEIR sets
+authority: `prefix:<dims>:<served>`, the served embedder's vectors cut to their first `dims`
+coordinates and renormalised, at most the model's width, where `<served>` is the label the
+served embedder stores its vectors under (`embedding_model` for a provider's model, the fake
+embedder's `fake-ngram-<embedding_dim>`). When the setting is empty it is
+`prefix:1024:<served>`, the width a 1,024-dimension prefix passed on five BEIR sets
 ([results](../benchmarks/results.md#document-search-at-a-1024-dimension-prefix)), or the
-model's own width when that is narrower. A label of another model, or wider than
-`embedding_dim`, is refused by a placement and by a boot whose cell has content
-namespaces. A namespace embeds with the models its directory row names, never the
-configured one: a search with its serving model, a chunk with each model it is queued
-under (`server/embedding/content.py`). A search over memories and documents embeds its
-query once and cuts the document query from the same vector at the serving model's width.
-Memories keep the full width; no float copy of a content vector is kept.
+model's own width when that is narrower. A label the prefix embedder would refuse, one of
+another label or wider than `embedding_dim`, is refused by a placement and by a boot whose
+cell has content namespaces. A namespace embeds with the models its directory row names,
+never the configured one: a search with its serving model, a chunk with each model it is
+queued under (`server/embedding/content.py`). A search over memories and documents embeds
+its query once and cuts the document query from the same vector at the serving model's
+width. Memories keep the full width; no float copy of a content vector is kept.
 
 A chunk version's vector under a model is one `vectors` row
 (`server/knowledge/domain/content_vectors.py`, `server/knowledge/store/content_vectors.py`):
@@ -640,6 +642,15 @@ A boot decides, under one Postgres advisory lock that every write of a switch ta
 So every switching row then serves or switches to the configured model, and a step that
 frees a switch starts the next one toward the model its row now serves.
 
+A placement and a boot read their own process's setting, so a change of it is done only once
+a boot follows the last replica still on the old one. While the change rolls out, a replica
+on the old setting places a new namespace under the old model; unless the end of a running
+switch starts that namespace's switch, it waits for the next boot, and its searches work
+meanwhile, since every model cuts the one served model. A replica on the old setting that
+boots before the rollout ends points every switching row back at the old model, retiring the
+space built so far, and the next boot on the new setting points them forward again. After a
+rollout, restarting one replica starts any switch the old replicas left behind.
+
 A step (`advance`) takes the next of these, and is safe to repeat or to run twice at once:
 
 1. A row that retires models: once a read of the row confirms it still retires them, the
@@ -652,14 +663,19 @@ A step (`advance`) takes the next of these, and is safe to repeat or to run twic
    delete reads every part of the namespace's partition.
 2. A row building a model: the writer queues each chunk it writes under both models and
    counts each chunk without a vector in `metering` under `unembedded_chunks:<model>`, a
-   signed delta its embedding takes back. While a shard counts chunks and has some queued
-   under the model, the step reads no more. Otherwise it reads the shard exactly: each live
-   chunk without a vector under the model, queueing those not queued at their version's own
-   time, so they drain behind the namespace's new writes, and it writes the delta that
-   moves the count to what it found, so a count that drifted, as when two steps queue the
-   same chunks at once, is put right by the next exact read.
-3. Once no live chunk lacks a vector, one compare-and-set names the new model alone and
-   retires the old one, and the step deletes it as in 1.
+   signed delta its embedding takes back, so the new model's count less the serving model's
+   is the backfill still to do. While a shard counts more chunks under the new model than
+   under the serving one and has some queued under the new one, the step reads no more.
+   Otherwise it reads the shard exactly: the live chunks with a serving vector and no new
+   one, and each live chunk without a new vector, queueing those not queued at their
+   version's own time, so they drain behind the namespace's new writes. It writes the deltas
+   that move both models' counts to what it found, so a count that drifted, as when two
+   steps queue the same chunks at once, is put right by the next exact read.
+3. Once no live chunk has a serving vector and no new one, so the new space holds every
+   chunk the serving one does, one compare-and-set names the new model alone and retires the
+   old one, and the step deletes it as in 1. A chunk written meanwhile is queued under both,
+   so it holds the flip back only from its serving vector's landing to its new one's, and
+   writes between steps do not keep a switch open.
 
 The deletes run under the `knowledge.model_switch` path of the governance journal, a
 housekeeping path: no search embeds with the space they remove. A namespace that is not

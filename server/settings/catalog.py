@@ -45,7 +45,7 @@ from pydantic import (
 from server.core import claim_conditions, star_patterns
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGINS
 from server.core.document_formats import route_key
-from server.core.embedding_space import configured_provider
+from server.core.embedding_space import configured_provider, served_label
 from server.core.mcp_revisions import check_revisions
 from server.core.numbers import parse_budget_value
 from server.core.ttl_cache import parse_entries as parse_cache_entries
@@ -6770,11 +6770,12 @@ class ModelSettings(BaseModel):
     # embedding space needs a full re-embed.
     embedding_model: str = "fake-ngram-3072"
     # Content namespaces' embedding model under the Postgres authority
-    # (docs/architecture/content-shards.md#vectors-of-record): "" is
-    # `prefix:1024:<embedding_model>`, the model's vectors cut to 1,024 dims and
-    # renormalised, or its own width when narrower; `prefix:<dims>:<embedding_model>` names
-    # another width, at most the model's. A change switches each content namespace to it
-    # from the next boot.
+    # (docs/architecture/content-shards.md#vectors-of-record): "" is `prefix:1024:<served>`,
+    # the served embedder's vectors cut to 1,024 dims and renormalised, or its own width
+    # when narrower, where `<served>` is the label it stores vectors under
+    # (`embedding_model` for a provider's model); `prefix:<dims>:<served>` names another
+    # width, at most the model's. A change switches each content namespace to it from the
+    # next boot.
     content_embedding_model: str = ""
     # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
     # (relative: under the working directory), one directory per alias and revision; a
@@ -8156,31 +8157,37 @@ class ProviderSettings(ModelSettings):
 
     def content_model(self) -> str:
         """`content_embedding_model` as content namespaces embed with it, read only under
-        the Postgres authority: "" is `prefix:<dims>:<embedding_model>` at 1,024 dims, or
-        at `embedding_dim` when that is narrower. ValueError for a label
+        the Postgres authority: "" is `prefix:<dims>:<served label>` at 1,024 dims, or at
+        `embedding_dim` when that is narrower. ValueError for a label
         `content_model_refusal` refuses."""
         label = self.content_embedding_model.strip()
         if not label:
-            return f"prefix:{min(CONTENT_DIMS, self.embedding_dim)}:{self.embedding_model}"
+            return f"prefix:{min(CONTENT_DIMS, self.embedding_dim)}:{self._served_label()}"
         if why := self.content_model_refusal(label):
             raise ValueError(f"LOOM_CONTENT_EMBEDDING_MODEL={label!r}: {why}")
         return label
 
     def content_model_refusal(self, label: str) -> str | None:
-        """Why this process cannot embed content with `label`, or None when it can: the
-        label must be a prefix of `embedding_model` at most `embedding_dim` wide."""
+        """Why this process cannot embed content with `label`, or None when it can: as the
+        prefix embedder checks, the label must cut the label the served embedder stores
+        (`embedding_space.served_label`) to at most `embedding_dim` dims."""
+        served = self._served_label()
         parsed = parse_prefix_label(label)
-        if parsed is None or parsed[1] != self.embedding_model:
+        if parsed is None or parsed[1] != served:
             return (
-                f"content namespaces embed with prefix:<dims>:{self.embedding_model}, the "
-                "embedding model's vectors cut"
+                f"content namespaces embed with prefix:<dims>:{served}, the served model's "
+                "vectors cut"
             )
         if parsed[0] > self.embedding_dim:
             return (
-                f"{parsed[0]} dims is wider than {self.embedding_model}'s "
-                f"{self.embedding_dim}; name a narrower prefix"
+                f"{parsed[0]} dims is wider than {served}'s {self.embedding_dim}; "
+                "name a narrower prefix"
             )
         return None
+
+    def _served_label(self) -> str:
+        provider = configured_provider(self.embedding_provider, self.embedding_model)
+        return served_label(provider, self.embedding_model, self.embedding_dim)
 
     def feature_map(self) -> dict[str, str]:
         """`inference_feature_map_json` parsed: Loom feature -> the gateway's."""
