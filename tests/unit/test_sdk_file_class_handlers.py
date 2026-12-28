@@ -458,7 +458,16 @@ def test_the_report_can_use_an_alias_for_the_first_decoder(alias: str) -> None:
 
 @pytest.mark.parametrize(
     "guard",
-    ["True or value", "value or 1", "not (False and value)", "True or (value and self)"],
+    [
+        "True or value",
+        "value or 1",
+        "not (False and value)",
+        "True or (value and self)",
+        "(True or value) is True",
+        "(False and value) is False",
+        "bool(True or value)",
+        "True if True else value",
+    ],
 )
 def test_a_name_in_a_short_circuited_test_does_not_make_a_later_match_reachable(guard: str) -> None:
     changed = _PATTERN.replace(
@@ -479,3 +488,8 @@ def test_a_name_in_a_short_circuited_test_does_not_make_a_later_match_reachable(
 def test_a_disabled_retry_cannot_supply_evidence(prefix: str, guard: str) -> None:
     changed = prefix + _RETRY.replace("isinstance(self.title, bytes)", guard)
     _check(_READING, _COPY, changed, ())
+
+
+def test_a_private_method_can_also_be_replaced_by_its_mangled_name() -> None:
+    first = _CATCH.replace("def load", "def __load") + "Reader._Reader__load = other\n"
+    _check(_CHECKS, first, _PATTERN, ())

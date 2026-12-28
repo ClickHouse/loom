@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom.file_class_operands import _barriers, _constant_guard
 from loom.file_conflicts import only_implementation
 from loom.file_intent import sentences, simple_report
-from loom.file_keyed_records import replacements
+from loom.file_keyed_records import private_member, replacements
 from loom.file_scoped_pairs import (
     directories_agree,
     indexed_class,
@@ -315,6 +315,7 @@ def sites(
                 if (
                     not isinstance(fn, ast.FunctionDef)
                     or fn.name in globals_in_class
+                    or private_member(cls.name, fn.name)
                     or (cls.name, fn.name) in changed
                     or fn.decorator_list
                     or bool(getattr(fn, "type_params", ()))

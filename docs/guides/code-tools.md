@@ -347,10 +347,11 @@ above. Named declarations usually take precedence. In a Python-only catalog,
 the source index checks the operands for a default path built from a root
 and a field even when a filename matches. It also verifies supported pairs
 of constructor questions even when both class names identify files.
-When two classes in different files handle a decoding problem, the
-client can verify a field copy and a retry on that field or a tagged
-decoding error and a prefix check. This takes precedence over names
-in Python catalogs up to 1 MiB with the optional parser installed.
+For two classes in different files, you can ask where one copies a
+field and where the other retries decoding that field. You can also
+ask how one class reports a decoding error and where the other checks
+for a prefix match. In Python source catalogs up to 1 MiB with the
+optional parser installed, these checks take precedence over names.
 If the catalog abstains, the source index can suggest files for a question
 of up to 256 ASCII characters. It compares whole files, 48-term passages
 and declarations.

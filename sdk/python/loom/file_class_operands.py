@@ -229,17 +229,18 @@ def _prefix(branch: ast.If, inputs: set[str], writes: Counter[tuple[str, str]]) 
 
 
 def _constant_guard(step: ast.If) -> bool:
-    # A name in a short-circuited operand need not affect the branch.
-    pending = [step.test]
-    while pending:
-        test = pending.pop()
-        if isinstance(test, ast.BoolOp):
-            pending.extend(test.values)
-        elif isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-            pending.append(test.operand)
-        elif not any(isinstance(n, ast.Name) for n in ast.walk(test)):
+    # Comparisons and calls can wrap a short-circuited expression.
+    seen_name = False
+    for node in ast.walk(step.test):
+        if isinstance(node, ast.Name):
+            seen_name = True
+        if isinstance(node, ast.BoolOp) and any(
+            not any(isinstance(n, ast.Name) for n in ast.walk(operand)) for operand in node.values
+        ):
             return True
-    return False
+        if isinstance(node, ast.IfExp):
+            return True
+    return not seen_name
 
 
 def _barriers(body: list[ast.stmt], *, straight_line: bool = False) -> set[ast.stmt]:
