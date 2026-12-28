@@ -107,14 +107,16 @@ const fetchMock = vi.fn(async (path: string, _init: { body: string; signal?: Abo
   const next = answers.length > 1 ? answers.shift() : answers[0];
   return json(next ?? listed(REPORT));
 });
-/** The bodies of the list reads, without the dashboard's `consumer`. */
+/** The bodies of the list reads that name `unresolved`, without the dashboard's `consumer`:
+ *  the Content section's own list read, for the source's extractors, names none. */
 const reads = () =>
   fetchMock.mock.calls
     .filter(([path]) => path === LIST)
     .map(([, init]) => {
       const { consumer: _consumer, ...body } = JSON.parse(init.body) as Record<string, unknown>;
       return body;
-    });
+    })
+    .filter((body) => "unresolved" in body);
 const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
 
 async function open() {

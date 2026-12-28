@@ -12,7 +12,7 @@ import pytest
 
 from server.cli._client import not_applied_line
 from tests.unit.cli_notes import NOTED, NOTES
-from tests.unit.test_cli_knowledge_source import _answers, _run
+from tests.unit.knowledge_source_cli import answer_every_call, run_source
 
 LIST = ["list", "--namespace", "eng", "--org", "acme"]
 UNRESOLVED = [*LIST, "--unresolved"]
@@ -76,8 +76,8 @@ def test_the_report_prints_in_words_and_the_list_sends_the_field(
 ) -> None:
     """Fails when the flag does not send `unresolved: true`, or a count, group or sample of
     the answer is not printed as served."""
-    sent = _answers(monkeypatch, 200, ANSWER)
-    assert _run(UNRESOLVED) == 0
+    sent = answer_every_call(monkeypatch, 200, ANSWER)
+    assert run_source(UNRESOLVED) == 0
     assert sent == [
         {"op": "knowledge.source.list", "org": "acme", "namespace": "eng", "unresolved": True}
     ]
@@ -89,8 +89,8 @@ def test_the_report_prints_in_words_and_the_list_sends_the_field(
 def test_json_prints_the_answer(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _answers(monkeypatch, 200, ANSWER)
-    assert _run([*UNRESOLVED, "--json"]) == 0
+    answer_every_call(monkeypatch, 200, ANSWER)
+    assert run_source([*UNRESOLVED, "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == ANSWER
 
 
@@ -100,8 +100,10 @@ def test_an_older_server_prints_nothing_and_exits_1(
 ) -> None:
     """Fails when the plain list of a server that ignored the field reads as sources with
     nothing unresolved on standard output."""
-    _answers(monkeypatch, 200, {"sources": [{"name": "tracker_b"}], "ignored_args": ["unresolved"]})
-    assert _run([*UNRESOLVED, "--json"] if as_json else UNRESOLVED) == 1
+    answer_every_call(
+        monkeypatch, 200, {"sources": [{"name": "tracker_b"}], "ignored_args": ["unresolved"]}
+    )
+    assert run_source([*UNRESOLVED, "--json"] if as_json else UNRESOLVED) == 1
     printed = capsys.readouterr()
     assert printed.out == ""
     assert printed.err.splitlines() == [not_applied_line(["unresolved"])]
@@ -111,8 +113,8 @@ def test_an_older_server_prints_nothing_and_exits_1(
 def test_a_caller_answered_no_report_is_told_only_admins_read_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
 ) -> None:
-    _answers(monkeypatch, 200, NOT_ADMIN)
-    assert _run([*UNRESOLVED, "--json"] if as_json else UNRESOLVED) == 1
+    answer_every_call(monkeypatch, 200, NOT_ADMIN)
+    assert run_source([*UNRESOLVED, "--json"] if as_json else UNRESOLVED) == 1
     printed = capsys.readouterr()
     assert printed.out == ""
     assert printed.err.splitlines() == [
@@ -124,15 +126,31 @@ def test_a_caller_answered_no_report_is_told_only_admins_read_it(
 def test_a_refusal_prints_one_line_and_a_bad_flag_exits_2(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _answers(monkeypatch, 403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "refused"}})
-    assert _run(UNRESOLVED) == 1
+    answer_every_call(
+        monkeypatch, 403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "refused"}}
+    )
+    assert run_source(UNRESOLVED) == 1
     printed = capsys.readouterr()
     assert printed.out == ""
     assert len(printed.err.splitlines()) == 1
     assert printed.err.startswith("knowledge.source.list → ")
     with pytest.raises(SystemExit) as refused:
-        _run([*UNRESOLVED, "--zz-no-such-flag"])
+        run_source([*UNRESOLVED, "--zz-no-such-flag"])
     assert refused.value.code == 2
+
+
+@pytest.mark.parametrize("view", ["--progress", "--unread"])
+def test_another_table_beside_the_flag_exits_2_before_any_call(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], view: str
+) -> None:
+    """Fails when `--unresolved` beside `--progress` or `--unread` prints one of them and
+    drops the other."""
+    sent = answer_every_call(monkeypatch, 200, ANSWER)
+    assert run_source([*UNRESOLVED, view]) == 2
+    assert sent == []
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err.splitlines() == ["--unresolved goes without --progress or --unread"]
 
 
 def test_server_strings_print_on_their_own_line(
@@ -147,8 +165,8 @@ def test_server_strings_print_on_their_own_line(
     group["container"] = "issue://example/\x1bapp"
     group["samples"] = ["issue://example/app/99\nforged: 0 unresolved", "issue://\x1b[2Jx"]
     group["unresolved"], group["unresolvable"] = None, -3
-    _answers(monkeypatch, 200, {"sources": [tracker]})
-    assert _run(UNRESOLVED) == 0
+    answer_every_call(monkeypatch, 200, {"sources": [tracker]})
+    assert run_source(UNRESOLVED) == 0
     out = capsys.readouterr().out
     assert "\x1b" not in out
     assert "\x07" not in out
@@ -169,8 +187,8 @@ def test_an_empty_scheme_or_container_prints_in_words(
     tracker = copy.deepcopy(TRACKER)
     group = tracker["unresolved"]["groups"][0]
     group["scheme"], group["container"], group["samples"] = "", "", ["/99"]
-    _answers(monkeypatch, 200, {"sources": [tracker]})
-    assert _run(UNRESOLVED) == 0
+    answer_every_call(monkeypatch, 200, {"sources": [tracker]})
+    assert run_source(UNRESOLVED) == 0
     assert capsys.readouterr().out.splitlines()[1:3] == [
         "  fixed_by · (no scheme) · (no container): 5 unresolved",
         "    /99",
@@ -182,8 +200,8 @@ def test_without_the_flag_the_list_is_the_answer_as_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flags: list[str]
 ) -> None:
     answer = {"sources": [{"name": "tracker_b", "kind": "linear"}]}
-    sent = _answers(monkeypatch, 200, answer)
-    assert _run([*LIST, *flags]) == 0
+    sent = answer_every_call(monkeypatch, 200, answer)
+    assert run_source([*LIST, *flags]) == 0
     assert sent == [{"op": "knowledge.source.list", "org": "acme", "namespace": "eng"}]
     assert json.loads(capsys.readouterr().out) == answer
 
@@ -191,8 +209,8 @@ def test_without_the_flag_the_list_is_the_answer_as_json(
 def test_the_answers_notes_follow_the_words_once(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _answers(monkeypatch, 200, ANSWER | NOTED)
-    assert _run(UNRESOLVED) == 0
+    answer_every_call(monkeypatch, 200, ANSWER | NOTED)
+    assert run_source(UNRESOLVED) == 0
     printed = capsys.readouterr()
     assert printed.out.splitlines() == REPORT
     assert printed.err == NOTES
@@ -224,8 +242,8 @@ def test_each_report_state_has_its_head_line(
 ) -> None:
     """Fails when a source with no report, no checked link, links not walked yet or no check
     time reads as one whose checked links all resolve at a time."""
-    _answers(monkeypatch, 200, {"sources": [entry], "applied": []})
-    assert _run(UNRESOLVED) == 0
+    answer_every_call(monkeypatch, 200, {"sources": [entry], "applied": []})
+    assert run_source(UNRESOLVED) == 0
     assert capsys.readouterr().out.splitlines() == [line]
 
 
@@ -234,8 +252,8 @@ def test_more_groups_than_listed_say_so(
 ) -> None:
     tracker = copy.deepcopy(TRACKER)
     tracker["unresolved"]["truncated"] = True
-    _answers(monkeypatch, 200, {"sources": [tracker]})
-    assert _run(UNRESOLVED) == 0
+    answer_every_call(monkeypatch, 200, {"sources": [tracker]})
+    assert run_source(UNRESOLVED) == 0
     assert capsys.readouterr().out.splitlines() == [
         *REPORT,
         "  more groups than shown: the largest are listed",
@@ -245,6 +263,6 @@ def test_more_groups_than_listed_say_so(
 def test_a_namespace_with_no_source_says_so(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _answers(monkeypatch, 200, {"sources": [], "applied": []})
-    assert _run(UNRESOLVED) == 0
+    answer_every_call(monkeypatch, 200, {"sources": [], "applied": []})
+    assert run_source(UNRESOLVED) == 0
     assert capsys.readouterr().out == "no sources in eng\n"

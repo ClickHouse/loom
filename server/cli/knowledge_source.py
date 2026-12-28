@@ -2953,7 +2953,7 @@ def _unresolved_lines(source: Mapping[str, Any]) -> list[str]:
     if checking:
         head += "; still checking, links not checked yet are in no count"
     elif report.get("checked_at"):
-        head += f" (checked {_utc_minute(report['checked_at'])})"
+        head += f" (checked {_minute(report['checked_at'])})"
     lines = [head]
     for group in report.get("groups") or []:
         if not isinstance(group, Mapping):
