@@ -382,6 +382,13 @@ lease's expiry, and the sender answers `writer_starting`, since nothing was sent
 that was sent and not answered, or that the holder failed with an error it did not expect,
 answers `outcome_unknown`. The sending side is `writer_client`.
 
+A refusal or a bug that the holder's writer meets before the batch's log also answers
+`outcome_unknown`, though nothing was sent. These include a missing directory row or model,
+which only a bug leaves; a local write answers each as an internal error
+([the batch](#the-batch)). The holder's server error does not say how far its writer got, a
+retry meets the same failure, and neither answer names a retry. The holder logs the error
+with its traceback.
+
 ## Settings
 
 | Setting                               | Default | What it does                                                       |
