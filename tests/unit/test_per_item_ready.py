@@ -14,7 +14,7 @@ import pytest
 from server.core import instances, label_scope
 from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.memory.app import labels
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 MARKS = (
     label_scope.PER_ITEM_MIGRATION,
@@ -36,7 +36,7 @@ async def test_every_mark_is_needed(monkeypatch: pytest.MonkeyPatch, reached: se
 
 
 async def test_an_unread_fleet_is_not_ready(monkeypatch: pytest.MonkeyPatch) -> None:
-    fleet_schema(monkeypatch, None)
+    lowest_live(monkeypatch, None)
     monkeypatch.setattr(instances, "get_client", lambda: None)
     assert await labels.per_item_ready() is False
 

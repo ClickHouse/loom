@@ -31,7 +31,7 @@ from tests.integration._delegation import (
 )
 from tests.integration._resources import register_rows, unique_org
 from tests.integration.label_world import boot_label_loader
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 OWNER = "owner@example.com"  # the owner `add_namespace` registers each namespace under
 
@@ -54,7 +54,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "oauth_issuer", ORIGIN)
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
-    fleet_schema(monkeypatch, instances.schema_version())  # this process sends no heartbeat
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     boot_label_loader(monkeypatch)
     instances._fleet.clear()
     set_query_tag("test.working_namespace")

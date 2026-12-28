@@ -57,7 +57,7 @@ from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._resources import grant_rows, register_rows, unique_org
 from tests.integration.label_world import boot_label_loader
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -271,7 +271,7 @@ async def label_server(
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "trusted_callers", GATEWAY)
-    fleet_schema(monkeypatch, instances.schema_version())  # this process sends no heartbeat
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     monkeypatch.setattr(run_reads, "gate", gate)
     instances._fleet.clear()
     run_reads._families.clear()

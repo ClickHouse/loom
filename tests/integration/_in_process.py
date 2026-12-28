@@ -33,7 +33,7 @@ import uvicorn
 from server.core import instances
 from server.transport.request_scope import HTTPApplication
 from tests.integration._stores import drain, stores
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 __all__ = ["BASE_URL", "application", "drain", "listening", "on_port", "run", "served", "stores"]
 
@@ -65,7 +65,7 @@ async def application(
         kept = [op for op in http_transport.ALL_OPERATIONS if op.name not in without]
         monkeypatch.setattr(http_transport, "ALL_OPERATIONS", kept)
 
-    fleet_schema(monkeypatch, instances.schema_version())  # this process sends no heartbeat
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     async with stores():
         await revocation.refresh()
         app = HTTPApplication()

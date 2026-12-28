@@ -64,7 +64,7 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     per_item,
     served,
 )
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -331,7 +331,7 @@ async def test_a_confirmation_of_a_preview_that_recorded_a_copy_waits_for_the_ro
     if carried:
         await w.carry([copy])
     answer = await _preview(w, "r-admin")
-    fleet_schema(monkeypatch, PERSON_PER_ITEM_MIGRATION - 1)
+    lowest_live(monkeypatch, PERSON_PER_ITEM_MIGRATION - 1)
     sent = {"Authorization": f"Bearer {w.tokens['r-admin']}"}
     got = await w.http.post(
         "/v1/erasure.request", json={"org": w.org, **_request(answer)}, headers=sent

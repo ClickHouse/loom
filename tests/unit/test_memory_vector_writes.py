@@ -288,11 +288,11 @@ async def test_the_key_leg_waits_for_the_fleet_and_an_unread_one_writes_none(
     instances._fleet.clear()
     calls: list[Any] = []
 
-    async def fleet_schema(ch: Any) -> int | None:
+    async def fleet_schema_version(ch: Any) -> int | None:
         calls.append(ch)
         return None if len(calls) == 1 else repo.KEY_LEG_MIGRATION
 
-    monkeypatch.setattr(instances, "fleet_schema", fleet_schema)
+    monkeypatch.setattr(instances, "fleet_schema_version", fleet_schema_version)
     monkeypatch.setattr(instances, "get_client", lambda: object())
     assert await repo.key_leg() is False
     assert await repo.key_leg() is True

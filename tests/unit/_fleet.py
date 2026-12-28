@@ -1,5 +1,6 @@
 """Answer the live fleet's heartbeat read that every rollout gate decides by, in a test:
-the rows (`instances.read_live`) or their lowest schema version (`instances.fleet_schema`)."""
+the rows (`instances.read_live`) or their lowest schema version
+(`instances.fleet_schema_version`)."""
 
 from __future__ import annotations
 
@@ -26,14 +27,14 @@ def heartbeats(monkeypatch: pytest.MonkeyPatch, migration: int) -> list[int]:
     return state
 
 
-def fleet_schema(monkeypatch: pytest.MonkeyPatch, lowest: int | None) -> None:
-    """Every live replica runs `lowest` or later, and one runs `lowest`; None for
+def lowest_live(monkeypatch: pytest.MonkeyPatch, version: int | None) -> None:
+    """Every live replica runs `version` or later, and one runs `version`; None for
     heartbeats that cannot be read. Every gate answers from it, cached or not, and the
     answers the cached gates kept are dropped."""
     from server.core import instances
 
     async def read(_ch: Any) -> int | None:
-        return lowest
+        return version
 
-    monkeypatch.setattr(instances, "fleet_schema", read)
+    monkeypatch.setattr(instances, "fleet_schema_version", read)
     instances._fleet.clear()

@@ -662,7 +662,6 @@ async def test_a_whole_namespace_build_is_live_by_the_fleet_of_the_scopes_migrat
     that builds namespaces whole; one at it, or one that cannot be read, holds none, so a
     stale namespace-wide `build` row never counts for a fleet that left that build. A
     spec whose scopes always built apart reads no fleet."""
-    instances._fleet.clear()
     asked: list[int] = []
 
     async def fleet_state_cached(migration: int) -> bool | None:
@@ -674,7 +673,6 @@ async def test_a_whole_namespace_build_is_live_by_the_fleet_of_the_scopes_migrat
     assert asked == [MEMORY_INDEX.scopes_migration]
     assert await index_state.whole_builds_live(replace(MEMORY_INDEX, scopes_migration=0)) is False
     assert asked == [MEMORY_INDEX.scopes_migration]
-    instances._fleet.clear()
 
 
 @pytest.mark.parametrize("live", [True, False], ids=["whole-live", "fleet-at-scopes"])

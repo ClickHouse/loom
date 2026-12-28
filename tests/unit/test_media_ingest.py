@@ -206,16 +206,10 @@ def stt(
         yield chunks()
 
     real_fleet_state = instances.fleet_state
-    real_fleet_state_cached = instances.fleet_state_cached
 
     async def fleet_state(ch: Any, migration: int) -> bool | None:
         if migration != media.MEDIA_MIGRATION:
             return await real_fleet_state(ch, migration)
-        return t.fleet
-
-    async def fleet_state_cached(migration: int) -> bool | None:
-        if migration != media.MEDIA_MIGRATION:
-            return await real_fleet_state_cached(migration)
         return t.fleet
 
     async def seconds_today(org: str, ns: str, **_: Any) -> Any:
@@ -249,7 +243,9 @@ def stt(
     monkeypatch.setattr(blobs, "stream", stream)
     # Under `machines.require_fleet` and the cached gates alike.
     monkeypatch.setattr(instances, "fleet_state", fleet_state)
-    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
+    monkeypatch.setattr(
+        instances, "fleet_state_cached", lambda m: fleet_state(instances.get_client(), m)
+    )
     monkeypatch.setattr(transcribed_audio, "seconds_today", seconds_today)
     monkeypatch.setattr(app_media, "write_worker_event", write_worker_event)
     monkeypatch.setattr(ingest_jobs, "running_in_lane", running_in_lane)

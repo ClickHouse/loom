@@ -253,10 +253,8 @@ def _no_person_found(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _every_process_reads_mail(world: _World) -> None:
-    """Every live process runs the mail sources migration from now, the cached answer of an
-    earlier claim dropped."""
+    """Every live process runs the mail sources migration from now."""
     world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
-    instances._fleet.clear()
 
 
 def test_a_claim_whose_mailboxes_cannot_be_decided_holds_no_budget_share(
@@ -468,7 +466,6 @@ def test_a_mailbox_refused_at_a_later_pass_stops_syncing_and_keeps_its_threads(
 
     monkeypatch.setattr(mail_guard, "facts_for", facts_for)
     world.fleet.update({rules.MAIL_SOURCES_MIGRATION, email_thread.EMAIL_THREAD_SHAPE_MIGRATION})
-    instances._fleet.clear()
     ttl_cache.clear_all()
     shared = {"address": A, "type": "shared", "credential_scope": "mailboxes"}
     claim = threads._admitted(world, A)

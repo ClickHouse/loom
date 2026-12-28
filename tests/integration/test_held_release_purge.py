@@ -26,7 +26,7 @@ from tests.integration import _in_process
 from tests.integration._resources import unique_org
 from tests.integration._sources import seed_source
 from tests.integration.test_knowledge_sources import FOLDER
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 KEY_A = "AKIA" + "Q7" * 8
 KEY_B = "AKIA" + "R8" * 8
@@ -49,7 +49,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncCl
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
 
-    fleet_schema(monkeypatch, instances.schema_version())  # this process sends no heartbeat
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     async with _in_process.stores():
         await revocation.refresh()
         app = HTTPApplication()

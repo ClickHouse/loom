@@ -1650,7 +1650,7 @@ def test_the_cached_fleet_keeps_each_migrations_answer_and_no_failed_read(
     lowest: list[int | None] = [305]
     reads: list[int | None] = []
 
-    async def fleet_schema(_ch: Any) -> int | None:
+    async def fleet_schema_version(_ch: Any) -> int | None:
         reads.append(lowest[0])
         return lowest[0]
 
@@ -1658,7 +1658,7 @@ def test_the_cached_fleet_keeps_each_migrations_answer_and_no_failed_read(
         return asyncio.run(instances.fleet_at_cached(migration))
 
     monkeypatch.setattr(ttl_cache.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(instances, "fleet_schema", fleet_schema)
+    monkeypatch.setattr(instances, "fleet_schema_version", fleet_schema_version)
     assert (ask(305), ask(305)) == (True, True)
     lowest[0] = None
     assert (ask(306), ask(306)) == (False, False)
@@ -1679,14 +1679,14 @@ def test_the_cached_fleet_state_tells_a_fleet_behind_from_one_not_read(
     lowest: list[int | None] = [304]
     reads: list[int | None] = []
 
-    async def fleet_schema(_ch: Any) -> int | None:
+    async def fleet_schema_version(_ch: Any) -> int | None:
         reads.append(lowest[0])
         return lowest[0]
 
     def ask(migration: int) -> bool | None:
         return asyncio.run(instances.fleet_state_cached(migration))
 
-    monkeypatch.setattr(instances, "fleet_schema", fleet_schema)
+    monkeypatch.setattr(instances, "fleet_schema_version", fleet_schema_version)
     assert (ask(305), ask(305)) == (False, False)
     lowest[0] = None
     assert (ask(306), ask(306)) == (None, None)

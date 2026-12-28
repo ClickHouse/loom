@@ -467,13 +467,13 @@ async def read_below_both(ch: Any, migration: int, later: int) -> Below:
     )
 
 
-async def fleet_schema(ch: Any) -> int | None:
+async def fleet_schema_version(ch: Any) -> int | None:
     """The lowest schema version a live replica of any deployment runs, a replica
     without one counted at 0; None when the heartbeats cannot be read or name no live
     replica. Every rollout gate is a comparison with it."""
     try:
         live = await read_live(ch, all_deployments=True)
-        return min((int(r["schema_version"] or 0) for r in live), default=None)
+        return min(map(_version, live), default=None)
     except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
         log.warning("fleet read failed: %s", type(e).__name__)
         return None
@@ -484,7 +484,7 @@ async def fleet_state(ch: Any, migration: int) -> bool | None:
     when the heartbeats cannot be read or name no live replica. For a caller that must
     tell a fleet that cannot be read from one that is behind: one that decides what to
     retire."""
-    lowest = await fleet_schema(ch)
+    lowest = await fleet_schema_version(ch)
     return None if lowest is None else lowest >= migration
 
 
@@ -495,12 +495,12 @@ _fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="core.fleet_at", maxs
 
 
 async def fleet_state_cached(migration: int) -> bool | None:
-    """`fleet_state`'s answer from a read of `fleet_schema`, a True or False kept
-    `FLEET_CACHE_S` per migration in this process; None, a fleet that cannot be read, is
-    kept for no later call."""
+    """`fleet_state`'s answer from a read of `fleet_schema_version`, a True or False
+    kept `FLEET_CACHE_S` per migration in this process; None, a fleet that cannot be read,
+    is kept for no later call."""
     ready = _fleet.get(migration, MISS)
     if ready is MISS:
-        lowest = await fleet_schema(get_client())
+        lowest = await fleet_schema_version(get_client())
         if lowest is None:
             return None
         ready = lowest >= migration
@@ -534,7 +534,12 @@ def rows_below(rows: Iterable[Mapping[str, Any]], migration: int) -> list[Mappin
 
 
 def _below(row: Mapping[str, Any], migration: int) -> bool:
-    return int(row["schema_version"] or 0) < migration
+    return _version(row) < migration
+
+
+def _version(row: Mapping[str, Any]) -> int:
+    """A live row's schema version; a row without one counts as 0."""
+    return int(row["schema_version"] or 0)
 
 
 def build_started_s() -> float | None:

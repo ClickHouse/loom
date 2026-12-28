@@ -46,7 +46,7 @@ from tests.integration import _in_process
 from tests.integration._delegation import add_grant, add_namespace
 from tests.integration._eventually import eventually
 from tests.integration._resources import mirrored_sources_on, unique_org
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -233,7 +233,7 @@ async def test_an_add_before_the_fleet_mark_answers_rollout_incomplete(
     """One live process below the presenter migration holds every observed add back."""
     w = world
     _verdict(monkeypatch, "gdrive", NativePersonListing(True, "", True))
-    fleet_schema(monkeypatch, observed.OBSERVED_MIGRATION - 1)
+    lowest_live(monkeypatch, observed.OBSERVED_MIGRATION - 1)
     refused = await _added(w)
     assert refused.status_code == 503, refused.text[:300]
     detail = _detail(refused)

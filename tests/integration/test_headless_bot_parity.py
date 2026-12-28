@@ -44,7 +44,7 @@ from tests.integration.test_delegation_tokens import (
     _grant_ada,
     _operator,
 )
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -70,7 +70,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     monkeypatch.setattr(settings, "oauth_issuer", ISSUER)
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(settings, "trusted_callers", FRONT_DOOR)
-    fleet_schema(monkeypatch, instances.schema_version())  # this process sends no heartbeat
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     set_query_tag("test.headless_bot_parity")
     async with _in_process.stores() as ch:
         await revocation.refresh()

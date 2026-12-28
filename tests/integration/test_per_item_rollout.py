@@ -22,14 +22,14 @@ from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     served,
     writes,
 )
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
 
 def _fleet(monkeypatch: pytest.MonkeyPatch, *, below: int) -> None:
     """Every live replica runs each migration below `below`, and none at or above it."""
-    fleet_schema(monkeypatch, below - 1)
+    lowest_live(monkeypatch, below - 1)
 
 
 @pytest.mark.parametrize("gate", [PER_ITEM_WRITE_MIGRATION, KEPT_SIDES_MIGRATION])

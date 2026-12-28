@@ -32,7 +32,7 @@ from tests.integration._eventually import eventually
 from tests.integration._item_links import Link, write_links
 from tests.integration._resources import unique_org
 from tests.integration._sources import put_source
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 REPO, OTHER_REPO = "acme/widgets", "acme/gadgets"
 # a repository outside the binding, whose issue `tracker_namespace_issue` stores
@@ -262,7 +262,7 @@ async def synced_issues_corpus(
         updated=15,
     )
 
-    fleet_schema(monkeypatch, instances.schema_version())  # this process sends no heartbeat
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
     monkeypatch.setattr(settings, "tracker_live_serve", True)
     before = current_auth()

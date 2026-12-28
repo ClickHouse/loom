@@ -30,7 +30,7 @@ from server.core.ch import set_query_tag
 from server.knowledge.domain.access_list import AccessList
 from tests.integration import _in_process, _mirrored_copy
 from tests.integration._resources import register_rows, unique_org
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -52,7 +52,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    fleet_schema(monkeypatch, instances.schema_version())  # this process sends no heartbeat
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     set_query_tag("test.bot_reads_as")
     async with _in_process.stores() as ch:
         await revocation.refresh()

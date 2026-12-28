@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from tests.integration._in_process import run
-from tests.unit._fleet import fleet_schema
+from tests.unit._fleet import lowest_live
 
 SWITCH = "knowledge_mirrored_sources_enabled"
 RESTART = "set LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and restart"
@@ -81,7 +81,7 @@ def test_a_red_prerequisite_keeps_mirrors_off_and_every_surface_names_it(
     monkeypatch.setitem(
         mirror_readiness._registered, held.name, dataclasses.replace(held, check=red)
     )
-    fleet_schema(monkeypatch, instances.schema_version())
+    lowest_live(monkeypatch, instances.schema_version())
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     monkeypatch.setattr(mirror_readiness, "_kept", (0.0, False))
 

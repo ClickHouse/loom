@@ -5405,12 +5405,12 @@ def test_a_rolling_turn_reads_the_gate_through_the_process_cache(
     world.files = [_file("doc1", DOCS, REV1)]
     reads: list[Any] = []
 
-    async def _fleet_schema(ch: Any) -> int:
+    async def _fleet_schema_version(ch: Any) -> int:
         reads.append(ch)
         return source_sync.GDRIVE_ROLLING_MIGRATION
 
     monkeypatch.setattr(source_sync.instances, "fleet_at_cached", _FLEET_AT_CACHED)
-    monkeypatch.setattr(source_sync.instances, "fleet_schema", _fleet_schema)
+    monkeypatch.setattr(source_sync.instances, "fleet_schema_version", _fleet_schema_version)
     monkeypatch.setattr(source_sync.instances, "get_client", lambda: None)
     asyncio.run(source_sync.run_sync())
     assert len(reads) == 1
