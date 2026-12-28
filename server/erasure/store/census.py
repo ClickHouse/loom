@@ -212,8 +212,8 @@ class Substrate:
     user_step: str | None
     # The namespace-scope predicate for a table the plain `namespace` column does not
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
-    # asked in the namespace or quoting its memory, a bound in time the rows up to it;
-    # None → the namespace predicate.
+    # asked in the namespace or quoting its memory, a `*_UP_TO` predicate only the rows up
+    # to the second the erasure was recorded in; None → the namespace predicate.
     ns_pred: str | None = None
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
