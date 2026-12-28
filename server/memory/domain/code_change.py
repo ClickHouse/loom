@@ -117,7 +117,7 @@ def clear_times(head: Mapping[str, Any]) -> tuple[datetime | None, datetime | No
     with `content_sha256`) is still true, and when the attestation that binds its current
     text was made; None for one it does not have."""
     sha = hash_text(head.get("content_sha256") or head.get("sha"))
-    bound = attests(head.get("verified_by"), head.get("verified_sha256"), sha)
+    bound = attests(head.get("verified_by"), hash_text(head.get("verified_sha256")), sha)
     return head.get("confirmed_at"), head.get("verified_at") if bound else None
 
 
@@ -575,7 +575,7 @@ def code_removed(states: Sequence[str]) -> bool:
 def held(row: Mapping[str, Any]) -> bool:
     """A person's hold on the memory: pinned, under a lock in force, or verified by a human."""
     verified = verification_state(
-        row.get("verified_by"), row.get("verified_sha256"), row.get("sha")
+        row.get("verified_by"), hash_text(row.get("verified_sha256")), hash_text(row.get("sha"))
     )
     lock = SimpleNamespace(lock_mode=row.get("lock_mode"), lock_until=row.get("lock_until"))
     return bool(row.get("pinned") or effective_mode(lock) or verified == "human")

@@ -328,14 +328,14 @@ def _refusal(raw: dict[str, Any]) -> Exception:
 @pytest.mark.parametrize(
     ("case", "named"),
     [
-        ("no title path", "fetch.thread.title_path"),
-        ("no shape", "fetch.thread.shape"),
-        ("another shape", "fetch.thread.shape"),
-        ("a text path", "reads its body through its thread block"),
+        ("no title path", "fetch.thread.issue_thread.title_path"),
+        ("no shape", "discriminator 'shape'"),
+        ("another shape", "Input tag 'issue'"),
+        ("a text path", "reads its text through its thread block"),
         ("a field profile", "reads no field profile"),
-        ("an unknown key", "fetch.thread.comments.follow_up"),
-        ("33 event fields", "fetch.thread.event_fields"),
-        ("an empty event field", "fetch.thread.event_fields.0"),
+        ("an unknown key", "fetch.thread.issue_thread.comments.follow_up"),
+        ("33 event fields", "fetch.thread.issue_thread.event_fields"),
+        ("an empty event field", "fetch.thread.issue_thread.event_fields.0"),
         ("a text result", "a text result has no paths"),
     ],
 )

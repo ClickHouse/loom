@@ -6,6 +6,7 @@ import http.client
 import importlib.util
 import io
 import json
+import re
 import sys
 import types
 import unittest
@@ -169,6 +170,14 @@ class HermesMemoryProviderTest(unittest.TestCase):
         self.assertEqual(self.open.call_args.kwargs["timeout"], 5.0)
         self.assertNotIn("X-loom-session-protection", request.headers)
         self.assertTrue(response.closed)
+
+    def test_every_request_names_the_providers_build(self):
+        self.reply({"results": []})
+        self.call("loom_recall", {"query": "prior deployment decision"})
+        request, _ = self.sent()
+        version = re.search(r'^version: "([^"]+)"$', (PLUGIN / "plugin.yaml").read_text(), re.M)
+        assert version is not None
+        self.assertEqual(request.get_header("X-loom-sdk"), f"loom-hermes/{version[1]}")
 
     def test_point_fact_identity_survives_session_switch(self):
         self.provider.on_session_switch("resumed-session")

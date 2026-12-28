@@ -1,25 +1,25 @@
-"""An automatic read that checks items reads back the rows a write kept for the caller's
-person (`per_item_scope.OwnKept`), filed under the person's user whatever user the read
-names: `memory.get`, `memory.bulk_get` and `memory.list` take them beside the user
-they name, one row of a key, that user's own first, and a `memory.delete` deletes the
-caller's own kept row of the key with the named user's row, or alone. A delete made in
-process reaches no kept row.
+"""An automatic read that serves the caller's own per-item rows, at `"own"` or `true`, reads
+back the rows a write kept for the caller's person (`per_item_scope.OwnKept`), filed under
+the person's user whatever user the read names: `memory.get`, `memory.bulk_get` and
+`memory.list` take them beside the user they name, one row of a key, that user's own first,
+and a `memory.delete` deletes the caller's own kept row of the key with the named user's
+row, or alone. A delete made in process reaches no kept row.
 
-A defect these fail on: a read that drops the kept term, takes another writer's row, a row
-kept for another person or a labelled row of another user, ranks a kept row above the named
-user's own, answers a key twice, or puts the term (which reads columns outside the sort key)
-before the merge; a read without kept rows, or of no label set of the shadow, whose
-statement changed; a get that serves the kept row before the named user's row under another
-agent; a lookup of the kept row alone that the named user's row hides; a delete that
-reaches a row that is not the caller's own kept row, leaves the kept row of a key it
-deleted, takes the person's shared version of the key with the kept row, or what follows
-the key while that version lives, tombstones a row before every refusal, or, where the
-named user holds no row the caller is served, leaves that user's versions the caller is not
-served, removes them after the kept row or when a refusal answers, or judges a summary the
-caller is not served twice, or not at all when the kept row's removal fails; an in-process
-delete, such as the forget step's under every agent and session, that reaches a kept row;
-a score list that hands its page's rows on under the target's name, or marks its answer
-for a row the authority no longer serves.
+A defect these fail on: a read that drops the kept term, at `"own"` too, or takes it at
+`false`, takes another writer's row, a row kept for another person or a labelled row of
+another user, ranks a kept row above the named user's own, answers a key twice, or puts the
+term (which reads columns outside the sort key) before the merge; a read without kept rows,
+or of no label set of the shadow, whose statement changed; a get that serves the kept row
+before the named user's row under another agent; a lookup of the kept row alone that the
+named user's row hides; a delete that reaches a row that is not the caller's own kept row,
+leaves the kept row of a key it deleted, takes the person's shared version of the key with
+the kept row, or what follows the key while that version lives, tombstones a row before
+every refusal, or, where the named user holds no row the caller is served, leaves that
+user's versions the caller is not served, removes them after the kept row or when a refusal
+answers, or judges a summary the caller is not served twice, or not at all when the kept
+row's removal fails; an in-process delete, such as the forget step's under every agent and
+session, that reaches a kept row; a score list that hands its page's rows on under the
+target's name, or marks its answer for a row the authority no longer serves.
 """
 
 from __future__ import annotations
@@ -397,6 +397,59 @@ async def test_a_kept_row_of_a_set_read_on_the_readers_own_rows_alone_is_read_ba
         IDENTITY, keys, scope=WHOLE_NAMESPACE, ch=ch, own_kept=ANA
     )
     assert [(r.memory_key, r.user_id) for r in bulk] == [("kept", "Ana")]
+
+
+# The scope Ana's check builds for a read that serves her own per-item rows and no per-item
+# document (`include_per_item: "own"`): every set it admits is read on her own rows alone.
+OWN_ROWS = LabelScope(
+    targets=(NS,),
+    own_only={SHADOW: frozenset({SET})},
+    own_actor=ANA.actor,
+    kept_person_entries=KEPT,
+)
+
+
+@_LOCAL
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sent", "read_back"), [("own", True), (False, False)])
+async def test_an_automatic_read_at_own_reads_the_kept_row_back_and_one_at_false_none(
+    monkeypatch: pytest.MonkeyPatch,
+    unbound_scope: None,
+    sent: per_item_scope.Sent,
+    read_back: bool,
+) -> None:
+    """Fails when a store's automatic read at `"own"` under no user leaves out the row a
+    write kept for the reader's person, which its check reads on the reader's own rows
+    alone, or takes another writer's row of that set; or when one at `false`, which serves
+    no per-item row and whose check reads no set that carries items, takes the kept row."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return OWN_ROWS if sent == "own" else LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    facts = per_item_scope.RequestFacts(
+        op="memory.list", transport="http", automatic=True, own_actor=ANA.actor, own_kept=ANA
+    )
+    per_item_scope.bind(per_item_scope.resolve(per_item_scope.CensusClass.BULK, sent, facts))
+    own_kept = per_item_scope.current().own_kept
+    assert own_kept == (ANA if read_back else None)
+    ch = LocalCH(ddl("memory"), *ROWS)
+    rows = await memory_repo.list_by_namespace(
+        IDENTITY, scope=WHOLE_NAMESPACE, ch=ch, order_by="memory_key_asc", own_kept=own_kept
+    )
+    kept = [("kept", "Ana")] if read_back else []
+    assert sorted((r.memory_key, r.user_id) for r in rows) == sorted(
+        [("both", "-"), ("plain", "-"), *kept]
+    )
+    row = await memory_repo.get_by_key(
+        IDENTITY, "kept", scope=WHOLE_NAMESPACE, ch=ch, own_kept=own_kept
+    )
+    assert (row is not None) is read_back
+    keys = ["kept", "other-writer", "other-person", "labelled"]
+    bulk = await memory_repo.get_many_by_keys(
+        IDENTITY, keys, scope=WHOLE_NAMESPACE, ch=ch, own_kept=own_kept
+    )
+    assert [(r.memory_key, r.user_id) for r in bulk] == kept
 
 
 @_LOCAL
@@ -982,36 +1035,47 @@ async def test_a_delete_where_the_user_serves_none_judges_an_unserved_summary_on
 
 
 @pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize(
+    ("step", "error"),
+    [
+        ("_write_tombstone_row", "tombstone insert failed"),
+        # Every step inside it fails open: a stand-in for a failure after the tombstone.
+        ("_retire_followers", "failure after the tombstone"),
+    ],
+)
 @pytest.mark.asyncio
 async def test_a_failed_removal_of_the_kept_row_still_judges_an_unserved_summary(
-    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, shared: bool
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, step: str, error: str, shared: bool
 ) -> None:
-    """Fails when the kept row's removal fails after its tombstone, once the version Ana
-    is not served went, and the summary she is not served that cites the key is left
-    unjudged: a retry finds no such version, so nothing judges that summary. The delete
-    raises and the summary is judged once, as that version's own removal judges it: with
-    no version of the key left it is tombstoned as stored; beside her shared version of
-    the key it is downgraded. The summary she reads stays as stored in both."""
+    """Fails when the kept row's removal fails, once the version Ana is not served went,
+    and the summary she is not served that cites the key is left unjudged: a retry finds
+    no such version, so nothing judges that summary. The delete raises and the summary is
+    judged once, as that version's own removal judges it. A failed tombstone insert leaves
+    the kept row live, so the summary is downgraded with or without her shared version of
+    the key. A failure after the tombstone (`_retire_followers` raising stands in for one)
+    leaves the summary downgraded beside her shared version, and tombstoned as stored with
+    no version of the key left. The summary she reads stays as stored in each."""
     _kept_reads(monkeypatch, store)
     _retired(monkeypatch, summaries=False)
-    retire = handlers._retire_followers
+    original = getattr(handlers, step)
 
     async def failing(existing: Any, **kw: Any) -> None:
         if existing.user_id == "ana":
-            raise RuntimeError("vector retire failed")
-        await retire(existing, **kw)
+            raise RuntimeError(error)
+        await original(existing, **kw)
 
-    monkeypatch.setattr(handlers, "_retire_followers", failing)
+    monkeypatch.setattr(handlers, step, failing)
     served, unserved = _summary(NS), _summary(SHADOW, label_set_id=HIDDEN)
     shared_rows = [_stored(NS, "ana")] if shared else []
     rows = [_stored_kept(), _stored_hidden(), served, unserved, *shared_rows]
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match=error):
         await _delete_as_ana(monkeypatch, store, rows)
     heads = _heads(store)
-    for gone in ((SHADOW, "-", "k"), (SHADOW, "ana", "k")):
-        assert heads[gone]["tombstoned_at"] is not None
+    kept_live = step == "_write_tombstone_row"
+    assert heads[(SHADOW, "-", "k")]["tombstoned_at"] is not None
+    assert (heads[(SHADOW, "ana", "k")]["tombstoned_at"] is None) is kept_live
     unseen = heads[(SHADOW, "-", "summary")]
-    if shared:
+    if kept_live or shared:
         assert (unseen["status"], unseen["tombstoned_at"]) == ("conflicted", None)
         assert unseen["tags"] == ["consolidated", "src:k", "stale-source:k"]
     else:

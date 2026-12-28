@@ -78,9 +78,9 @@ verified email, a verified alias or a person key, confirms with read access.
 alternative), owner, due date or decision maker you give as the decision's new version
 and confirms it as written; --clear owner, due or decision-maker clears one, and its
 category and scenario stay. Loom then stops changing it from its sources: a later change
-waits as a proposed revision. An owner or decision maker given as an email of someone
-with a Loom account, or as a person's address, links the person; other text is kept as a
-name and is not linked. The command prints each people field it sent as stored, with
+waits as a proposed revision. An owner or decision maker given as an email a Loom account
+holds verified, or as a person address you can read, links the person; other text is kept
+as a name and is not linked. The command prints each people field it sent as stored, with
 whether it is linked to a person. `reject`
 marks it wrong: it leaves search and is not mined again from its quote; the reason is
 kept on the review record only. `accept` makes the proposed revision --revision the
@@ -321,8 +321,9 @@ def add_parser(sub: Any) -> None:
         "--owner",
         type=_named,
         metavar="PERSON",
-        help="who carries it out: an email of someone with a Loom account, or a person's "
-        "address, links the person; other text is kept as a name and is not linked",
+        help="who carries it out: an email a Loom account holds verified, or a person "
+        "address you can read, links the person; other text is kept as a name and is not "
+        "linked",
     )
     correct.add_argument("--due", type=_due, metavar="YYYY-MM-DD", help="the date it is due")
     correct.add_argument(

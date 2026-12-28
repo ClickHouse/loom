@@ -263,7 +263,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -626,7 +627,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -871,7 +873,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -1058,7 +1061,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -1302,7 +1306,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -2062,7 +2067,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -3232,7 +3238,8 @@
           ],
           "can_disclose": true,
           "disclosure_target": "x",
-          "can_share": true
+          "can_share": true,
+          "can_request_publication": true
         },
         "format": "x",
         "parser": "x",
@@ -3835,7 +3842,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -4134,7 +4142,8 @@
               ],
               "can_disclose": true,
               "disclosure_target": "x",
-              "can_share": true
+              "can_share": true,
+              "can_request_publication": true
             },
             "format": "x",
             "parser": "x",
@@ -4737,7 +4746,8 @@
                   "mode": "x",
                   "state": "current",
                   "last_synced_at": "2001-02-03T04:05:06Z",
-                  "lag_bound_s": 1
+                  "lag_bound_s": 1,
+                  "mining_queued": 1
                 }
               ],
               "sources_current": 1,
@@ -5384,7 +5394,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -5812,7 +5823,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -6058,7 +6070,8 @@
                   "mode": "x",
                   "state": "current",
                   "last_synced_at": "2001-02-03T04:05:06Z",
-                  "lag_bound_s": 1
+                  "lag_bound_s": 1,
+                  "mining_queued": 1
                 }
               ],
               "sources_current": 1,
@@ -6180,7 +6193,8 @@
                       "mode": "x",
                       "state": "current",
                       "last_synced_at": "2001-02-03T04:05:06Z",
-                      "lag_bound_s": 1
+                      "lag_bound_s": 1,
+                      "mining_queued": 1
                     }
                   ],
                   "sources_current": 1,
@@ -7434,6 +7448,13 @@
           }
         },
         {
+          "field": "citation_prior",
+          "body": {
+            "query": "x",
+            "citation_prior": 1.0
+          }
+        },
+        {
           "field": "collapse_documents",
           "body": {
             "query": "x",
@@ -7945,7 +7966,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -8731,7 +8753,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,

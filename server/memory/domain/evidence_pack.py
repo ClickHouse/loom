@@ -61,6 +61,8 @@ class EvidenceItem:
     # A line the list skips when it does not fit, instead of ending there: a long note
     # (a session hint) that would otherwise cut every shorter line ranked after it.
     skip_if_unfit: bool = False
+    # Keep the stored decision or constraint intact when fitting query snippets.
+    whole: bool = False
     # The served kind state of the row the item prints (`models_kinds.KindState`), which
     # the answer's use guidance carries; None for a row of no kind. Never printed.
     kind_state: Any = None
@@ -240,6 +242,11 @@ def _snippet_shares(
     reserved = [0] * len(items)
     available = room
     for i, (item, call) in enumerate(zip(items, calls, strict=True)):
+        if item.whole:
+            if needs[i] <= room:
+                reserved[i] = needs[i]
+                room -= needs[i]
+            continue
         label = replace(item, text="")
         marked = replace(label, rest_call=item.rest_call or call)
         minimum = min(needs[i], _stored(_line(marked)) + SNIPPET_MIN)
@@ -299,7 +306,9 @@ def cut_to_fit(
             fitted.append(item)
             continue
         if query:
-            fitted.append(_fit_snippet(item, call, terms, share))
+            fitted.append(
+                replace(item, text="") if item.whole else _fit_snippet(item, call, terms, share)
+            )
             continue
         for rest_call in dict.fromkeys([item.rest_call or call, ""]):
             marked = replace(item, rest_call=rest_call)

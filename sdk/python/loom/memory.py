@@ -1329,7 +1329,7 @@ class MemoryClient:
         coalesced or not.
 
         The response also carries the write-time conflict verdict (`conflict_verdict`: clear |
-        merge | duplicate | conflict | refines, or `pending` for a new key whose check runs
+        merge | duplicate | conflict | refines, or `pending` for a write whose check runs
         after the answer and lands on the row's `status`; `wait_for_verdict=True` waits for
         it), the `peers` it was reached against (`memory_id`, `memory_key`, `excerpt`,
         `valid_at`, `similarity`), a `next` hint naming the op to reach for
@@ -3033,6 +3033,10 @@ class MemoryClient:
         `extraction_status()` shows the batch. Use on an agent's hot path.
         `defer=False` extracts inline whatever `extraction_defer_agents` says,
         and returns the written keys; unset leaves the choice to that setting.
+        A call drawn from restricted items (its run or token read items through
+        their per-item check) is extracted in the request whatever `defer`
+        says, taking the model's whole extraction time, and answers
+        `deferred: False`.
 
         Returns a dict with `written: list[{memory_key, version}]`,
         `refused: list[{memory_key, verdict}]` (the extracted facts the write

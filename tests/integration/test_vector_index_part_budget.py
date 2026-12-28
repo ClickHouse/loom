@@ -1,11 +1,13 @@
-"""The part budget of the document graph tables on a real ClickHouse: a namespace's index
+"""The part budget of the document graph tables on a real ClickHouse: each table's budget
+is at most half the max_parts_in_total ClickHouse holds it to, a namespace's index
 is placed in the table with room while the first is at vector_index_part_budget, a build
 that finds every table offered at the budget is held before it is placed while the
 namespace's writes go on and its searches scan, a graph read of a table at the budget's
 default plans within `budget.PLANNING_MS_ESTIMATE`, and such a table loads within
 `budget.LOAD_SECONDS_ESTIMATE`, as a replica loads it after a restart.
 
-A defect these fail on: a placement that ignores a table's parts or its slot row, index
+A defect these fail on: a part limit read from another table or setting than the one
+ClickHouse applies, a placement that ignores a table's parts or its slot row, index
 rows in a table other than the one the slot names, a held build that leaves a partition
 in any graph table or refuses a write, a held namespace a search reads through a graph,
 a build that does not begin once a table has room, and a planning or load time past the
@@ -28,7 +30,6 @@ from typing import Any
 
 import pytest
 
-from server.core import instances
 from server.core.ch import get_client, query_tag
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as engine
@@ -61,6 +62,14 @@ _FILLER = (
     "FROM numbers({n:UInt32}) SETTINGS materialize_skip_indexes_on_insert = <graphs>"
 )
 _ORG_PARTITIONS = "SELECT DISTINCT _partition_id AS pid FROM <table> WHERE org = {org:String}"
+# The server's max_parts_in_total for a table of `loom`, by its engine: a Replicated
+# one's from `<replicated_merge_tree>` over `<merge_tree>`.
+_SERVER_MAX_PARTS = (
+    "SELECT toUInt64(if(engine LIKE 'Replicated%', "
+    "(SELECT value FROM system.replicated_merge_tree_settings WHERE name = 'max_parts_in_total'), "
+    "(SELECT value FROM system.merge_tree_settings WHERE name = 'max_parts_in_total'))) AS n "
+    "FROM system.tables WHERE database = 'loom' AND name = {table:String}"
+)
 _ACTIVE_PARTS = (
     "SELECT count() AS n FROM system.parts WHERE database = 'loom' AND table = {table:String} "
     "AND active"
@@ -171,20 +180,37 @@ async def _indexed_namespace(org: str, docs: int) -> None:
 
 async def _turn(org: str) -> str:
     """One build turn of the org's namespace, in a pass of its own."""
-    ch = get_client()
-    below_age_ms, below_live = await instances.read_below(ch, DOCUMENT_INDEX.migration)
-    _, staging_live = await instances.read_below(ch, DOCUMENT_INDEX.staging_migration)
     env = engine.Pass(
         plane=build.DOCUMENTS,
         model=MODEL,
         width=await _width(),
-        below_age_ms=below_age_ms,
-        below_live=below_live,
-        staging_live=staging_live,
+        fleet=await engine.read_fleet(DOCUMENT_INDEX),
         limit=await budget.limit_bytes(),
         tables=await index_state.graph_slots(DOCUMENT_INDEX),
     )
     return await engine.advance(await index_state.build_state(DOCUMENT_INDEX, org, NS), env)
+
+
+async def test_a_tables_part_budget_is_at_most_half_the_part_limit_it_is_held_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each graph table's part limit is this ClickHouse's default for the table's engine,
+    the Replicated MergeTree one on a Replicated layout, which no graph table's own
+    settings override, and half of it binds the setting above it."""
+    budget.reset_levels()
+    try:
+        limits: dict[str, int] = {}
+        for table in DOCUMENT_INDEX.tables:
+            name = table.removeprefix("loom.")
+            row = await get_client().query_one(_SERVER_MAX_PARTS, {"table": name})
+            limits[table] = int((row or {}).get("n") or 0)
+            assert await budget.max_parts(name) == limits[table], table
+        monkeypatch.setattr(settings, "vector_index_part_budget", 10_000)
+        limit = limits[LAST]
+        expected = min(10_000, limit // 2) if limit else 10_000
+        assert await budget.table_budget(DOCUMENT_INDEX, LAST) == expected
+    finally:
+        budget.reset_levels()
 
 
 async def test_an_index_is_placed_in_the_table_with_room_while_the_first_is_at_the_budget(
@@ -323,7 +349,7 @@ async def test_a_graph_read_of_a_table_at_the_default_budget_plans_within_the_es
                     )
     finally:
         await _drop_org(LAST, org)
-    await get_client().execute("SYSTEM FLUSH LOGS")
+    await get_client().execute("SYSTEM FLUSH LOGS query_log")
     planned: list[int] = []
     for _ in range(20):
         planned = [int(r["us"]) for r in await get_client().query_all(_PLANNED, {"tag": tag})]

@@ -20,6 +20,7 @@ import sys
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from server.core.naming import SHADOW_SUFFIX
 from server.core.pg_registry import folded
 from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
 from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, PERSON_COLUMNS
@@ -30,6 +31,7 @@ from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.delete_marks import MOVE_MARK, PROVEN_TRACE
 from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.memory_types import PROVEN_QUERY
+from server.memory.domain.run_reads import BEGIN, INCOMPLETE, ITEM_INCOMPLETE, PARENT
 from server.memory.domain.trust import (
     ACTOR_SUBJECT,
     HUMAN_PREFIX,
@@ -56,6 +58,15 @@ def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
     match = named if len(columns) == 1 else f"({named})"
     return f"{namespace_column} = {{ns:String}} AND {match}"
 
+
+# One session's rows of a conversation table: its thread's in its namespace and in that
+# namespace's derived shadow, which holds the thread's turns drawn from per-item reads and
+# their vectors and saved states.
+SESSION_THREAD = (
+    "namespace IN ({ns:String}, concat({ns:String}, '"
+    + SHADOW_SUFFIX
+    + "')) AND thread_id = {sid:String}"
+)
 
 # One session's turns in a conversation graph table or its staging table: an index row of
 # a turn holds no session column, and its key leads with the turn's thread id, the
@@ -367,9 +378,12 @@ CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 # scope's rewrite (`ns_list_predicate`) applies to it too.
 CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, arrayMap(pair -> pair.1, ns_roles))"
 
-# A version of a shared proven-query record (`server.live.domain.proven`) the live plane
-# wrote for the user, under one of their spellings: its reserved trace, which no caller's
-# write carries and a revision drops. `IN`, the form the bloom index serves.
+# A version of a shared proven-query record (`server.live.domain.proven`) that carries the
+# live plane's reserved trace and names the user as its writer, under one of their
+# spellings: the version the live plane wrote for the user, and a version of the user's
+# that keeps the record's text and trace, as a `memory.update` that keeps the text and a
+# pin that restates the record do. No request may name the trace, and a version that
+# holds another text drops it. `IN`, the form the bloom index serves.
 PROVEN_QUERY_ACTOR = (
     f"(memory_type = '{PROVEN_QUERY}' AND agent = '-' AND user_id = '-' AND session_id = '-'"
     f" AND startsWith(source_trace, '{PROVEN_TRACE}')"
@@ -597,16 +611,42 @@ EVENT_USER_FORMS = (
     "arrayConcat({naming:Array(String)}, "
     f"arrayMap(s -> concat('{USER}', s), {{naming:Array(String)}}))"
 )
+# A ledger row of a call made with a token whose `subject` is one of `naming`, or carried
+# for them: its `subject` is a spelling that names the user and nobody else (`naming`),
+# in any letter case. An end user's subject, `user:<id>`, is matched apart, by the id:
+# no subject that starts with `user:` is matched by the list.
+EVENT_SUBJECT_USER = (
+    f"(NOT startsWith(subject, '{USER}') AND has({{naming:Array(String)}}, lowerUTF8(subject)))"
+)
+# A ledger row of a call a token of the user's carried for another subject:
+# `impersonated_by` is such a spelling. The row of another end user (`user:<id>`)
+# holds the issuer of its token there, which is no principal: that row is not
+# matched. The user's own end-user row is selected by its `subject`, and loses an
+# `impersonated_by` that is such a spelling with what else it loses.
+EVENT_CARRIED_BY_USER = (
+    f"((subject = {{p:String}} OR NOT startsWith(subject, '{USER}')) "
+    "AND has({naming:Array(String)}, lowerUTF8(impersonated_by)))"
+)
+
+
+# The person's spellings (`sp`), and each as a principal names the person (`user:<s>`):
+# an audience entry, and an end-user token's subject (`AuthInfo.subject`), which a row
+# stores as its `actor` or `subject`. Matched with `has`, which a bloom index on the
+# column serves, as `IN` of this expression is not.
+SPEAKER_NAMES = (
+    f"arrayConcat({{sp:Array(String)}}, arrayMap(s -> concat('{USER}', s), {{sp:Array(String)}}))"
+)
 
 
 def _other_principal(column: str) -> str:
     """`column` names someone other than the person, and no bot, unmapped id or nobody: a
     Loom user id, which only a user erasure removes. `sp` holds the person's spellings
-    that name no Loom principal, lower-cased."""
+    that name no Loom principal, lower-cased; the person's end-user principal
+    (`user:<s>`) names the person too (`SPEAKER_NAMES`)."""
     return (
         f"({column} NOT IN ('', '-') AND NOT startsWith({column}, '{SERVICE_ACCOUNT}')"
         f" AND NOT startsWith({column}, '{UNMAPPED}')"
-        f" AND lowerUTF8({column}) NOT IN {{sp:Array(String)}})"
+        f" AND NOT has({SPEAKER_NAMES}, lowerUTF8({column})))"
     )
 
 
@@ -616,25 +656,36 @@ def _user_named(entry: str) -> str:
     return f"substring(lowerUTF8({entry}), {len(USER) + 1})"
 
 
-# The person's spellings, and each as an audience entry names a user (`user:<s>`).
-SPEAKER_NAMES = (
-    f"arrayConcat({{sp:Array(String)}}, arrayMap(s -> concat('{USER}', s), {{sp:Array(String)}}))"
-)
+def principal_subject(column: str) -> str:
+    """The subject a principal column (`kind:subject`) names: its kind stripped, as
+    `names_user` strips it."""
+    return f"replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')"
+
+
+def _names_other_user(column: str) -> str:
+    """A `user:` audience entry in `column` that names someone other than the person."""
+    return (
+        f"(startsWith(lowerUTF8({column}), '{USER}')"
+        f" AND NOT has({{sp:Array(String)}}, {_user_named(column)}))"
+    )
+
+
 # A receipt a person erasure deletes: it names the person by an identifier that is no Loom
 # user id (`sp`) as the person read for or in its audience, and names no Loom user id in
 # any role. The person read for is `person`, the end user the read ran as (`user_id`, as
-# in the ledger), or `actor` when a trusted caller acted for them: an address that called
-# as itself is a Loom principal's and never in `sp`, as for a ledger row's `subject`. The
-# four matching terms use `person_lc_bloom_idx`, `user_id_lc_bloom_idx`,
-# `actor_lc_bloom_idx` and `audience_lc_bloom_idx`; the others only drop rows from the
-# granules those select. An unmapped person is recorded only for a trusted caller acting
-# as itself, whose subject (`actor`) is that deployment integration, never a Loom user id:
-# such a row skips the `actor` term.
+# in the ledger), or `actor` when a trusted caller acted for them or their end-user token
+# read (`user:<s>`): an address that called as itself is a Loom principal's and never in
+# `sp`, as for a ledger row's `subject`. The four matching terms use
+# `person_lc_bloom_idx`, `user_id_lc_bloom_idx`, `actor_lc_bloom_idx` and
+# `audience_lc_bloom_idx`; the others only drop rows from the granules those select. An
+# unmapped person is recorded only for a trusted caller acting as itself, whose subject
+# (`actor`) is that deployment integration, never a Loom user id: such a row skips the
+# `actor` term.
 SPEAKER_RECEIPT_SQL = " AND ".join(
     [
         "(lowerUTF8(person) IN {sp:Array(String)}"
         " OR lowerUTF8(user_id) IN {sp:Array(String)}"
-        " OR lowerUTF8(actor) IN {sp:Array(String)}"
+        f" OR has({SPEAKER_NAMES}, lowerUTF8(actor))"
         f" OR hasAny(arrayMap(a -> lowerUTF8(a), audience), {SPEAKER_NAMES}))",
         f"(startsWith(person, '{UNMAPPED}') OR NOT {_other_principal('actor')})",
         f"NOT {_other_principal('user_id')}",
@@ -645,24 +696,24 @@ SPEAKER_RECEIPT_SQL = " AND ".join(
 )
 # The same rule over a ledger row (`loom.agent_events`), which names the person read for
 # in any of three columns: `user_id`, the end user the call named or the unmapped person;
-# `subject`, the effective caller, which is the person a trusted caller acted for, on the
-# request's row and on a row deferred from it such as a consistency verdict (an address
-# that called as itself is a Loom principal's and never in `sp`); and `audience`, the
-# principal the answer reached. A row that also names a Loom user id in one of them stays.
-# An unmapped person's row skips `subject`, the trusted caller, as a receipt skips `actor`.
+# `subject`, the effective caller, which is the person a trusted caller acted for or the
+# person's end-user token (`user:<s>`), on the request's row and on a row deferred from it
+# such as a consistency verdict (an address that called as itself is a Loom principal's
+# and never in `sp`); and `audience`, the principal the answer reached. A row that also
+# names a Loom user id in one of them stays. An unmapped person's row skips `subject`, the
+# trusted caller, as a receipt skips `actor`.
 SPEAKER_EVENT_SQL = " AND ".join(
     [
         "(lowerUTF8(user_id) IN {sp:Array(String)}"
-        " OR lowerUTF8(subject) IN {sp:Array(String)}"
+        f" OR has({SPEAKER_NAMES}, lowerUTF8(subject))"
         f" OR has({SPEAKER_NAMES}, lowerUTF8(audience)))",
         f"(startsWith(user_id, '{UNMAPPED}') OR NOT {_other_principal('subject')})",
         f"NOT {_other_principal('user_id')}",
-        f"NOT (startsWith(lowerUTF8(audience), '{USER}')"
-        f" AND NOT has({{sp:Array(String)}}, {_user_named('audience')}))",
+        f"NOT {_names_other_user('audience')}",
     ]
 )
 # The subject a citation credit's `actor` (`kind:subject`) names.
-CREDIT_SUBJECT = f"replaceRegexpOne(actor, '{PRINCIPAL_KINDS}', '')"
+CREDIT_SUBJECT = principal_subject("actor")
 # The same rule over a citation credit, which names the person in `user_id`, the end user
 # the citing call ran as, or in `actor`, as the subject a trusted caller acted for. A
 # credit that also names a Loom user id in either stays, and an unmapped end user's credit
@@ -701,6 +752,76 @@ READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
 # read it: the answer row's `namespaces_read` and `citations` name that namespace and its
 # items, and every label row copies `namespaces_read`.
 FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
+FEEDBACK_NS_IN = f"({NS_IN} OR {READ_NS_HAS_ANY})"
+
+
+# The other read records a person erasure takes beside the receipts and the ledger
+# (`speaker.receipts`), by the rule of `SPEAKER_RECEIPT_SQL`: the row names the person by
+# an identifier that is no Loom user id (`sp`) in a role that names the person read for,
+# and names no Loom user id in any such role. An unmapped person's row skips the trusted
+# caller acting as itself, its `actor`, as a receipt does.
+#
+# An exposure row: the token's subject (`actor`), the person a trusted caller acted for or
+# the person's end-user token (`user:<s>`), and the end user the read named (`user_id`).
+SPEAKER_EXPOSURE_SQL = " AND ".join(
+    [
+        f"(has({SPEAKER_NAMES}, lowerUTF8(actor)) OR lowerUTF8(user_id) IN {{sp:Array(String)}})",
+        f"(startsWith(user_id, '{UNMAPPED}') OR NOT {_other_principal('actor')})",
+        f"NOT {_other_principal('user_id')}",
+    ]
+)
+# A search's trace row: its reader (`actor`, `kind:subject`), the token's subject and the
+# person a trusted caller acted for, its one identity column.
+SPEAKER_TRACE_SQL = f"lowerUTF8({principal_subject('actor')}) IN {{sp:Array(String)}}"
+# A miss: the person the token stands for (`asker`) and the end user (`user_id`).
+SPEAKER_MISS_SQL = " AND ".join(
+    [
+        "(lowerUTF8(asker) IN {sp:Array(String)} OR lowerUTF8(user_id) IN {sp:Array(String)})",
+        f"NOT {_other_principal('asker')}",
+        f"NOT {_other_principal('user_id')}",
+    ]
+)
+# An answer-feedback row: the asker or the person a label is for (`user_id`), the labeler,
+# the credential's principal (`actor`), and the answer's audience. A judge row's labeler
+# and actor are the server's and its `user_id` the answer's asker, so only that is read.
+_FEEDBACK_SERVER = f"(kind = 'judge' OR startsWith(user_id, '{UNMAPPED}'))"
+SPEAKER_FEEDBACK_SQL = " AND ".join(
+    [
+        "(lowerUTF8(user_id) IN {sp:Array(String)}"
+        f" OR lowerUTF8({principal_subject('labeler')}) IN {{sp:Array(String)}}"
+        f" OR lowerUTF8({principal_subject('actor')}) IN {{sp:Array(String)}}"
+        f" OR has({SPEAKER_NAMES}, lowerUTF8(audience)))",
+        f"NOT {_other_principal('user_id')}",
+        f"({_FEEDBACK_SERVER} OR NOT {_other_principal(principal_subject('labeler'))})",
+        f"({_FEEDBACK_SERVER} OR NOT {_other_principal(principal_subject('actor'))})",
+        f"NOT {_names_other_user('audience')}",
+    ]
+)
+# The kinds of a run's row that name no namespace read: its begin row and its markers of
+# lost reads hold '', its link to the run it continues that run's key.
+RUN_ROW_KINDS = (BEGIN, PARENT, INCOMPLETE, ITEM_INCOMPLETE)
+# A run's rows in the namespaces `ns` a person erasure is scoped to: a read of one of them
+# (an item's under its mirror), and a row of `RUN_ROW_KINDS` the request that named one of
+# them as its own wrote (`session_namespace`), as a session erasure finds its rows.
+RUN_READ_NS_IN = (
+    f"({NS_IN} OR (kind IN ({', '.join(repr(k) for k in RUN_ROW_KINDS)})"
+    " AND session_namespace IN {ns:Array(String)}))"
+)
+# A run's read: `subjects` holds every principal of the row lower-cased, an end-user
+# token's subject as `user:<s>` (`user_bloom` serves it); the roles read are the end user,
+# the token's subject (`actor`), the person an item was read as and the one it was read
+# for, and the audience. The run's family and principal set also hold the trusted caller
+# and a bot, never read.
+SPEAKER_RUN_READ_SQL = " AND ".join(
+    [
+        f"hasAny(subjects, {SPEAKER_NAMES})",
+        f"(startsWith(user_id, '{UNMAPPED}') OR NOT {_other_principal('actor')})",
+        f"(startsWith(user_id, '{UNMAPPED}') OR NOT {_other_principal('reader_person')})",
+        f"NOT {_other_principal('user_id')}",
+        f"NOT {_other_principal('delegator')}",
+        f"NOT {_names_other_user('audience')}",
+    ]
+)
 # A decision stratum row that names the user: their claim, label or adjudication
 # (`labeller`, the folded person), a row written under their user (`user_id`), or one they
 # wrote (`actor`). Compared as FEEDBACK_PERSON compares them.
@@ -716,6 +837,9 @@ STRATA_PERSON_UP_TO = f"({STRATA_PERSON} AND toStartOfSecond(ts) <= {{recorded_a
 # or its item is stored there (a mirror's item of a collection's task). A namespace list
 # rewrites both columns (`ns_list_predicate`).
 STRATA_NS_EQ = f"({NS_EQ} OR item_{NS_EQ})"
+# A document's mining state belongs to an erased namespace when its source is there or
+# the document is stored there. A namespace list rewrites both columns.
+MINING_NS_EQ = f"({NS_EQ} OR doc_{NS_EQ})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"

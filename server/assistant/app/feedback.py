@@ -422,10 +422,12 @@ async def handle_assistant_feedback_close(
         return AssistantFeedbackCloseOutput(closed=False)
     # The copy keeps the label's note and its `ts`, which a user erasure's census counts.
     # An erasure of the labeler, of the home namespace or of a namespace the answer read
-    # deletes the label: one recorded before this check that was unfinished when the label
-    # was read, or finished since, refuses the copy. The check and the insert share no
-    # fence with the eraser, so one recorded in between can leave the copy behind; its
-    # residue census counts the copy and re-opens the step that deletes it.
+    # deletes the label, and so does a person erasure of one of those namespaces when the
+    # label names its person by an address that is no Loom account: one recorded before this
+    # check that was unfinished when the label was read, or finished since, refuses the
+    # copy. The check and the insert share no fence with the eraser, so one recorded in
+    # between can leave the copy behind; its residue census counts the copy and re-opens
+    # the step that deletes it.
     people = answer_record.people_named(
         user_id=str(row["user_id"]), actor=str(row["actor"]), labeler=str(row["labeler"])
     )

@@ -24,10 +24,11 @@ async def _supplemental_leg(
     top_k: int,
     seen_keys: set[tuple[str, str, str]],
 ) -> list[_MemorySearchHit]:
-    """One supplemental vector leg over every namespace in scope: embed `sub_q`, run it with the
-    main search's filters and posture, return the hits not already in `seen_keys` (which it
-    extends). Shared by query decomposition (sub-queries) and set-question expansion; hits
-    carry their RAW rank_score into the shared pool."""
+    """One supplemental vector leg over the namespaces the main search reached
+    (`reached_namespaces`): embed `sub_q`, run it with the main search's filters and posture,
+    return the hits not already in `seen_keys` (which it extends). Shared by query
+    decomposition (sub-queries) and set-question expansion; hits carry their RAW rank_score
+    into the shared pool."""
     from server.memory.app.retrieval import vector_search
 
     input = ctx.input

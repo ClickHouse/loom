@@ -143,7 +143,14 @@ async def test_a_descended_row_carries_its_version_and_class(monkeypatch) -> Non
     import server.core.ch as ch_mod
     from server.memory.app.search.digest_descent import _run_digest_descent
 
-    row = {"memory_key": "k", "agent": "a", "user_id": "u", "session_id": "s1", "version": 9}
+    row = {
+        "memory_key": "k",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s1",
+        "version": 9,
+        "status": "conflicted",
+    }
 
     class _CH:
         async def query_all(self, sql, params=None):
@@ -166,8 +173,8 @@ async def test_a_descended_row_carries_its_version_and_class(monkeypatch) -> Non
         type_scope=None,
     )
     await _run_digest_descent(ctx)
-    assert [(h.version, h.source_class, h.verified) for h in ctx.all_hits[1:]] == [
-        (9, "imported", False)
+    assert [(h.version, h.source_class, h.verified, h.status) for h in ctx.all_hits[1:]] == [
+        (9, "imported", False, "conflicted")
     ]
 
 

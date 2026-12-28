@@ -119,6 +119,7 @@ def _catalog(texts: dict[str, str], *, other: str = "", bad_span: bool = False) 
     "query",
     [
         _QUERY,
+        _QUERY.replace("InputBuffer", "`InputBuffer`").replace("MissingItem", "`MissingItem`"),
         "Follow PacketStore.loadEntry using InputBuffer. What called method returns MissingItem?",
         "Trace PacketStore.loadEntry with an InputBuffer. Which helper decodes the request?",
         "Trace PacketStore.loadEntry. Which function returns MissingItem?",

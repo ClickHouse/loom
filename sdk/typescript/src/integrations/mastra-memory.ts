@@ -47,9 +47,10 @@ type StorageScope = Pick<CallOptions, "capture" | "observe">;
  * Every read of the rows is one the client makes on its own (`Agent.automaticRead`), which
  * sends the client's `automaticPerItem` (`per-item.ts`), the reads behind updates, deletes
  * and `dangerouslyClearAll` included: a row that carries per-item content, one Loom kept or
- * labelled, comes back only at `true`, so at `"own"` and `false` it reads as missing and
- * stays. A save kept in another namespace or under another user, where the storage does
- * not read it back, warns with a `LoomKeptWriteWarning`.
+ * labelled, comes back at `true`, and at `"own"` when the client's token wrote it; where it
+ * does not come back it reads as missing and stays. A save Loom kept where the storage does
+ * not read it back, in another namespace, under another user than its resource or anywhere
+ * at `false`, warns with a `LoomKeptWriteWarning`.
  */
 export class LoomMemoryStorage extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
@@ -165,7 +166,8 @@ export class LoomMemoryStorage extends MemoryStorage {
       (body) => this.call("memory.set", body, scope),
     );
     await this.allowed(scope);
-    warnKept(this, out, this.identity.namespace, this.client.transport.log, this.resourceId);
+    const { automaticPerItem, log } = this.client.transport;
+    warnKept(this, out, this.identity.namespace, automaticPerItem, log, this.resourceId);
     if (
       !(out.version > 0) ||
       out.duplicate_of ||

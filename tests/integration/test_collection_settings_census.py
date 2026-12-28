@@ -263,6 +263,20 @@ def test_decision_categories_are_set_and_reset_on_a_namespace_and_a_collection(
             assert read["decision_categories"] == [], (subject.op, read)
 
 
+def test_upload_mining_is_turned_on_and_off_on_a_namespace_and_a_collection(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    _admin, _replacement, subjects = _subjects(control_plane_url, mint_test_token, "settings-mine")
+    for subject in subjects:
+        for read in subject.reads():
+            assert read["mine_uploads"] is False, (subject.op, read)
+        for on in (True, False):
+            r = subject.set({"mine_uploads": on})
+            assert r.status_code == 200, f"{subject.op}: {r.status_code} {r.text[:500]}"
+            for read in subject.reads():
+                assert read["mine_uploads"] is on, (subject.op, read)
+
+
 def test_an_opt_out_is_dry_run_confirmed_and_read_back_on_a_namespace_and_a_collection(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:

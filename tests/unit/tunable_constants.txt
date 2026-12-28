@@ -399,8 +399,6 @@ server/memory/domain/okf_bundle.py::MAX_DESCRIPTION
 server/memory/domain/okf_bundle.py::MAX_LINKS_PER_CONCEPT
 server/memory/domain/passage_trim.py::_DEFAULT_BUDGET_TOKENS
 server/memory/domain/procedure_graph.py::MAX_ATTR
-server/memory/domain/procedure_graph.py::MAX_EDGES
-server/memory/domain/procedure_graph.py::MAX_NODES
 server/memory/domain/procedure_graph.py::MAX_PATH
 server/memory/domain/procedure_graph.py::SPRT_MAX_RUNS
 server/memory/domain/query_spelling.py::MAX_CANDIDATES

@@ -40,9 +40,8 @@ from server.memory.app.search_tag_filter import RowTags, stamp_row_tags, tags_of
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain import recall
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
-from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, excerpt_value, query_snippet
-from server.memory.domain.memory_kinds import served_by_its_head
+from server.memory.domain.memory_kinds import served_by_its_head, served_whole
 from server.memory.domain.probation import is_probationary, turn_is_probationary
 from server.memory.domain.provenance import strictest_of
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -407,7 +406,11 @@ _Bodied = list[tuple[Any, str | None, int, Any]]
 
 
 async def _expand_unit_bodies(
-    hits: list[Any], input: Any, prefer_entities: list[str] | None = None
+    hits: list[Any],
+    input: Any,
+    prefer_entities: list[str] | None = None,
+    *,
+    checked_page: bool = False,
 ) -> tuple[int, int, int]:
     """bodies="unit", and "source" before its passages: replace each hit's clip with the
     STORED VALUE, in the order the hits are served (`kinds_first` included), until
@@ -434,12 +437,16 @@ async def _expand_unit_bodies(
     ):
         return (0, 0, 0)
     budget = int(getattr(input, "body_budget_tokens", 4000) or 4000)
-    bodied = await _read_bodies(hits, input, prefer_entities)
+    bodied = await _read_bodies(hits, input, prefer_entities, checked_page=checked_page)
     return await _spend_bodies(bodied, budget, input)
 
 
 async def _read_bodies(
-    hits: list[Any], input: Any, prefer_entities: list[str] | None = None
+    hits: list[Any],
+    input: Any,
+    prefer_entities: list[str] | None = None,
+    *,
+    checked_page: bool = False,
 ) -> _Bodied:
     """Read each fact's value under its writer's identity, or its own shared copy."""
     from server.memory.store import Identity, get_many_by_keys
@@ -554,7 +561,7 @@ async def _read_bodies(
         if id(h) in row_ids:
             text, read = _whole(h)
             if (
-                (getattr(h, "score_components", None) or {}).get("named_match")
+                (checked_page or (getattr(h, "score_components", None) or {}).get("named_match"))
                 and not getattr(h, "governed", None)
                 and not _matched_body(h, read)
             ):
@@ -597,9 +604,10 @@ async def _apply_snippets(
     if input._merged_into_parent:
         return 0  # Keep the clip intact until the parent scores it under its own query.
     terms = recall.query_tokens(input.query)
+    eligible = [h for h in hits if not served_whole(h)]
     clipped = [
         h
-        for h in hits
+        for h in eligible
         if len(h.content_excerpt) >= EXCERPT_LIMIT
         and h._row_identity is not None
         and not h._row_chunk
@@ -629,14 +637,14 @@ async def _apply_snippets(
             left -= len(text)
             if not await _copy_reads_high(h, text):
                 values[id(h)] = text
-    for hit in hits:
+    for hit in eligible:
         value = values.get(id(hit))
         snippet = query_snippet(hit.content_excerpt, terms, chars, value=value, key=hit.memory_key)
         _set_excerpt(hit, snippet, input, value=value)
     # A whole value can put a relative date back into an already resolved excerpt.
     # If resolving it takes more room, score again to keep the matching words.
     grounded = _resolve_dates(hits, input)
-    for hit in hits:
+    for hit in eligible:
         if len(hit.content_excerpt) > chars:
             snippet = query_snippet(hit.content_excerpt, terms, chars, key=hit.memory_key)
             _set_excerpt(hit, snippet, input)
@@ -805,14 +813,19 @@ class _Passage(NamedTuple):
     text: str
     span: tuple[int, int]  # of the fact in the text, (0, 0) when its link carries none
     source_class: str  # the class its evidence row stores, '' for none
+    memory_held: bool  # its memory's newest version is an `external` row nobody attested
 
 
 def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
     """The live links of the memories `terms` read, oldest first, each with the `name` a hit
     has for its memory: the condition selects them by the primary key, which a join does not
-    use, and the join names them, since a link holds its memory's id and no identity."""
+    use, and the join names them, since a link holds its memory's id and no identity. The
+    join also says whether the newest version of that memory is an `external` row no
+    attestation covers (`memory_held`): a record's class is its own, not that of the memory
+    it cites or of the writer's row it stands for."""
     return f"""
-        SELECT named.name AS name, toString(link.evidence_id) AS evidence_id,
+        SELECT named.name AS name, named.held AS memory_held,
+               toString(link.evidence_id) AS evidence_id,
                link.char_start AS char_start, link.char_end AS char_end
         FROM (
             SELECT namespace, memory_key, memory_id, evidence_id,
@@ -826,7 +839,7 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
             GROUP BY namespace, memory_key, memory_id, evidence_id
             HAVING tomb_latest IS NULL
         ) AS link
-        INNER JOIN ({memories_sql(terms, in_scope, named=True)}
+        INNER JOIN ({memories_sql(terms, in_scope, named=True, held=True)}
         ) AS named
           ON named.name[1] = link.namespace AND named.memory_key = link.memory_key
          AND named.mid = link.memory_id
@@ -837,9 +850,9 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
 async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...], _Passage]:
     """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
     oldest link whose evidence row the request's scope admits, with the class that row
-    stores. Two keyed reads. A labelled row is named by the shadow it is stored in, and
-    read under its target's scope, which admits only the label sets the request holds
-    there."""
+    stores and whether probation holds the memory. Two keyed reads. A labelled row is named
+    by the shadow it is stored in, and read under its target's scope, which admits only the
+    label sets the request holds there."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     params: dict[str, Any] = {"org": input.org, "nss": namespaces}
@@ -872,6 +885,9 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     if getattr(input, "session_id", None) is not None:
         scope_sql += " AND session_id = {sid:String}"
         params["sid"] = str(input.session_id)
+    if sessions := getattr(input, "session_ids", None):
+        scope_sql += " AND session_id IN {sessions:Array(String)}"
+        params["sessions"] = list(sessions)
     rows = await ch.query_all(
         f"""
         SELECT toString(evidence_id) AS eid,
@@ -898,7 +914,8 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
         text, stored = bodies.get(eid, ("", ""))
         if text:
             span = (int(r.get("char_start") or 0), int(r.get("char_end") or 0))
-            passages.setdefault(tuple(r["name"]), _Passage(eid, text, span, stored))
+            held_memory = bool(r.get("memory_held"))
+            passages.setdefault(tuple(r["name"]), _Passage(eid, text, span, stored, held_memory))
     return passages
 
 
@@ -918,7 +935,8 @@ async def _expand_source_bodies(
     now shows is that row's. No attestation binds a passage, so the hit names none
     (`verified`), and probation holds it (`is_probationary`) when it held the hit before,
     when the evidence row stores `external`, or when that row stores no class Loom knows
-    under an `external` fact.
+    under an `external` fact or under a memory that is an `external` row nobody attested,
+    which a record of another class can cite.
     Returns (passages_served, hits_linked_but_over_budget)."""
     if (
         (getattr(input, "bodies", "full") or "full") != "source"
@@ -978,11 +996,18 @@ async def _expand_source_bodies(
         h.content_excerpt = text
         # The hold is read before the class changes. No attestation binds a passage, so
         # the hit names none, and it is held too when the passage's row stores `external`,
-        # or no class Loom knows under an `external` fact.
+        # or no class Loom knows under an `external` fact or a memory probation holds.
         own = str(getattr(h, "source_class", "") or "")
         h._repeats_unattested_external = is_probationary(h) or turn_is_probationary(
-            passage.source_class, behind_external=own == "external"
+            passage.source_class, behind_external=own == "external" or passage.memory_held
         )
+        if getattr(h, "_row_fact", None) is None:
+            h._row_fact = (
+                getattr(h, "memory_type", ""),
+                getattr(h, "status", ""),
+                own,
+                bool(getattr(h, "verified", False)),
+            )
         h.verified = False
         h.source_class = strictest_of(own, passage.source_class)
         # served its passage: the `next` the unit step left names nothing to read
@@ -1024,11 +1049,10 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
     shortened = 0
     for h in hits:
         body = getattr(h, "content_excerpt", "") or ""
-        tags = getattr(h, "_row_tags", None) or ()
         summary = short and served_by_its_head(h)
         if bodies == "none":
             new = ""
-        elif is_whole_row(str(getattr(h, "memory_type", "") or ""), tags):
+        elif served_whole(h):
             new = body
         elif bodies == "excerpt" or summary:
             # The excerpt limit can be smaller than the window the caller requested.

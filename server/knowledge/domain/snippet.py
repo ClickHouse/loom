@@ -54,13 +54,16 @@ _ALNUM = re.compile(r"[^\W_]+")  # The alphanumeric runs memory recall tokenizes
 
 def sentence_window(text: str, *, chars: int, terms: Collection[str]) -> Window | None:
     """The densest query span, expanded to lines or sentences, or None for no match."""
-    wanted = set(terms)
+    # Recall splits punctuation and underscores. Within those runs use the
+    # lexical index's word boundaries for languages written without spaces.
+    wanted = {term[a:b].lower() for term in terms for a, b in word_spans(term)}
     if not wanted:
         return None
     hits = [
-        (m.start(), m.end(), word)
+        (m.start() + a, m.start() + b, word)
         for m in _ALNUM.finditer(text)
-        if (word := m.group().lower()) in wanted
+        for a, b in word_spans(m.group())
+        if (word := m.group()[a:b].lower()) in wanted
     ]
     keep = _best_span(hits, chars, compact=True)
     if keep is None:

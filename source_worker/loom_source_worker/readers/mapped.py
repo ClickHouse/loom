@@ -41,7 +41,10 @@ not pass the profile.
 A fetch with `shape: issue_thread` reads the issue's record through its `thread` paths
 (`mapping_read.thread_record`), follow-ups' results included, and sends it as the
 document's text under the record's media type: the server composes it. The copy's title
-is the server's, from the record, unless the fetch names a title path.
+is the server's, from the record, unless the fetch names a title path. A fetch with
+`shape: email_thread` reads an email thread's record so (`email_thread_record`), the
+document naming the mailbox it was read from; the server titles its copy from the
+thread's subject.
 
 A mapping declares how a removal reads: the mapped not-found answer to a fetch, and under
 version 2 a tombstone, on a listed item, whose id the page reports `gone`, or on a fetched
@@ -74,7 +77,7 @@ from urllib.parse import quote, urljoin
 
 import httpx
 
-from .. import issue_thread
+from .. import email_thread, issue_thread
 from .._mcp_transport import resolve_public_address
 from .._syntax import MAX_METADATA_BYTES, canonical, https_origin, link_origin
 from ..field_profile import FieldCounts, NonFinite, TooLarge, Unappliable, render
@@ -82,6 +85,7 @@ from ..mapping import (
     PARAM,
     PLACEHOLDER,
     Call,
+    EmailThread,
     Fetch,
     HttpCall,
     Level,
@@ -102,6 +106,7 @@ from ..mapping_read import (
     at,
     date_at,
     effective_revision,
+    email_thread_record,
     error_state,
     every,
     found,
@@ -666,6 +671,15 @@ class MappedReader:
         # the turn's fetches (`sync_types.Profiled`).
         self.fields_digest = self._profile.digest if self._profile is not None else ""
         self.field_counts = FieldCounts()
+        # The media type of the thread records its fetch builds (`sync_types.ReadsThreads`).
+        thread = mapping.fetch.thread
+        self.thread_type = (
+            ""
+            if thread is None
+            else email_thread.MEDIA_TYPE
+            if isinstance(thread, EmailThread)
+            else issue_thread.MEDIA_TYPE
+        )
 
     async def _call(
         self,
@@ -1184,10 +1198,18 @@ class MappedReader:
             author = optional(value, fetch.author_path)
         modified = modified or (listed.modified_at if listed else "")
         created = created or (listed.created_at if listed and fills else "")
-        if fetch.thread is not None:
+        mailbox = ""
+        if isinstance(thread := fetch.thread, EmailThread):
+            record = email_thread_record(value, thread, fetch.date_format, link=self._link)
+            try:
+                text = email_thread.text_of(record)
+            except ValueError:
+                raise ReaderError("protocol") from None
+            mime_type, mailbox = email_thread.MEDIA_TYPE, record["mailbox"]
+        elif thread is not None:
             # The server titles the record's copy from it unless the fetch names a title.
             record = thread_record(
-                value, fetch.thread, fetch.date_format, opened=created or modified, link=self._link
+                value, thread, fetch.date_format, opened=created or modified, link=self._link
             )
             try:
                 text = issue_thread.text_of(record)
@@ -1221,6 +1243,7 @@ class MappedReader:
             author=author or (listed.author if listed and fills else ""),
             fields_digest=self.fields_digest,
             dropped=dropped,
+            mailbox=mailbox,
         )
 
     async def _fetch(self, document_id: str, deadline: float) -> Reply:

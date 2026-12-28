@@ -34,7 +34,7 @@ def test_every_seed_relation_passes_the_registration_check(rel: relations.Relati
     assert rel.description and "\n" not in rel.description
 
 
-def test_the_seed_names_the_fifteen_relations() -> None:
+def test_the_seed_names_the_sixteen_relations() -> None:
     assert [r.name for r in SEED] == [
         "references",
         "duplicate_of",
@@ -47,6 +47,7 @@ def test_the_seed_names_the_fifteen_relations() -> None:
         "mentions",
         "member_of",
         "moved_to",
+        "continues",
         "decided_in",
         "supersedes",
         "restates",

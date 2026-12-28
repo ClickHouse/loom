@@ -124,32 +124,25 @@ func (c *clientTransport) sendAuthenticated(
 		if c.auth == nil || resp.StatusCode != http.StatusUnauthorized || redirects.followed {
 			return resp, nil
 		}
-		if attempts.resent || requireCodedRefusal {
-			var raw []byte
-			var readErr error
-			if requireCodedRefusal {
-				raw, readErr = readResponseWithLimit(resp.Body, credentialResponseLimit)
-			} else {
-				raw, readErr = io.ReadAll(io.LimitReader(resp.Body, credentialResponseLimit))
-			}
-			_ = resp.Body.Close()
+		var raw []byte
+		var readErr error
+		if requireCodedRefusal {
+			raw, readErr = readResponseWithLimit(resp.Body, credentialResponseLimit)
+		} else {
+			raw, readErr = io.ReadAll(io.LimitReader(resp.Body, credentialResponseLimit))
+		}
+		_ = resp.Body.Close()
+		refusal := authRefusalOf(raw)
+		// A consent only the person gives: no fresh token passes it.
+		consent := readErr == nil && refusal.consent()
+		if attempts.resent || requireCodedRefusal || consent {
 			if refused := c.observe(op, raw, readErr, resp.StatusCode); refused != nil {
 				return nil, refused
 			}
 			failure := errorFromResponse(op, resp.StatusCode, raw, *requestID, resp.Header.Get("Retry-After"))
 			failure.authTerminal, failure.Retryable, failure.cause = true, false, readErr
-			if attempts.resent || readErr != nil || !isCodedAuthRefusal(raw) || failure.Class == ClassDelegationRequired {
+			if attempts.resent || readErr != nil || !refusal.coded || consent {
 				return nil, failure
-			}
-		} else {
-			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, credentialResponseLimit))
-			_ = resp.Body.Close()
-			// A consent only the person gives: no fresh token passes it.
-			if readErr == nil && delegationRequired(raw) {
-				if refused := c.observe(op, raw, readErr, resp.StatusCode); refused != nil {
-					return nil, refused
-				}
-				return nil, errorFromResponse(op, resp.StatusCode, raw, *requestID, resp.Header.Get("Retry-After"))
 			}
 		}
 		attempts.refused = strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
@@ -172,21 +165,29 @@ func (c *clientTransport) sendAuthenticated(
 	}
 }
 
-// delegationRequired reports whether a 401's body refuses for a consent only the person
-// can give (ClassDelegationRequired, as errorFromResponse classes it), which a renewed
-// token cannot pass.
-func delegationRequired(raw []byte) bool {
-	var refusal struct {
-		Detail errorDetail `json:"detail"`
-	}
-	return json.Unmarshal(raw, &refusal) == nil &&
-		reasonClass(refusal.Detail.Reason, refusal.Detail.Code) == ClassDelegationRequired
+// authRefusal is what a 401's body says of itself, decoded once.
+type authRefusal struct {
+	code, reason string
+	// coded is set for the server's coded refusal: only that proves it did not open the
+	// answer.
+	coded bool
 }
 
-// Only the server's coded refusal proves that it did not open the answer.
-func isCodedAuthRefusal(raw []byte) bool {
-	var refusal struct {
+// authRefusalOf decodes a 401's body; the zero authRefusal for one that is not JSON.
+func authRefusalOf(raw []byte) authRefusal {
+	var body struct {
 		Detail errorDetail `json:"detail"`
 	}
-	return utf8.Valid(raw) && json.Unmarshal(raw, &refusal) == nil && refusal.Detail.Code == "AUTH_INVALID"
+	if json.Unmarshal(raw, &body) != nil {
+		return authRefusal{}
+	}
+	code := body.Detail.Code
+	return authRefusal{code: code, reason: body.Detail.Reason, coded: utf8.Valid(raw) && code == "AUTH_INVALID"}
+}
+
+// consent reports whether the refusal is for a consent only the person can give
+// (ClassDelegationRequired, as errorFromResponse classes it), which a renewed token cannot
+// pass.
+func (r authRefusal) consent() bool {
+	return reasonClass(r.reason, r.code) == ClassDelegationRequired
 }

@@ -227,8 +227,8 @@ CONTENT_TABLES = label_scope.LABELLED_TABLES | label_scope.DEPENDENT_TABLES
 # under the name it is assigned to.
 CONTENT_SITES: dict[tuple[str, str], str] = {
     ("server/core/schema/prechecks.py", "FILL_COPY"): (
-        "carry:the copy rows an upgrade writes for the chunk rows a store from before the "
-        "copy holds, selected from those rows with their label columns"
+        "carry:the copy rows an upgrade writes for the chunk rows that lack one, selected "
+        "from those rows with their label columns"
     ),
     ("server/identity/store/skills.py", "insert_rows"): (
         "store:the skill rows of skill.save, skill.fork, skill.decide and skill.delete; the "
@@ -282,7 +282,8 @@ CONTENT_SITES: dict[tuple[str, str], str] = {
         "carry:a record's fields rewritten in place, with the record's label columns"
     ),
     ("server/memory/app/records.py", "_write_in_clickhouse"): "op:memory.record.write",
-    ("server/memory/app/records.py", "write_closed_record"): "op:memory.record.write",
+    # A decision's closed record version, which only decision.record writes.
+    ("server/memory/app/records.py", "write_closed_record"): "op:decision.record",
     ("server/memory/app/working_memory.py", "_insert"): "op:working_memory.set",
     ("server/memory/store/inserts.py", "insert_memory_versions"): (
         "store:the memory rows of every memory write, each with the label its op computed "

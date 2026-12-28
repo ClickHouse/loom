@@ -116,6 +116,7 @@ def test_a_word_inside_unspaced_chinese_text_is_in_the_window():
     w = _cut(text, 100, terms=("研究",))
     assert w.end - w.start <= 100
     assert "研究" in text[w.start : w.end]
+    assert "研究" in query_snippet(text, query_tokens("研究"), 100)
 
 
 def test_no_query_word_gives_the_head():

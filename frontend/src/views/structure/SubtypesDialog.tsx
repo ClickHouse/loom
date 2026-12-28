@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { OntologyEntry } from "../../api/structure";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal } from "../../components/ui/Modal";
 import { docsCount, docsText } from "../../lib/docsText";
 import { andList } from "../../lib/format";
@@ -17,12 +18,17 @@ export const liveChildren = (entries: readonly OntologyEntry[], name: string) =>
  * anything is sent: retire it with every subtype below it (`below`, the subtypes' subtypes
  * included), or make its subtypes top-level and then retire it. Each is one apply. Cancel
  * holds the focus first; Escape cancels and the focus goes back to the opener (`Modal`).
+ * While an org-scope action's dry run runs (`checking`), its status line says "Checking
+ * reach…": the page's own line sits under the dialog, which hides it from a screen reader.
+ * The two actions stay focusable while one runs (`BusyButton`), so the focus stays on the
+ * one pressed, and a Cancel of its reach confirm gives it back there.
  */
 export function SubtypesDialog({
   name,
   children,
   below,
   busy,
+  checking,
   onRetireAll,
   onDetach,
   onCancel,
@@ -33,6 +39,7 @@ export function SubtypesDialog({
   /** Every live type below it. */
   below: number;
   busy: boolean;
+  checking: boolean;
   onRetireAll: () => void;
   onDetach: () => void;
   onCancel: () => void;
@@ -51,16 +58,19 @@ export function SubtypesDialog({
       description={docsText("ui.structure.subtypes.body", { name, children: andList(children) })}
       className="w-full max-w-[520px]"
     >
+      <p role="status" className="m-0 mt-2 text-sm text-text-muted">
+        {checking && docsText("ui.structure.reach_checking")}
+      </p>
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         <Button ref={cancel} type="secondary" htmlType="button" onClick={onCancel}>
           {docsText("ui.dialog.cancel")}
         </Button>
-        <Button type="secondary" htmlType="button" disabled={busy} onClick={onDetach}>
+        <BusyButton type="secondary" htmlType="button" busy={busy} onClick={onDetach}>
           {docsCount("ui.structure.subtypes.detach", children.length)}
-        </Button>
-        <Button type="danger" htmlType="button" disabled={busy} onClick={onRetireAll}>
+        </BusyButton>
+        <BusyButton type="danger" htmlType="button" busy={busy} onClick={onRetireAll}>
           {docsCount("ui.structure.subtypes.with", below, { name })}
-        </Button>
+        </BusyButton>
       </div>
     </Modal>
   );

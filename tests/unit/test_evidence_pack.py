@@ -372,3 +372,13 @@ def test_a_flagged_item_whose_check_lines_pass_its_share_is_dropped_whole() -> N
             assert not any(check in out for check in _CHECKS), budget
             dropped += "other fact" in out
     assert dropped
+
+
+def test_snippet_budget_serves_a_constraint_whole_or_leaves_room_for_other_hits() -> None:
+    constraint = EvidenceItem("memory:ns/c", "Never change without approval. " * 15, whole=True)
+    plain = EvidenceItem("memory:ns/x", "Set retry_delay.")
+    items = [constraint, plain]
+    tight = cut_to_fit(items, ["", ""], char_budget=150, query="retry_delay")
+    assert tight[0].text == "" and tight[1].text == plain.text
+    ample = cut_to_fit(items, ["", ""], char_budget=1000, query="retry_delay")
+    assert ample[0].text == constraint.text.rstrip()

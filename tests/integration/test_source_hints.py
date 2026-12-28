@@ -19,7 +19,7 @@ import pytest
 
 from server.core import instances
 from tests.integration._resources import unique_org
-from tests.integration.test_source_push import _push_app, _sync_state
+from tests.integration.test_source_push import ADMIN, _push_app, _sync_state
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -104,7 +104,7 @@ async def test_signed_hints_request_turns_and_replayed_or_unsigned_ones_request_
     namespace = "hints"
     async with _push_app(mint_test_token, monkeypatch, org=org, namespace=namespace) as admin:
         client, post = admin.client, admin.post
-        await post("namespace.register", owner_email="test-suite")
+        await post("namespace.register", owner_email=ADMIN)
         src = await _shared_source(org, namespace, "slack", {"type": "channel", "id": "C0123ABCD"})
         path = await _set_up(post, "slack")
 
@@ -182,7 +182,7 @@ async def test_a_signed_hint_moves_a_repository_rows_last_hint_and_starts_a_turn
     namespace = "hints"
     async with _push_app(mint_test_token, monkeypatch, org=org, namespace=namespace) as admin:
         client, post = admin.client, admin.post
-        await post("namespace.register", owner_email="test-suite")
+        await post("namespace.register", owner_email=ADMIN)
         repository = {"type": "repository", "id": "acme/api", "owner": "acme", "name": "api"}
         await _shared_source(org, namespace, "github", repository)
         path = await _set_up(post, "github")

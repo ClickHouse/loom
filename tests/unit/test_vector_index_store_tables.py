@@ -149,9 +149,15 @@ async def test_a_name_that_is_no_graph_table_of_the_index_is_refused_before_any_
 
 
 # Each memory index store, its spec, a key of its own, and two names that are no graph
-# table of its index: another index's graph table and its own staging table.
+# table of its index: another index's graph table and its own staging table. The memory
+# index's store is a scope's (`ScopeStore`).
 _MEMORY_STORES = (
-    (memory_repo, MEMORY_INDEX, ("agent", "a", "-", "-", "k", 1), "loom.chunk_vectors"),
+    (
+        memory_repo.ScopeStore("private"),
+        MEMORY_INDEX,
+        ("private", "a", "-", "-", "k", 1, "value"),
+        "loom.chunk_vectors",
+    ),
     (memory_chunk_repo, MEMORY_CHUNK_INDEX, ("s", 0, "a" * 64, 1), "loom.memory_vectors"),
 )
 

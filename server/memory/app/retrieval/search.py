@@ -183,11 +183,12 @@ def _fact_rows_task(
     keyed_sql: Callable[[], Awaitable[str]],
 ) -> Awaitable[list[dict[str, Any]]]:
     """Phase 7 of `vector_search`: the fact leg's read as one awaitable, which plans the
-    scope (`plan`), records the plan unless its query says not to
-    (`SearchQuery.reports_vector_leg`), and reads its scan `fact_sql` or the keys its
-    graph proposed (`keyed_sql`, `memory_vector_leg.fact_rows`), with the gap leg beside
-    it (`gap`, its statement and tables, in the order of either) and the overlay merged
-    into its rows (`gap_leg.overlaid`), and the reinforcement fold riding inside."""
+    scope (`plan`), reads its scan `fact_sql` or the keys its graph proposed
+    (`keyed_sql`, `memory_vector_leg.fact_rows`), with the gap leg beside it (`gap`, its
+    statement and tables, in the order of either), records the plan its rows were read
+    by unless its query says not to (`SearchQuery.reports_vector_leg`), and merges the
+    overlay into its rows (`gap_leg.overlaid`), with the reinforcement fold riding
+    inside."""
     limit = int(params["internal_limit"])
 
     def read(sql: str, own: Mapping[str, Any]) -> Awaitable[list[dict[str, Any]]]:

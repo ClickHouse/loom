@@ -145,6 +145,7 @@ from server.memory.domain.evidence_pack import (
 )
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.lineage import DISCUSSION_ORIGINS
+from server.memory.domain.memory_kinds import served_whole
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.provenance import copied_of, names_copied
 from server.memory.domain.quote_turns import turn_labels
@@ -2233,6 +2234,7 @@ def _hit_evidence(
     checks = tuple(check_lines(getattr(h, "check_flags", None) or ()))
     return EvidenceItem(
         citation=_hit_citation(h, home),
+        whole=served_whole(h),
         text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
         served_label=label,
         names_lead=replaced_names.lead(h),
@@ -3753,8 +3755,10 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
 async def handle_context_pack(input: ContextPackInput) -> ContextPackOutput:
     from server.knowledge.app import source_publication
 
-    checked = await run_checked_pack(input)
-    output = await checked.current()
+    # Its answer counts the per-item rows its label scopes leave out.
+    with per_item_scope.counting_rows():
+        checked = await run_checked_pack(input)
+        output = await checked.current()
     for proof in checked.publication_proofs():
         source_publication.retain(proof)
     # Every render sets it (`_render_checked_pack`); the metric never fails the pack.

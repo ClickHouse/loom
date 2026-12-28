@@ -42,6 +42,7 @@ import { readStdinText } from "./hook-stdin.mjs";
 import { escaped, hostAnswer } from "./host-text.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, parseToolset } from "./mcp-endpoint.mjs";
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
+import { pluginBuild } from "./server-version.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
@@ -1394,12 +1395,14 @@ export async function requestJson(
     : { body, headers: {} };
   // Only past the gate: a blocked request spawns no git for its line.
   const line = hookLineHeaders();
+  const build = pluginBuild();
   try {
     const res = await fetchImpl(url, {
       method,
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(build ? { "x-loom-sdk": build } : {}),
         ...call.headers,
         ...toolsetHeaders(),
         ...asked.headers,

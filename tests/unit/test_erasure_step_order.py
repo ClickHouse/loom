@@ -378,6 +378,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_user_corrections"),
         ),
     ),
+    ("capture_inbox.delete", ((D, "loom.capture_inbox"),)),
     (
         "link_suggestions.delete",
         (
@@ -444,6 +445,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _CHUNK_TERMS,
     _chunk_ivf_ns(),
     ("vector_centroids.delete", ((L, "loom.vector_centroids"),)),
+    ("vector_access_sets.delete", ((L, "loom.vector_access_sets"),)),
     _CHUNK_VECTORS_NS,
     _MEMORY_COPIES_NS,
     _MEMORY_CHUNK_VECTORS_NS,
@@ -468,13 +470,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
     *_ITEM_LINKS_NS,
-    # The namespaces' label sets, removal entries and mirrors' label items, then the named
-    # ones' label settings.
+    # The namespaces' label sets, removal entries, publication requests, record of sets
+    # whose items left and mirrors' label items, then the named ones' label settings.
     (
         "label_state.delete",
         (
             (D, "loom.label_removals"),
             (D, "loom.label_sets"),
+            (D, "loom.publication_requests"),
+            (D, "loom.label_items_gone"),
             (D, "loom.label_item_sets"),
             (D, "loom.namespace_label_settings"),
         ),
@@ -673,6 +677,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_user_corrections"),
         ),
     ),
+    ("capture_inbox.delete", ((D, "loom.capture_inbox"),)),
     (
         "link_suggestions.delete",
         (
@@ -998,8 +1003,16 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     _class_vectors_user("conversations"),
-    # The label sets that hold the user's person entry.
-    ("label_state.delete", ((D, "loom.label_sets"),)),
+    # The label sets that hold the user's person entry, then the publication requests
+    # naming the user as a holder or as their person.
+    (
+        "label_state.delete",
+        (
+            (D, "loom.label_sets"),
+            (D, "loom.publication_requests"),
+            (D, "loom.publication_requests"),
+        ),
+    ),
 ]
 
 

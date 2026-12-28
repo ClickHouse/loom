@@ -22,7 +22,7 @@ from server.core.read_envelope import Coverage, HeldBack
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
-from server.memory.app.search.payload import _apply_bodies
+from server.memory.app.search.payload import _apply_bodies, _apply_snippets
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
 from server.memory.domain.search_types import SHARED_AGENT, SearchHit
@@ -242,6 +242,25 @@ def test_none_blanks_a_summary_without_marking_it(excerpt_chars: int):
     summary, _, _ = hits = _bodies_pool()
     assert _apply_bodies(hits, _input("none", True)) == 0
     assert summary.content_excerpt == "" and summary.body_truncated is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["constraint", "decision"])
+async def test_a_snippet_keeps_the_condition_on_a_whole_summary(tag: str) -> None:
+    text = "Never change without approval. " + "Details. " * 20 + "Update retry_delay to 30."
+    hit = _hit("c", 0.9, "kind:summary", tag, text=text)
+    request = MemorySearchInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        query="retry_delay",
+        bodies="excerpt",
+        short_summaries=True,
+        snippet_chars=40,
+    )
+    await _apply_snippets([hit], request)
+    _apply_bodies([hit], request)
+    assert hit.content_excerpt == text and not hit.body_truncated and not hit.next
 
 
 def test_a_summary_that_is_a_constraint_is_read_whole(excerpt_chars: int):

@@ -73,6 +73,7 @@ from tests import _loop_state
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
 from tests.integration import _moved_tables, _session_protection
 from tests.integration._bisect_links import bisect_world  # noqa: F401 — a fixture
+from tests.integration._fake_notes import notes  # noqa: F401 — a fixture
 from tests.integration._redact import redact
 from tests.integration._replica_shapes import (  # noqa: F401 — fixtures
     three_replica_shape,
@@ -85,6 +86,7 @@ from tests.integration._required_receipts import (  # noqa: F401 — fixtures
 )
 from tests.integration._resources import (
     NO_CH_TARGET,
+    SYNCHRONOUS_INSERTS,
     ch_client_from_env,
     ch_target,
     ch_target_configured,
@@ -266,9 +268,7 @@ def reference_extractor(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def ch_client() -> Iterator[Any]:
     """Sync client on the configured store. Synchronous inserts, and no block
     deduplication: two identical event rows are two events."""
-    client = ch_client_from_env(
-        settings={"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0}
-    )
+    client = ch_client_from_env(settings=SYNCHRONOUS_INSERTS)
     try:
         yield client
     finally:

@@ -43,8 +43,9 @@ ReaderCode = Literal[
     # The row names an object outside the buckets and prefixes its profile allows: no
     # request was made for it.
     "object_outside",
-    # An issue thread's record could not be built: a value it needs is missing, or a
-    # column of its comments or changes is no JSON array of objects (`issue_thread`).
+    # A thread's record could not be built: a value it needs is missing, or a column of
+    # an issue's comments or changes, or of an email thread's messages, is no JSON array
+    # of objects (`issue_thread`, `email_thread`).
     "shape_record_incomplete",
     "shape_column_invalid",
 ]
@@ -209,9 +210,11 @@ class OriginalRow:
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
     mark the copy as its source's; `mime_type` says what `text` is, `text/plain`,
-    `text/markdown` or an issue thread's record (`issue_thread.MEDIA_TYPE`). `access`
-    is the upstream's list of who may read it, from a reader that reads one; None when
-    the document carries none. `created_at` (ISO 8601 with an
+    `text/markdown` or an issue or email thread's record (`issue_thread.MEDIA_TYPE`,
+    `email_thread.MEDIA_TYPE`), and `mailbox` the mailbox an email thread was read from,
+    as its record names it ('' for any other document). `access` is the upstream's list
+    of who may read it, from a reader that reads one; None when the document carries
+    none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
     record was read through, '' for none. `links` and `facets` are what the upstream
@@ -252,6 +255,7 @@ class SyncDocument:
     derived_from_run: str = ""
     dropped: tuple[tuple[str, int], ...] = ()
     original: OriginalRow | None = None
+    mailbox: str = ""
 
 
 class ObjectMissing(Exception):
@@ -521,6 +525,15 @@ class ReadsMailboxes(Protocol):
     source may read."""
 
     async def mailbox_evidence(self, *, deadline: float) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
+class ReadsThreads(Protocol):
+    """A reader whose documents are thread records the server composes: `thread_type` is
+    their media type (`issue_thread.MEDIA_TYPE` or `email_thread.MEDIA_TYPE`), '' for a
+    reader of other documents."""
+
+    thread_type: str
 
 
 @runtime_checkable

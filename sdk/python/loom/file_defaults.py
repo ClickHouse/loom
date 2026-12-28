@@ -70,10 +70,13 @@ def _signature(subject: str) -> str:
     words = subject.split()
     if len(words) < 4 or words[0].lower() not in ("how", "why") or words[1] != "does":
         return ""
-    words = words[3:] if words[2] == "the" else words[2:]
+    return _signature_name(words[3:] if words[2] == "the" else words[2:])
+
+
+def _signature_name(words: list[str]) -> str:
     if words[-3:-1] in (["signature", "of"], ["signature", "for"]):
         name, modifiers = words[-1], words[:-3]
-    elif words[-1] == "signature" and len(words) >= 2:
+    elif len(words) >= 2 and words[-1] == "signature":
         modifiers = words[:-1]
         if modifiers[0].endswith("'s"):
             name = modifiers.pop(0)[:-2]
@@ -129,7 +132,13 @@ def _value(text: str) -> str | None:
     return value if role in allowed and re.fullmatch(_VALUE, value) else None
 
 
-def _binding(trace: Sentence, signature: Sentence | None) -> DefaultRequest | None:
+_INTRO = re.compile(
+    r"(?:[Ww]alk me through|[Ss]how me|[Ee]xplain|[Dd]escribe) (?:the )?([a-zA-Z0-9_ ']+)"
+    r" with (?:its|the) defaults?"
+)
+
+
+def _binding(trace: Sentence, signature: Sentence | None, owner: str = "") -> DefaultRequest | None:
     action = trace.action
     if not (link := _TRACE.match(action)):
         return None
@@ -139,7 +148,16 @@ def _binding(trace: Sentence, signature: Sentence | None) -> DefaultRequest | No
     # A default without a signature has to supply its own owner.
     if signature is None:
         return DefaultRequest(link["name"], "", value) if link["name"] else None
-    if inferred := _INFERRED.fullmatch(signature.text):
+    if owner:
+        subject = _PRESERVES.split(signature.text, maxsplit=1)
+        if (
+            len(subject) != 2
+            or "type" not in subject[1].split()
+            or not re.fullmatch(rf"(?:How|Why) does (?:it|{owner})", subject[0])
+        ):
+            return None
+        name, argument = owner, _argument(subject[1])
+    elif inferred := _INFERRED.fullmatch(signature.text):
         # A request for a returned value alone cannot establish type identity.
         if "type" not in inferred[1].split() or _SUPPLIED.search(inferred[1]):
             return None
@@ -163,6 +181,9 @@ def _request(query: str) -> DefaultRequest | None:
     if len(parts) == 2:
         first, second = parts
         return _binding(first, second) or _binding(second, first)
+    if len(parts) == 3 and (intro := _INTRO.fullmatch(parts[0].action)):
+        if owner := _signature_name(intro[1].split()):
+            return _binding(parts[2], parts[1], owner)
     return None
 
 

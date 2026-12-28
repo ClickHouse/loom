@@ -1,8 +1,9 @@
 """What a removal of some of a mined decision's sources does to each of its versions
 (docs/architecture/decision-lineage.md, "A removal, version by version"): which versions
-are purged, retired, kept with their source gone or kept as they are, which people fields
-leave with a removed author's source, which version is current after, and what becomes
-of each edge. Pure: no I/O."""
+are purged, retired, stripped for their remaining sources to state again, kept with their
+source gone or kept as they are, which people fields leave with a removed author's source,
+which version is current after, and what becomes of each edge; and the purge of a stripped
+version its remaining sources did not state again in time (`expiry_plan`). Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -28,11 +29,15 @@ from server.memory.domain.lineage import (
 
 DocRef = tuple[str, str]  # (doc_namespace, source_uri)
 # What a removal does to one version (`decide_versions`). `rederive`: a removed author's
-# source gave it its words while another source still supports it; it goes as `purge`
-# does, so no word of the removed source stays.
+# source gave it its words while another source still supports it; it stays, its words and
+# the people fields that source gave it emptied in the removal's pass, until the remaining
+# sources' words state it again (`decision_rederive`), so no word of the removed source
+# stays. One that may not be written again that way goes as `purge` does.
 VersionAction = Literal["purge", "rederive", "retire", "keep_source_gone", "keep"]
-_GOES: tuple[VersionAction, ...] = ("purge", "rederive")
-_STAYS: tuple[VersionAction, ...] = ("keep_source_gone", "keep")
+_GOES: tuple[VersionAction, ...] = ("purge",)
+_STAYS: tuple[VersionAction, ...] = ("keep_source_gone", "keep", "rederive")
+# The versions whose text leaves the memory rows: those that go and those stripped.
+_TEXT_GOES: tuple[VersionAction, ...] = ("purge", "rederive")
 # The states of an edge at a document left that supports its versions: a `retired` one
 # is released with the plan.
 _SUPPORTING: tuple[str, ...] = (*SUPPORTING_STATES, "retired")
@@ -53,6 +58,10 @@ class VersionStep:
     # Take the `source_gone` mark off the version's record: it stays with a live source, a
     # source it got back outside the cascade (a placement, or an older build's release).
     source_back: bool = False
+    # The live sources left of a version a removed author's source gave its words, which
+    # may state it again (`rederive`), whatever its action; () for any other version and
+    # under a provider's terms, which purge such a version.
+    remaining: tuple[DocRef, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +82,10 @@ class VersionPlan:
     # The memory row moves to the current version: False while a person or a process
     # stands behind the active version, which stays.
     move_row: bool
-    scrub: tuple[int, ...]  # memory versions holding only text of versions that go
+    # The memory versions holding only text of versions that go or are stripped, and
+    # those an earlier pass of the removal found holding such text before its strip
+    # (`prior_scrub`).
+    scrub: tuple[int, ...]
     stale_tags: tuple[str, ...]  # the memory row's people tags the current version lacks
     proposals: tuple[str, ...]  # the proposals a removed source stated
     kept: tuple[KeptEdge, ...]  # edges at a removed or gone document a kept version keeps
@@ -92,6 +104,16 @@ class VersionPlan:
     @property
     def retired(self) -> tuple[str, ...]:
         return self.ids("retire")
+
+    @property
+    def rederived(self) -> tuple[VersionStep, ...]:
+        """The versions stripped in the removal's pass and written again later."""
+        return tuple(s for s in self.steps if s.action == "rederive")
+
+    @property
+    def restatable_steps(self) -> tuple[VersionStep, ...]:
+        """The versions the remaining sources may write again, queued or not."""
+        return tuple(s for s in self.steps if s.remaining)
 
     @property
     def moves(self) -> bool:
@@ -115,6 +137,7 @@ class VersionPlan:
         return not (
             self.purged
             or self.retired
+            or self.rederived
             or self.restamped
             or self.proposals
             or self.dropped
@@ -129,14 +152,23 @@ def decide_versions(
     *,
     frozen: Mapping[str, str],
     row_tags: Collection[str] = (),
+    queued_ids: Collection[str] = (),
+    restated_ids: Collection[str] = (),
+    prior_scrub: Collection[int] = (),
 ) -> VersionPlan:
     """The plan for one decision's `versions` (the version reader's, proposals included)
     once the documents of `out` (address → cause) left it: removed when the cause is a
     privacy cause, gone otherwise. `edges` are the decision's own edges that are not
     deleted; `frozen` names, by record id, why a person or a process stands behind a
     version, which a provider's terms do not hear for a version a terms removal strips;
-    `row_tags` are the memory row's tags. A version derived again from its remaining
-    sources (`rederived`) counts each of its sources as its author.
+    `row_tags` are the memory row's tags; `queued_ids` names the versions the remaining
+    sources may write again (`decision_rederive.rederivable`), and `restated_ids` those
+    they wrote again for this removal already, in a pass of it that stopped before its
+    edges. `prior_scrub` names the memory versions an earlier pass of the removal read as
+    holding only text of versions that go or are stripped (`Rederivation.scrub`): its
+    strip changed a version's statement, so this read no longer finds them that
+    version's, and they are scrubbed whatever its fate now. A version derived again from
+    its remaining sources (`rederived`) counts each of its sources as its author.
 
     Per version: its sources are the edges that support it (`decision_versions.supports`);
     it is live while one at a document left is `live`, `kept` or `retired` (released with
@@ -145,9 +177,12 @@ def decide_versions(
     its last live source or an author, the people fields that author's source gave it
     (`stated`, `field`) emptied; else `keep`. Not frozen and not live, it is purged when
     stripped or, under a privacy removal, when no edge supports it, else retired. Live and
-    stripped by an author, `rederive`; else `keep`. A version that stays live loses its
-    `source_gone` mark (`source_back`). The current version is the one said latest of
-    those that stay, ingest time breaking a tie, as the settle picks it."""
+    stripped by an author, `keep` when `restated_ids` names it (its words are its
+    remaining sources' now), else `rederive` when `queued_ids` names it, else purged, its
+    live sources left named either way (`remaining`) unless a provider's terms stripped
+    it; else `keep`. A version that stays live loses its `source_gone` mark
+    (`source_back`). The current version is the one said latest of those that stay, a
+    `rederive` one included, ingest time breaking a tie, as the settle picks it."""
     removed = {at for at, c in out.items() if c in PRIVACY_CAUSES}
     cause = next((c for c in out.values() if c in PRIVACY_CAUSES), next(iter(out.values()), ""))
     held = [v for v in versions if not v.proposal]
@@ -181,8 +216,12 @@ def decide_versions(
         elif not live:
             goes = bool(stripped) or (bool(removed) and not sources)
             steps.append(VersionStep(v.version_id, "purge" if goes else "retire", live))
+        elif by_author and not terms and v.version_id in restated_ids:
+            steps.append(VersionStep(v.version_id, "keep", live, source_back=v.source_gone))
         elif by_author:
-            steps.append(VersionStep(v.version_id, "rederive", live, cleared))
+            left = () if terms else _left(sources, out)
+            action = "rederive" if left and v.version_id in queued_ids else "purge"
+            steps.append(VersionStep(v.version_id, action, live, cleared, remaining=left))
         else:
             steps.append(VersionStep(v.version_id, "keep", live, source_back=v.source_gone))
     staying = [by_id[s.record_id] for s in steps if s.action in _STAYS]
@@ -197,7 +236,7 @@ def decide_versions(
         current=current,
         active=active,
         move_row=not held_by,
-        scrub=_scrub(by_id, steps),
+        scrub=_scrub(by_id, steps, prior_scrub),
         stale_tags=_stale_tags(by_id, steps, current, row_tags),
         proposals=tuple(
             v.version_id
@@ -216,12 +255,72 @@ def marks_restore(edge: LineageEdge) -> bool:
     return edge.state == "retired" or (edge.state, edge.kept_by) == ("kept", RESTORED)
 
 
-def _scrub(by_id: Mapping[str, VersionRead], steps: Sequence[VersionStep]) -> tuple[int, ...]:
-    """The memory versions holding the text of a version that goes and of none that is
-    left (retired versions keep their history)."""
-    going = {n for s in steps if s.action in _GOES for n in by_id[s.record_id].memory_versions}
-    left = {n for s in steps if s.action not in _GOES for n in by_id[s.record_id].memory_versions}
-    return tuple(sorted(going - left))
+def expiry_plan(
+    versions: Sequence[VersionRead],
+    edges: Sequence[LineageEdge],
+    expired: Collection[str],
+    *,
+    cause: str,
+    row_tags: Collection[str] = (),
+    prior_scrub: Collection[int] = (),
+) -> VersionPlan:
+    """The plan that purges the stripped versions `expired` (record ids) whose remaining
+    sources did not state them again by their deadline: every other version stays as it
+    is, the current one is the latest said of them, and the memory row moves to it when
+    it held an expired one. The edges that support only expired versions are dropped,
+    since they would name no record. `prior_scrub`: the memory versions the removal's
+    pass read as holding their words before it stripped them, scrubbed with the rest
+    (`decide_versions`)."""
+    held = [v for v in versions if not v.proposal]
+    active = next((v.version_id for v in held if v.status == "active"), None)
+    by_id = {v.version_id: v for v in held}
+    steps = tuple(
+        VersionStep(v.version_id, "purge" if v.version_id in expired else "keep", True)
+        for v in held
+    )
+    staying = [by_id[s.record_id] for s in steps if s.action in _STAYS]
+    order = oldest_first([VersionStamp(v.version_id, v.said_at, v.ingested_at) for v in staying])
+    current = order[-1].record_id if order else None
+    dropped = []
+    for e in edges:
+        named = [s.action for s in steps if supports(e, s.record_id, active_id=active)]
+        if named and all(a in _GOES for a in named):
+            dropped.append(e)
+    return VersionPlan(
+        cause=cause,
+        terms=False,
+        steps=steps,
+        current=current,
+        active=active,
+        move_row=active is None or active in expired,
+        scrub=_scrub(by_id, steps, prior_scrub),
+        stale_tags=_stale_tags(by_id, steps, current, row_tags),
+        proposals=(),
+        kept=(),
+        dropped=tuple(dropped),
+        released=(),
+    )
+
+
+def _left(sources: Sequence[LineageEdge], out: Mapping[DocRef, str]) -> tuple[DocRef, ...]:
+    """The documents left whose edges still support a version of `sources`, in address
+    order, each once."""
+    return tuple(
+        sorted({e.address for e in sources if e.state in _SUPPORTING and e.address not in out})
+    )
+
+
+def _scrub(
+    by_id: Mapping[str, VersionRead], steps: Sequence[VersionStep], prior: Collection[int]
+) -> tuple[int, ...]:
+    """The memory versions holding the text of a version that goes or is stripped and of
+    none whose text stays (retired versions keep their history), and the `prior` ones an
+    earlier pass judged so before its strip."""
+    going = {n for s in steps if s.action in _TEXT_GOES for n in by_id[s.record_id].memory_versions}
+    left = {
+        n for s in steps if s.action not in _TEXT_GOES for n in by_id[s.record_id].memory_versions
+    }
+    return tuple(sorted((going - left).union(prior)))
 
 
 def _stale_tags(
@@ -292,5 +391,6 @@ __all__ = [
     "VersionPlan",
     "VersionStep",
     "decide_versions",
+    "expiry_plan",
     "marks_restore",
 ]

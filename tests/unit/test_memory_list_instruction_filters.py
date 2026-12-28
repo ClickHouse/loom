@@ -396,9 +396,11 @@ async def test_score_entries_carry_their_refs(monkeypatch: pytest.MonkeyPatch) -
         "expires_at": None,
         "on_expire": "",
         "tombstoned_at": None,
-        # Selected too: an entry serves a copied row's class and label.
+        # Selected too: an entry serves a copied row's class and label, and the page notes
+        # the row by its namespace and label columns.
         "source_class": "asserted",
         "namespace": NS,
+        "label_set_id": 0,
         "input_namespaces": ["source#0"],
         "reach_removed": [],
         "content_sha256": SHA,

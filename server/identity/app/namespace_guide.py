@@ -179,6 +179,13 @@ async def current_guide(org: str, namespace: str) -> NamespaceGuideGetOutput:
     return _output(await repo.latest(org, namespace))
 
 
+async def current_guides(org: str, namespaces: list[str]) -> dict[str, str]:
+    """The current text of each of `namespaces`' guides, read as `current_guide` reads
+    one, in one statement: '' for a cleared one, and a namespace that never had a guide
+    is not listed."""
+    return await repo.latest_contents(org, namespaces)
+
+
 def guide_audit_subject(input: NamespaceGuideSetInput, response: dict[str, Any]) -> dict[str, Any]:
     """What a save's audit row records, never the text, summary or note, nor a hash of
     the text, which would confirm a guess of a short one: what it was made from, the

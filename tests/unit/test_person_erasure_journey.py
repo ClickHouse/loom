@@ -293,7 +293,8 @@ def _speaker_export(
 ) -> Answer:
     """`erasure.export` of the person scope the saved preview builds: one page, each
     section in `sections_` and the read receipts of the namespaces in `reach`."""
-    scope = speaker_request_from_preview(json.loads(saved.read_text()), requester=requester)
+    preview = json.loads(saved.read_text())
+    scope = speaker_request_from_preview(preview, requester=requester)
     rows = {"read_receipts": [_receipt_row(ns, i) for i, ns in enumerate(reach)], **sections_}
     return served(
         "erasure.export",
@@ -308,7 +309,7 @@ def _speaker_export(
             **{name: {"rows": r, "count": len(r)} for name, r in rows.items()},
             "matched_ids": [
                 {"kind": m["kind"], "id_sha256": m["id_sha256"], "step": m["step"]}
-                for b in json.loads(saved.read_text())["answer"]["namespaces"]
+                for b in preview["answer"]["namespaces"]
                 for m in b.get("matched_ids") or []
             ],
             "scope": {"namespaces": reach, "user_ids": [EMAIL] if view == "org_admin" else []},
@@ -528,13 +529,14 @@ def _scoped_admins_preview_and_export_their_reach(
 
 def _receipt_lines(receipt: dict[str, Any], out: str) -> None:
     """The receipt as `loom erasure status` prints it: the namespaces reached, the view's
-    fixed sentence, the accounts matched by kind and nothing left."""
+    fixed sentence, the accounts matched by kind, nothing left, and the stores it reached
+    counted on one line, each with nothing left."""
     kinds = sorted(m["kind"] for m in receipt["matched_ids"])
     assert f"Namespaces reached: {', '.join(receipt['reached_namespaces'])}" in out, out
     assert receipt["scope_sentence"] in out.splitlines()
     assert f"Accounts matched: {len(kinds)} ({', '.join(kinds)})" in out, out
     assert "Left behind: nothing" in out and "Residue found" not in out, out
-    assert "  3 more stores with nothing left" in out, out
+    assert f"  {len(receipt['copies_reached'])} more stores with nothing left" in out, out
 
 
 def _erase_and_read_the_receipt(
@@ -564,26 +566,33 @@ def _each_admin_erases_from_its_own_preview(
     """Each admin confirms its own preview; the scoped admin's receipt counts the derived
     record it left outside `r1` and records it for a later preview."""
     added = {"added_rows_total": 4, "added_erased": {"document": 2, "memory": 1}}
-    receipts = [
-        _receipt(
-            "er-org-1", ORG_ADMIN, "org_admin", ["eng", "ops"],
-            ["github", "linear", "notion", "slack"], **added,
+    # Each receipt, with the lines its status prints beyond those every receipt prints.
+    erased: list[tuple[dict[str, Any], tuple[str, ...]]] = [
+        (
+            _receipt(
+                "er-org-1", ORG_ADMIN, "org_admin", ["eng", "ops"],
+                ["github", "linear", "notion", "slack"], **added,
+            ),
+            ("Rows added from the identifier search: 4 · erased 2 documents · 1 memory",),
         ),
-        _receipt("er-plat-2", PLATFORM, "platform_admin", ["onboarding"], ["notion"]),
-        _receipt(
-            "er-r1-3", R1_ADMIN, "namespace_admin", ["r1"], ["github"],
-            derived_outside_scope=1, outside_left=1, outside_line=OUTSIDE_LINE,
+        (_receipt("er-plat-2", PLATFORM, "platform_admin", ["onboarding"], ["notion"]), ()),
+        (
+            _receipt(
+                "er-r1-3", R1_ADMIN, "namespace_admin", ["r1"], ["github"],
+                derived_outside_scope=1, outside_left=1, outside_line=OUTSIDE_LINE,
+            ),
+            (
+                "Derived records in namespaces this erasure could not reach: 1 (left)",
+                "Copies recorded for a later preview: 1",
+                OUTSIDE_LINE,
+            ),
         ),
     ]  # fmt: skip
-    for receipt in receipts:
+    for receipt, lines in erased:
         _desk(monkeypatch, tmp_path, receipt["requester"])
         out = _erase_and_read_the_receipt(journey, receipt["requester"], "p.json", receipt)
-        if receipt["requester"] == ORG_ADMIN:
-            assert "Rows added from the identifier search: 4 · erased 2 documents · 1 memory" in out
-        if receipt["requester"] == R1_ADMIN:
-            assert "Derived records in namespaces this erasure could not reach: 1 (left)" in out
-            assert "Copies recorded for a later preview: 1" in out and OUTSIDE_LINE in out
-    return receipts
+        assert [line for line in lines if line not in out] == [], out
+    return [receipt for receipt, _ in erased]
 
 
 def _an_org_wide_preview_erases_what_was_left_outside(

@@ -378,11 +378,13 @@ MECHANISMS: tuple[Mechanism, ...] = (
         for owner, protects, tables in (
             (
                 "content-writers",
-                "a document's head, segments, vectors, originals and per-document rows land once",
+                "a document's head, segments, vectors, chunk terms, originals and per-document"
+                " rows land once",
                 (
                     "heads",
                     "segments",
                     "vectors",
+                    "chunk_terms",
                     "document_blobs",
                     "writer_epochs",
                     "sync_entries",
@@ -407,12 +409,6 @@ MECHANISMS: tuple[Mechanism, ...] = (
                     "link_audit_labels",
                 ),
             ),
-            (
-                "postings-per-namespace",
-                "a namespace's postings and term counts",
-                ("postings", "term_df"),
-            ),
-            ("access-groups", "who may read a document", ("access_groups", "access_members")),
             (
                 "resident-vector-search",
                 "a search's candidates and what it withholds",

@@ -89,15 +89,17 @@ function useDuplicateList<T>(scope: Scope, reload: number, read: (signal: AbortS
     },
     [scope.org, scope.namespace, reload, retry],
   );
-  return { rows, error, busy, retry: () => setRetry((n) => n + 1) };
+  // Keep existing groups visible. An earlier empty result says nothing about a pending read.
+  const visible = busy && rows?.length === 0 ? null : rows;
+  return { rows: visible, error, busy, retry: () => setRetry((n) => n + 1) };
 }
 
 /** Says the list stops at the server's cap. */
-function CapNote({ shown, things }: { shown: number; things: string }) {
+function CapNote({ shown }: { shown: number }) {
   if (shown < DUPLICATE_LIST_LIMIT) return null;
   return (
     <p className="mt-2 text-xs text-text-muted">
-      The largest {DUPLICATE_LIST_LIMIT} {things}; settle some to see the rest.
+      Showing the {DUPLICATE_LIST_LIMIT} largest groups. Resolve some to see more.
     </p>
   );
 }
@@ -128,12 +130,15 @@ function MemoryDuplicates({ scope, reload, onDone }: { scope: Scope; reload: num
       ) : list.rows === null ? (
         <Loading label="Loading duplicate memories" />
       ) : list.rows.length === 0 ? (
-        <p className="text-sm text-text-muted">No pair waits for a decision.</p>
+        <p className="text-sm text-text-muted">No duplicate memory groups to review.</p>
       ) : (
         <>
-          <p className="mb-2 text-sm text-text-muted">
-            Loom calls the memory it keeps in search the canonical memory. Open a copy to compare the two.
-          </p>
+          {list.rows.slice(0, visible).some((c) => c.canonical_key && c.duplicates.length > 0) && (
+            <p className="mb-2 text-sm text-text-muted">
+              Loom calls the memory it keeps in search the canonical memory. Open a copy to compare it with the
+              canonical memory when available.
+            </p>
+          )}
           <DuplicateReview scope={scope} groups={list.rows} held={list.busy} onDone={settled} />
           <ul className="space-y-3">
             {list.rows.slice(0, visible).map((c) => (
@@ -158,7 +163,7 @@ function MemoryDuplicates({ scope, reload, onDone }: { scope: Scope; reload: num
               Show more groups ({visible} of {list.rows.length})
             </Button>
           )}
-          <CapNote shown={list.rows.length} things="clusters" />
+          <CapNote shown={list.rows.length} />
         </>
       )}
     </section>
@@ -410,7 +415,7 @@ function DocumentDuplicates({ scope, reload, onDone }: { scope: Scope; reload: n
       ) : list.rows === null ? (
         <Loading label="Loading duplicate documents" />
       ) : list.rows.length === 0 ? (
-        <p className="text-sm text-text-muted">No two documents hold the same content.</p>
+        <p className="text-sm text-text-muted">No duplicate document groups to review.</p>
       ) : (
         <>
           <ul className="space-y-3">
@@ -418,7 +423,7 @@ function DocumentDuplicates({ scope, reload, onDone }: { scope: Scope; reload: n
               <DocumentCluster key={c.content_sha256} scope={scope} cluster={c} held={list.busy} onDone={settled} />
             ))}
           </ul>
-          <CapNote shown={list.rows.length} things="clusters" />
+          <CapNote shown={list.rows.length} />
         </>
       )}
     </section>

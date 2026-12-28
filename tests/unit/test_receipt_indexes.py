@@ -1,14 +1,16 @@
 """The erasure predicates and the `audit.reads` filters over the receipt stores are served
-by their indexes: each person, user and actor term compares a lower-cased column with `IN`,
-the form the `_lc` indexes on the lower-cased expressions skip granules for, the bot,
-source, request and run filters compare the bare column, and an item filter is the ordinary
-table's sort key and the private table's `item_key` index. Checked with the plan of a count
-over many granules, in clickhouse-local with each table as schema.sql has it (a smaller
-granule, so a few thousand rows span hundreds).
+by their indexes: each person, user and actor term compares a lower-cased column with `IN`
+of the bound spellings, or with `has` (`hasAny` for the audience entries) of an array built
+from them, such as a person erasure's `has(SPEAKER_NAMES, lowerUTF8(actor))`: the forms the
+`_lc` indexes on the lower-cased expressions skip granules for. The bot, source, request
+and run filters compare the bare column, and an item filter is the ordinary table's sort
+key and the private table's `item_key` index. Checked with the plan of a count over many
+granules, in clickhouse-local with each table as schema.sql has it (a smaller granule, so a
+few thousand rows span hundreds).
 
-A defect these fail on: a term rewritten as `has(spellings, lowerUTF8(col))` or on the
-raw column, which reads every granule of the org, or a projection on a table whose
-erasure deletes are lightweight.
+A defect these fail on: a term on the raw column, or one rewritten as `IN` of an array
+built in the query (`lowerUTF8(actor) IN SPEAKER_NAMES`), which reads every granule of the
+org, or a projection on a table whose erasure deletes are lightweight.
 """
 
 from __future__ import annotations

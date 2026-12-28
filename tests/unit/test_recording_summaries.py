@@ -37,6 +37,7 @@ from server.settings import settings
 from tests.fixtures.built_from_writes import BuiltFromWrites, plan
 from tests.fixtures.recording_store import SCOPES, RecordingStore
 from tests.unit import clickhouse_local
+from tests.unit.test_decision_mining_pass import mining_world
 from tests.unit.test_knowledge_source_recordings import (  # noqa: F401
     MEETING,
     PARTICIPANTS_SCOPE,
@@ -207,11 +208,35 @@ def test_the_write_funnel_stores_the_summary_derived_and_machine_authored(
 def test_the_summary_is_never_mined_and_the_transcript_is(
     world: _World,  # noqa: F811
     stores: _Stores,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    world.sources = [_summarised(stores)]
+    """The decision mining worker mines the meeting's transcript and skips its summary,
+    never sending it to the model: a machine-authored document by its format alone,
+    whatever its author kind."""
+    src = _summarised(stores)
+    world.sources = [src]
     _one_meeting(stores, _ago(5))
     asyncio.run(source_sync.run_sync())
-    assert [uri for uri, *_ in world.mined] == [TRANSCRIPT]
+    written = dict(world.docs)
+    assert written.keys() == {TRANSCRIPT, SUMMARY}
+    miner = mining_world(monkeypatch)
+    miner.sources = [src]
+    for uri, d in written.items():
+        meta = d["metadata"]
+        miner.write(
+            uri,
+            src=src,
+            actor=d["actor"],
+            revision=str(meta.get("source_revision", "")),
+            item_type=str(meta.get("source_item_type", "")),
+            author_kind="",
+            **{k: meta[k] for k in ("ingested_format", "source_kind") if k in meta},
+        )
+    result = miner.run()
+    assert miner.uris_mined() == [TRANSCRIPT] and result.skipped == 1
+    rows = {r.source_uri: r for r in miner.table.rows.values()}
+    assert (rows[SUMMARY].state, rows[SUMMARY].reason) == ("skipped", "machine_authored")
+    assert rows[TRANSCRIPT].state == "mined"
 
 
 def test_without_summaries_no_summary_is_asked_for(

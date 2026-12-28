@@ -195,13 +195,13 @@ class Pass:
     def deadline(self) -> float:
         """When the pass's budget is used up (`time.monotonic()`), but for the end the
         upkeep of the clustered copies takes after it
-        (`vector_ivf_maintenance.UPKEEP_SECONDS`)."""
-        return self.started + build.PASS_BUDGET_SECONDS - vector_ivf_maintenance.UPKEEP_SECONDS
+        (`vector_ivf_maintenance.upkeep_deadline`)."""
+        return vector_ivf_maintenance.upkeep_deadline(self.started)
 
     def spent(self) -> bool:
         """Whether the pass's budget is used up; raises when the pass was stopped."""
         pass_context.check_stop()
-        return time.monotonic() > self.deadline
+        return time.monotonic() >= self.deadline
 
     def slot(self, org: str, namespace: str, slot: str) -> tuple[str, dict[str, Any]]:
         """The value and detail of one of the namespace's rows; ('', {}) with none."""
@@ -338,8 +338,7 @@ class _Turn:
         namespace's rows and write that settles the build begins so: an erasure deletes
         the state rows once every start inside the fill limit is waited out."""
         await self.write(value, vi.FILL_STARTED_AT)
-        with own_write_reads():
-            now = await index_state.build_state(DOCUMENT_INDEX, self.org, self.namespace)
+        now = await index_state.fresh_build_state(DOCUMENT_INDEX, self.org, self.namespace)
         asked = now.asks_graph() if self.slot else now.method == vi.IVF
         return asked and now.reset == self.detail.get("reset") and not now.reset_pending
 

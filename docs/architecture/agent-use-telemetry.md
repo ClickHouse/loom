@@ -298,10 +298,10 @@ saga step in the `namespace` and `user_id` scopes, `code_search_trace.delete`
 - A `user_id` erasure deletes the rows filed under the user id and the rows made with a
   token of the user: `CODE_CALLER` in `server/erasure/store/predicates.py`,
   `(user_id = {uid} OR actor IN {label_actors})`. `label_actors` spells each of the user's
-  spellings (`folded_spellings`, every spelling the directory ties to the user) as a
-  person, as an end user and as a service account, case-folded as `label_actor` stamps
-  them. Most code calls name no user id, so the `actor` match is what reaches the calls a
-  person made through a coding agent.
+  spellings (`folded_spellings`, each spelling the directory ties to the user that names
+  no other account) as a person, as an end user and as a service account, case-folded as
+  `label_actor` stamps them. Most code calls name no user id, so the `actor` match is what
+  reaches the calls a person made through a coding agent.
 - The step deletes every matching row it finds. The census counts the matching rows up to
   the second the erasure was recorded in, so a call the user makes while the saga runs
   does not fail it, as for [read receipts](read-receipts.md#erasure): trace and outcome

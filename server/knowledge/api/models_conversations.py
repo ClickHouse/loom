@@ -19,6 +19,7 @@ from server.erasure.api.erasure import ErasureStatus
 from server.knowledge.domain.conversations import ConversationRole
 from server.knowledge.domain.session_refs import NO_SESSION, NoSession, parse_ref
 from server.memory.api.models_common import HIGH_TEXT
+from server.memory.api.models_labels import PerItemApplied, PerItemOutcomeField, PerItemRow
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
@@ -58,7 +59,7 @@ class ConversationCreateOutput(BaseModel):
     created_at: datetime
 
 
-class ConversationAppendInput(BaseModel):
+class ConversationAppendInput(PerItemOutcomeField):
     org: str
     namespace: str
     agent: str
@@ -105,19 +106,23 @@ class ConversationImportInput(ConversationAppendInput):
         return value
 
 
-class ConversationAppendOutput(BaseModel):
+class ConversationAppendOutput(PerItemRow, PerItemApplied):
     # The message id: the one sent, or the content hash the server derived.
     msg_id: str
     # Server time of this call; the message's timestamp when it was written.
     ts: datetime
-    # False when recording is off, a new import is older than the namespace's retention,
-    # or the turn was deleted before this call or, for an import, while it ran.
+    # False when recording is off, a new import is older than its namespace's retention or,
+    # for a turn drawn from per-item reads, than the org's default, the turn was deleted
+    # before this call or, for an import, while it ran, or too many copies of turns the
+    # caller cannot read hold its msg_id.
     stored: bool = True
     # "" (written), "duplicate" (this msg_id already landed and is live; stored=True),
     # "logging_disabled" or "deleted" (stored=False).
     reason: Literal["", "duplicate", "logging_disabled", "deleted"] = ""
-    # True when the turn holds a search vector after this call: an import's, written now, or
-    # one already there on a duplicate; false when it is not stored or has none yet.
+    # True when the turn's msg_id holds a search vector after this call (an import's written
+    # now, or one already there), which for a turn drawn from per-item reads may be another
+    # reader's, leaving search to find this turn by its words; false when it is not stored
+    # or has none yet.
     indexed: bool = False
     # "pending": an appended turn's vector is built after this answer, and conversation
     # search finds the turn by meaning once it lands (a turn left without one is embedded by
@@ -128,7 +133,7 @@ class ConversationAppendOutput(BaseModel):
     not_indexed: Literal["", "pending", "embed_failed", "high_sensitivity", "role"] = ""
 
 
-class ConversationSaveMessageInput(BaseModel):
+class ConversationSaveMessageInput(PerItemOutcomeField):
     """Save one chat message a user picked for search, whether or not the
     namespace records transcripts.
 
@@ -157,19 +162,21 @@ class ConversationSaveMessageInput(BaseModel):
     user_id: str = Field(min_length=1, max_length=256)
 
 
-class ConversationSaveMessageOutput(BaseModel):
+class ConversationSaveMessageOutput(PerItemRow, PerItemApplied):
     conversation_id: str
     message_id: str
-    # True when the turn is saved and has a vector the saved search ranks: a new
-    # write, a re-save (finishing what an interrupted save left behind), and a
-    # transcript turn that is now flagged saved. False with a `reason` otherwise,
-    # never for a disabled logging switch.
+    # True when the turn is saved and its msg_id holds a vector (for a turn drawn from
+    # per-item reads, possibly another reader's, which tells nothing of that turn): a new
+    # write, a re-save (finishing what an interrupted save left behind), and a transcript
+    # turn now flagged saved. False with a `reason` otherwise, never for a disabled logging
+    # switch.
     indexed: bool
     # "duplicate": already saved, nothing changed. "owner_mismatch": the stored
-    # turn belongs to another user. "deleted": the stored turn was tombstoned.
-    # "unsupported_role": the stored turn is a system or tool turn, which is not
-    # embedded. "embed_failed": the turn is saved but its embed failed; saving it
-    # again retries the embed. "high_sensitivity": the turn's text reads as high
+    # turn belongs to another user. "deleted": the stored turn was tombstoned, or removed
+    # while the save ran, or too many copies of turns the caller cannot read hold its
+    # message id. "unsupported_role": the stored turn is a system or tool turn,
+    # which is not embedded. "embed_failed": the turn is saved but its embed failed; saving
+    # it again retries the embed. "high_sensitivity": the turn's text reads as high
     # (a credential, card number, SSN or stated PIN), which is never embedded, so it is
     # not indexed.
     reason: Literal[

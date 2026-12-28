@@ -8,24 +8,28 @@ per entry is the per-entry cost a batch exists to remove.
 The entries are taken in order and the call stops at the first one that fails: that
 entry answers `failed` with the code a put of it alone would be refused with, every
 later entry answers `not_attempted`, and nothing of those is written. An entry is
-written whole or not at all. Up to its first issue thread, the batch is read and decided
-before anything is written: one keyed read of the copies at the entries' addresses and
-at the listed ids moved documents name (`store.documents_at`), the exclusion list, the
-source's controls and the card's tags once, each entry planned (its access list, a
-text's payload inflated before its fields are checked and a document type's bytes
-decoded after them, the source's retention and first-run window, a document type
-extracted once its address admits it and the source's copy cap does, or may once the
-keep-out read retires a copy), one read of the person erasures' keep-out entries, one
-screen of every text to write, then the address another writer holds, the source's copy
-cap, the unchanged rule and each entry's label, as put decides them. The texts the call
-inflates or extracts, those of entries answered without a write included, hold at most
-`BATCH_TEXT_BYTES_MAX` bytes, however far their payloads inflate: the entry past it
-answers `failed` with `BATCH_SPLIT`. A source with an unfurl option then quotes the
-pages each entry's links point to after its text, under one deadline for the batch, less
-each page the keep-out entries it read hold, and screens the entries that quote one
-again. The entries left are written by one chunks insert and one documents commit; a
-whole-call failure of that write (the turn's guard, a store, the provider) writes none
-of them, and its first entry answers `failed`.
+written whole or not at all, but for an email thread, whose parts are written in turn:
+one that stops at a part answers that part's status and keeps the parts before it, one
+the unfurl deadline defers at a later part answers `not_attempted` and keeps the parts
+already written, and `stored` lists the thread not current, so the worker sends it
+again. Up to its first thread, the batch is read and decided before anything is
+written: one keyed read of the copies at the entries' addresses and at the listed ids
+moved documents name (`store.documents_at`), the exclusion list, the source's controls
+and the card's tags once, each entry planned (its access list, a text's payload
+inflated before its fields are checked and a document type's bytes decoded after them,
+the source's retention and first-run window, a document type extracted once its address
+admits it and the source's copy cap does, or may once the keep-out read retires a copy),
+one read of the person erasures' keep-out entries, one screen of every text to write,
+then the address another writer holds, the source's copy cap, the unchanged rule and
+each entry's label, as put decides them. The texts the call inflates or extracts, those
+of entries answered without a write included, hold at most `BATCH_TEXT_BYTES_MAX` bytes,
+however far their payloads inflate: the entry past it answers `failed` with
+`BATCH_SPLIT`. A source with an unfurl option then quotes the pages each entry's links
+point to after its text, under one deadline for the batch, less each page the keep-out
+entries it read hold, and screens the entries that quote one again. The entries left are
+written by one chunks insert and one documents commit; a whole-call failure of that
+write (the turn's guard, a store, the provider) writes none of them, and its first entry
+answers `failed`.
 
 A copy a person erasure's keep-out holds is retired as the keep-out entries are read,
 before any entry is decided, as a put retires it before its screen. It stays retired
@@ -35,6 +39,8 @@ when an earlier entry then ends the batch: that entry answers `not_attempted`, a
 An issue thread's record (`worker_threads`) is composed as it is planned, once the
 exclusion list and the source's controls let it in, and written alone, in its place,
 once the entries before it are, as its put writes it: the bulk write stores no turn map.
+So is an email thread's (`worker_mail`), once the source's guard admits its mailbox,
+decided once a mailbox for the call; one it does not admit answers `mailbox_refused`.
 Each run of entries between two threads is then decided and written as one, with its own
 keep-out read and screen. A thread's copy that holds its composed text at a new revision
 or list has its row alone written and answers `unchanged`, as its put does. The batch's
@@ -66,7 +72,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from time import monotonic
-from typing import Any
+from typing import Any, Final
 
 from server.auth import machines
 from server.core import document_formats
@@ -95,9 +101,11 @@ from server.knowledge.api.models_source_worker import (
 from server.knowledge.app import (
     catalog_tags,
     extractors,
+    mail_guard,
     screening,
     source_push_turns,
     suppression,
+    worker_mail,
     worker_threads,
     writes,
 )
@@ -109,6 +117,7 @@ from server.knowledge.domain import (
     access_list,
     card_tags,
     convert,
+    email_thread,
     failures,
     hidden_text,
     issue_thread,
@@ -120,6 +129,7 @@ from server.knowledge.domain.document_gate import DocumentAdmission, HeldDocumen
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, AccessRefused
+from server.knowledge.domain.thread_records import RecordInvalid
 from server.knowledge.domain.unfurl import Sections, UnfurlConfig
 from server.knowledge.store import sources as store
 from server.memory.app import labels as write_labels
@@ -138,6 +148,16 @@ DEPENDENCY_RETRY_S = 30  # not a setting: the put_batch op's wire contract
 # The class of an entry such a dependency stopped (`failures.dependency_of`), whatever its
 # code reads alone: the entry sent again after the wait can be stored.
 DEPENDENCY_CLASS = ("dependency", True)
+# The migration every live process runs before a thread's record of each media type is
+# taken.
+_SHAPE_GATES: Final = {
+    issue_thread.MEDIA_TYPE: issue_thread.ISSUE_THREAD_SHAPE_MIGRATION,
+    email_thread.MEDIA_TYPE: email_thread.EMAIL_THREAD_SHAPE_MIGRATION,
+}
+# The entry statuses `loom.knowledge.mail_threads` counts none of, as no put answers them:
+# an entry not attempted, and one that failed, the rollout gate's refusal among them, on
+# an error a put raises.
+_UNCOUNTED: Final = frozenset({"not_attempted", "failed"})
 
 
 class Answered(Exception):
@@ -159,7 +179,8 @@ class Planned:
     address in the turn's home and the document's in the namespace, its text, its checked
     fields, the list its copy stores (None for a namespace source's), an extraction's
     hidden passages, the tags and metadata its copy stores, the label declaration it is
-    labelled from, and an issue thread's record composed (None for any other entry)."""
+    labelled from, and an issue or email thread's record composed (None for any other
+    entry)."""
 
     place: int
     uri: str
@@ -172,7 +193,7 @@ class Planned:
     tags: list[str]
     metadata: dict[str, Any]
     declared: write_labels.Declared
-    thread: issue_thread.Thread | None = None
+    thread: issue_thread.Thread | email_thread.Thread | None = None
 
 
 class _Lane:
@@ -229,6 +250,7 @@ class _Lane:
         self._unfurl_by: float | None = None
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
+        self._mail: mail_guard.ThreadGate | None = None
         self._private = private
 
     async def enter(self, turn: turns.Turn) -> None:
@@ -273,6 +295,13 @@ class _Lane:
             except suppression.SuppressionUnreadable:
                 self._may_free = True
         return self._may_free
+
+    def mail(self) -> mail_guard.ThreadGate:
+        """The guard of the call's email threads, which reads the source's card once and
+        each mailbox's facts once for the call."""
+        if self._mail is None:
+            self._mail = mail_guard.ThreadGate(self.turn.src, self.turn.detail)
+        return self._mail
 
     def withheld_counts(self) -> Counter[str]:
         """The access lists kept from readers, by reason, of the entries up to the one
@@ -363,6 +392,9 @@ async def handle_knowledge_source_worker_put_batch(
     for reason, n in lane.withheld_counts().items():
         metrics.record_access_withheld(reason, n)
     answer = lane.output()
+    for entry, result in zip(input.entries, answer.results, strict=True):
+        if entry.mime_type == email_thread.MEDIA_TYPE and result.status not in _UNCOUNTED:
+            metrics.record_mail_thread(outcome=result.status)
     statuses = Counter(r.status for r in answer.results)
     failed = [i for i, r in enumerate(answer.results) if r.status == "failed"]
     log.info(
@@ -397,7 +429,7 @@ async def _put_batch(lane: _Lane) -> None:
         if p.thread is None:
             planned.append(p)
             continue
-        # An issue thread's copy is written alone, in its place, after the entries before
+        # A thread's copy is written alone, in its place, after the entries before
         # it: the bulk write stores no turn map.
         if planned:
             await _write_planned(lane, planned)
@@ -438,11 +470,11 @@ async def _write_planned(lane: _Lane, planned: list[Planned]) -> None:
 
 
 async def _write_thread(lane: _Lane, p: Planned) -> None:
-    """Entry `p`, an issue thread's record, written alone as a put writes one
-    (`worker_threads.write`) but labelled, counted and audited under this op, its copy's
-    derive counted with the batch's and its pages fetched under the batch's deadline
-    (`_Lane.unfurl_deadline`): past it the batch ends before the entry, and a failure ends
-    it at the entry."""
+    """Entry `p`, an issue or email thread's record, written alone as a put writes one
+    (`worker_threads.write`, `worker_mail.write`) but labelled, counted and audited under
+    this op, its copies' derives counted with the batch's and their pages fetched under
+    the batch's deadline (`_Lane.unfurl_deadline`): past it the batch ends before the
+    entry, and a failure ends it at the entry."""
     assert p.thread is not None  # the planned entries `_put_batch` writes alone
     copy = turns.Copy(
         uri=p.uri,
@@ -455,18 +487,17 @@ async def _write_thread(lane: _Lane, p: Planned) -> None:
         access=p.permissions,
     )
     document_id = lane.entries[p.place].document_id
+    turn, op, by = lane.turn, turns.WORKER_PUT_BATCH, lane.unfurl_deadline
     try:
-        with turns.derive_counted(lane.turn, lane.derive_counts):
-            answer = await worker_threads.write(
-                lane.turn,
-                copy,
-                document_id,
-                p.thread,
-                p.declared,
-                lane.now,
-                op=turns.WORKER_PUT_BATCH,
-                unfurl_by=lane.unfurl_deadline,
-            )
+        with turns.derive_counted(turn, lane.derive_counts):
+            if isinstance(p.thread, email_thread.Thread):
+                answer = await worker_mail.write(
+                    turn, copy, document_id, p.thread, p.declared, lane.now, op=op, unfurl_by=by
+                )
+            else:
+                answer = await worker_threads.write(
+                    turn, copy, document_id, p.thread, p.declared, lane.now, op=op, unfurl_by=by
+                )
     except unfurl_app.UnfurlDeferred:
         lane.defer(p.place)
         return
@@ -480,23 +511,24 @@ async def _write_thread(lane: _Lane, p: Planned) -> None:
 
 async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> Planned:
     """Entry `i` decoded and checked, writing nothing: Answered for an entry answered
-    without a write (`invalid_format` for an issue thread's record the format refuses,
-    which is composed here; 503 `rollout_incomplete` before every live process composes
-    one), ValidationError for invalid input (no field echoed) and for any entry but the
-    access probe of a turn bound to a revision (`revision_turn`), a derived source's
-    entry that declares nothing refused (DerivationRequiredError) before anything of it
-    is read, and _Split once its text, inflated or extracted, takes the call past its
-    text bound. A text is inflated before the fields are checked, as a put inflates it,
-    so one past the live bound is `too_large` whatever its fields. A document type is
-    extracted once its address admits it and the source's copy cap does
-    (`CopyRoom.fits`), or may once the keep-out read retires a copy of the call
-    (`_Lane.may_free_room`). Otherwise another writer's document at the address ends the
-    batch (SOURCE_ADDRESS_TAKEN) and a new copy past the cap is `over_cap`, both answered
-    before its extraction, as a put of the original answers them. The first list a
-    mirrored source with no mirror accepts makes the mirror, as a put of it does, and the
-    call's copies live there."""
+    without a write (`invalid_format` for an issue or email thread's record the format
+    refuses, which is composed here, and `mailbox_refused` for an email thread from a
+    mailbox the source's guard does not admit; 503 `rollout_incomplete` before every live
+    process composes one), ValidationError for invalid input (no field echoed) and for
+    any entry but the access probe of a turn bound to a revision (`revision_turn`), a
+    derived source's entry that declares nothing refused (DerivationRequiredError)
+    before anything of it is read, and _Split once its text, inflated or extracted,
+    takes the call past its text bound. A text is inflated before the fields are
+    checked, as a put inflates it, so one past the live bound is `too_large` whatever
+    its fields. A document type is extracted once its address admits it and the
+    source's copy cap does (`CopyRoom.fits`), or may once the keep-out read retires a
+    copy of the call (`_Lane.may_free_room`). Otherwise another writer's document at the
+    address ends the batch (SOURCE_ADDRESS_TAKEN) and a new copy past the cap is
+    `over_cap`, both answered before its extraction, as a put of the original answers
+    them. The first list a mirrored source with no mirror accepts makes the mirror, as a
+    put of it does, and the call's copies live there."""
     turns.refuse_revision_put(lane.turn, entry.document_id)
-    shaped = await _thread_gated(entry)
+    await _shape_gate(entry)
     uri, src = lane.uris[i], lane.turn.src
     declared = write_labels.source_entry_declaration(entry, derived=lane.derived)
     try:
@@ -517,7 +549,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     lane.invalid[i] = (upload.links_invalid, upload.facets_invalid)
     address = assigned_uri(src.source_id, entry.document_id)
     hidden: hidden_text.HiddenMarks | None = None
-    thread: issue_thread.Thread | None = None
+    thread: issue_thread.Thread | email_thread.Thread | None = None
     if not textual:
         data = _bytes_of(entry)
     if turns.list_past_bound(turn, permissions, lane.now):
@@ -533,9 +565,8 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         raise Answered("unchanged", source_uri=uri)
     if textual:
         fmt = observations.MIME_TYPES[entry.mime_type]
-        if shaped:  # composed only once the entry is let in
-            thread = await _thread_of(text)
-            upload = worker_threads.upload_of(upload, thread, entry.document_id)
+        # Composed, and a mailbox decided, only once the entry is let in.
+        thread, upload = await _shaped(lane, entry, text, upload)
     else:
         held = lane.held.get(uri)
         if await _holds_bytes(lane, held, entry, upload.title, permissions):
@@ -571,15 +602,33 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     )
 
 
-async def _thread_gated(entry: KnowledgeSourceWorkerBatchEntry) -> bool:
-    """Whether the entry is an issue thread's record, which first passes the rollout gate:
-    503 `rollout_incomplete`, refusing the batch, before every live process composes one,
-    as an older build refuses the record as invalid input, so the worker would count its
-    document failed."""
-    if entry.mime_type != issue_thread.MEDIA_TYPE:
-        return False
-    await machines.require_fleet_cached(issue_thread.ISSUE_THREAD_SHAPE_MIGRATION)
-    return True
+async def _shape_gate(entry: KnowledgeSourceWorkerBatchEntry) -> None:
+    """An issue or email thread's record first passes its shape's rollout gate, as an
+    older build refuses the record as invalid input and the worker would count its
+    document failed. Before every live process composes one, the gate raises 503
+    `rollout_incomplete`, which ends the batch at the entry (`_Lane.fail`): the entry
+    answers `failed` with that reason, the entries before it keep their answers, and
+    those after it answer `not_attempted`."""
+    if (gate := _SHAPE_GATES.get(entry.mime_type)) is not None:
+        await machines.require_fleet_cached(gate)
+
+
+async def _shaped(
+    lane: _Lane, entry: KnowledgeSourceWorkerBatchEntry, text: str, upload: turns.Upload
+) -> tuple[issue_thread.Thread | email_thread.Thread | None, turns.Upload]:
+    """The thread the entry's record holds, composed, with `upload` taking what it leaves
+    empty from it; no thread for a text. Answered `invalid_format` for a record the format
+    refuses, and `mailbox_refused` for an email thread from a mailbox the source's guard
+    does not admit, before anything of it is composed."""
+    if entry.mime_type == issue_thread.MEDIA_TYPE:
+        thread = await _thread_of(text)
+        return thread, worker_threads.upload_of(upload, thread, entry.document_id)
+    if entry.mime_type == email_thread.MEDIA_TYPE:
+        mail = await worker_mail.thread_of(lane.mail(), text, entry.document_id)
+        if not isinstance(mail, email_thread.Thread):
+            raise Answered(mail.status, reason=mail.reason)
+        return mail, worker_mail.upload_of(upload, mail)
+    return None, upload
 
 
 def _inflated(lane: _Lane, entry: KnowledgeSourceWorkerBatchEntry) -> str:
@@ -598,7 +647,7 @@ async def _thread_of(text: str) -> issue_thread.Thread:
     first key the format refused, for one it refuses."""
     try:
         return await worker_threads.composed(text)
-    except issue_thread.RecordInvalid as e:
+    except RecordInvalid as e:
         raise Answered("invalid_format", reason=e.location) from None
 
 

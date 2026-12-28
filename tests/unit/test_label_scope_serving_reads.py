@@ -344,10 +344,11 @@ async def test_a_skill_save_reads_every_act(
 async def test_a_postgres_record_head_whose_writer_row_is_hidden_is_left_out(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A Postgres record head holds no label column: the reads that serve heads leave out a
-    head whose writer's memory head at its key carries a removal the scope leaves out, as
-    the ClickHouse reads leave out the record. Fails when one of them serves the head
-    untested, or when a scope that hides nothing adds the test."""
+    """The reads that serve Postgres record heads judge each by its writer's memory row,
+    whatever label the head stores: they leave out a head whose writer's memory head at its
+    key carries a removal the scope leaves out, as the ClickHouse reads leave out the
+    record. Fails when one of them serves the head untested, or when a scope that hides
+    nothing adds the test."""
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:

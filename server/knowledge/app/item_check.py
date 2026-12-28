@@ -12,8 +12,15 @@ admits, though search and listing show it only to a reader its list names
 (`ReadPlan.discoverable`): a row derived from it is read by whoever may fetch it. An
 audience-narrowed request gets a plain plan, which admits no item. The plan takes no
 collection limit: of the items it admits, those whose collection sets a limit the
-request's clamp refuses are answered apart (`label_scope.ItemsChecked.clamped`), so the
-reader's own rows that carry them are still read. The check is installed by
+request's clamp refuses are answered apart with the limit's name
+(`label_scope.ItemsChecked.clamped`), so the reader's own rows that carry them are still
+read and the answer counts them and names the limit. For a count that serves no item
+(`label_scope.counts_items`), the plan binds the sources it would serve without marking
+the request as one that read a mirror, and checks the items as a read that counts what it
+leaves out checks them (`ReadPlan.check_left_out`); it asks no source live, so a copy
+past its source's recheck age, which only a live recheck serves, is not admitted
+(`ReadPlan.past_age`). Either plan's first batch reads under the evidence it was just
+prepared from (`source_access.prepare`'s `read_at_once`). The check is installed by
 `server.wiring` and run by `namespace_labels.items_admitted`, once per distinct item per
 request.
 
@@ -30,13 +37,22 @@ and the controls of each distinct source once. A disclosure's preview and confir
 them as decision statements with sequential consistency (`decision`), as the check reads
 a mirror's collection; a row's facts and a list read them plainly, since the decision
 reads them again, and a plain read never answers a decision's.
+
+Which items left Loom (`gone`) depends on no reader: a mirror removed, a document deleted, or
+a source removed. Both it and the evidence a check reads (`_evidence`) take these facts from
+one read of the items (`_facts`). A check for readers also refuses an item whose listing is
+stale, which the next sync may freshen, and one whose source reads under a credential other
+than a shared one, whose copies a read may still admit to some reader (its owner, its
+worker's readers): neither is gone. The label item upkeep lists the rows that carry a gone
+item for the people who may delete them, and that delete asks again; neither decides a
+read.
 """
 
 from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -44,7 +60,7 @@ from typing import Any, Final
 
 from server.auth import authz, reader_identity
 from server.auth.reader_identity import ReaderIdentity
-from server.core import ch, pg, request_work
+from server.core import ch, label_scope, per_item_scope, pg, request_work
 from server.core.background import bounded_gather
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
@@ -70,15 +86,20 @@ CHECK_BATCH: Final = 500
 # The namespaces whose reach one check asks the gate about at once.
 # not a setting: one request's fan-out; the client pools bound the total
 REACH_CHECKS_AT_ONCE: Final = 16
+# The per-item scope a check for a count prepares its plan under: one that serves no item
+# and counts, so the plan binds the sources it would serve and marks nothing.
+_COUNTS: Final = per_item_scope.PerItemScope(
+    per_item_scope.Items.NONE, per_item_scope.Rows.NONE, counts=True
+)
 
 
 async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     """The items of `items` whose current list admits the current request, those of them
     whose collection, the namespace their mirror mirrors, sets a limit the request's
-    clamp refuses answered as `clamped` (`source_access.refused_collections`); None when
-    an answer could not be verified (a namespace's reach unverified, a plan unread or a
-    failed read), which admits none. A failed read of the limits raises, which admits
-    none too."""
+    clamp refuses answered as `clamped`, each with that limit's name
+    (`source_access.refused_collections`); None when an answer could not be verified (a
+    namespace's reach unverified, a plan unread or a failed read), which admits none. A
+    failed read of the limits raises, which admits none too."""
     by_mirror: dict[str, list[ItemRef]] = defaultdict(list)
     for item in dict.fromkeys(items):
         by_mirror[item.mirror].append(item)
@@ -93,22 +114,44 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     wanted = [i for m, held in sorted(by_mirror.items()) if owners.get(m) in readable for i in held]
     if not wanted:
         return ItemsChecked(frozenset())
-    plan = await source_access.prepare(org, sorted(readable), clamps=False)
+    counted = label_scope.counts_items()
+    plan = await _plan(org, sorted(readable), counted=counted)
+    if plan is None:
+        return None
+    check_batch = plan.check_left_out if counted else plan.check
     admitted: set[ItemRef] = set()
     for start in range(0, len(wanted), CHECK_BATCH):
         batch = wanted[start : start + CHECK_BATCH]
-        found = await plan.check(
+        found = await check_batch(
             [{"namespace": i.mirror, "source_uri": i.source_uri, "revision": 0} for i in batch],
             chunks=False,
         )
         if plan.failed or plan.unread:
             return None
-        admitted.update(ItemRef(a.document["namespace"], a.document["source_uri"]) for a in found)
+        admitted.update(
+            ItemRef(a.document["namespace"], a.document["source_uri"])
+            for a in found
+            if not (counted and plan.past_age(a))
+        )
     refused = await source_access.refused_collections(
         org, sorted({owners[i.mirror] for i in admitted})
     )
-    clamped = frozenset(i for i in admitted if owners[i.mirror] in refused)
-    return ItemsChecked(frozenset(admitted) - clamped, clamped)
+    clamped = {i: limit for i in admitted if (limit := refused.get(owners[i.mirror]))}
+    return ItemsChecked(frozenset(admitted.difference(clamped)), clamped)
+
+
+async def _plan(org: str, namespaces: list[str], *, counted: bool) -> source_access.ReadPlan | None:
+    """The plan the items are checked by: the request's own, or for a count one that serves
+    no copy (`_COUNTS`), whose sources are `left_out_sources`; None when that one could not
+    be read. The check reads under it at once, so its first batch takes the evidence read
+    here (`read_at_once`)."""
+    if not counted:
+        return await source_access.prepare(org, namespaces, clamps=False, read_at_once=True)
+    with per_item_scope.bound(_COUNTS):
+        plan = await source_access.prepare(
+            org, namespaces, counts_left_out=True, clamps=False, read_at_once=True
+        )
+        return None if per_item_scope.uncounted() else plan
 
 
 async def collections_of(
@@ -144,6 +187,83 @@ def _memo(name: str, decision: bool) -> dict[Any, Any]:
     """The request's memo `name` of reads of one kind: a decision's never holds a plain
     read's answer."""
     return request_work.memo(f"{name}.decision" if decision else name)
+
+
+async def refused_mirrors(org: str, mirrors: Collection[str]) -> dict[str, str]:
+    """Each of `mirrors` whose collection's limit the request's clamp refuses the caller,
+    with that limit's name (`source_access.refused_collections`). Reads no mirror's
+    collection under a scope no limit clamps. A failed read raises."""
+    if not per_item_scope.current().clamp or not mirrors:
+        return {}
+    owners = await collections_of(org, mirrors)
+    refused = await source_access.refused_collections(org, sorted(set(owners.values())))
+    return {m: refused[ns] for m, ns in owners.items() if ns in refused}
+
+
+async def gone(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef]:
+    """The items of `items` that left Loom, which no list admits again whoever reads: the
+    retired marker of a set that loads short (an erasure or a privacy removal took an item
+    of it), and each item `_Facts.key` holds no key for. An item whose listing is stale, or
+    whose list admits nobody, is not gone: the next sync may admit readers again; nor is
+    one whose source reads under a credential other than a shared one, which a read may
+    admit to some reader though a check for readers refuses it. Reads no reader and decides
+    no read (`check` does); raises what a read raises."""
+    left = {i for i in items if i == label_scope.RETIRED_ITEM}
+    rest = [i for i in dict.fromkeys(items) if i not in left]
+    if rest:
+        facts = await _facts(org, rest)
+        left.update(i for i in rest if facts.key(i) is None)
+    return frozenset(left)
+
+
+@dataclass(frozen=True, slots=True)
+class _Facts:
+    """What a read of some items found, whoever reads them: the namespace each live mirror
+    copies, the active mirrored registrations of those namespaces a read joins, by
+    (namespace, source id), and the current document at each item's address that still
+    serves it."""
+
+    owner_of: Mapping[str, str]
+    sources: Mapping[tuple[str, str], Mapping[str, Any]]
+    docs: Mapping[tuple[str, str], Mapping[str, Any]]
+
+    def key(self, item: ItemRef) -> SourceKey | None:
+        """The (mirror, source id) `item` is read under; None when it left Loom: its mirror
+        is not live, its document no longer serves it, or its source is no longer an active
+        mirrored registration of the namespace its mirror copies."""
+        namespace = self.owner_of.get(item.mirror)
+        doc = self.docs.get((item.mirror, item.source_uri))
+        if namespace is None or doc is None:
+            return None
+        sid = source_id(doc["source_uri"], doc["tags"])
+        return (item.mirror, sid) if (namespace, sid) in self.sources else None
+
+    def source(self, key: SourceKey) -> Mapping[str, Any]:
+        """The registration of the source of `key`, one `key` answered."""
+        mirror, sid = key
+        return self.sources[(self.owner_of[mirror], sid)]
+
+
+async def _facts(org: str, items: Sequence[ItemRef]) -> _Facts:
+    """The facts of `items` (`_Facts`): their live mirrors, then the sources of the
+    namespaces those copy and the documents of the items in them; nothing more once no
+    mirror is live."""
+    named = await mirrors_repo.owners_of(
+        [(org, m) for m in sorted({i.mirror for i in items})], live_only=True
+    )
+    owner_of = {mirror: namespace for (_, mirror), namespace in named.items()}
+    live = sorted({(i.mirror, i.source_uri) for i in items if i.mirror in owner_of})
+    if not live:
+        return _Facts(owner_of, {}, {})
+    # The registrations a read's plan joins (`source_access.prepare`), whatever their
+    # credential mode: some reader may still read an item of any of them.
+    sources = await store.active_sources(
+        org,
+        sorted(set(owner_of.values())),
+        workers=settings.knowledge_source_worker_copies_enabled,
+    )
+    registered = {(r["namespace"], r["source_id"]): r for r in sources}
+    return _Facts(owner_of, registered, await _documents(org, live))
 
 
 # One item's list and the (mirror, source id) whose group evidence it reads.
@@ -218,20 +338,16 @@ async def _evidence(
 ) -> tuple[list[_Evidence], dict[SourceKey, GroupEvidence]] | None:
     """Each item's list with the (mirror, source id) it is read under, and the group
     evidence of each of those sources that declares `group_evidence: org`; None when some
-    item admits nobody: its mirror is not live, its source is not a shared-credential
-    mirrored source, its listing is stale, or its document no longer serves it."""
-    mirrors = sorted({i.mirror for i in items})
-    named = await mirrors_repo.owners_of([(org, m) for m in mirrors], live_only=True)
-    owner_of = {mirror: namespace for (_, mirror), namespace in named.items()}
-    if set(owner_of) != set(mirrors):
+    item admits nobody: it left Loom (`_Facts.key`), its source reads under a credential
+    other than a shared one, or its source's listing is stale."""
+    facts = await _facts(org, items)
+    keys = [facts.key(i) for i in items]
+    held = [k for k in keys if k is not None]
+    if len(held) != len(keys) or any(
+        facts.source(k).get("credential_mode", "shared") != "shared" for k in set(held)
+    ):
         return None
-    sources = await store.active_sources(org, sorted(set(owner_of.values())))
-    shared = {
-        (row["namespace"], row["source_id"]): row
-        for row in sources
-        if row.get("credential_mode", "shared") == "shared"
-    }
-    pairs = sorted({(m, sid) for m, ns in owner_of.items() for held, sid in shared if held == ns})
+    pairs = sorted(set(held))
     at = source_access.now()
     bound = settings.knowledge_source_acl_stale_seconds
     current = {
@@ -239,22 +355,18 @@ async def _evidence(
         for r in await store.listings(org, pairs)
         if (key := (r["namespace"], r["source_id"])) in pairs and fresh(r["started_at"], at, bound)
     }
-    docs = await _documents(org, sorted({(i.mirror, i.source_uri) for i in items}))
-    out: list[_Evidence] = []
-    for item in items:
-        doc = docs.get((item.mirror, item.source_uri))
-        if doc is None:
-            return None
-        key = (item.mirror, source_id(doc["source_uri"], doc["tags"]))
-        if key not in current:
-            return None
-        out.append((from_json(doc.get("access_json") or ""), key))
+    if not current.issuperset(pairs):
+        return None
+    out: list[_Evidence] = [
+        (from_json(facts.docs[(i.mirror, i.source_uri)].get("access_json") or ""), key)
+        for i, key in zip(items, held, strict=True)
+    ]
     declared = {
         (m, sid): evidence
-        for m, sid in {key for _, key in out}
+        for m, sid in pairs
         if (
             evidence := group_evidence_value(
-                str(shared[(owner_of[m], sid)].get("group_evidence") or "")
+                str(facts.source((m, sid)).get("group_evidence") or "")
             )
         ).org
     }
@@ -422,13 +534,9 @@ async def disclosable(
     org: str, items: Sequence[ItemRef], *, decision: bool = False
 ) -> frozenset[ItemRef]:
     """The items of `items` whose source allows disclosure (`sources_of`): a registered
-    source whose `disclosure` control is not `off`. An item, a document or a source that
-    cannot be read allows none."""
-    try:
-        found = await sources_of(org, items, decision=decision)
-    except Exception as e:  # noqa: BLE001 — an unread source allows no disclosure
-        log.warning("disclosure controls of %s unread: %s", log_value(org), error_summary(e))
-        return frozenset()
+    source whose `disclosure` control is not `off`. Raises what a read raises, so the
+    rights check tells a source that cannot be read from one that allows no disclosure."""
+    found = await sources_of(org, items, decision=decision)
     return frozenset(i for i, held in found.items() if held.discloses)
 
 
