@@ -24886,6 +24886,142 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       next walk writes them again. `tests/unit/test_label_item_upkeep.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1001. **A conversation turn carries an item only once every live build holds such a
+      turn** (`499_turn_per_item_gate.sql`, a migration with no statement;
+      `label_scope.TURN_PER_ITEM_MIGRATION`). N stores a turn whose per-item reads
+      attribute it in its thread's derived shadow, kept for its person or labelled with
+      its items. N-1 would read such a turn as a row of another name: it numbers it
+      apart from its thread, misses it when a re-sent append, a save or an unsave names
+      its msg_id, folds it into a compaction summary that every reader of the thread
+      reads, and leaves it behind when its session is deleted. N stores such a turn only
+      once `machines.fleet_at` says every live process runs migration 499, as well as
+      the four marks `labels.per_item_ready` reads (rules 928 and 956); before that the
+      write is refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing is
+      stored, so no such turn exists while N-1 serves. N-1 ignores `per_item_outcome` on
+      `conversation.append`, `conversation.import` and `conversation.save_message` and
+      names it in `ignored_args`, and stores the turn in its thread's namespace for
+      every reader of the thread. A rollback below migration 499 is refused by
+      `loom doctor --rollback-to` while a turn carries a label set
+      (`rollback_conversation_turns`). `tests/unit/test_conversation_turn_labels.py` and
+      `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1002. **A restore's, a procedure fork's, an account's, a token's and a consent's audit row
+      names a namespace only to a caller who reads it, and a forked procedure's value does
+      not say where its original is** (no migration; the `forked_from` of a forked
+      procedure's value, the description of a namespace a restore creates, and the namespace
+      and subject of the op's own `namespace.restore` audit row): N's `procedure.fork`
+      stores `forked_from` without the original's `org`, `namespace` and `memory_key`, which
+      its answer still carries; N-1 stores all three, and a copy N-1 wrote keeps them in its
+      value and in every version of it, which a memory read of either build serves as
+      stored. No read of either build parses the stored `forked_from`, so each serves the
+      other's copies. N describes a namespace its restore creates as
+      `Restored from a snapshot`; N-1 names the snapshot's org and namespace there, and a
+      description N-1 wrote stays until an admin changes it. N files the op's own
+      `namespace.restore` row under the target, without the payload's `org` and
+      `source_namespace`; N-1 files it under `-` with both, where a read of the org's own
+      rows by either build answers it as stored. Both builds write the same row of what a
+      restore stored, the same `procedure.fork` audit and ledger rows and the same account,
+      token and consent rows. For a row of either build, N's `audit.list`, `erasure.export`
+      and snapshot audit tail answer a restore's `source_namespace` and a fork's
+      `from_namespace` only to a caller who reads the namespace, and a namespace of another
+      org blank, with its org; in the `namespaces` of an `auth.sso_signin`,
+      `auth.sso_linked`, `auth.password_link_made`, `auth.password_set`,
+      `auth.platform_admin_minted` or `token.minted` row, and in the `ns_roles` of the last
+      and of an `auth.delegation_granted`, `auth.delegation_revoked` or
+      `auth.delegation_admin_consent_set` row, they answer only the namespaces the caller's
+      read of the org shows, and the one the row is filed under, and count the others
+      (`namespaces_hidden`, `ns_roles_hidden`). N's export answers the `from_namespace` of a
+      `procedure.fork` ledger row, and the `_sha256` beside it, blank to a caller who does
+      not read the original, as rule 979 says of a copy's. N-1 answers each as stored, so
+      while both builds serve, and after a rollback, a caller gets the names from an N-1
+      replica and not from an N one, and N's `audit.list` answers no `row_hash` beside a row
+      it cut. A rollback leaves no row N-1 cannot read
+      ([reading the trail](../features/observability/audit.md#reading-the-trail)).
+      `tests/unit/test_audit_naming.py`, `tests/unit/test_copy_rule_audit_projection.py`,
+      `tests/unit/test_procedure_fork.py`, `tests/unit/test_audit_input_subject.py` and
+      `tests/unit/test_namespace_restore_existing_target.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1003. **The report phase of an accepted correction resolves a report on a procedure only
+      over a row a procedure write goes over** (no migration; no field and no reason
+      code added). For a report its `procedure` item fixes,
+      `knowledge.corrections.apply` reads the procedure and compares the digest of the
+      graph the row serves with the digest the item published. Both builds read a row
+      whose `graph` no read serves (rule 939's graph its model refuses, rule 977's graph
+      past the bound) by the digest of an empty graph, and an item can publish an empty
+      graph: a row written with such a `graph` after that item's revision was accepted
+      serves the item's digest. Where the digests are equal, N goes on only over a row
+      that holds its fields and its bookkeeping records in the shape Loom writes, the
+      row `procedure.revise` does not refuse as `procedure_unreadable` (rules 939, 955
+      and 977): it stores the line `open` with `under_test` while that row holds a
+      revision under test and resolves the report otherwise. Over any other row N stores
+      the report's line `open` with `not_served_revision`, the reason both builds store
+      for an added row that is no longer the head its outcome names, calls no
+      `knowledge.reports.update` and writes no audit row for one. The plan stays
+      `partly_applied`, and a repeat of the accept resolves the report once the row is
+      written again in Loom's shape, serves the item's graph and holds no revision under
+      test. N-1 does not ask the row's shape: over such a row it stores `under_test`
+      while the row holds a revision under test, a wait no verdict ends since
+      `procedure.evolve` refuses the row, and resolves the report on the version of the
+      row it read otherwise. While both serve, an accept that reaches N-1 resolves a
+      report N left open or stores `under_test` over N's `not_served_revision`, and an
+      accept that reaches N stores `not_served_revision` over N-1's `under_test`; both
+      builds keep a line stored `resolved` or `dismissed` as it is, so N opens no report
+      N-1 resolved. Over a row in Loom's shape, and for a line `open` with
+      `revision_replaced`, the two builds store the same line. Beyond the report line
+      each build writes, what differs is what N-1's resolve stores where N stores none:
+      the report record resolved on that revision, its `knowledge.reports.update` audit
+      row, and the correction's `plan_state`, `applied` where N keeps `partly_applied`.
+      N-1 reads an `open` line N stored as it reads any open line and settles it by its
+      own rule at the next accept, so a rollback needs no step.
+      `tests/unit/test_correction_plan.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1004. **A page of a cut search restates each coverage leg its first answer did not
+      search whole** (no migration; no field added). A `search.query`,
+      `knowledge.search` or `conversation.search` answer that N cuts to its reply budget
+      parks, beside the hits it left out, each coverage leg that keeps it from
+      `complete`, whichever section those hits are of: the leg's `state`, `reason`,
+      `namespaces` and `namespaces_more`, under the key `legs` of the parked list, for a
+      list ordered by relevance and one ordered by date alike. The list a `search.query`
+      ordered by date stores to name its next documents when no cut parks one holds the
+      key too: the legs of the answer or page that stores it, but for a first answer's
+      `links_expand` leg, which is added after the list is stored. Every page N serves
+      of a list that holds the key lists each parked leg with the page's own hit count,
+      0 for a leg the page serves no hit of, and with those of its `namespaces` the
+      caller reads when the page is served; a section whose read fails on the page is
+      listed as that read ended instead. On a page of a list ordered by date, the
+      documents leg of the page's own search past the list's hits and its own
+      `links_expand` leg stand in place of the parked ones when they are not `searched`,
+      and take the parked `state`, `reason` and names when they are, where N-1 lists
+      them `searched`; the `facet_counts` leg of the page's own count stands in place of
+      the parked one, as N-1 answers it. A page that lists a parked leg answers
+      `complete: false`: every page of the list does, except a page ordered by date
+      whose own count is whole when `facet_counts` is the one leg parked. MCP
+      `loom_search` prints the names on the lines the first answer prints them on,
+      except that a memory leg holding both the names a limit left unread and those the
+      vector search ended before has them all on a page's `Not read` line; a page's
+      count line prints no zero for a section read partly of which the page serves no
+      hit and its reply budget cut none. N-1 ignores the key: it serves a page of a list
+      N parked with each section it reads of the list `searched`, none of the parked
+      legs and, with nothing withheld, the page `complete`, as it serves a page of its
+      own list, and N serves a page of a list N-1 parked, which holds no such key, the
+      same way. So during a rollout the pages of one list can read either way by the
+      replica that serves each, with the same hits, and a page ordered by date that
+      follows one N-1 served restates no leg; the first answer, which both builds answer
+      alike, names what the search left unread. A list lives for `search_page_ttl_s`, so
+      N serves the pages of a list N-1 parked for that long after the last replica of
+      N-1 stops. Under an audience the summary of a page N serves names no leg read
+      partly for the audience and gives no count of what it withheld for the audience,
+      as a search's does not; N-1 names the documents leg and that count in the summary
+      of a page ordered by date that searched on. N reads of a parked leg those four
+      fields alone and ignores any other, and reads a `state` it does not know as
+      `partial`, so a state a later build parks does not fail a page. Nothing else is
+      stored, so a rollback needs no step. `tests/unit/test_parked_refs.py` and
+      `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -25328,9 +25464,16 @@ publication lane between them, so either build's lane publishes what both commit
 - an erasure through each build, of a user and of a namespace whose memories both builds
   wrote and revised, completes, and the residue census of each build finds no row left in
   scope, so neither build's `memory.set` writes a table the other's eraser misses; a memory
-  outside the scope stays, in Postgres and in ClickHouse.
+  outside the scope stays, in Postgres and in ClickHouse;
+- a redaction through each build of a version each build wrote, below a head the other build
+  wrote, records its `loom.memory_redactions` row and leaves no row of `loom.memory` or
+  `loom.memory_versions` holding the text. Then the namespace's rows of those two tables go
+  back to a copy taken before the redactions, as a restore of ClickHouse to that point
+  leaves them, and the redaction step of `loom reconcile --restored clickhouse` runs in each
+  build's tree: each build's replay reads what both builds redacted and scrubs those rows
+  again, so neither build's redaction leaves unwritten a table the other's replay reads.
 
-It does not check redactions, a restore's replay, or the rules whose text says the
+It does not run the rest of `loom reconcile`, or check the rules whose text says the
 mixed-version gate does not check them.
 
 ### Analyst event storage cutover

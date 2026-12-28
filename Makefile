@@ -220,7 +220,8 @@ test-mixed-version:
 	$(PYTHON) scripts/gates/mixed_version.py $(if $(BASE),--base $(BASE),) $(if $(REQUIRE),--require,)
 
 # The same two builds on one throwaway Postgres and ClickHouse under the Postgres
-# authority: commits, a lane killed mid-send and erasures through both.
+# authority: commits, a lane killed mid-send, erasures and redactions through both, and
+# each build's redaction replay after a ClickHouse restore.
 test-mixed-version-pg:
 	$(PYTHON) scripts/gates/mixed_version_pg.py $(if $(BASE),--base $(BASE),) $(if $(REQUIRE),--require,)
 

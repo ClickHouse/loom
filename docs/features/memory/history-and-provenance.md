@@ -1341,6 +1341,15 @@ fresh namespace (the caller, or a delegated token's creator, becomes admin; refu
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
 
+A restore is audited under its target by two `namespace.restore` rows. The op's own row
+keeps the snapshot's id and counts and names no namespace but the target. The row the
+restore writes for what it stored names where the snapshot was taken, in `source_org` and
+`source_namespace`, as the payload says it: `audit.list`, `erasure.export` and a snapshot's
+audit tail answer `source_namespace` only to a caller who reads that namespace, and a
+snapshot of another org blank, with `source_org`, to every caller ([reading the
+trail](../observability/audit.md#reading-the-trail)). A namespace the restore creates is
+described as `Restored from a snapshot`.
+
 Under the [Postgres authority](../../architecture/storage-authority.md) a restored JSON
 memory hashes as the text it serves. The restore keeps the hash and the attestation stored
 with each row, and a row verified on ClickHouse carries the hash of the object as ClickHouse

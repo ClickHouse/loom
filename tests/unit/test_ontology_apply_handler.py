@@ -13,30 +13,30 @@ listing more code refs than a register takes, or a file with more terms naming n
 than a namespace holds, is refused before any ref is read, a ref many terms list is
 resolved once and refuses each of them, a ref read that fails stops the other workers,
 an apply counts the term rows it stored, and only a plan reads the stored facts its rows'
-spellings count; a live binding an apply sets is checked as a register checks it, under the
-live sources claim once every live replica keeps one, a stored one it keeps is not checked
-again, and a plan checks a binding for a namespace admin alone, under no audience; a term
-a merge takes past the code refs a register takes names refs the caller cannot read only
-when it holds some; an apply that leaves a term out records no file version, so the next
-three-way plan still plans the term; a base's ref takes its id form from its repository
-alone, so one written as a path, or whose code is gone, is removed when the file drops or
-replaces it, one in no repository the caller reads stays text, and a base's terms do not
-count against the refs bound; a file's ref that names a stored ref in another form is not
-read in the index; the facet fields a derived rule projects are read once per plan,
-before the claim when the file states the rule; a file of retired subtypes, under a
-type it adds or one retired too, applies to an empty namespace; a retire under a type the
-file adds is written before every add, so the add may take its names, and `skip` keeps it
-when the add is refused; a hide of a seed relation the namespace stores no row of is
-written before a term that takes its words; tune drafts' rejects sent as one file with
-`create_only` store, column for column, the rows their registers store; an export at the
-document bound applies back, while one past it is refused with how to apply it in parts,
-each of which applies back; a part's base cut from the earlier whole version applies a
-term that moved between parts, and retires once what no part holds; and parts whose
-writes need each other's apply in passes with `on_refusal: skip` until a pass refuses no
-term. A prune with no base sent again with the same `expect` is refused
-`changed_since_preview`, and planned again it steps its seed relations again. A row that
-drops the namespace's copy of a seed relation the org hides and leaves the relation shown
-is refused `not_inherited`."""
+spellings count, an org plan none; a live binding an apply sets is checked as a register
+checks it, under the live sources claim once every live replica keeps one, a stored one it
+keeps is not checked again, and a plan checks a binding for a namespace admin alone, under
+no audience; a term a merge takes past the code refs a register takes names refs the
+caller cannot read only when it holds some; an apply that leaves a term out records no
+file version, so the next three-way plan still plans the term; a base's ref takes its id
+form from its repository alone, so one written as a path, or whose code is gone, is
+removed when the file drops or replaces it, one in no repository the caller reads stays
+text, and a base's terms do not count against the refs bound; a file's ref that names a
+stored ref in another form is not read in the index; the facet fields a derived rule
+projects are read once per plan, before the claim when the file states the rule; a file of
+retired subtypes, under a type it adds or one retired too, applies to an empty namespace;
+a retire under a type the file adds is written before every add, so the add may take its
+names, and `skip` keeps it when the add is refused; a hide of a seed relation the
+namespace stores no row of is written before a term that takes its words; tune drafts'
+rejects sent as one file with `create_only` store, column for column, the rows their
+registers store; an export at the document bound applies back, while one past it is
+refused with how to apply it in parts, each of which applies back; a part's base cut from
+the earlier whole version applies a term that moved between parts, and retires once what
+no part holds; and parts whose writes need each other's apply in passes with
+`on_refusal: skip` until a pass refuses no term. A prune with no base sent again with the
+same `expect` is refused `changed_since_preview`, and planned again it steps its seed
+relations again. A row that drops the namespace's copy of a seed relation the org hides
+and leaves the relation shown is refused `not_inherited`."""
 
 from __future__ import annotations
 
@@ -432,6 +432,26 @@ async def test_an_apply_reads_no_fact_counts_and_its_plan_reads_them_once(
     assert len(asked) == 1 and "3 stored facts" in planned.consequence
     [applied] = (await _apply(document)).rows
     assert len(asked) == 1 and "stored facts" not in applied.consequence
+
+
+async def test_an_org_plan_reads_no_fact_counts(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org plan counts stored facts: the org layer holds none, so its rows
+    would say 0 for facts each namespace that follows the org reads differently."""
+    asked: list[list[str]] = []
+
+    async def counts(*_: Any, forms: list[str], **__: Any) -> dict[str, int]:
+        asked.append(forms)
+        return {}
+
+    monkeypatch.setattr(opa.namespace_tune, "relation_form_counts", counts)
+    document = _doc({"kind": "relation_verb", "name": "opens", "aliases": ["launches"]})
+    body = {"org": "acme", "namespace": ontology_layers.ORG_LAYER, "document": document}
+    planned, _ = await opa.plan_with_candidates(NamespacePlanOntologyInput(**body, format="json"))
+    [row] = planned.rows
+    assert row.consequence == "New facts written as launches are stored as opens."
+    assert asked == []
 
 
 async def test_a_tracker_namespace_refuses_every_term_but_relations(

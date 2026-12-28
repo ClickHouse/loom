@@ -51,7 +51,7 @@ class _Location(NamedTuple):
     operands: Split | None
 
 
-def _class(catalog: FileCatalog, name: str) -> _Declaration | None:
+def indexed_class(catalog: FileCatalog, name: str) -> _Declaration | None:
     rows = catalog._owners.get(name, ())
     if len(rows) != 1:
         return None
@@ -66,7 +66,9 @@ def _class(catalog: FileCatalog, name: str) -> _Declaration | None:
     return row
 
 
-def _method(cls: _Declaration, label: str, rows: tuple[_Declaration, ...]) -> _Declaration | None:
+def indexed_method(
+    cls: _Declaration, label: str, rows: tuple[_Declaration, ...]
+) -> _Declaration | None:
     if len(rows) > 128:
         return None
     target = cls.qualified + "::" + label
@@ -103,7 +105,7 @@ def _step(catalog: FileCatalog, step: str, terms: _Terms) -> _Location | None:
     if not part or _OTHER.search(part[3]):
         return None
     name, verb, rest = part.groups()
-    cls = _class(catalog, name)
+    cls = indexed_class(catalog, name)
     if not cls:
         return None
     # An ordering modifier may refer back to an operand of this action.
@@ -133,7 +135,7 @@ def _step(catalog: FileCatalog, step: str, terms: _Terms) -> _Location | None:
             return None
         words = operands.first | operands.second
     # The syntax pass can only confirm indexed direct methods.
-    if not any(_method(cls, label, rows) for label, rows in catalog._owners.items()):
+    if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
         return None
     return _Location(name, cls.path, operation, words, operands)
 
@@ -168,37 +170,37 @@ class Rejection(NamedTuple):
 
 
 class Method(NamedTuple):
-    owner: str
+    declaration: _Declaration
     verbs: _Words
     identifiers: _Words
     splits: tuple[Split, ...]
     rejections: tuple[Rejection, ...]
 
 
-def owner(catalog: FileCatalog, fn: Node, label: str, path: str) -> str:
+def direct_method(catalog: FileCatalog, fn: Node, label: str, path: str) -> _Declaration | None:
     """Check both direct declarations, including their spans in this checkout."""
     block = fn.parent
     cls = block.parent if block and block.type == "block" else None
     if not cls or cls.type != "class_definition" or cls.has_error:
-        return ""
+        return None
     if not cls.parent or cls.parent.type != "module" or cls.parent.has_error:
-        return ""
+        return None
     name = cls.child_by_field_name("name")
     if not name or not name.text:
-        return ""
+        return None
     subject = name.text.decode()
-    row = _class(catalog, subject)
+    row = indexed_class(catalog, subject)
     if (
         not row
         or row.path != path
         or row.start != cls.start_point.row + 1
         or row.end != cls.end_point.row + 1
     ):
-        return ""
-    method = _method(row, label, catalog._owners.get(label, ()))
+        return None
+    method = indexed_method(row, label, catalog._owners.get(label, ()))
     if not method or method.start != fn.start_point.row + 1 or method.end != fn.end_point.row + 1:
-        return ""
-    return subject
+        return None
+    return method
 
 
 def _slice(value: Node) -> tuple[bytes, bytes] | None:
@@ -356,7 +358,7 @@ def _matches(request: Split, actual: Split) -> bool:
 
 
 def _supports(action: _Location, other: _Location, method: Method, terms: _Terms) -> bool:
-    if method.owner != action.name:
+    if method.declaration.qualified.split("::")[-2] != action.name:
         return False
     words = method.identifiers & action.words
     if operands := action.operands:

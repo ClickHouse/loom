@@ -469,6 +469,21 @@ support for the two operations. If the same words appear in both files,
 a relevant link can distinguish the pair. A suggestion follows the live
 ranking. Check the code before inferring a call or its direction.
 
+A question can name a Python class for each operation. For example,
+“Where does Ticket store the receipt and where does Account load the
+balance?” asks about two classes. The SDK can check two methods in the
+live preview against the class names, files and line ranges in the catalog.
+Each method must appear in both search rankings. A matching filename
+alone can miss the second class. Two classes can also share a file.
+
+If the names match the actions in order and the preview shows both
+implementations in full, the check needs no local read. For a partial
+match, the client checks identifiers in a direct method with a condition.
+It ranks the files for that action without the class name. The same file
+must rank first without a tie. This check uses the optional Python parser
+and the 1 MiB limit. The SDK returns the suggestions in preview order.
+Read the methods to verify what they do.
+
 A filename example such as “a filename ending in daily-sales.csv” can
 look like a symbol. When a hyphenated example describes the input to
 the first operation, the SDK can use the rest of the question if the
