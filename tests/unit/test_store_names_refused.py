@@ -714,7 +714,8 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # into a mirror, the audience label that serves a mirror's items as read through their own
 # access lists, the person erasure's per-item rows, which a mirror stores or a copy behind
 # a mirror line is a source of, and its export, which serves no row a mirror stores, the
-# vector copy that leaves a mirror's chunks the vectors its per-item read ranks, the
+# vector copy that leaves a mirror's chunks the vectors its per-item read ranks, the vector
+# methods that serve a mirror its one method, the access sets a mirror's writes keep, the
 # evidence check that reads a mirrored copy's turns as private work, the read notes and run
 # records that keep a mirrored document as a served item and a mirror read with its run,
 # the content directory's check that a name was created, which looks a name up in the
@@ -733,6 +734,10 @@ _MIRROR_ONLY = {
     "server/core/content_directory.py",
     "server/core/naming.py",
     "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
+    # a mirror reads no method row: it serves its one method, the scan of the access lists
+    # that may admit the reader; a code store's scope reads its rows as any namespace's
+    # does, and the check that no build begins a default's graph reads both forms
+    "server/core/vectors/index/methods.py",
     # an export serves no derived row or decision stored in a mirror, whose access lists it
     # does not check; one stored elsewhere is served only from a namespace the export
     # authorized or the gate's admin check admits, and neither admits a code store
@@ -769,6 +774,9 @@ _MIRROR_ONLY = {
     # a source media job in a mirror is charged to the mirror, and kept only while its
     # source mirrors into that live mirror
     "server/knowledge/app/media_sources.py",
+    # a copy row's access set is that of its document's access list, which is stored only
+    # in a mirror
+    "server/knowledge/app/mirror_access_sets.py",
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers
