@@ -1645,8 +1645,9 @@ so during a rolling upgrade only the token limits the connection: point a client
   and every other kind as its counts: `kind`, `total`, `truncated`, `capped`, and
   `groups_total`, `open_conflicts`, `open_total` or `paused_reason` where set, without
   `reason`, `settle_op`, `settle_role` and `listing_role`, which leaves the bound to the
-  rows. A call that names two kinds is refused with
-  `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind. A
+  rows. An answer with no rows that is over the bound carries kinds as those counts until
+  it fits, the kinds with nothing waiting first. A call that names two kinds is refused
+  with `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind. A
   `knowledge.query` runs with `limit: 50`, whatever the call sends: its listing offers no
   `limit`, and `truncated` says when more groups matched than it returned.
   `memory.search`, which the other listings leave to `loom_search`, and
