@@ -4516,11 +4516,36 @@ settings:
   # content_writer_ports: 64
 
   # Code rows a namespace's slice of a shard holds under a model before it is trained
-  # into IVF lists; at or below it the slice keeps one list
+  # into IVF lists, read at each batch; a search scans every code row of a slice at or
+  # below it and probes the lists of a larger one, read at each search
   # (docs/architecture/content-shards.md#training). Its rule: the largest count whose
   # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at
   # least 0.995. The default is an estimate of it. [live]
   # content_exhaustive_rows: 1100000
+
+  # JSON: the IVF lists a search probes in a slice
+  # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
+  # lone slice read whole, interpolated in log space and grown at `slope` past its ends;
+  # `shares` and `slices`: [x, factor] on them by the caller's readable share and by the
+  # slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at
+  # shares down to 0.1; the factors below it are estimates. [live]
+  # content_probe_table: '{"lists": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], "slope": 0.75, "shares": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], "slices": [[1, 1.0], [3, 0.89], [6, 0.85], [12, 0.81]], "coarse": 64}'
+
+  # Vector candidates a search rescores by their int8 vectors at a time, after the union
+  # of the shards' candidates. [live]
+  # content_rescore_round: 200
+
+  # Most vector candidates a search rescores; a shard returns at most this many. [live]
+  # content_rescore_limit: 2000
+
+  # Residual standard deviations of the code score's fit to the int8 score that the best
+  # unrescored candidate is given: rescoring stops once that estimate is less than the
+  # 10th rescored score. A calibration of the codes' error against int8. [live]
+  # content_rescore_margin: 4.0
+
+  # Share of a `vector_codes` partition's rows outside its largest part past which the
+  # forced merge merges the partition into one part. [live]
+  # content_codes_merge_share: 0.0025
 
   # Code rows a slice's IVF list holds at its training: a training gives the slice its
   # rows over this many lists, fewer when its sample cannot hold them. [live]
