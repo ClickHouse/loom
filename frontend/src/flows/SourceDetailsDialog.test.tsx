@@ -2991,6 +2991,86 @@ describe("a change shown in place across reads of the details", () => {
     expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook");
   });
 
+  // Fails when the read a renewed acknowledgement starts, answering after a document was
+  // excluded, lists the document again, or is not started again: the renewed
+  // acknowledgement would never show.
+  it("keeps an excluded document excluded over the read a renewed acknowledgement started", async () => {
+    const runbook = {
+      source_uri: "drive/a.md",
+      title: "Runbook",
+      source_revision: "1",
+      ingested_at: "2000-01-01 00:00:00",
+      document_id: "id:drive/a.md",
+    };
+    const due: AccessRule = {
+      reader_policy: "collection_wide",
+      reason: "",
+      reader_count: 12,
+      acknowledged_at: "2026-12-01T09:30:00Z",
+      acknowledgement: "ack_due",
+    };
+    const stored = { ...DETAIL, documents: [runbook], exclusions: [], access_rule: due };
+    // What the source stores once the acknowledgement is renewed, then once the document
+    // is excluded too.
+    const renewed = { ...stored, access_rule: { ...due, reader_count: 14, acknowledgement: "ok" as const } };
+    const both = {
+      ...renewed,
+      documents: [],
+      exclusions: [{ source_uri: runbook.source_uri, document_id: runbook.document_id, title: runbook.title }],
+    };
+    const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(stored);
+    vi.mocked(api.updateKnowledgeSource).mockImplementation(async (_place, _name, changes) =>
+      changes.dry_run
+        ? ({ reader_count: 14, exposure: null, ack_hash: "d".repeat(64) } as never)
+        : ({ name: stored.name } as never),
+    );
+    vi.mocked(api.excludeFromSource).mockResolvedValueOnce({ name: stored.name, excluded: 1, retired: [] });
+    render(
+      <>
+        <SourceDetailsDialog
+          org="acme"
+          namespace="eng"
+          name={stored.name}
+          noun="namespace"
+          caller={ADMIN}
+          onChanged={() => {}}
+          onClose={() => {}}
+        />
+        <ConfirmViewport />
+      </>,
+    );
+    const user = userEvent.setup();
+    const acknowledgement = () => screen.getByText("Acknowledgement", { selector: "dt" }).nextElementSibling;
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(acknowledgement()).toHaveTextContent("Collection-wide · 12 readers");
+    expect(acknowledgement()).toHaveTextContent("renewal due");
+    // The read the renewal starts stays in flight.
+    let answer: (detail: KnowledgeSourceDetail) => void = () => {};
+    inspect.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+    await user.click(screen.getByRole("button", { name: "Renew" }));
+    const renew = await screen.findByRole("dialog", { name: "Renew the acknowledgement?" });
+    await user.click(within(renew).getByRole("button", { name: "Renew" }));
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+    expect(api.updateKnowledgeSource).toHaveBeenLastCalledWith({ org: "acme", namespace: "eng" }, stored.name, {
+      collection_wide_ack: "d".repeat(64),
+    });
+    inspect.mockResolvedValue(both);
+    await user.click(await screen.findByRole("button", { name: "Exclude Runbook" }));
+    const confirm = await screen.findByRole("dialog", { name: /^Exclude this document/ });
+    await user.click(within(confirm).getByRole("button", { name: "Exclude" }));
+    const excluded = screen.getByRole("heading", { name: "Excluded" }).closest("section") as HTMLElement;
+    await waitFor(() => expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook"));
+    // It answers what the source stored when it started: the renewal, not the exclusion.
+    await act(async () => answer(renewed));
+    expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook");
+    expect(screen.queryByRole("button", { name: "Exclude Runbook" })).toBeNull();
+    // The read started in its place answers both.
+    await waitFor(() => expect(acknowledgement()).toHaveTextContent("Collection-wide · 14 readers"));
+    expect(acknowledgement()).not.toHaveTextContent("renewal due");
+    expect(inspect).toHaveBeenCalledTimes(3);
+    expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook");
+  });
+
   // Fails when a read of the details that started before a backfill was cancelled, and
   // answers after it, shows the backfill as running again, or is not started again.
   it("keeps a cancelled backfill cancelled over a read that started before the cancel", async () => {
