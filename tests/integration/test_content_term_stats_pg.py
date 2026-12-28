@@ -236,7 +236,7 @@ async def test_a_whole_org_plan_reads_the_rollup_once_and_no_shards_term_df(
 
     client = ch_client_from_env()
     try:
-        client.command("SYSTEM FLUSH LOGS")
+        client.command("SYSTEM FLUSH LOGS query_log")
         found = client.query(
             "SELECT query_kind, tables FROM system.query_log "
             "WHERE type = 'QueryFinish' AND splitByChar(' ', log_comment)[1] = {tag:String} "
