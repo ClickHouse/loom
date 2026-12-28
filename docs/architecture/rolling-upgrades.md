@@ -23233,10 +23233,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      the Postgres authority N's runner then puts N's variant of `sql_v1_conversations` in
      place (`mode_views`). N-1's variant is the same text, since both build the filter from
      `naming.not_reserved_sql`, and an N-1 runner that finds a file it does not know in the
-     ledger leaves the view as N made it. A rollback keeps N's views.
+     ledger leaves the view as N made it. A rollback keeps N's views. N's analyst event
+     views carry the same term (`analysis.event_views_sql`): their text changes, so the
+     analyst entity version is 14, and N-1, at version 13, never puts its own views back
+     over N's (rule 108); after a rollback the entities stay at version 14.
      `tests/unit/test_sql_surface.py` checks that every view and the variant carry the
-     term, and `tests/integration/test_sql_surface_live_ch.py` that a run under `_org` does
-     not show; the mixed-version gate does not check this rule.
+     term, `tests/unit/test_analysis_boundary.py` pins the entity version to the digest of
+     the event views, and `tests/integration/test_sql_surface_live_ch.py` checks that a run
+     under `_org` does not show; the mixed-version gate checks the entities' version, as
+     rule 108 says, and nothing else of this rule.
 
 948. **Link target checks carry removals** (`475_link_check_labels.sql`: `label_set_id`,
      `reach_removed` and `holder_removed` on `loom.link_target_checks`;
