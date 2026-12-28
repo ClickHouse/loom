@@ -1,0 +1,99 @@
+"""The report compiler owns the statement and binds the authorized scope."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.core.errors import ValidationError
+from server.insights.api.models_analysis import InsightsQueryInput
+from server.insights.app import analysis
+from server.insights.domain.analysis import TABLES, Table
+from server.insights.domain.report import parse
+from server.insights.store.report import statement
+
+
+@pytest.mark.parametrize("table", TABLES, ids=lambda table: table.name)
+def test_each_source_is_scoped_before_aggregation(table: Table) -> None:
+    plan = parse(f"SELECT count() AS n FROM loom.{table.name}")
+    sql, params = statement(plan, "reports", "tenant-a", "space-b")
+    final = " FINAL" if table.removed_at else ""
+    assert sql == (
+        f"SELECT count() AS _r0 FROM reports.{table.name}{final} "
+        "WHERE org = {tenant:String} AND namespace = {scope:String}"
+        + (f" AND {table.live}" if table.removed_at else "")
+    )
+    assert params == {"tenant": "tenant-a", "scope": "space-b"}
+    assert plan.reads_documents == (table.name == "documents")
+    fields = parse(f"SELECT * FROM {table.name}").fields
+    assert [f.label() for f in fields] == [c.name for c in table.columns]
+
+
+def test_values_and_aliases_never_appear_in_the_statement() -> None:
+    plan = parse(
+        "SELECT actor AS namespace, count(*) AS reports FROM memory "
+        "WHERE memory_key = 'it''s my key' AND confidence > 0.25 AND pinned IN (0, 1) "
+        "GROUP BY namespace ORDER BY reports DESC LIMIT 37;"
+    )
+    sql, params = statement(plan, "reports_db", "org-a", "team-b")
+    assert sql == (
+        "SELECT actor AS _r0, count() AS _r1 FROM reports_db.memory FINAL "
+        "WHERE org = {tenant:String} AND namespace = {scope:String} AND tombstoned_at IS NULL "
+        "AND memory_key = {p2:String} AND confidence > {p3:Float64} "
+        "AND pinned IN ({p4:Int64}, {p5:Int64}) GROUP BY _r0 ORDER BY _r1 DESC LIMIT {p6:Int64}"
+    )
+    assert params == {
+        "tenant": "org-a",
+        "scope": "team-b",
+        "p2": "it's my key",
+        "p3": 0.25,
+        "p4": 0,
+        "p5": 1,
+        "p6": 37,
+    }
+    assert [f.label() for f in plan.fields] == ["namespace", "reports"]
+
+
+def test_comparison_and_simple_counts_use_only_request_slots() -> None:
+    plan = parse("SELECT (SELECT count() FROM docs_red), (SELECT count() FROM docs_blue)")
+    assert statement(plan, "db", "o", "n") == (
+        "SELECT (SELECT count() FROM docs_s1) AS _r0, (SELECT count() FROM docs_s0) AS _r1",
+        {},
+    )
+    assert plan.reads_documents
+    plan = parse("SELECT count() FROM docs_red WHERE source_uri LIKE 'notes/%'")
+    assert statement(plan, "db", "o", "n") == (
+        "SELECT count() AS _r0 FROM docs_s0 WHERE source_uri LIKE {p0:String}",
+        {"p0": "notes/%"},
+    )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM another_table",
+        "SELECT value FROM memory",
+        "SELECT tombstoned_at FROM memory",
+        "SELECT count() FROM documents WHERE superseded_at IS NULL",
+        "SELECT unlisted_function(actor) FROM memory",
+        "SELECT count() FROM memory SETTINGS max_threads = 1",
+        "SELECT count() FROM memory; SELECT 1",
+        "SELECT count() FROM documents GROUP BY missing",
+        "SELECT count() FROM docs_a JOIN docs_b USING (source_uri)",
+        "SELECT count() FROM docs_a WHERE title = 'unfinished",
+        "SELECT " + "min(" * 4900,
+    ],
+)
+async def test_unsupported_requests_never_start_a_read(
+    sql: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert analysis.settings.ch_analysis_enabled
+    monkeypatch.setattr(analysis, "_ready", True)
+    blocked = AsyncMock(side_effect=AssertionError("started a read"))
+    monkeypatch.setattr(analysis.field_masking, "refuse_hidden", blocked)
+    monkeypatch.setattr(analysis.store, "run_statement", blocked)
+    monkeypatch.setattr(analysis.doc_sets, "resolve", blocked)
+    with pytest.raises(ValidationError, match="report SELECT"):
+        await analysis.handle_insights_query(InsightsQueryInput(org="o", namespace="n", sql=sql))
+    blocked.assert_not_awaited()

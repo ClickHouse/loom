@@ -9,25 +9,24 @@ const ConnectAgentDialog = lazy(() => import("./ConnectAgentDialog").then((m) =>
  * one line in an empty state. Closing returns focus here: `ui/Modal` hands it back to the
  * control that opened it.
  */
-export function ConnectAgentButton({ type = "secondary" }: { type?: "primary" | "secondary" }) {
-  const [open, setOpen] = useState(false);
+export function ConnectAgentButton({
+  type = "secondary",
+  ...props
+}: {
+  type?: "primary" | "secondary";
+  repository?: string;
+  onMinted?: () => void;
+}) {
+  const [open, setOpen] = useState<boolean>();
   // Mounted from the first press on, so a close runs through the dialog rather than unmounting it.
-  const [opened, setOpened] = useState(false);
   return (
     <>
-      <Button
-        type={type}
-        htmlType="button"
-        onClick={() => {
-          setOpened(true);
-          setOpen(true);
-        }}
-      >
+      <Button type={type} htmlType="button" onClick={() => setOpen(true)}>
         Connect an agent
       </Button>
-      {opened && (
+      {open !== undefined && (
         <Suspense fallback={null}>
-          <ConnectAgentDialog open={open} onOpenChange={setOpen} />
+          <ConnectAgentDialog open={open} onOpenChange={setOpen} {...props} />
         </Suspense>
       )}
     </>

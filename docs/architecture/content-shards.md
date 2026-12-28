@@ -580,7 +580,9 @@ cell has content namespaces. A namespace embeds with the models its directory ro
 never the configured one: a search with its serving model, a chunk with each model it is
 queued under (`server/embedding/content.py`). A search over memories and documents embeds
 its query once and cuts the document query from the same vector at the serving model's
-width. Memories keep the full width; no float copy of a content vector is kept.
+width. Memories keep the full width; no float copy of a content vector is kept. A
+deployment may embed content with a model of its own
+([the content embedder](#the-content-embedder)).
 
 A chunk version's vector under a model is one `vectors` row
 (`server/knowledge/domain/content_vectors.py`, `server/knowledge/store/content_vectors.py`):
@@ -613,13 +615,75 @@ document's rows. It matches them in process against the digests of the new chunk
 under the live version's key. A match is written for the new version with its digest under
 the new version's key and the new chunk's hidden flag and passage; the rest are queued.
 
+## The content embedder
+
+`content_embedding_provider` `compatible` sends content embedding to the OpenAI-compatible
+endpoint at `content_embedding_base_url`, with `LOOM_CONTENT_EMBEDDING_API_KEY` when set,
+through the client of any compatible endpoint (`server/embedding/compatible.py`).
+`content_embedding_model` then names the endpoint's model, which answers at its native 1,024
+dimensions. Content embedding reads both only under the Postgres authority, with the content
+model: a placement, and a boot whose cell has content namespaces, refuse an empty model, a
+prefix label, a missing URL or one that is not an HTTP(S) API root without credentials,
+query or fragment, and a URL set while the provider is empty. The outbound host check reads
+the URL whenever it is set; the gateway check, the model endpoint posture and the residency
+places count it as a model endpoint only with the provider `compatible` under the Postgres
+authority, where content embeds there. `content_embedding_max_input_tokens` states the
+model's context, as `embedding_max_input_tokens` does for the embedding endpoint. Loom
+counts with cl100k and keeps 80% of it: a query is cut, windows are bounded and a longer
+chunk is refused by that count. A text the model's own tokenizer splits into more than 1.25
+times as many tokens still passes, and an endpoint that truncates, as the chart's does,
+embeds its head. Empty, content embeds with the embedding provider's prefix, the default
+until the answer-quality and cost gates pass. The chart's regional embedder serves such a
+model ([content embedder](../operations/kubernetes.md#content-embedder)).
+
+- The service batches the calls of every process and org at once, keeps no state and logs no
+  input; Loom's query cache is keyed by org (`server/embedding/_cache.py`), so no org is
+  served a vector another org's call cached, or learns that another embedded the same text.
+- A search over memories and documents sends its two embeds at once: the embedding
+  provider's for memories and the endpoint's for documents. Each client counts its wait as
+  provider time, and overlapping waits count once, apart from Loom's own time. With the
+  endpoint unavailable the search keeps its memories vector and has no documents vector, so
+  only the documents' vector leg is lost; a failed memories embed fails the query and
+  cancels the endpoint's call.
+- The endpoint down answers `PROVIDER_UNAVAILABLE` after the retries of
+  `embedding_retry_total_s`, or `RETRY_BUDGET_EXHAUSTED`, its kind, once the process's
+  retries pass their share (`upstream_retry_budget_ratio`); nothing is cached.
+- An answer must name the model sent, or the call answers `PROVIDER_UNAVAILABLE` and
+  nothing is cached: a server of other weights answers any model name it is sent, as one
+  rolled to a new revision does for a replica still on the old one, and its vectors would be
+  stored and cached as the old model's.
+
 ## A change of model
 
 A change of `content_embedding_model` is a new embedding space beside the old one, one
-namespace at a time (`server/knowledge/app/model_switch.py`). The process embeds every
-model from the one served model, so a change keeps `embedding_model` and names another
-width of it: a boot whose cell has a namespace serving another model's prefix refuses,
-since no embedder of the process could embed that namespace's queries.
+namespace at a time (`server/knowledge/app/model_switch.py`). A process embeds the prefixes
+of its one served model and, when content embeds with one, the endpoint's model
+([the content embedder](#the-content-embedder)). Switches run a few at a time, and each
+re-embeds its namespace's chunks, so the last namespace waits about as long as a re-embed
+of the whole cell.
+
+`content_embedding_previous_model` keeps the old model's queries meanwhile, after a change
+of the endpoint's model or revision or a move from the endpoint back to the prefix. It names
+the endpoint model the namespaces served, embedded by the endpoint at
+`content_embedding_previous_base_url` with the same key, and only a query of a namespace
+still serving it embeds there (`query_vectors`). The namespace's chunks queued under the old
+model wait until its flip deletes them, so the old endpoint takes no backfill. Every boot
+under the Postgres authority, with or without content namespaces, refuses the setting
+without its URL, with a URL that is not an HTTP(S) API root without credentials, query or
+fragment, as a prefix label, or naming the content model. Once no namespace serves the old
+model, the setting can go, and only then can the model change again, since only one previous
+model is kept:
+
+```sql
+SELECT count(*) FROM loom.content_namespaces WHERE models[1] = '<the previous model>';
+```
+
+A namespace serving any other model, such as the old prefix after a change of
+`embedding_model` (a full re-embed of memories as well), is one the process cannot embed
+with. The boot logs it and switches it as it does any other namespace, and the process
+treats its model as an endpoint that is down: until its switch flips, its searches get no
+documents vector and lose only their vector leg, and its chunks queued under the old model
+wait until the flip deletes them. Memories and the other namespaces are not affected.
 
 The directory row says where each namespace is
 ([content directory](content-directory.md#the-tables)), and a step acts on the row alone,
@@ -645,11 +709,12 @@ frees a switch starts the next one toward the model its row now serves.
 A placement and a boot read their own process's setting, so a change of it is done only once
 a boot follows the last replica still on the old one. While the change rolls out, a replica
 on the old setting places a new namespace under the old model; unless the end of a running
-switch starts that namespace's switch, it waits for the next boot, and its searches work
-meanwhile, since every model cuts the one served model. A replica on the old setting that
-boots before the rollout ends points every switching row back at the old model, retiring the
-space built so far, and the next boot on the new setting points them forward again. After a
-rollout, restarting one replica starts any switch the old replicas left behind.
+switch starts that namespace's switch, it waits for the next boot, and meanwhile its
+searches keep their vector leg on each replica that embeds the old model. A replica on the
+old setting that boots before the rollout ends points every switching row back at the old
+model, retiring the space built so far, and the next boot on the new setting points them
+forward again. After a rollout, restarting one replica starts any switch the old replicas
+left behind.
 
 A step (`advance`) takes the next of these, and is safe to repeat or to run twice at once.
 It runs on each shard's writer service ([warehouse

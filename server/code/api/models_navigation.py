@@ -19,7 +19,7 @@ from server.code.api.models_common import (
 )
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, PerItemEcho
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
@@ -70,7 +70,7 @@ class CodeOutlineInput(
     token_budget: int = Field(default=0, ge=0)
 
 
-class CodeOutlineOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
+class CodeOutlineOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho, PerItemEcho):
     @model_serializer(mode="wrap")
     def _drop_empty_keys(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # only a reference fixture carries a head, and only a deleted file a note
@@ -184,7 +184,7 @@ class CodeEnclosingInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInpu
     )
 
 
-class CodeEnclosingOutput(_LessonsOut, AudienceEcho):
+class CodeEnclosingOutput(_LessonsOut, AudienceEcho, PerItemEcho):
     # one entry per input location, input order preserved:
     # {path, line, symbol, symbol_id, qualified_name, signature, tier, kind,
     #  start_line, end_line}

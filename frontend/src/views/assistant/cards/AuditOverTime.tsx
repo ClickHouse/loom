@@ -284,7 +284,6 @@ function Row({
           </p>
         )}
         {check && open && (
-          // A div: the link draws its icon in one.
           <div id={sentenceId} className={MUTED} data-testid="over-time-check">
             {row.meaning && `${row.meaning} `}
             <ExternalLink href={docsUrl("features/namespaces-and-sharing.md", "reading-a-namespaces-health")} size="sm">

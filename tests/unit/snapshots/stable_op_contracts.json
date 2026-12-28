@@ -24964,7 +24964,8 @@
      "default": "dataset",
      "enum": [
       "dataset",
-      "facets"
+      "facets",
+      "documents"
      ],
      "required": false,
      "type": [

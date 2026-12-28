@@ -115,7 +115,7 @@ async def test_a_source_s_spend_of_the_day_sums_its_mining_and_lineage_rows(
     await mining_spend.add(org, NS, sid, day, {mining_spend.MINING: (0.25, 1)})
     await mining_spend.add(org, NS, sid, day, {"uncounted": (9.0, 4)})
     await mining_spend.add(org, NS, sid, day - timedelta(days=1), {mining_spend.MINING: (3.0, 1)})
-    assert await mining_spend.today(org, [(NS, sid)], day) == {sid: pytest.approx(1.0)}
+    assert await mining_spend.for_day(org, [(NS, sid)], day) == {sid: pytest.approx(1.0)}
     turn = await TurnBudget.open(org, NS, sid, 1.5, now)
     assert turn.left().left_usd == pytest.approx(0.5)
     assert (await TurnBudget.open(org, NS, sid, 1.0, now)).left().reason == "budget"

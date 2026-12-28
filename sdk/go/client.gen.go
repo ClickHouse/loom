@@ -1031,6 +1031,9 @@ type CodeRepoSetSourceInput = wire.CodeRepoSetSourceInput
 // CodeRepoSetSourceOutput is the response from code.repo.set_source.
 type CodeRepoSetSourceOutput = wire.CodeRepoSetSourceOutput
 
+// CodeRepoSettings is a model used by Loom operations.
+type CodeRepoSettings = wire.CodeRepoSettings
+
 // CodeRepoSummary is a model used by Loom operations.
 type CodeRepoSummary = wire.CodeRepoSummary
 
@@ -3346,6 +3349,9 @@ type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 
 // KnowledgeSourceCheckOutput is the response from knowledge.source.check.
 type KnowledgeSourceCheckOutput = wire.KnowledgeSourceCheckOutput
+
+// KnowledgeSourceContainer is a model used by Loom operations.
+type KnowledgeSourceContainer = wire.KnowledgeSourceContainer
 
 // KnowledgeSourceCopyCounts is a model used by Loom operations.
 type KnowledgeSourceCopyCounts = wire.KnowledgeSourceCopyCounts

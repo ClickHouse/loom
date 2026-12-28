@@ -37,7 +37,7 @@ from server.code.api.models_status import (
     CodeTierHealth,
     CodeWorkerStatus,
 )
-from server.code.app import groups, pr_decisions_state
+from server.code.app import groups, pr_decisions_state, repo_settings
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
@@ -264,7 +264,17 @@ def published_status_snapshot(state: IndexState | None) -> CodeIndexStatusOutput
 # would grow on every publish and make every point read of `code_index_state` a 2 MB read
 # (the table is one granule). The slim row is a few KB.
 _SNAPSHOT_EXCLUDE = frozenset(
-    {"ops", "request_fields", "op_maturity", "op_reach", "op_toolsets", "files", "lang", "workers"}
+    {
+        "ops",
+        "request_fields",
+        "op_maturity",
+        "op_reach",
+        "op_toolsets",
+        "files",
+        "lang",
+        "workers",
+        "settings",
+    }
 )
 _SNAPSHOT_STATE_VALUE_MAX = 1024
 # The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage, the
@@ -1045,6 +1055,10 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         # per call, from the settings now and this call's head: the status is cached
         has_head = bool(state_value(state, "git_head") or st.git_head)
         st.event_coverage = coverage_for(entry, coverage_cause(entry, has_head=has_head))
+    brief = input.brief if input.brief is not None else bool(input.commit)
+    if entry is not None and not brief:
+        # per call: which namespaces it names depends on the caller
+        st.settings = await repo_settings.shown_settings(entry)
     try:
         st.groups = await groups.holding(org, ns)
     except Exception as e:  # noqa: BLE001 — a group read must not fail the status
@@ -1072,7 +1086,6 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
             unfinished=unfinished,
         )
         st.commit_coverage = CodeCommitCoverage(**cov)
-    brief = input.brief if input.brief is not None else bool(input.commit)
     if brief:
         # What a poller needs; the `state` map is most of a whole status.
         st.state, st.workers, st.counts = {}, {}, {}

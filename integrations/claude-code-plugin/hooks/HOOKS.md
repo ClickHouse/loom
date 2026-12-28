@@ -677,6 +677,14 @@ names that listing in `x-loom-toolset` for the ledger. Codex and hand-wired clie
 `LOOM_MODE` for their hooks without changing their MCP listings, and `LOOM_TOOLSET`, when
 set, for the listing their hook requests name.
 
+For a single investigation in `memory` mode, the launcher can pass a full
+`LOOM_CASE_KEY` such as `cases/OPS-42`. The start leaves out the memory
+pack. The first qualifying prompt naming just that case gets one bounded
+`memory.get` for the configured key, with no prompt text. The hook quotes
+a matching lead as unverified data and stays silent on a miss. The usual
+recall switches apply. Leave the key unset for ordinary recall. Both
+`code` and `both` ignore the setting.
+
 What a hook sends belongs to one of three planes. **memory** is what the
 session's memory is made of or read from: tool observations, the
 conversation, briefs, the working-memory note, the session hand-off the

@@ -46,8 +46,12 @@ leave the rows waiting. A failed try is counted on the revision and given up aft
 `failures.GIVE_UP_PASSES`; a document that ran out of a whole pass's read time is given
 up at once. A document with a failed try comes first at the next pass, waiting since or
 not, and its source first among its org's, so one that ran out of read time after a late
-start gets the most of that pass. Nothing runs before every live process runs
-`DECISION_MINING_MIGRATION`.
+start gets the most of that pass. A document whose decisions a mining of another link
+scope asked to compare again (`compare_keys`, `decision_lineage_write.ask_compare`) is
+mined again at its revision, comparing them as decisions that run no link from it yet.
+Once it is mined, a key stays only for a decision the run left on the document without
+comparing it (`ExtractReport.asked_left`), for the document's next mining. Nothing runs
+before every live process runs `DECISION_MINING_MIGRATION`.
 
 Options and budget. A source's mining options skip what they leave out
 (`mining.not_mined_for`: a container not selected, a facet value excluded); a turn that
@@ -771,6 +775,7 @@ def pending_row(
         mined_revision=row.mined_revision if row is not None else "",
         mined_at=row.mined_at if row is not None else None,
         version=_version(row),
+        compare_keys=row.compare_keys if row is not None else (),
     )
 
 
@@ -1179,7 +1184,14 @@ async def _mine_row(
     report: ExtractReport | None = None
     try:
         report = await asyncio.create_task(
-            _mine_one(src, row.source_uri, clock.read_deadline, may_write, spend)
+            _mine_one(
+                src,
+                row.source_uri,
+                clock.read_deadline,
+                may_write,
+                spend,
+                compare_again=row.compare_keys,
+            )
         )
     except LLMDisabledError:
         result.stop = "no_model"  # its client refused under a `none` applied since
@@ -1253,7 +1265,12 @@ async def _record(
             org,
             row,
             dataclasses.replace(
-                mined, tries=0, mined_revision=revision, mined_at=utc_now(), spent_usd=spent
+                mined,
+                tries=0,
+                mined_revision=revision,
+                mined_at=utc_now(),
+                spent_usd=spent,
+                compare_keys=tuple(report.asked_left),
             ),
         )
     return None
@@ -1262,13 +1279,14 @@ async def _record(
 async def _settled(
     turn: _Turn, row: MiningRow, head: MiningHead, revision: str, result: MiningPassResult
 ) -> bool:
-    """Settle a row that is not mined at `revision`: mined there already, left out by the
-    source's options, machine-authored, or waiting (for its facets, its chunks, its
-    channel's notice or every live build to keep its label); whether it did."""
+    """Settle a row that is not mined at `revision`: mined there already with no decision
+    asked to be compared again, left out by the source's options, machine-authored, or
+    waiting (for its facets, its chunks, its channel's notice or every live build to keep
+    its label); whether it did."""
     org = turn.m.src.org
     # A row never mined has '' too: a document with no revision is mined, and once mined
     # `pending_row` keeps it from being pending again at ''.
-    if revision and revision == row.mined_revision:
+    if revision and revision == row.mined_revision and not row.compare_keys:
         await _settle(org, row, _at(row, revision, state="mined", reason=""))
         return True
     if left_out := turn.not_mined(row, head):
@@ -1422,12 +1440,16 @@ async def _mine_one(
     read_deadline: float,
     may_write: Callable[[], bool],
     spend: _Spend,
+    *,
+    compare_again: Sequence[str] = (),
 ) -> ExtractReport:
-    """`extract_document` on one document, its spend billed to the source's namespace,
-    which the cap reads, and kept in `spend`, whether the run ends or raises. Run as its
-    own task, so the cost accumulator it binds leaves the pass's own as it was. Once its
-    writes finished, the decisions it recorded from a held document that quote a person a
-    speaker erasure keeps out go (`speaker_saga.after_mined`): memory is not held."""
+    """`extract_document` on one document, comparing the decisions `compare_again` names
+    with the link scopes again (`MiningRow.compare_keys`), its spend billed to the
+    source's namespace, which the cap reads, and kept in `spend`, whether the run ends or
+    raises. Run as its own task, so the cost accumulator it binds leaves the pass's own as
+    it was. Once its writes finished, the decisions it recorded from a held document that
+    quote a person a speaker erasure keeps out go (`speaker_saga.after_mined`): memory is
+    not held."""
     from server.erasure.app import speaker_saga  # it imports this plane's app modules
     from server.memory.app.decision_extract import extract_document, finish_writes
     from server.workers.cost_event import emit_worker_cost_event_for
@@ -1446,6 +1468,7 @@ async def _mine_one(
             writes=writes,
             # `_mine_row` left out the documents the channels' notices hold back.
             notice_checked=True,
+            compare_again=compare_again,
         )
     finally:
         try:
@@ -1567,9 +1590,12 @@ async def _leave(org: str, rows: Sequence[MiningRow], state: str, why: str) -> N
 async def _settle(org: str, chosen: MiningRow, after: MiningRow) -> None:
     """Write `after`, the outcome of the row as it was chosen (`chosen`). Where another
     write reached the row since, only a document mined is recorded: a document removed
-    meanwhile keeps no row, one the scan made pending again at a newer revision stays
-    pending, recording what was mined, and one still at the mined revision is mined, so
-    it is not mined again. Any other outcome is left to the newer write."""
+    meanwhile keeps no row; one the scan made pending again at a newer revision stays
+    pending, recording what was mined; and one still at the mined revision is mined, so
+    it is not mined again, unless it holds decisions asked to be compared again
+    (`store.ask_compare`): it then stays pending. Either keeps every key the newer write
+    left, since an ask made meanwhile may name again a decision the run compared before
+    the decision that asks was written. Any other outcome is left to the newer write."""
     current = (await _rows(org, [chosen.key])).get(chosen.key)
     if current is None:
         return
@@ -1580,7 +1606,22 @@ async def _settle(org: str, chosen: MiningRow, after: MiningRow) -> None:
             after = dataclasses.replace(
                 current, mined_revision=after.mined_revision, mined_at=after.mined_at
             )
+        elif current.compare_keys:
+            after = dataclasses.replace(after, state="pending", compare_keys=current.compare_keys)
     await store.write(org, [dataclasses.replace(after, version=_version(current))])
+
+
+async def ask_compare(org: str, namespace: str, asks: Sequence[tuple[str, str, str]]) -> None:
+    """Ask the next mining of each document of `asks` (document namespace, address,
+    decision key) by a source of `namespace` to compare the decision with the link scopes
+    again, as one that runs no link from the document yet (`MiningRow.compare_keys`): a
+    document mined at its revision is mined again there, within its source's budget, at
+    the cost of a whole mining of it. A document no source of `namespace` mines, or one
+    skipped or given up, is not. The statement reads on every replica's writes: one that
+    missed a row's settle (mined, given up, or gone with its document) would write the
+    earlier row back over it at a newer version."""
+    with sequential_reads():
+        await store.ask_compare(org, namespace, asks, _version(None))
 
 
 __all__ = [
@@ -1595,6 +1636,7 @@ __all__ = [
     "WORKER",
     "Mining",
     "MiningPassResult",
+    "ask_compare",
     "backfilling",
     "counts_as_try",
     "discover",

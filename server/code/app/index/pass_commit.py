@@ -18,7 +18,10 @@ from server.core.errors import caller_text
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from server.code.app.index.dependents import DependentsResult
+    from server.code.app.index.ingest_stats import FileIngestStats
 
 logger = logging.getLogger("loom.workers.code_ingest")
 
@@ -36,7 +39,7 @@ class CommitFiles(NamedTuple):
 
     changed_paths: list[str]  # every file it wrote or kept, for the risk refresh
     changed_symbols: list[dict[str, Any]]  # of the files it wrote, for the pack
-    file_stats: list[Any]  # the commit's name-table delta
+    file_stats: list[FileIngestStats]  # each file's, refused too, for the risk refresh
     done: int  # how many of the commit's files are durable
     kept_files: list[str]  # files, deletes aside, it kept because a newer commit wrote them
 
@@ -89,6 +92,8 @@ async def _ingest_commit(
         entries = entries[: settings.code_ingest_max_files_per_commit]
 
     owed = None
+    # the dependents steps' re-extracted files, whose edge moves the risk refresh reads
+    dependents: list[DependentsResult] = []
     if settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled:
         from server.code.app.index.dependents import read_owed_record
 
@@ -102,7 +107,7 @@ async def _ingest_commit(
             # whose writes it records, kept with it (this commit's when its own rounds
             # wrote it, the commit the index holds for a reconcile's), so a dependent, and
             # every sibling text it reads, is never read from a tree not landed.
-            await _resolve_owed(
+            deps = await _resolve_owed(
                 repo,
                 org,
                 ns,
@@ -116,6 +121,8 @@ async def _ingest_commit(
                 result=result,
                 fail=True,
             )
+            if deps:
+                dependents.append(deps)
             owed = {}
     files = await _ingest_commit_files(
         repo,
@@ -140,7 +147,7 @@ async def _ingest_commit(
     )
 
     if owed:
-        await _resolve_owed(
+        deps = await _resolve_owed(
             repo,
             org,
             ns,
@@ -153,8 +160,17 @@ async def _ingest_commit(
             denylist=denylist,
             result=result,
         )
+        if deps:
+            dependents.append(deps)
     await _refresh_unit_risk(
-        repo, org, ns, embedder.model_name, sha, files.changed_paths, files.file_stats, result
+        repo,
+        org,
+        ns,
+        embedder.model_name,
+        sha,
+        files.changed_paths,
+        [*files.file_stats, *dependents],
+        result,
     )
     if files.done < len(entries):
         return files.done  # This slice's files and dependents are durable
@@ -248,7 +264,7 @@ async def _ingest_commit_files(
 
     changed_paths: list[str] = []
     changed_symbols: list[dict[str, Any]] = []
-    file_stats: list[Any] = []
+    file_stats: list[FileIngestStats] = []
     done = min(max(0, skip), len(entries))
     result.files_planned += len(entries) - done
     size = round_size()
@@ -440,7 +456,7 @@ async def _ingest_round_files(
     tombstone_file: Any,
     changed_paths: list[str],
     changed_symbols: list[dict[str, Any]],
-    file_stats: list[Any],
+    file_stats: list[FileIngestStats],
 ) -> None:
     """One round's files in order (headers first), each through `ingest_file`; a file
     over the byte cap gets its verdict from its size, unread."""
@@ -489,13 +505,14 @@ async def _ingest_round_files(
                 denylist=denylist,
                 parsed=reads.parsed.get(entry.path),
             )
+        # a refused file's tombstones and a declared-only file's edges move risk rows too
+        file_stats.append(stats)
         if stats.excluded:
             result.files_excluded += 1
             continue
         if stats.skipped:
             continue
         _count_file(result, stats, changed_symbols)
-        file_stats.append(stats)
 
 
 def _count_file(
@@ -524,23 +541,22 @@ async def _refresh_unit_risk(
     model: str,
     sha: str,
     changed_paths: list[str],
-    file_stats: list[Any],
+    diffs: Sequence[FileIngestStats | DependentsResult],
     result: CodeIngestResult,
 ) -> None:
-    """After a commit's files and their dependents are
-    durable, rewrite the precomputed risk rows of the changed files and of
-    the files their calls reach (their amp moved). Never fatal to the
-    commit — a unit without a fresh row is annotated live."""
+    """After a commit's files and their dependents are durable, rewrite the precomputed risk
+    rows of the changed files and of the files whose amp or callees the edge `diffs` of the
+    commit's files and dependents steps moved. Never fatal to the commit — a unit without a
+    fresh row is annotated live."""
     from server.code.app import unit_risk as code_unit_risk
 
-    if not changed_paths:
+    moves = [m for d in diffs for m in d.caller_moves]
+    sources = sorted({s for d in diffs for s in d.call_sources})
+    if not (changed_paths or moves or sources):
         return
-    callee_ids = sorted(
-        {sid for fs in file_stats for sid in (getattr(fs, "callee_symbol_ids", None) or [])}
-    )
     try:
         result.unit_risk_rows += await code_unit_risk.refresh_for_commit(
-            repo, org, ns, model, changed_paths, callee_ids
+            repo, org, ns, model, changed_paths, moves, sources
         )
     except Exception as e:  # noqa: BLE001 — the live reads serve until the weekly pass
         result.unit_risk_failed += 1
@@ -610,13 +626,14 @@ async def _resolve_owed(
     owed: dict[str, Any],
     fail: bool = False,
     **step: Any,
-) -> None:
+) -> DependentsResult | None:
     """The commit's dependents step from `owed`, the `dependents.OWED_KEY` record its
     rounds wrote before their writes (and whatever an earlier step left): the delta is
     what the rows say changed since, as the reconcile's `resolve_owed_dependents` takes
     it, so a worker that died after the writes, a commit sliced across passes and a
     failed step all leave the record for the next step or reconcile to run. It is
-    cleared once the step has run. A failure is recorded; with `fail` it is raised too."""
+    cleared once the step has run. Returns the step's result, None when nothing ran. A
+    failure is recorded; with `fail` it is raised too."""
     from server.code.app.index.dependents import settle_owed
     from server.code.app.index.reconcile import changes_since, symbol_keys
 
@@ -629,7 +646,7 @@ async def _resolve_owed(
         # `sha` too, the revision the step re-extracts at, not the pass's commit.
         with own_write_reads(), git_text_source(git_dir, sha):
             now = await symbol_keys(repo, org, ns, list(owed))
-            await resolve_dependents(
+            deps = await resolve_dependents(
                 repo,
                 org,
                 ns,
@@ -647,6 +664,8 @@ async def _resolve_owed(
             logger.exception("code_ingest: dependents record for %s failed", sha[:12])
         if fail:
             raise
+        return None
+    return deps
 
 
 async def resolve_dependents(

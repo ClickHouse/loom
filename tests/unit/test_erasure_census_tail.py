@@ -45,6 +45,17 @@ def no_verified_emails(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(saga_steps, "verified_contact_keys", none)
 
 
+@pytest.fixture(autouse=True)
+def no_waiting_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A completing erasure reads the erasures of its scope left waiting for a reconcile:
+    this ledger holds none."""
+
+    async def none(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(erasure_ledger, "waiting", none)
+
+
 class _CH:
     """Records every statement; counts come from `count`, mutations poll done."""
 

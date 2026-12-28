@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -382,9 +383,15 @@ def _stored_aliases(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 @pytest.fixture
 def directory(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
     """The ClickHouse-only directory: the accounts of `_DIRECTORY` and the alias rows of
-    `_ALIASES`, read by the saga's client and by the server's."""
+    `_ALIASES`, read by the saga's client and by the server's. No erasure of its users
+    waits for a reconcile."""
     ch = RecordingCH().on("FROM loom.namespaces", _stored_accounts)
     ch.on("FROM loom.person_aliases", _stored_aliases)
+
+    async def none_waiting(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(saga_steps.erasure_ledger, "waiting", none_waiting)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(saga_steps, "_default_client", lambda: ch)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
@@ -934,7 +941,7 @@ async def test_the_entity_keys_of_a_user_are_those_of_the_verified_emails_among_
     assert await saga_steps.verified_contact_keys("acme", user_id) == hashes
     assert len(directory.calls) == reads
     assert await saga_steps.census_contact_keys("acme", "user_id", user_id) == hashes
-    row: dict[str, Any] = {"id": "e1", "detail": ""}
+    row: dict[str, Any] = {"id": "e1", "detail": "", "requested_at": datetime(2026, 3, 4)}
     await saga_steps.pin_person_hashes("acme", user_id, row)  # type: ignore[arg-type]
     assert receipts.pinned_person_hashes(row) == hashes
 

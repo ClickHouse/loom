@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from server.core.errors import ProviderUnavailableError
 from server.core.vectors.prefix import project
 from server.embedding import content as content_embedding
 from server.embedding.fake import FakeNGramEmbedder
@@ -355,11 +356,15 @@ async def test_a_search_embeds_with_the_namespaces_serving_model_not_the_configu
 
 
 @pytest.mark.parametrize("model", ["prefix:1024:text-embedding-3-large", "prefix:4096:{served}"])
-async def test_a_model_the_served_embedder_cannot_cut_is_refused(
+async def test_a_model_the_served_embedder_cannot_cut_loses_only_the_documents_vector(
     monkeypatch: pytest.MonkeyPatch, model: str
 ) -> None:
+    """A namespace still serving a model this process cannot embed with, until its switch
+    flips: the query keeps its memories vector and has no documents vector."""
     served = _Counting()
     monkeypatch.setattr(content_embedding, "get_embedder", lambda: served)
-    with pytest.raises(ValueError):
-        await content_embedding.query_vectors("who", model.format(served=served.model_name))
-    assert served.calls == 0
+    label = model.format(served=served.model_name)
+    with pytest.raises(ProviderUnavailableError, match="cannot embed"):
+        content_embedding.content_embedder(label)
+    memories, documents = await content_embedding.query_vectors("who", label)
+    assert len(memories) == 3072 and documents is None and served.calls == 1

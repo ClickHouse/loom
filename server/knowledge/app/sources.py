@@ -221,6 +221,7 @@ from server.knowledge.domain import (
     rate_budget,
     recording_scope,
     reference_rules,
+    source_containers,
 )
 from server.knowledge.domain import mail_guard as mail_rules
 from server.knowledge.domain import slack as slack_domain
@@ -2249,7 +2250,8 @@ def _fill_rates(
     """Each entry's budget (`rates`, by source id) and sync health. Health is judged as the
     org-wide list judges it, from the sync details read for the list, for the sources whose
     sync block the namespace's readers are shown: one whose rate the caller is shown also
-    reads paused while that budget's pause runs."""
+    reads paused while that budget's pause runs. An entry that shows its containers names
+    the one past the health's bound longest (`lagging_container`)."""
     pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
     served = [s for s in found if domain.served(s)]
     health = sync_health.health_of_details(
@@ -2258,8 +2260,24 @@ def _fill_rates(
     for s, entry in zip(found, entries, strict=True):
         entry.rate = rates.get(s.source_id)
         if (h := health.get(s.source_id)) is not None:
-            entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
-            entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
+            detail, sync = sync_details[s.name], entry.sync
+            sync.health, sync.lag_bound_s = h.state, h.lag_bound_s
+            sync.last_success_age_s = success_age_s(s, detail, h, now)
+            sync.lagging_container = lagging_container(
+                sync.containers_total, detail, h.lag_bound_s, now
+            )
+
+
+def lagging_container(
+    containers_total: int, detail: dict[str, Any], lag_bound_s: int | None, now: datetime
+) -> str:
+    """The name of the container past `lag_bound_s` longest (`source_containers.lagging`)
+    of a source whose sync block shows its containers (`containers_total`), from its
+    sync-state `detail`; '' for any other, and while none is."""
+    if not containers_total:
+        return ""
+    containers = detail.get(source_containers.CONTAINERS)
+    return source_containers.lagging(containers, lag_bound_s=lag_bound_s, now=now)
 
 
 async def _fill_unresolved(
@@ -2806,6 +2824,12 @@ async def handle_knowledge_source_inspect(
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id
             )
+        if total := output.sync.containers_total:
+            # Inspect serves no health: the bound is the one list judges by.
+            now = utc_now()
+            health = sync_health.health_of_details([src], {src.source_id: detail}, {}, now)
+            bound = health[src.source_id].lag_bound_s
+            output.sync.lagging_container = lagging_container(total, detail, bound, now)
         await _fill_revocations(
             src.org,
             src.namespace,

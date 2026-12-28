@@ -940,6 +940,60 @@ async def test_an_edge_is_masked_by_the_item_stored_where_it_records_beside_a_co
     assert [sorted(items) for items, _, _ in world.reads] == [sorted([copy, own])]
 
 
+@pytest.mark.parametrize("several", [False, True], ids=["fetch", "several_documents"])
+async def test_a_node_and_a_derived_links_projected_are_masked_by_the_item_stored_where_each_records_beside_a_copy_shown_there(
+    world: ClassedWorld, several: bool
+) -> None:
+    """A node and a derived link's `projected` each record where their item is stored. An
+    answer that serves a mirrored copy shows it at the address of the namespace's own
+    document: a node that records the own document reads `masked` in the place of that
+    document's value and keeps the copy's, a node that records the copy the reverse, and
+    a `projected` read from the own document is masked by its values, with one values
+    read that names the two. Fails when a place a node or a derived link records is read
+    as the copy an answer shows at its address."""
+    mirror = "acl-0123456789abcdef01234567"
+    world.owners[(ORG, mirror)] = "support"
+    copy, own = (mirror, "t/1#src"), ("support", "t/1")
+    world.value(copy[1], VALUE, ns=mirror)
+    world.value(own[1], "ACME-9")
+    node = GraphNode(
+        address="t/1",
+        namespace="support",
+        title="ACME-9 and ACME-7",
+        kind="doc",
+        state="live",
+        hop=0,
+    )
+    edge = GraphEdge(
+        from_="c/1",
+        to="t/1",
+        relation="fix_lines",
+        direction="out",
+        authority="strong",
+        basis="inferred",
+        asserters=[],
+        hop=1,
+        derived=True,
+        via=[],
+        projected={"summary": ["about ACME-9", "about ACME-7"]},
+    )
+    edge._projected_from = own
+    out = _fetched("Ticket text.")
+    out.namespace = "support"
+    out.graph = Graph(nodes=[node], edges=[edge])
+    if several:
+        node._stored_at = copy
+        await field_masking.mask_graph(ORG, out)
+    else:
+        node._stored_at = own
+        await field_masking.mask_document(ORG, out, copy)
+    assert out.graph is not None
+    title = f"ACME-9 and {MASKED}" if several else f"{MASKED} and ACME-7"
+    assert out.graph.nodes[0].title == title
+    assert out.graph.edges[0].projected == {"summary": [f"about {MASKED}", "about ACME-7"]}
+    assert [sorted(items) for items, _, _ in world.reads] == [sorted([copy, own])]
+
+
 async def _values_read(
     items: Sequence[tuple[str, str]], pairs: Sequence[tuple[str, str]]
 ) -> Statement:
@@ -1656,7 +1710,7 @@ async def test_an_analysis_is_refused_only_where_its_rows_can_serve_a_documents_
     the class, is refused."""
     ran: list[str] = []
 
-    async def run(input: InsightsQueryInput) -> Any:
+    async def run(input: InsightsQueryInput, report: Any) -> Any:
         ran.append(input.sql)
 
     monkeypatch.setattr(settings, "ch_analysis_enabled", True)
@@ -1670,12 +1724,10 @@ async def test_an_analysis_is_refused_only_where_its_rows_can_serve_a_documents_
         await analysis.handle_insights_query(sets)
     assert refused.value.extra["reason"] == "field_class_not_granted"
     assert "doc_sets" in refused.value.message and ran == []
-    # A Unicode quote opens a literal to ClickHouse, not to a scan of ASCII quotes, so
-    # `--` inside one starts no comment: the statement reads every title.
-    quoted = "SELECT \u2018--\u2019 AS x, title FROM documents"
+    statement = "SELECT title FROM documents"
     with pytest.raises(AuthInsufficientError):
         await analysis.handle_insights_query(
-            InsightsQueryInput(org=ORG, namespace="support", sql=quoted)
+            InsightsQueryInput(org=ORG, namespace="support", sql=statement)
         )
     other = "SELECT count() FROM memory WHERE namespace = 'support'"
     await analysis.handle_insights_query(

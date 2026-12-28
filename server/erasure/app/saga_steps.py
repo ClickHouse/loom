@@ -63,6 +63,7 @@ from server.erasure.domain.scopes import ERASURE_ACTOR
 from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
 from server.erasure.store import hold_waits as wait_store
+from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import memory_names, outside_rows, speaker_suppressions
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import refusals as refusal_steps
@@ -995,14 +996,21 @@ _PIN_ROW: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.Context
 async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
     """Pin in user saga `row`, once, the person hashes of the user's verified emails that
     name no other account (`_verified_person_hashes`), which `personal.retire` unties
-    later in the saga: in the row's `detail`, which each checkpoint writes, and under
-    Postgres in the saga's Postgres ledger row too, which keeps the first pin and which a
-    replay after a ClickHouse restore reads. A row that pins hashes keeps them: no later
-    run reads the directory for them. Each run writes the pin to the Postgres ledger row
-    again. Raises when the directory cannot be read."""
+    later in the saga, then each hash that an erasure of the user left waiting for `loom
+    reconcile`, requested no later than this one, pins (`ledger.waiting`): the directory
+    ties those emails no longer once that erasure untied them, and this saga ends its
+    wait only when it pins every hash it pinned (`saga._end_waits`). The pin is in the
+    row's `detail`, which each checkpoint writes, and under Postgres in the saga's
+    Postgres ledger row too, which keeps the first pin and which a replay after a
+    ClickHouse restore reads. A row that pins hashes keeps them: no later run reads the
+    directory or the ledger for them. Each run writes the pin to the Postgres ledger row
+    again. Raises when the directory or the ledger cannot be read."""
     hashes = receipts.pinned_person_hashes(row)
     if hashes is None:
         hashes = await _verified_person_hashes(org, user_id)
+        waiting = await erasure_ledger.waiting(org, "user_id", user_id, until=row["requested_at"])
+        inherited = [h for w in waiting for h in receipts.pinned_person_hashes(w) or ()]
+        hashes = list(dict.fromkeys([*hashes, *inherited]))
         row["detail"] = receipts.pin_detail(hashes, str(row.get("detail") or ""))
     if pg.enabled():
         await erasure_pg_ledger.pin_person_hashes(org, str(row["id"]), hashes)

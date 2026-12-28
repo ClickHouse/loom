@@ -10,10 +10,12 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal, TypedDict, get_args
 
 from server.core.datetimes import parse_iso_aware
 from server.knowledge.domain.source_contract import (
+    ACCESS_WORDS,
+    NAMESPACE_COPIES,
     WORDS,
     Capabilities,
     ClockName,
@@ -65,16 +67,28 @@ REQUIRES: Mapping[RungName, tuple[frozenset[Word], ...]] = MappingProxyType(
 )
 
 
-def required(
-    rung: RungName, *, team_namespace: bool, permissioned: bool
-) -> tuple[frozenset[Word], ...]:
+class ModeFlags(TypedDict):
+    """What a rung of a source relies on beyond its words, as `required` reads it: whether
+    a team credential reads the source, and the source's `access`."""
+
+    team_namespace: bool
+    access: str
+
+
+def required(rung: RungName, *, team_namespace: bool, access: str) -> tuple[frozenset[Word], ...]:
     """REQUIRES[rung], each alternative with `service_auth` for index and rolling on a
-    team credential and `document_permissions` for a copy rung over permissioned items."""
+    team credential and, for a copy rung, the word that proves who may read the source's
+    copies (ACCESS_WORDS[access]; none over NAMESPACE_COPIES). A copy rung over an `access`
+    this build does not know has no alternative, so it is never provable: no copy is kept
+    whose readers the build cannot check."""
     extra: set[Word] = set()
     if team_namespace and rung in ("index", "rolling"):
         extra.add("service_auth")
-    if permissioned and rung in COPY_RUNGS:
-        extra.add("document_permissions")
+    if rung in COPY_RUNGS and access != NAMESPACE_COPIES:
+        word = ACCESS_WORDS.get(access)
+        if word is None:
+            return ()
+        extra.add(word)
     return tuple(alt | extra for alt in REQUIRES[rung])
 
 
@@ -84,17 +98,17 @@ def held(caps: Capabilities, data_set: DataSet) -> frozenset[Word]:
 
 
 def _missing(
-    rung: RungName, held: frozenset[Word], *, team_namespace: bool, permissioned: bool
+    rung: RungName, held: frozenset[Word], *, team_namespace: bool, access: str
 ) -> tuple[Word, ...]:
     """The unproven words of the rung's cheapest alternative, in WORDS order; () when one
-    alternative holds."""
-    alternatives = required(rung, team_namespace=team_namespace, permissioned=permissioned)
-    cheapest = min((alt - held for alt in alternatives), key=len)
+    alternative holds, or when the rung has none, since no word would lift it."""
+    alternatives = required(rung, team_namespace=team_namespace, access=access)
+    cheapest = min((alt - held for alt in alternatives), key=len, default=frozenset())
     return tuple(word for word in WORDS if word in cheapest)
 
 
 def provable(
-    caps: Capabilities, data_set: DataSet, *, team_namespace: bool, permissioned: bool
+    caps: Capabilities, data_set: DataSet, *, team_namespace: bool, access: str
 ) -> frozenset[RungName]:
     """The rungs whose words, in one alternative, are all declared by the data set and
     proven. `none` is always provable."""
@@ -103,8 +117,7 @@ def provable(
         rung
         for rung in ORDER
         if any(
-            alt <= proven
-            for alt in required(rung, team_namespace=team_namespace, permissioned=permissioned)
+            alt <= proven for alt in required(rung, team_namespace=team_namespace, access=access)
         )
     )
 
@@ -121,7 +134,8 @@ class Mode:
     terms_ceiling: Rung
     admin_choice: Rung | None
     # The unproven words of the cheapest way one rung above the capability ceiling;
-    # () at `index`.
+    # () at `index`, or when the rung above has no set (a copy rung over an unknown
+    # `access`).
     missing: tuple[Word, ...]
 
 
@@ -142,11 +156,9 @@ class RungAboveCeiling(ValueError):
 
 
 def capability_ceiling(
-    caps: Capabilities, data_set: DataSet, *, team_namespace: bool, permissioned: bool
+    caps: Capabilities, data_set: DataSet, *, team_namespace: bool, access: str
 ) -> Rung:
-    return _ceiling(
-        provable(caps, data_set, team_namespace=team_namespace, permissioned=permissioned)
-    )
+    return _ceiling(provable(caps, data_set, team_namespace=team_namespace, access=access))
 
 
 def terms_ceiling(terms: Terms) -> Rung:
@@ -185,20 +197,15 @@ def mode(
     admin: Rung | None,
     *,
     team_namespace: bool,
-    permissioned: bool,
+    access: str,
 ) -> Mode:
     """Every ceiling and the computed rung of one data set."""
-    rungs = provable(caps, data_set, team_namespace=team_namespace, permissioned=permissioned)
+    rungs = provable(caps, data_set, team_namespace=team_namespace, access=access)
     capability = _ceiling(rungs)
     by_terms = terms_ceiling(terms)
     above = _RANK[capability.name] + 1
     missing = (
-        _missing(
-            ORDER[above],
-            held(caps, data_set),
-            team_namespace=team_namespace,
-            permissioned=permissioned,
-        )
+        _missing(ORDER[above], held(caps, data_set), team_namespace=team_namespace, access=access)
         if above < len(ORDER)
         else ()
     )
@@ -218,26 +225,28 @@ def check_choice(
     data_set: DataSet,
     *,
     team_namespace: bool,
-    permissioned: bool,
+    access: str,
 ) -> None:
     """ModeNotBuilt for `delegated`; RungUnproven naming the cheapest alternative's
-    unproven words; RungAboveCeiling when the choice is above `ceiling` (the lower of the
-    capability and terms ceilings) in the order `mode_for` uses: on the ceiling's rung, a
-    longer rolling window or cache TTL than the ceiling's, or none, is above it. A kept
-    choice is therefore always provable and computes as itself. With no `ceiling` the
-    words alone are checked."""
+    unproven words; RungAboveCeiling, naming the lower of the two, when the choice is
+    above `ceiling` (the terms ceiling, or the lower of it and the capability ceiling) or
+    above the capability ceiling of `caps` whatever `ceiling` says, in the order
+    `mode_for` uses: on the ceiling's rung, a longer rolling window or cache TTL than the
+    ceiling's, or none, is above it. A copy rung over an `access` this build does not know
+    names nothing missing and is above the capability ceiling, which is at most `live`. A
+    kept choice is therefore always provable and computes as itself. With no `ceiling`
+    the capability ceiling alone bounds the choice."""
     if choice.name not in _RANK:  # a reserved rung on no step of the ladder
         raise ModeNotBuilt(f"{choice.name} is not built")
     missing = _missing(
-        choice.name,
-        held(caps, data_set),
-        team_namespace=team_namespace,
-        permissioned=permissioned,
+        choice.name, held(caps, data_set), team_namespace=team_namespace, access=access
     )
     if missing:
         raise RungUnproven(choice.name, missing)
-    if ceiling is not None and rung_key(choice) > rung_key(ceiling):
-        raise RungAboveCeiling(choice, ceiling)
+    capability = capability_ceiling(caps, data_set, team_namespace=team_namespace, access=access)
+    bound = capability if ceiling is None else min(ceiling, capability, key=rung_key)
+    if rung_key(choice) > rung_key(bound):
+        raise RungAboveCeiling(choice, bound)
 
 
 QualityTier = Literal[
@@ -248,11 +257,12 @@ _TIERS: Mapping[RungName, QualityTier] = MappingProxyType(
 )
 
 
-def quality_tier(mode: Rung, *, mirrored: bool, fetchable: bool) -> QualityTier | None:
-    """index: indexed_mirrored or indexed_namespace; rolling, cache and live map to their
+def quality_tier(mode: Rung, *, access: str, fetchable: bool) -> QualityTier | None:
+    """index: indexed_namespace over NAMESPACE_COPIES, else indexed_mirrored, where each
+    reader finds only what they may open upstream; rolling, cache and live map to their
     tier; none: fetch_only when an address can be fetched, else None."""
     if mode.name == "index":
-        return "indexed_mirrored" if mirrored else "indexed_namespace"
+        return "indexed_namespace" if access == NAMESPACE_COPIES else "indexed_mirrored"
     if mode.name == "none":
         return "fetch_only" if fetchable else None
     return _TIERS.get(mode.name)

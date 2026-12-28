@@ -73,6 +73,9 @@ COMPUTED_TARGETS = {
     ("server/core/store/governance_outbox.py", "<module>"): "the Postgres governance outbox",
     ("server/core/unconfirmed.py", "<module>"): "the Postgres unconfirmed markers",
     ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
+    ("server/core/vectors/index/state.py", "_scope_reset_sql"): (
+        "the reset rows of a vector index's state table, outside namespace retention"
+    ),
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
     ("server/erasure/store/removal_markers.py", "_insert_sql"): (
         "the audit removal markers, outside namespace retention: each dropped at its own "
