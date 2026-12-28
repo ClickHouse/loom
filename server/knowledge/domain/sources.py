@@ -1647,7 +1647,7 @@ def retention_governed(src: KnowledgeSource) -> bool:
 
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether `src`'s copies live in its namespace's mirror, written by the sync worker:
-    an observed source (`is_observed`), which no pass of this build lists, a mirrored
+    an observed source (`is_observed`), which its presenters' own accounts list, a mirrored
     folder-store source, a person's connected page/project source, a chat source whose
     private channels are read for their members, a tracker source whose private teams are
     read for their members, or a recording source whose meetings are read by their

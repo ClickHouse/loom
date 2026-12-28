@@ -1527,7 +1527,7 @@ async def test_a_handover_on_request_stops_the_holder_and_refuses_writes_until_h
     assert released == [lease.name] and operation.operations == {}
 
 
-async def test_a_handover_whose_release_fails_answers_none_and_the_holder_lets_the_row_expire(
+async def test_a_handover_whose_release_fails_answers_500_and_the_holder_lets_the_row_expire(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
@@ -1538,13 +1538,25 @@ async def test_a_handover_whose_release_fails_answers_none_and_the_holder_lets_t
     b = _bucket()
     b.unanswered = cw._Unanswered(["q1"], time.monotonic())
     cw._writers = operation
-    # The listener answers the failure itself: an error that escaped it would reach here.
-    _through(monkeypatch, _as_holder(holder))
-    lease = leases.RowLease(b.name, ttl_s=30, holder=operation.holder)
-    # No token: the operation waits the row out (`take_for_operation`).
-    assert await writer_client.ask_hand_over(HOLDER_ADDRESS, lease, operation.pod_address) is None
+    body = {
+        "name": b.name,
+        "holder": operation.holder,
+        "nonce": str(uuid.uuid4()),
+        "pod_address": operation.pod_address,
+    }
+    # The listener answers the failure itself: an error that escaped it would raise here.
+    transport = httpx.ASGITransport(app=_as_holder(holder))
+    async with httpx.AsyncClient(transport=transport, base_url="http://writer") as client:
+        answer = await client.post(
+            writer_client.HAND_OVER_PATH, json=body, headers={"authorization": "Bearer s3cret"}
+        )
+    assert answer.status_code == 500
     assert holder.buckets == {} and b.stopping
     assert "could not hand a lease over: BackendUnavailableError" in caplog.text
+    # The operation reads that answer as no token and waits the row out (`take_for_operation`).
+    _through(monkeypatch, handler=lambda _r: httpx.Response(500, content=answer.content))
+    lease = leases.RowLease(b.name, ttl_s=30, holder=operation.holder)
+    assert await writer_client.ask_hand_over(HOLDER_ADDRESS, lease, operation.pod_address) is None
 
 
 async def test_a_write_whose_bucket_was_handed_over_before_it_took_the_lock_starts_nothing(

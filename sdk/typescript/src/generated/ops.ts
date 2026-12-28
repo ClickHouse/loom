@@ -14241,6 +14241,10 @@ export interface KnowledgeSourceKindOptions {
   board_rules?: string[] | null;
   /** notion only: the longest, in seconds, a page unshared from the integration is still served, 900 to 604,800; one below the smallest its sync turns and rate budge */
   unshare_bound_s?: number | null;
+  /** notion, observed sources only: how often, in seconds, each presenter's own account is listed, 900 to 86,400, and at most half of knowledge_source_acl_stale_seco */
+  listing_cadence_s?: number | null;
+  /** notion, observed sources only: whether presenters are offered the opt-in to storing the items only they open (single_presenter_opt_in on knowledge.source.presen */
+  single_presenter_offer?: boolean | null;
   /** linear team and workspace sources: keep an archived issue with status archived (keep, the default) or retire it (retire); null keeps the stored value. */
   archived?: "keep" | "retire" | null;
   /** linear, add only: copy private teams' issues for each team's members (members, the namespace's mirror) or for every reader of the namespace (namespace, which ne */
@@ -15515,6 +15519,23 @@ export interface KnowledgeSourceOverlap {
   items?: number;
 }
 
+export interface KnowledgeSourceObserved {
+  /** People presenting their own account to the source. */
+  presenters: number;
+  /** Presenters whose last complete listing is older than the bound (knowledge_source_acl_stale_seconds), or who have none: they read nothing from it until their nex */
+  stale: number;
+  /** People who presented while the source's rate cannot list them at its cadence; each is admitted, in the order they presented, once it can. */
+  waiting: number;
+  /** Presenters whose first listing has not completed. */
+  in_progress: number;
+  /** Seconds between two listings of each presenter: the source's listing_cadence_s, within a sync pass's interval and half the bound. */
+  cadence_s: number;
+  /** The smallest cadence at which the source's rate lists every presenter and every waiting person; a cadence below it is refused (cadence_unmeetable). */
+  smallest_cadence_s: number;
+  /** Listing requests a day the presenters' own accounts send at the cadence, an estimate from the largest listing. */
+  listing_requests_per_day: number;
+}
+
 export interface KnowledgeSourceMiningView {
   mine_decisions?: boolean;
   origin?: string;
@@ -15928,6 +15949,8 @@ export interface KnowledgeSourceInspectOutput {
   covered?: number | null;
   overlaps?: KnowledgeSourceOverlap[] | null;
   duplicate_reason?: string;
+  /** An observed source's presenters, cadence and listing requests, to an administrator of its namespace; null for every other source and caller. */
+  observed?: KnowledgeSourceObserved | null;
   permission_evidence?: string;
   worker_subject?: string;
   reader?: string;
@@ -16265,6 +16288,18 @@ export interface KnowledgeSourcePresentable {
   presenter_state: "presenting" | "waiting" | "stopped" | "";
   /** The current notice's version, which a present echoes. */
   notice_version: number;
+  /** While you present, your first listing since you presented: `in_progress` until it completes, `complete`, or `failed` (the next one runs at the source's cadence) */
+  first_listing_state?: "in_progress" | "complete" | "failed" | "";
+  /** When your last complete listing started (UTC): the source stores the items it held under your presenter set while it is within the source's bound. An observed s */
+  readable_from?: string | null;
+  /** Items your last complete listing holds that the source stores, under your presenter set. */
+  readable_count?: number;
+  /** Items no other presenter lists that the source holds back unstored, because you did not opt in to storing them (single_presenter_opt_in). */
+  held_back_count?: number;
+  /** Whether you opted in to storing the items no other presenter lists. */
+  single_presenter_opt_in?: boolean;
+  /** Whether the source offers that opt-in (its single_presenter_offer kind option): while it does not, the items only one presenter opens are held back whatever you */
+  single_presenter_offered?: boolean;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -16552,11 +16587,11 @@ export interface KnowledgeSourcePresenterSetOutput {
   source_id: string;
   /** The collection the source is registered in. */
   namespace: string;
-  /** Your presenter state on the source now: `presenting` after a present, `stopped` after a stop. */
+  /** Your presenter state on the source now: `presenting` after a present, `waiting` after one the source cannot yet list at its cadence, `stopped` after a stop. */
   presenter_state: "presenting" | "waiting" | "stopped" | "";
   /** The notice version your row records: the one you presented under. */
   notice_version: number;
-  /** When you presented (UTC). */
+  /** When you began presenting (UTC): a present made while you present or wait keeps it, and with it your place among those waiting. */
   consented_at: string; // date-time
   /** Whether this call wrote a row: false for a stop of a row already stopped. */
   changed: boolean;

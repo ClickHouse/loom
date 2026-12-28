@@ -103,6 +103,8 @@ server/code/app/index/scip_delta.py::_indexable_prefixes::1                     
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/shards.py::_keep_presence::1                                     logged_only_nonanswer  # a workers pod's presence loop: a failed take or release is logged and tried again at the next check
 server/code/app/index/tier_lags.py::publish::1                                         write  # the tier_lags row a gauge reads; the ingest pass it follows is whole
+server/code/app/index/tier_health.py::_refresh_behind::1                               logged_only_nonanswer  # the registry refresh timer's tier-lag read keeps the last lags
+server/code/app/index/tier_health.py::failing_kind::1                                  logged_only_nonanswer  # the ingest pass's read of a failing ingest record: unread, the entry keeps its record until a later pass clears it
 server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
 server/code/app/index/tier_health.py::note_unavailable::1                              write  # a tier-health record write; the pass it describes is whole
 server/code/app/index/tier_health.py::owned::1                                         write  # an ok tier-health record of a not-due entry; the pass it describes is whole
@@ -207,6 +209,7 @@ server/knowledge/app/content_recount.py::_finish::1                             
 server/knowledge/app/content_recount.py::recount::1                                    logged_only_nonanswer  # the content recount worker's read of one shard's marks: noted on the pass, and the shard's namespaces wait for the next pass
 server/knowledge/app/content_recount.py::recount::2                                    logged_only_nonanswer  # one namespace's sweep in the content recount pass: noted on the pass, the steps it read are still checked, and the next pass resumes its sweep from the cursor
 server/knowledge/app/content_recount.py::recount::3                                    logged_only_nonanswer  # one swept namespace's mark clear in the content recount pass: noted on the pass, and the mark stays for a later pass to recount it again
+server/knowledge/app/content_term_stats.py::refresh::1                                 logged_only_nonanswer  # the term-statistics pass: a shard's failed turn is noted on the pass; the shard sits out the pass and its hour waits for the next
 server/knowledge/app/content_writer.py::_each_bucket::gather::1                        answer  # _raise_first raised the first failed target above, so the filter drops none
 server/knowledge/app/content_writer.py::_flush::1                                      answer  # each queued caller's future is failed with the batch's error, which its write raises
 server/knowledge/app/content_writer.py::_insert::2                                     write  # the recount mark after a batch's heads landed: the write answers written, and the batch stays unclosed, so its close sends the mark before the next batch or the release

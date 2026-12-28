@@ -353,6 +353,17 @@ and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
+In an eligible Python source catalog of at least two files totaling at
+most 1 MiB, you can ask about fields of unequal length. Name the class,
+counts and position. Write numbers as digits from 0 to 9999 or as words
+from zero through twelve. Use single-word field names whose plurals
+add `s`, such as `item` and `items`.
+For example, “When we pass five items and two names, what does RowSet
+use as the name for item four?” The client looks for a method that pads
+the shorter tuple to the length of the first and returns the paired
+values. The position must fall within the padded portion. Read the
+method to find the fill value.
+
 For a Python question that names two classes independently, the source
 index can suggest a file for each part without a call between them.
 For example, “Which method in Envelope separates the header from the
@@ -511,6 +522,16 @@ result into the division. It can also check a helper that strips quotes
 from a named input before a constructor passes it to an encoder, or a
 callback that replaces a value before the caller reads its collection.
 These checks use Python source and a cataloged call between files.
+
+For an encoder with several optional inputs, report both inputs and the
+result. For example, “Our message arrived as XML even though we supplied
+both JSON and XML. Which branch chooses the body to encode?” This check
+requires a Python-only catalog and top-level functions named
+`encode_<subject>` and `encode_<format>` in the same file. In a simple
+`if`/`elif` chain, each branch must pass the parameter it tests for
+`None` to the corresponding encoder. The reported format must be tested
+first among the supplied inputs. The check does not verify the encoded
+bytes.
 
 A named parameter can also connect a lookup to an encoder. For example,
 “Our shipment must reuse the label supplied in Parcel-Info. Where is the

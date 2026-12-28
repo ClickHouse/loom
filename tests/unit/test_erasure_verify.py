@@ -174,7 +174,10 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     assert "loom.vector_access_sets" in out
     # who presents an account to the namespace's observed sources
     assert "loom.knowledge_source_presenters" in out
-    assert len(out) == 210 and sum(out.values()) == 0
+    # what each presenter's account listed for those sources, and the presenter sets of
+    # the namespace's mirrors
+    assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
+    assert len(out) == 212 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -185,8 +188,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
         if "FROM loom.idempotency" in sql or "FROM loom.instance_transfer_orgs" in sql:
             assert "namespace" not in sql
             continue
-        # a label's items belong to the namespace of their mirror
-        scoped = "mirror" if "FROM loom.label_item_sets" in sql else "namespace"
+        # a label's items and a presenter set belong to the namespace of their mirror
+        by_mirror = ("FROM loom.label_item_sets", "FROM loom.knowledge_presenter_sets")
+        scoped = "mirror" if any(t in sql for t in by_mirror) else "namespace"
         assert f"{scoped} = {{ns:String}}" in sql and params["ns"] == "ns"
 
 
@@ -349,7 +353,9 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.vector_access_sets" not in out  # a set row names no one
     # the observed sources the user presents an account to
     assert "loom.knowledge_source_presenters" in out
-    assert len(out) == 145
+    # what the user's account listed for them, and the presenter sets that name the user
+    assert {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"} <= set(out)
+    assert len(out) == 147
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

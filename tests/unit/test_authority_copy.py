@@ -1196,8 +1196,8 @@ def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
     """No step of the user saga follows it, its rewrite of the user's name on other
     writers' documents included: a copy's rows are found by `user_id` and, for a document
     head, by that name. Only the namespace saga's steps over source listings, source
-    stats, the catalogue index, group members, presenters, mirrors and copy rules (no
-    memory content) follow it."""
+    stats, the catalogue index, group members, presenters and their listings and sets,
+    mirrors and copy rules (no memory content) follow it."""
     after = {
         "user": [n for n, _ in saga_steps.USER_STEPS],
         "namespace": [n for n, _ in saga_steps.NAMESPACE_STEPS],
@@ -1215,6 +1215,8 @@ def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
                 "knowledge_source_passes.delete",
                 "knowledge_group_members.delete",
                 "knowledge_source_presenters.delete",
+                "knowledge_presenter_listing.delete",
+                "knowledge_presenter_sets.delete",
                 "knowledge_mirrors.forget",
                 "pg_knowledge_mirrors.forget",
                 "copy_rules.delete",
