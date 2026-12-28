@@ -8,7 +8,7 @@ history-aware question
 for replaying a run.
 
 This module is the single place that decides which argument fields an event
-keeps. Three classes, by field NAME, independent of operation:
+keeps. Three classes, by field NAME:
 
 * **identifiers** — copied verbatim, capped at `_MAX_IDENT_CHARS`. Keys,
   ids, types, paths, symbol ids, small numeric knobs. These are the fields a
