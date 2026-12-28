@@ -80,7 +80,7 @@ class FoundDecision:
     quoting: bool  # its current version quotes the person, as far as this page tells
     naming: bool  # its current version does not quote them, and a version names them
     # The copied class its text is read by (`decision.read_class`): its writer's row's and
-    # that of the record its outcome is read from, the row's alone with no record version.
+    # that of the record of its current version, the row's alone with no record version.
     source_class: str = ""
     # The addresses of the judged documents its served edges cite: its own sources there.
     sources: tuple[str, ...] = ()
@@ -176,8 +176,8 @@ async def find_decisions(
     `served_edges` answered for documents that include those of `runs`, when the caller
     read them already. One edge read unless given, one row read, then per namespace of the
     decisions one version read and one author read. Each found decision names the class
-    its text is read by (`decision.read_class`), from its row and the record its outcome
-    is read from, which the version read holds."""
+    its text is read by (`decision.read_class`), from its row and the record of its
+    current version, which the version read holds."""
     if edges is None:
         edges = await served_edges(org, doc_namespace, list(runs))
     words = PersonWords(doc_namespace, runs, person_labels, person_turn_ids, frozenset(person_keys))
