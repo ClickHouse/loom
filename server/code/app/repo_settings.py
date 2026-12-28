@@ -9,7 +9,7 @@ from server.auth import authz
 from server.code.api.models_status import CodeRepoSettings, SettingApplies
 from server.code.app.index import gitrepo
 from server.code.app.index import repo_registry as reg
-from server.code.domain.index.remote import public_provider, without_user_info
+from server.code.domain.index.remote import forgejo_api_repo, public_provider, without_user_info
 from server.code.domain.index.repos import RepoConfig, externally_indexed, silent_entry
 
 # What `code.repo.update` takes, with whether each applies at once (every process reads the
@@ -64,6 +64,18 @@ def _remote(cfg: RepoConfig) -> str:
     return remote
 
 
+def forge_overrides(git_remote: str, indexer: str) -> tuple[str, ...]:
+    """The pull request sources this entry can select in place of the host default."""
+    if public_provider(git_remote):
+        return ()
+    local = ("git",) if indexer == "local" else ()
+    try:
+        forgejo_api_repo(git_remote)
+    except ValueError:
+        return local
+    return (*local, "forgejo")
+
+
 def _applies(cfg: RepoConfig, field: str) -> SettingApplies:
     if externally_indexed(cfg) and field in (
         "access_token_stored",
@@ -75,7 +87,7 @@ def _applies(cfg: RepoConfig, field: str) -> SettingApplies:
         return "never"
     if cfg.source != "registry":
         return "configuration"
-    if field == "forge" and public_provider(cfg.git_remote):
+    if field == "forge" and not forge_overrides(cfg.git_remote, cfg.indexer):
         return "never"
     name = "access_token" if field == "access_token_stored" else field
     if name == "access_token" and gitrepo.is_local_remote(cfg.git_remote):

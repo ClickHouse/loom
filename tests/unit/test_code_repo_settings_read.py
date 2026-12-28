@@ -123,6 +123,22 @@ async def test_a_shipped_index_has_no_local_fetch_settings(status: Any) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("indexer", "path", "when"),
+    [
+        ("external", "owner/project", "next_pass"),
+        ("external", "group/subgroup/project", "never"),
+        ("local", "group/subgroup/project", "next_pass"),
+    ],
+)
+async def test_a_forge_change_needs_a_supported_source(
+    status: Any, indexer: str, path: str, when: str
+) -> None:
+    cfg = _entry(source="registry", indexer=indexer, git_remote=f"https://git.example/{path}.git")
+    assert (await status(cfg)).settings.applies["forge"] == when
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("host", ["github.com", "altssh.gitlab.com", "bitbucket.org"])
 async def test_a_public_host_decides_the_forge(status: Any, host: str) -> None:
     cfg = _entry(source="registry", git_remote=f"https://{host}/acme/app.git")

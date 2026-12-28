@@ -76,6 +76,7 @@ from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.app.repo_settings import AT_ONCE as _AT_ONCE
 from server.code.app.repo_settings import UPDATABLE as _UPDATABLE
+from server.code.app.repo_settings import forge_overrides
 from server.code.domain import inheritance
 from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
@@ -534,17 +535,7 @@ def _require_forge(forge: str, git_remote: str, indexer: str = "local") -> None:
     bitbucket.org, which decides; `forgejo` for a remote that names no Forgejo repository;
     and `git` for an entry another Loom instance indexes, which has no mirror here. '' lets
     the host say."""
-    from server.code.domain.index.remote import forgejo_api_repo, public_provider
-
-    if not forge:
-        return
-    try:
-        if forge == "forgejo":
-            forgejo_api_repo(git_remote)
-        reads = not public_provider(git_remote) and (forge == "forgejo" or indexer == "local")
-    except ValueError:
-        reads = False
-    if not reads:
+    if forge and forge not in forge_overrides(git_remote, indexer):
         raise ValidationError(
             f"forge {forge!r} is not where this remote's pull requests can be read: "
             "`forgejo` is for a Forgejo host, `git` for another server whose `#N` names a "

@@ -190,7 +190,13 @@ function rows(of: Row[], s: CodeRepoSettings): TableRowType[] {
         ),
         overflowMode: "wrap",
       },
-      { label: APPLIES[s.applies[r.field]] ?? "", overflowMode: "wrap" },
+      {
+        label:
+          r.field === "access_token_stored" && s.applies[r.field] === "next_pass"
+            ? "At the next fetch"
+            : (APPLIES[s.applies[r.field]] ?? ""),
+        overflowMode: "wrap",
+      },
     ],
   }));
 }

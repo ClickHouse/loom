@@ -41,6 +41,7 @@ const SETTINGS: CodeRepoSettings = {
     depends_on: "at_once",
     forge: "next_pass",
     access_token_stored: "next_pass",
+    access_token_stored: "next_pass",
   },
   at_default: ["path_prefixes", "ignore_file"],
 };
@@ -72,7 +73,7 @@ describe("a branch's settings", () => {
     expect(excluded).toHaveTextContent("Files matching these patterns are not indexed.");
     expect(excluded).toHaveTextContent("By removing it and adding it again");
     expect(row("Repository settings", "Indexed paths")).toHaveTextContent("Whole repository (default)");
-    expect(row("Repository settings", "Access token")).toHaveTextContent("Stored");
+    expect(row("Repository settings", "Access token")).toHaveTextContent(/Stored.*At the next fetch/);
     expect(row("This branch settings", "Depends on")).toHaveTextContent(/code-lib.*At once/);
     expect(row("This branch settings", "Pull requests read from")).toHaveTextContent(
       /Forgejo.*At the next indexing pass/,
