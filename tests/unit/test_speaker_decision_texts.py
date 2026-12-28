@@ -394,6 +394,48 @@ async def test_a_found_decision_of_a_revised_record_names_its_current_record_s_c
     assert (found.outcome, found.source_class) == ("We ship on Friday", named)
 
 
+@pytest.mark.parametrize(
+    ("earlier_class", "latest_class", "named"),
+    [("imported", "asserted", ""), ("asserted", "imported", "imported")],
+)
+async def test_a_found_decision_with_no_active_record_in_its_history_names_its_latest_record_s_class(
+    store: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    earlier_class: str,
+    latest_class: str,
+    named: str,
+) -> None:
+    """Over the version read itself: where the record history answers no active record of
+    its writer, the found decision lists the outcome of the version said latest, which an
+    edge tagged with that record supports, and names that record's class."""
+    store.rows = {K1: _row(K1, source_class="asserted")}
+    store.edges = [_edge(K1, (_quote("Ship it Friday.", turn_id=2),), record_ids=("r1",))]
+    store.records = {"eng": [_record(K1, "We ship on Friday")._replace(source_class=latest_class)]}
+    _version_read(
+        monkeypatch,
+        [
+            _held(K1, "r0", "We ship on Monday", earlier_class, day=2, status="superseded"),
+            _held(K1, "r1", "We ship on Friday", latest_class, status="superseded"),
+        ],
+    )
+    [found] = await _found()
+    assert (found.outcome, found.source_class) == ("We ship on Friday", named)
+
+
+async def test_a_found_decision_whose_current_record_holds_no_outcome_names_that_record_s_class(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over the version read itself: where the record of its current version holds no
+    outcome, the found decision lists its row's text and names the class
+    `decision.read_class` gives for the row and that record."""
+    store.rows = {K1: _row(K1, source_class="asserted")}
+    store.edges = [_turn_edge()]
+    store.records = {"eng": [_record(K1, "")._replace(source_class="imported")]}
+    _version_read(monkeypatch, [_held(K1, "r1", "", "imported")])
+    [found] = await _found()
+    assert (found.outcome, found.source_class) == ("Decided.", "imported")
+
+
 @pytest.mark.parametrize("held_by", ["another writer", "nobody"])
 async def test_a_found_decision_with_no_record_version_of_its_writer_names_its_row_s_class(
     store: _Store, monkeypatch: pytest.MonkeyPatch, held_by: str
