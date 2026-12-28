@@ -538,22 +538,17 @@ async def test_the_holders_of_each_name_are_the_accounts_the_claim_check_counts(
     assert len(directory.calls) == 1
 
 
-async def test_the_verified_pairs_are_those_of_the_persons_and_at_the_addresses(
-    directory: RecordingCH,
-) -> None:
-    """The verified aliases of a person and those at an address, whoever holds them, in one
-    read; an alias not proved or removed is no pair, and no name is no read."""
-    assert await alias_rows.verified_pairs(
-        "acme", ["lee"], ["lee@gone.example.com", "sam@old.example.com"], directory
-    ) == [
+async def test_the_verified_pairs_are_those_of_the_persons(directory: RecordingCH) -> None:
+    """The verified aliases of a person, in one read that names no address; an alias not
+    proved or removed is no pair, and no person is no read."""
+    assert await alias_rows.verified_pairs("acme", ["lee"], directory) == [
         ("lee", "lee@held.example.com"),
         ("lee", "lee@old.example.com"),
-        ("sam", "sam@old.example.com"),
     ]
-    assert await alias_rows.verified_pairs("acme", [], [], directory) == []
+    assert await alias_rows.verified_pairs("acme", [], directory) == []
     (read,) = directory.calls
     assert read.params["persons"] == ["lee"]
-    assert read.params["addresses"] == ["lee@gone.example.com", "sam@old.example.com"]
+    assert read.params["addresses"] == []
 
 
 @pytest.mark.parametrize("unread", ["FROM loom.namespaces", "FROM loom.person_aliases"])

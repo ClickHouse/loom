@@ -278,11 +278,11 @@ async def folded_spellings(org: str, user_id: str) -> list[str]:
     spelling the directory ties to it (`_tied_spellings`) that the user's account alone
     holds (`_held_alone`): its login handle, where no other account holds it as a
     verified email, and each verified email of it that no other account holds, never an
-    email it stores unverified. The id alone where no account or more than one holds it,
-    or where the directory ties nothing to it, from at most one registry read, and
-    nothing for an empty id, with no read. A spelling left out is selected by an erasure
-    requested under that spelling. Read at each call: nothing is kept between steps. A
-    failed directory read raises: the step fails closed and the saga retries it."""
+    email it stores unverified. The id alone where no account or more than one holds it.
+    Where the directory ties nothing to the id, the id alone from at most one registry
+    read, and nothing for an empty id, with no read. A spelling left out is selected by an
+    erasure requested under that spelling. Read at each call: nothing is kept between
+    steps. A failed directory read raises: the step fails closed and the saga retries it."""
     tied = await _tied_spellings(org, user_id)
     if len(tied) < 2:  # the id alone, or nothing for an empty id
         return tied
@@ -312,14 +312,13 @@ async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> 
     any state. Then also each of `spellings` (`folded_spellings`), and the handle and each
     verified email of a deactivated account, to which the directory ties nothing
     (`aliases.verified_tie`), that the user's account alone holds (`_held_alone`), and
-    the address of each verified alias of the user's own (`alias_rows.verified_pairs`,
-    read by the person, at no address) that keys them in any state of their account
-    (`alias_rows.admitted`). A spelling another account holds, two accounts do or none
-    does is left out, unless it is the id or such an alias: it names that account, or
-    nobody alone. The alias rows are still stored when the ledger step asks, which runs
-    ahead of the steps that delete them (`USER_STEPS`). Decision reads, uncached and past
-    another replica's write; a failed read raises: the step fails closed and the saga
-    retries it."""
+    the address of each verified alias of the user's own (`alias_rows.verified_pairs`)
+    that keys them in any state of their account (`alias_rows.admitted`). A spelling
+    another account holds, two accounts do or none does is left out, unless it is the id
+    or such an alias: it names that account, or nobody alone. The alias rows are still
+    stored when the ledger step asks, which runs ahead of the steps that delete them
+    (`USER_STEPS`). Decision reads, uncached and past another replica's write; a failed
+    read raises: the step fails closed and the saga retries it."""
     uid = user_id.lower()
     ch = _default_client()
     tied, _ = await aliases.verified_tie(
@@ -329,7 +328,7 @@ async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> 
     if not mine:
         return [uid]
     with own_write_reads(), decision_reads():
-        own = await alias_rows.verified_pairs(org, mine, (), ch)
+        own = await alias_rows.verified_pairs(org, mine, ch)
         admitted = await alias_rows.admitted(org, own, ch, include_inactive=True)
     return sorted(names | {address for _, address in admitted})
 

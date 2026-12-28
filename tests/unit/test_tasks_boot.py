@@ -693,7 +693,7 @@ async def test_a_page_copies_nothing_until_the_links_and_the_aliases_are_copied(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch, open_step: str
 ) -> None:
     """Where the directory ties an address to the user id, the spellings need the holders,
-    whose read of the heads of the registry and the links waits for the links' and the
+    whose read of the heads of the registry and the links requires the links' and the
     aliases' copies: a page raises after the tie read, naming the copy that has not
     passed, before it reads the holders or a page of tasks."""
     db.passed.discard(open_step)

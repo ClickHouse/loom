@@ -2676,9 +2676,10 @@ ClickHouse's `tasks` rows, which nothing reads after it and the erasure steps st
 For a user erasure the ledger has not completed, the tasks' step leaves out the reminders
 and questions that name the user under one of the spellings that erasure selects by
 (`folded_spellings` in `server/erasure/app/saga_steps.py`), and no other task on that
-erasure's account. It reads the spellings from the heads of the registry, the single sign-on
-links and the email aliases, whose copies run before it; a read that fails stops the boot,
-and the next boot goes on from the key each chunk recorded.
+erasure's account. It reads the spellings from the heads of the registry and the single
+sign-on links, in a read that requires the copy of the email aliases too; the three copies
+run before it. A read that fails stops the boot, and the next boot goes on from the key each
+chunk recorded.
 
 Each page is read from ClickHouse with sequential reads, since a replica behind would lose
 the last rows for good, and before the Postgres transaction that inserts it and advances the
