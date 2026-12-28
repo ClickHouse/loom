@@ -6251,6 +6251,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        replays=False,
     ),
     "memory.publish_request": OpSpec(
         "memory.publish_request",
@@ -6263,6 +6264,7 @@ OPS: dict[str, OpSpec] = {
         1000,
         False,
         False,
+        replays=False,
     ),
     "memory.recall": OpSpec(
         "memory.recall",
@@ -21792,6 +21794,7 @@ class SpeakerNameSuggestion(TypedDict, total=False):
     label: Required[str]
     sources: Required[list["SpeakerSuggestionSource"]]
     sample_turn: Required[str]
+    upstream_id: NotRequired[str]
 
 
 class SpeakerSuggestionSource(TypedDict, total=False):
@@ -21840,7 +21843,7 @@ class SpeakerMatchedId(TypedDict, total=False):
     kind: Required[str]
     id: Required[str]
     id_sha256: Required[str]
-    step: Required[Literal["email", "slack_id", "supplied"]]
+    step: Required[Literal["email", "directory", "slack_id", "supplied"]]
     display_names: NotRequired[list[str]]
     current_name: NotRequired[str]
     no_display_name: NotRequired[bool]

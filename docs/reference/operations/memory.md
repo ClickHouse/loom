@@ -2558,7 +2558,7 @@ Resolve a memory's origin for user-facing provenance.
 
 Decline a publication request that names you; its person sees it declined.
 
-`POST /v1/memory.publish_decline` · not served over MCP · role `viewer` · idempotent · experimental
+`POST /v1/memory.publish_decline` · not served over MCP · role `viewer` · idempotent, no replay · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2573,7 +2573,7 @@ Decline a publication request that names you; its person sees it declined.
 
 Ask the people who could publish your kept memory to publish it to a namespace you name.
 
-`POST /v1/memory.publish_request` · not served over MCP · role `viewer` · idempotent · experimental
+`POST /v1/memory.publish_request` · not served over MCP · role `viewer` · idempotent, no replay · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

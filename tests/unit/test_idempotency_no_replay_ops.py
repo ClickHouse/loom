@@ -5,10 +5,11 @@ same key, so an op whose answer must not be stored declares `replays=False`: a r
 runs it again. These are the writes whose answer carries an invite link, a consent's
 code, a token, a pending challenge, a source worker's work or budget share, a read under
 the caller's access now, the role an invitation's accepter holds now, other orgs' rows,
-or a status that asks the caller to retry, and the admin reads and the audited viewer
-read that are idempotent but keep no replay for the same reasons. An op whose answer is
-such a read only when it is sent with `dry_run` declares `dry_run_replays=False`: its dry
-run runs again and its other calls keep their replay.
+a status that asks the caller to retry, or what only a person's own call is answered,
+and the admin reads and the audited viewer read that are idempotent but keep no replay
+for the same reasons. An op whose answer is such a read only when it is sent with
+`dry_run` declares `dry_run_replays=False`: its dry run runs again and its other calls
+keep their replay.
 """
 
 from __future__ import annotations
@@ -64,6 +65,8 @@ NO_REPLAY_WRITES = {
     "knowledge.source.worker_link": "a status that asks for a retry",
     "knowledge.source.worker_preview": "a status that asks for a retry",
     "knowledge.source.worker_register": "a status that asks for a retry",
+    "memory.publish_request": "what only its person's own call is answered",
+    "memory.publish_decline": "what only a holder's own call is answered",
 }
 
 
