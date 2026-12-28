@@ -25156,6 +25156,57 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `derived` row lists the scope after the whole namespace, as N-1 lists it; the
       mixed-version gate does not check this rule.
 
+1011. **A person preview reads the sources' user directories and answers the step
+      `directory`** (no migration; no wire field removed; the preview record's rows keep
+      their shape). N's `erasure.speaker_preview` asks each served `github`, `linear` and
+      `notion` source, with the source's own credential, which accounts its user directory
+      holds under the person's emails ([speaker erasure](speaker-erasure.md#the-sources-user-directories)),
+      answers each user id found in `matched_ids` with step `directory` and the login or
+      name the directory holds as `current_name`, answers a source whose directory could
+      not be read `directory_unreadable` in place of `no_author_ids`, and answers each name
+      suggestion's `upstream_id`. N-1 reads no directory, so while both builds serve the
+      same preview finds fewer accounts on N-1, which answers `no_author_ids` there. N's
+      record holds the step as text in its ids row, which N-1's receipt and person export
+      read as text, and a request built from N's answer names each id found as an upstream
+      id, which N-1 takes as one given. N-1's dashboard has no words for the step
+      `directory`, so its line of such an account names no step, and it shows no
+      suggestion's `upstream_id`. N-1's Rust crate's `SpeakerMatchedIdStep` is closed and
+      fails to parse an N answer that carries the step, so upgrade Rust clients together
+      with the server; the Python, TypeScript, Go and Ruby clients read the step as a
+      string. No operator step is needed, and a rollback needs none.
+      `tests/unit/test_speaker_preview_added_kinds.py` and
+      `tests/unit/test_person_directory.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1012. **A failed call's `error` text reads a word's apostrophe as part of the word and
+      ends a line whose quote marks do not pair at its first mark** (no migration, no
+      statement; the stored forms are `error` and `partial_error` in the `args` map of a
+      failed call's row and of a worker pass's row of `loom.agent_events`, the error of
+      a worker's status row and `error_text` of a code trace row). The bounded text of
+      an error (`bounded_error`) replaces each quoted span of the error's first line
+      with `'…'`. N-1 pairs the line's marks of one kind in order. N reads the
+      apostrophe of a contraction or possessive (`can't`, `namespace's`) as part of its
+      word where two word characters, a digit or the word `I` stand before it and a
+      lower-case `s`, `t`, `d`, `m`, `re`, `ve` or `ll` that no word character follows
+      stands after it, and opens a span at a single mark only where no word character
+      stands before it. Where that leaves a mark outside the spans, where a span's
+      closing mark stands directly before a word character (`'it's …'`), or where an odd
+      number of backslashes stands before a mark, N writes one `'…'` in place of
+      everything from the line's first `'` or `"`, a word's apostrophe included, to the
+      line's end; a line whose only mark is a `'` after two word characters, or a mark
+      of either kind after a digit, with no word character after it, stays as it is. For
+      a line whose marks pair in order with none left over, no odd number of backslashes
+      before a mark, no single mark opening a span after a word character and no span
+      closing directly before a word character, both builds write the same text; for any
+      other line the two texts can differ. `error_class`, `error_code` and the row's
+      `status_class` are the same on both builds. Each build writes the rows of the
+      calls and passes it serves and no build rewrites one, so the rows of a rollout
+      hold both texts for one error. No server, dashboard, CLI or SDK reader parses the
+      text; a history rule whose leaf names `error` in `args_equal` compares the text of
+      the build that wrote the row. No operator step is needed and a rollback needs no
+      step. `tests/unit/test_ledger_invariants.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

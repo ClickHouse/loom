@@ -426,6 +426,17 @@ detector that checks a byte prefix and returns an explicit UTF-16 or
 UTF-32 codec. The caller must pass that result to the same buffer’s
 decode method. Check the runtime bytes before assuming which branch ran.
 
+For Go output formats, name the format and the field. For example,
+“In XML output, where are custom fields nested under a separate key
+and where are clashes with the built-in zone renamed?” can point to
+the writer and a helper in the same package. With `include_links=True`
+and the Python SDK's `scip` extra, the client checks that the writer
+passes the grouped map to the helper. The helper must move an existing
+value to a prefixed key and delete the original. The writer must then
+write the field or the result of a method on that field under the same
+configured key. The method must take no arguments. Inspect the files
+to confirm which settings apply at runtime.
+
 When the SDK has its `scip` extra, a Java source catalog can answer
 “Where does the encoder escape Unicode em dash and copyright sign?”
 by looking up both character names. The client checks the Java syntax

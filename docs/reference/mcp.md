@@ -1232,8 +1232,10 @@ values of `search_top_k_max`, `knowledge_fetch_max_items`,
 `live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as
 numbers, never the settings' names. The other tools of a union keep their own roster's texts.
 
-`loom_op` there routes a count of documents matching text to `insights.query` with
-`doc_sets` and a count of items by facet value to `knowledge.query`, says issues and
+With `LOOM_CH_ANALYSIS_ENABLED=true` on a full server, `loom_op` also routes a count
+of documents matching text to `insights.query` with `doc_sets`. By default MCP omits
+that operation from listings, help and routing. In either case, `loom_op` routes
+a count of items by facet value to `knowledge.query`, says issues and
 releases are read with `loom_search` and `loom_fetch`, names the help call and gives a
 `knowledge.catalog` call as its example, all within the 280 characters the `compact` and
 `plugin` profiles keep, then the empty-result sentence. It names no write op.
@@ -1331,12 +1333,12 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `atomic`, `standard` | 11 | 25,853 | 25.9 | 6,463 |
 | `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 74,150 | 74.2 | 18,537 |
-| `assistant`, `standard` | 39 | 73,019 | 73.0 | 18,254 |
-| `all`, `standard` | 89 | 150,308 | 150.3 | 37,577 |
-| `context`, `standard` | 4 | 12,865 | 12.9 | 3,216 |
-| `core+context`, `standard` | 11 | 30,528 | 30.5 | 7,632 |
-| `coding+context`, `standard` | 26 | 51,645 | 51.6 | 12,911 |
+| `readonly`, `standard` | 53 | 70,196 | 70.2 | 17,549 |
+| `assistant`, `standard` | 38 | 69,276 | 69.3 | 17,319 |
+| `all`, `standard` | 88 | 146,354 | 146.4 | 36,588 |
+| `context`, `standard` | 4 | 12,739 | 12.7 | 3,184 |
+| `core+context`, `standard` | 11 | 30,402 | 30.4 | 7,600 |
+| `coding+context`, `standard` | 26 | 51,519 | 51.5 | 12,879 |
 
 Other combinations of the selectors:
 
@@ -1345,18 +1347,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 20,582 | 20.6 | 5,145 |
 | `tasks`, `compact` | 16 | 15,095 | 15.1 | 3,773 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
-| `readonly`, `compact` | 54 | 57,405 | 57.4 | 14,351 |
-| `assistant`, `compact` | 39 | 58,443 | 58.4 | 14,610 |
-| `all`, `compact` | 89 | 111,843 | 111.8 | 27,960 |
-| `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
-| `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
-| `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 733,610 | 733.6 | 183,402 |
+| `readonly`, `compact` | 53 | 54,894 | 54.9 | 13,723 |
+| `assistant`, `compact` | 38 | 55,934 | 55.9 | 13,983 |
+| `all`, `compact` | 88 | 109,332 | 109.3 | 27,333 |
+| `context`, `compact` | 4 | 10,961 | 11.0 | 2,740 |
+| `core+context`, `compact` | 11 | 22,051 | 22.1 | 5,512 |
+| `coding+context`, `compact` | 26 | 39,562 | 39.6 | 9,890 |
+| `all`, `full` | 88 | 720,079 | 720.1 | 180,019 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 173,163 | 173.2 | 43,290 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,005 | 97.0 | 24,251 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,375 | 44.4 | 11,093 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 174,198 | 174.2 | 43,549 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 105 | 169,209 | 169.2 | 42,302 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 93,051 | 93.1 | 23,262 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,249 | 44.2 | 11,062 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 107 | 170,244 | 170.2 | 42,561 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1603,7 +1605,8 @@ so during a rolling upgrade only the token limits the connection: point a client
   agent holds no rows, and a read that names no `agent` is not narrowed to it:
   `memory.ask` reads across agents and `mentor.brief` briefs the namespace's top writer,
   as `memory.search`, `memory.list` and `memory.history` already read across agents.
-  `insights.query` answers open analytical questions in SQL over the tables
+  On a full server with `LOOM_CH_ANALYSIS_ENABLED=true`,
+  `insights.query` answers analytical questions in SQL over the tables
   `insights.catalog` lists, held to the token's org and namespace by ClickHouse
   ([assistant design](../architecture/assistant.md#the-analysis-op)). A
   read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for a

@@ -371,7 +371,12 @@ _LOST_ROW = (
 async def rewrite() -> None:
     """Write the analyst user whatever is stored (`loom ch-setup`). It draws
     the secrets only while no analyst user exists, so a lost row never puts
-    a new key beside replicas that still hold the old one."""
+    a new key beside replicas that still hold the old one. A deployment that
+    switched insights.query off gets no analyst user."""
+    if not settings.ch_analysis_enabled:
+        raise SetupRefused(
+            "LOOM_CH_ANALYSIS_ENABLED is false: insights.query does not run on this deployment"
+        )
     if not await store.secrets_table_exists():
         raise SetupRefused(NOT_MIGRATED)
     async with lease():
@@ -874,6 +879,15 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
     org and namespace by ClickHouse's row policies. A call that names doc_sets, or whose
     statement may read the documents table, is refused where a field class is hidden
     from the caller (`field_masking.refuse_hidden`), before the replica's state is read."""
+    if not settings.ch_analysis_enabled:
+        raise AnalysisUnavailableError(
+            "insights.query is switched off on this deployment (LOOM_CH_ANALYSIS_ENABLED)"
+        )
+    if not settings.ch_users_per_statement():
+        raise AnalysisUnavailableError(
+            "insights.query runs each statement as the analyst ClickHouse user, which chDB "
+            "(Loom Lite) cannot do: it needs the full server"
+        )
     if (input.org, input.namespace) == (boundary.CANARY_ORG, boundary.CANARY_NAMESPACE):
         raise ValidationError("the empty org and namespace are reserved for the analysis probe")
     if "," in input.namespace:
@@ -885,11 +899,6 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
             [input.namespace],
             "insights.query",
             instead="run a statement that reads neither doc_sets nor the documents table",
-        )
-    if not settings.ch_users_per_statement():
-        raise AnalysisUnavailableError(
-            "insights.query runs each statement as the analyst ClickHouse user, which chDB "
-            "(Loom Lite) cannot do: it needs the full server"
         )
     if _ready is None:
         raise OverloadedError(

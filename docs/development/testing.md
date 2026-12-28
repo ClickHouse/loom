@@ -140,6 +140,7 @@ The integration suite runs against a live server, the way CI's `integration` job
 uv pip install --python .venv/bin/python --no-deps -e ./source_worker   # a test imports it
 bash dev/ci_start_clickhouse.sh                      # a ClickHouse of its own
 export LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake
+export LOOM_CH_ANALYSIS_ENABLED=true  # Exercise SQL and its isolation checks on the test server.
 make migrate
 LOOM_INSTANCE_LABEL=dev:$USER:tests LOOM_BACKGROUND_WORKERS=off make server &
 LOOM_BASE_URL=http://localhost:7777 make test-integration
