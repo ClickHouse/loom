@@ -39,19 +39,21 @@ def load_manifest() -> dict[str, Any]:
 
 def called_methods(package_dir: Path = PACKAGE_DIR) -> set[str]:
     """The methods the adapter's code calls: the first argument of every `.call("…")`
-    and `.call_now("…")`."""
+    and `.call_now("…")`. A call that names its method any other way raises
+    `ValueError`, since the check could not hold that method to `METHODS`."""
     found: set[str] = set()
     for path in package_dir.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if (
+            if not (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr in {"call", "call_now"}
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
             ):
-                found.add(node.args[0].value)
+                continue
+            method = node.args[0] if node.args else None
+            if not (isinstance(method, ast.Constant) and isinstance(method.value, str)):
+                raise ValueError(f"{path.name}:{node.lineno}: a call names no method as written")
+            found.add(method.value)
     return found
 
 

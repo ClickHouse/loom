@@ -120,6 +120,10 @@ class AnswerResult:
     # Why Loom's outbound screen held the answer back from the audience: block or
     # unavailable; '' when it did not.
     screen_withheld: str = ""
+    # The change history of each decision it cites two or more versions of, as Loom sent
+    # it: each with its `versions`, every version naming the 1-based number of the citation
+    # it rests on and the line to show; empty from a Loom that sends none.
+    decision_history: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -548,4 +552,5 @@ def _result(answer: AssistantAnswer) -> AnswerResult:
         done.feedback_recorded if done else None,
         done.feedback_note_chars if done else 0,
         answer.screen_withheld,
+        answer.decision_history,
     )

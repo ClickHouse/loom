@@ -1,13 +1,23 @@
 """The narrow coded copy of each document chunk's vector (`loom.chunk_ivf`): when a
-write takes one, what its row holds, and the answer to a write whose copy failed.
+write takes one, what its row holds, when a namespace's copy is complete, and the answer
+to a write whose copy failed.
 
-The copy holds one row per chunk row version that carries a vector, under the chunk's
-key and identity, with the chunk's label columns, its hidden flag and its retention
-stamps; a derived shadow's chunks take none (`holds`). Its vector column has a
-`Quantized` codec where the server has one, so a scan of it reads codes before full
-vectors. A namespace whose method is `ivf` is read through it; a row of a clustered
-namespace carries its cluster id and the namespace's band, and any other row the fresh
-tier (`cid` 0), which every read probes.
+A copy row holds the vector of one chunk row version, under the chunk's key and identity,
+with the chunk's label columns, its hidden flag and its retention stamps; a derived
+shadow's chunks take none (`holds`). A namespace's copy is complete when it holds a row
+for each of its chunk rows no erasure stamped, a retired version's too, of a model the
+copies are for, whose write carried a vector the copy can hold (an `embedding_dim` above
+0, a vector of that length and, in a coded copy, the codec's width), though the chunk row
+may store it empty. The models the copies are for are those their `ready` rows name, or
+every model the chunks hold while none does (`prechecks.copy_backfill_complete`). Every
+chunk write takes its copy rows first, and the runner of `VECTORS_IN_COPY_MIGRATION`
+completes every copy no back-fill completed before it applies the file, so from then on
+every copy is complete. A chunk vector of another width, or of a model the copies are not
+for, may have no copy row. The copy's vector column has a `Quantized` codec where the
+server has one, so a scan of it reads codes before full vectors. A namespace whose method
+is `ivf` is read through the copy; a row of a clustered namespace carries its cluster id
+and the namespace's band, and any other row the fresh tier (`cid` 0), which every read
+probes.
 
 Pure: no I/O.
 """
@@ -22,16 +32,18 @@ from typing import Any, Final, Literal
 from server.core import label_scope, naming
 from server.core.vectors.index.ivf import Assigned
 
-# The migration from which the copy holds the one full-precision vector of a chunk whose
-# namespace drops it (`drops_vector`) (schemas/migrations/441_chunk_vectors_in_copy.sql):
-# its runner completes every namespace's copy before it applies the file, so from then on
-# every chunk of such a namespace that carries a vector has its copy row. A write stores
-# no vector in `loom.chunks` for it, and the clear pass empties the older rows, only once
-# every live replica of every deployment runs it: an older build reads the chunks'
-# vectors. Tied to the file by tests/unit/test_vector_copy_rows.py.
+# The migration past which, once every live replica of every deployment runs it, a write
+# stores no vector in `loom.chunks` for a chunk of a namespace whose vector is in the copy
+# (`drops_vector`) (schemas/migrations/441_chunk_vectors_in_copy.sql). Before it applies
+# the file, its runner completes every copy no back-fill completed
+# (`prechecks.copy_backfill_complete`), so from then on every copy is complete. The rows
+# written before keep their vectors until the clear pass empties them, behind the same
+# gate, on a plain `chunks.embedding`, or `scripts/ops/vector_codec_rebuild.py --plain`
+# rebuilds a coded one: an older build reads the chunks' vectors. Tied to the file by
+# tests/unit/test_vector_copy_rows.py.
 VECTORS_IN_COPY_MIGRATION: Final = 441
 # The count of the migration ledger's rows of that file: 1 once the runner applied it,
-# so every copy is complete.
+# after it completed every copy no back-fill completed: every copy is then complete.
 VECTORS_IN_COPY_RECORDED: Final = (
     "SELECT count() AS n FROM loom._migrations FINAL "
     "WHERE endsWith(filename, '_chunk_vectors_in_copy.sql')"

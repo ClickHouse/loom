@@ -216,7 +216,7 @@ def test_the_namespace_sources_keep_the_pass_s_own_budget_after_the_mirrors(
 
     async def _seen(src: Any, run: Any, result: Any, **kw: Any) -> Any:
         budgets[src.name] = run.budget
-        deadlines[src.name] = source_sync._read_deadline(run)
+        deadlines[src.name] = source_sync._pass_end(run)
         return await real(src, run, result, **kw)
 
     monkeypatch.setattr(source_sync, "_sync_one", _seen)
@@ -228,7 +228,7 @@ def test_the_namespace_sources_keep_the_pass_s_own_budget_after_the_mirrors(
     assert budgets["decks"].stop_after <= budgets["decks"].started + span / 3 + 1e-6
     assert budgets["notes"] is whole  # its start and end, whatever the mirrors used
     pass_end = whole.started + float(settings.knowledge_source_sync_max_pass_seconds)
-    assert deadlines["notes"] == pass_end - source_sync._MINE_MARGIN_S
+    assert deadlines["notes"] == pass_end
 
 
 def test_a_cycle_begun_at_a_wrap_keeps_its_start_until_its_own_wrap(

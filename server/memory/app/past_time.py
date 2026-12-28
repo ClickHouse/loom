@@ -77,6 +77,7 @@ from server.core.past_time import (
 from server.core.read_envelope import Coverage
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
+from server.memory.app import per_item_marks
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.past_time import CHANGE_KINDS, Decision, Verdict, decide
@@ -192,6 +193,9 @@ class KeyAnswer:
     # The head check or the fence hid the key: it answers as one that never existed.
     dropped: bool = False
     gaps: frozenset[str] = frozenset()
+    # For a key no version decided (a head check's `not_retained` or `pending`, a delete),
+    # its newest version read: the row a list that leaves rows out judges the key by.
+    newest: MemoryRow | None = None
 
     @property
     def verdict(self) -> Verdict:
@@ -327,6 +331,20 @@ class ReadRule:
 KEY_RULE = ReadRule(None, LIVE_STATUSES, expiry_applies=True)
 
 
+def _never(instants: Instants, *gaps: str) -> KeyAnswer:
+    """What a key that never existed answers at `instants`: nothing held, or still
+    pending."""
+    never: Decision[MemoryRow] = decide(
+        [],
+        instants.record_ns,
+        instants.world,
+        served=None,
+        ends_apply=False,
+        settled=instants.settled,
+    )
+    return KeyAnswer(never, dropped=True, gaps=frozenset(gaps))
+
+
 def judge(
     key: KeyId,
     rows: Sequence[MemoryRow],
@@ -348,19 +366,12 @@ def judge(
     decides, one withheld for its unstated start too: one it leaves out answers as a key
     that never existed. A delete decides as the delete it is, which serves no version,
     so a hidden version never gives its place to the version below it."""
+    newest = max(rows, key=lambda r: r.version, default=None)
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
-        # As a key that never existed answers: nothing held, or still pending.
-        never: Decision[MemoryRow] = decide(
-            [],
-            instants.record_ns,
-            instants.world,
-            served=None,
-            ends_apply=False,
-            settled=instants.settled,
-        )
-        decision = never if verdict is None else Decision[MemoryRow](verdict)
-        return KeyAnswer(decision, dropped=verdict is None, gaps=frozenset(gaps))
+        if verdict is None:
+            return _never(instants, *gaps)
+        return KeyAnswer(Decision[MemoryRow](verdict), gaps=frozenset(gaps), newest=newest)
 
     if bounds is None and head is None:
         return absent()
@@ -403,7 +414,7 @@ def judge(
     if decider is not None and not label_scope.admits(decider, label):
         return absent()
     if row is None:
-        return KeyAnswer(decision, high=bounds.high, gaps=frozenset(gaps))
+        return KeyAnswer(decision, high=bounds.high, gaps=frozenset(gaps), newest=newest)
     return KeyAnswer(
         decision,
         recorded_at=version_time(row.version),
@@ -918,6 +929,19 @@ async def read_keys(
         instants, namespace, list(answers.values()), history=history, window=window
     )
     return PastRead(answers, coverage)
+
+
+async def served_answers[K](
+    org: str, namespace: str, answers: Mapping[K, KeyAnswer], instants: Instants
+) -> dict[K, KeyAnswer]:
+    """`answers` of a read of `namespace` at `instants`, once the request's answer is
+    marked when one of them serves another principal's per-item row, as a read of the
+    present marks it (`per_item_marks.serves`). Where no request holds the mark, such a key
+    answers as one that never existed."""
+    found = {key: a.row for key, a in answers.items() if a.found}
+    served = await per_item_marks.serves(org, namespace, list(found.values()))
+    hidden = {key for key, keep in zip(found, served, strict=True) if not keep}
+    return {key: _never(instants) if key in hidden else a for key, a in answers.items()}
 
 
 # How a statement of what a namespace can answer for asks for less.
@@ -1450,11 +1474,13 @@ async def heads_behind(
     narrow: str,
     after: KeyId | None = None,
     up_to: KeyId | None = None,
+    keeps: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> tuple[KeyAnswer, ...]:
     """What the keys of `query`'s scope whose head the history holds no row of answer,
     each without a row: `pending`, as a read of that key answers (`head_verdict`), or
     `not_retained` under a window that has passed. `after` and `up_to` bound the keys
-    to those one page covers.
+    to those one page covers, and `keeps` the heads to those whose label columns it
+    keeps (`store.heads_behind`).
 
     A list and a search name their keys from the history, so neither names such a key.
     Each counts these answers in its coverage, which then says that it may miss a key.
@@ -1472,6 +1498,7 @@ async def heads_behind(
             up_to=up_to,
             since_s=started_s,
             margin_s=LEDGER_CLOCK_MARGIN_S,
+            keeps=keeps,
         )
     if not heads:
         return ()
@@ -1505,6 +1532,7 @@ async def read_scope(
     stated_dates_only: bool,
     rule: ReadRule,
     lists: Callable[[KeyAnswer], bool],
+    keeps: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> PastPage:
     """One page of the keys `query` held at `instants`, in key order after `after`: the
     first `limit` keys that `lists` accepts, each judged by the guards of a read of
@@ -1537,7 +1565,8 @@ async def read_scope(
 
     The keys are named from the history, so a key whose head the history holds no row
     of is on no page. One more statement reads those heads over the keys the page
-    covers (`heads_behind`), and the page counts each as `pending`.
+    covers (`heads_behind`), of those `keeps` keeps, and the page counts each as
+    `pending`.
 
     Under the Postgres authority the page first waits at the barrier a read by key waits
     at (`_admit`), so a key whose write answered a moment ago is named. The statements
@@ -1556,6 +1585,7 @@ async def read_scope(
                 narrow=_NARROW_LIST,
                 after=after,
                 up_to=answer.position,
+                keeps=keeps,
             )
             return replace(answer, behind=behind)
     raise BackendUnavailableError(
@@ -1897,39 +1927,27 @@ async def history_guard(
     each key's current life began."""
     if not rows:
         return HistoryGuard(memory_key, frozenset(), {}, frozenset())
-    now = utc_now()
-    scope = request_scope()
     by_key: dict[KeyId, list[HistoryVersion]] = {}
     for r in rows:
         by_key.setdefault((r.agent, r.user_id, r.session_id, memory_key), []).append(r)
-    ids = list(by_key)
-    with sequential_reads():
-        bounds, heads, registration = await store.bounds_and_heads(
-            org, namespace, ids, max(r.version for r in rows), scope=scope
-        )
-    window = _window(registration, now)
-    fence = await _fence(org, namespace, started_s)
-    hidden = frozenset(
-        key
-        for key, versions in by_key.items()
-        if fence.drops(versions, key)
-        or head_verdict(heads.get(key), bounds.get(key), window, now) != "serve"
+    read = await _history_heads(org, namespace, by_key, max(r.version for r in rows), started_s)
+    aged = frozenset(
+        (r.memory_id, r.version) for r in rows if aged_out(r.created_at, read.window, read.now)
     )
-    aged = frozenset((r.memory_id, r.version) for r in rows if aged_out(r.created_at, window, now))
     # The marker's time is read with the bounds: a page of a period, or one a cursor
     # continues, may start below the anonymized version.
     anonymized = {
         key: (bound.anonymized_through, bound.anonymized_at)
-        for key, bound in bounds.items()
+        for key, bound in read.bounds.items()
         if bound.anonymized_through is not None
     }
-    began = {key: as_aware_utc(head.created_at) for key, head in heads.items()}
-    guard = HistoryGuard(memory_key, hidden, anonymized, frozenset(), aged, began)
+    began = {key: as_aware_utc(head.created_at) for key, head in read.heads.items()}
+    guard = HistoryGuard(memory_key, read.hidden, anonymized, frozenset(), aged, began)
     # A version at or below its key's newest delete is retained history of a deleted
     # key: only an erasure's refusal withholds it.
     groups: dict[tuple[str, bool], list[HistoryVersion]] = {}
     for key, versions in by_key.items():
-        held = bounds.get(key)
+        held = read.bounds.get(key)
         last_delete = None if held is None else held.last_delete
         for r in versions:
             if guard.hides(r) or not r.value or r.redacted_at is not None or guard.withholds(r):
@@ -1942,6 +1960,83 @@ async def history_guard(
         for i in await refused_texts(org, namespace, user_id, values, erasure_only=erasure_only):
             refused.add((members[i].memory_id, members[i].version))
     return replace(guard, refused_rows=frozenset(refused))
+
+
+@dataclass(frozen=True, slots=True)
+class KeyLife:
+    """What `memory.history` lists of a key: the versions written since its current life
+    began (its head's `created_at`), with no text at or below the newest version an
+    expiry anonymized (None for none); `high` when a version of the key is labelled
+    `high`, so the history audits each text it serves of the key."""
+
+    began: datetime
+    anonymized_through: int | None
+    high: bool
+
+
+async def served_lives(
+    org: str, namespace: str, ids: Sequence[KeyId], started_s: int
+) -> dict[KeyId, KeyLife]:
+    """The current life of each key of `ids` that `memory.history` lists, under the guards
+    `history_guard` applies (`_history_heads`): a key the erasure fence drops or whose
+    head the head check does not serve is absent, and so is one with no head. No row is
+    read, so the fence judges a key by its identity alone, which tells no consolidated
+    version apart: for the extractor's keys, which hold none."""
+    if not ids:
+        return {}
+    read = await _history_heads(org, namespace, dict.fromkeys(ids, ()), 0, started_s)
+    # `serve` holds only for a key the history holds a version of, so its bounds are read.
+    return {
+        key: KeyLife(
+            as_aware_utc(head.created_at),
+            read.bounds[key].anonymized_through,
+            high=read.bounds[key].high,
+        )
+        for key, head in read.heads.items()
+        if key not in read.hidden
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class _HistoryHeads:
+    """The bounds and heads of a set of keys, the retention window at `now`, and the keys
+    no version of which `memory.history` lists (`hidden`)."""
+
+    now: datetime
+    bounds: Mapping[KeyId, KeyBounds]
+    heads: Mapping[KeyId, Head]
+    window: Window | None
+    hidden: frozenset[KeyId]
+
+
+async def _history_heads(
+    org: str,
+    namespace: str,
+    rows: Mapping[KeyId, Sequence[HistoryVersion]],
+    record_ns: int,
+    started_s: int,
+) -> _HistoryHeads:
+    """The bounds and heads of the keys of `rows` (each with the history rows read of it,
+    none when no row is read) at the record bound `record_ns`, read in the request's scope
+    with sequential consistency, and the keys hidden from `memory.history`: the erasure
+    fence of the read started at `started_s` drops them, or the head check does not serve
+    them (`head_verdict`; `pending` too: the version the history lacks may withhold those
+    below), a key with no head included."""
+    now = utc_now()
+    scope = request_scope()
+    with sequential_reads():
+        bounds, heads, registration = await store.bounds_and_heads(
+            org, namespace, list(rows), record_ns, scope=scope
+        )
+    window = _window(registration, now)
+    fence = await _fence(org, namespace, started_s)
+    hidden = frozenset(
+        key
+        for key, of_key in rows.items()
+        if fence.drops(of_key, key)
+        or head_verdict(heads.get(key), bounds.get(key), window, now) != "serve"
+    )
+    return _HistoryHeads(now, bounds, heads, window, hidden)
 
 
 async def refused_texts(

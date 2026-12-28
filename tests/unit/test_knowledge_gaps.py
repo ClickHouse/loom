@@ -6,6 +6,7 @@ worker's build with its erasure fence."""
 from __future__ import annotations
 
 import dataclasses
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -570,6 +571,14 @@ def _held(name: str, count: int, reason: HeldBackReason) -> LegCoverage:
             "",
             False,
         ),
+        # A tier stop left no namespace out of the scope: the miss is recorded, as under
+        # `memory.search`.
+        (
+            {},
+            {**_EMPTY, _LEGS: [_leg("memory", "partial", reason="tier_stop", namespaces=["o"])]},
+            "",
+            True,
+        ),
         # a governed definition answers; a term leg that did not finish may have held one
         (
             {},
@@ -1054,6 +1063,29 @@ async def test_an_erasure_of_the_namespace_drops_the_build(build: dict[str, Any]
     assert len(build["deleted"]) == 1
 
 
+def _person_erasure(*namespaces: str) -> dict[str, str]:
+    """A person erasure's ledger row, in the fence form a ledger read builds."""
+    fence = {"v": "speaker:fence", "namespaces": list(namespaces), "decisions_reach": "scope"}
+    return {"scope_type": "speaker", "scope_value": json.dumps({**fence, "mirrors": {}})}
+
+
+async def test_a_person_erasure_of_the_namespace_racing_the_pass_drops_the_build(
+    build: dict[str, Any],
+) -> None:
+    """Fails when the fence lets a person erasure through: its receipts step deletes the
+    person's misses and the namespace's builds, so a pass that read the misses before the
+    step ran would write a build made from the person's questions after it, and
+    `knowledge.gaps.list` would serve it until the next pass. One of another namespace
+    leaves the build."""
+    build["erasures"] = [_person_erasure("ns")]
+    assert await worker.build_namespace("o", "ns") is None
+    assert build["deleted"] == [build["written"][0]["build"]]
+    assert all(r["gap_id"] for r in build["written"])
+    build["erasures"], build["written"], build["deleted"] = [_person_erasure("ops")], [], []
+    assert await worker.build_namespace("o", "ns") == 1
+    assert build["deleted"] == []
+
+
 async def test_an_over_cap_namespace_keeps_its_last_build(build: dict[str, Any]) -> None:
     build["over"] = True
     assert await worker.build_namespace("o", "ns") is None
@@ -1146,6 +1178,9 @@ async def test_a_user_erasure_named_by_email_reaches_misses_under_the_login_hand
     async def spellings(org: str, subject: str) -> list[str]:
         return {"Alice@x.io": ["Alice@x.io", "alice"]}.get(subject, [subject])
 
+    async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+        return {name: {"alice"} for name in names}  # one account holds each spelling
+
     async def delete(org: str, spellings: list[str]) -> int:
         deleted.append(spellings)
         return 2
@@ -1157,15 +1192,16 @@ async def test_a_user_erasure_named_by_email_reaches_misses_under_the_login_hand
         return 0
 
     monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+    monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
     monkeypatch.setattr(saga_steps.ledger_steps, "delete_search_misses_by_user", delete)
     monkeypatch.setattr(saga_steps.ledger_steps, "delete_knowledge_gaps_by_user", delete_gaps)
     assert await saga_steps._step_delete_search_misses_by_user("o", "Alice@x.io") == 2
-    # The builds of the user's namespaces go first, found through every spelling's misses,
-    # each compared lower-cased.
+    # The builds of the user's namespaces go first, found through the misses of each of
+    # the user's spellings, each compared lower-cased.
     assert gaps == deleted == [["alice", "alice@x.io"]]
 
 
-async def test_the_residue_census_counts_misses_under_every_spelling(
+async def test_the_residue_census_counts_misses_under_each_of_the_users_spellings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.erasure.app import saga_steps
@@ -1180,10 +1216,14 @@ async def test_the_residue_census_counts_misses_under_every_spelling(
     async def spellings(org: str, subject: str) -> list[str]:
         return [subject, "alice"]
 
+    async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+        return {name: {"alice"} for name in names}  # one account holds each spelling
+
     async def contact_keys(org: str, user_id: str) -> list[str]:
         return ["k1"]
 
     monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+    monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
     monkeypatch.setattr(saga_steps, "verified_contact_keys", contact_keys)
     monkeypatch.setattr(saga_steps.erasure_census, "residue_census", residue)
     await saga_steps._step_verify_residue("o", "user_id", "Alice@x.io", {})
@@ -1269,6 +1309,58 @@ async def test_a_miss_an_erasure_reaches_is_not_kept(
     rows.clear()
     await gaps_app._insert(row, 1234)
     assert rows == {}
+
+
+async def test_a_miss_a_person_erasure_of_its_namespace_may_have_passed_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the miss insert lets a person erasure through: the row is stamped when
+    it lands, after the erasure was recorded, so the census (`ts <= recorded_at`) would not
+    count a miss whose search started before the erasure and whose insert lands after
+    `speaker.receipts` ran, and a completed saga runs the step no more. A person erasure
+    of another namespace leaves the miss alone, and no user erasure is open, so no
+    directory is read."""
+    rows: dict[str, dict[str, Any]] = {}
+    reads: list[list[dict[str, Any]]] = []
+    spelled: list[str] = []
+
+    async def insert(row: dict[str, Any]) -> None:
+        rows[row["miss_id"]] = row
+
+    async def delete(org: str, ns: str, miss_id: str) -> None:
+        assert miss_id in rows  # the second read runs once the row is stored
+        del rows[miss_id]
+
+    async def same(org: str, subject: str) -> str:
+        return subject
+
+    async def spellings(org: str, subject: str, *, conn: Any = None) -> list[str]:
+        spelled.append(subject)
+        return [subject]
+
+    async def unfinished(
+        org: str, ns: str, uid: str | None, since_s: int, margin: int, **kw: Any
+    ) -> Any:
+        assert since_s == 1234  # when the search ran, not when the insert runs
+        return reads.pop(0)
+
+    monkeypatch.setattr(gaps_store, "insert_miss", insert)
+    monkeypatch.setattr(gaps_store, "delete_miss", delete)
+    monkeypatch.setattr("server.auth.aliases.login_handle", same)
+    monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", unfinished)
+    row = {"org": "o", "namespace": "ns", "asker": "fay@example.com", "user_id": "-"}
+    person, elsewhere = [_person_erasure("ns")], [_person_erasure("ops")]
+    for first, second, kept in (
+        (person, None, 0),  # unfinished when the search ran: nothing is written
+        ([], person, 0),  # recorded, or finished, before the row landed: deleted again
+        (elsewhere, elsewhere, 1),
+    ):
+        reads[:] = [first] + ([second] if second is not None else [])
+        rows.clear()
+        await gaps_app._insert(row, 1234)
+        assert len(rows) == kept, (first, second)
+    assert spelled == [] and reads == []
 
 
 async def test_the_embed_is_a_call_made_for_the_org(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1629,19 +1721,26 @@ async def test_the_fence_reads_the_askers_spellings_once_however_many_erasures_a
     assert looked_up == ["bob"]
 
 
-async def test_a_speaker_erasure_counts_only_for_a_reader_of_mention_links_it_reaches(
+async def test_a_speaker_erasure_counts_for_the_readers_of_what_it_deletes_in_its_reach(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Its entity step deletes mention links and their checks in its reach; every other
+    # Its entity step deletes mention links and their checks in its reach, and its receipts
+    # step the person's misses and the builds made from them in its namespaces; every other
     # reader of the namespace goes on while it runs.
     async def open_erasure(*a: Any, **kw: Any) -> list[dict[str, Any]]:
-        value = '{"v":"speaker:fence","namespaces":["eng"],"decisions_reach":"scope","mirrors":{}}'
-        return [{"scope_type": "speaker", "scope_value": value}]
+        return [_person_erasure("eng")]
 
     monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", open_erasure)
     assert await gaps_app.erasure_since("o", "eng", 0, None, links=True) is True
-    assert await gaps_app.erasure_since("o", "eng", 0, None) is False
     assert await gaps_app.erasure_since("o", "ops", 0, None, links=True) is False
+    # A reader of every asker's misses: the gap pass and its drafts. Any mirror's name
+    # counts, since the step deletes in every mirror its namespaces have had.
+    assert await gaps_app.erasure_since("o", "eng", 0, None) is True
+    assert await gaps_app.erasure_since("o", "ops", 0, None) is False
+    assert await gaps_app.erasure_since("o", "acl-0123456789abcdef01234567", 0, None) is True
+    # A reader of named people's rows, or of no one's, as every other caller is.
+    assert await gaps_app.erasure_since("o", "eng", 0, {"ada"}) is False
+    assert await gaps_app.erasure_since("o", "eng", 0, set()) is False
 
 
 async def test_an_unreadable_directory_during_the_fence_keeps_no_miss(

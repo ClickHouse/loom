@@ -118,9 +118,13 @@ def parse_live_profile(
         path is not None and (not is_path(path) or "?" in path)
     ):
         raise ValueError("a protocol server's path at the origin comes with the mcp transport")
-    # A `bearer` token is for an https audience, as an approved profile's is.
-    if written.bearer_audience is not None and link_origin(written.bearer_audience) is None:
-        raise ValueError("a bearer audience is an https URL in visible ASCII")
+    # A `bearer` token is for an https audience at the origin it is sent to, as an
+    # approved profile's is.
+    if (
+        written.bearer_audience is not None
+        and link_origin(written.bearer_audience) != written.origin
+    ):
+        raise ValueError("a bearer audience is an https URL at the profile's origin")
     if not written.service_records.keys() <= set(organizations):
         raise ValueError("a service record serves one of the profile's organizations")
     account = None if written.account_profile is None else approved.get(written.account_profile)

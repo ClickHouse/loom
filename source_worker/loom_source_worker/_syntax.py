@@ -10,7 +10,7 @@ import json
 import re
 from collections.abc import Iterator
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit
 
 import httpx
 
@@ -112,6 +112,19 @@ def link_origin(value: str) -> str | None:
     if url.scheme != "https" or not url.host or url.userinfo:
         return None
     return str(url.copy_with(path="/", query=None, fragment=None)).removesuffix("/")
+
+
+def put_link(link: str) -> str:
+    """The link when a copy may store it, by the put's rule: https, with a host and no
+    user name, and no backslash, space or control character; else ''."""
+    if "\\" in link or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in link):
+        return ""
+    try:
+        parsed = urlsplit(link)
+        kept = parsed.scheme == "https" and parsed.hostname and parsed.username is None
+    except ValueError:
+        return ""
+    return link if kept else ""
 
 
 def loopback_http_origin(value: str) -> bool:

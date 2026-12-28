@@ -754,6 +754,7 @@ NOTED: dict[str, Callable[[AuthInfo], Any]] = {
     "git proxy identity": lambda a: repo_admin._require_git_proxy_admin(
         "proxy-1", repo_admin._NAMES_GIT_PROXY_IDENTITY
     ),
+    "org reach": lambda a: repo_admin._require_reach_admin(True),
     "watch of another org": lambda a: watch_routes._resolve_key(OTHER, "", False, "", a),
     "admin route in another org": lambda a: admin_routes.admit_org(a, OTHER, "list bots"),
     "admin route acting in another org": lambda a: admin_routes.refuse_foreign_org(
@@ -1038,6 +1039,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     ),
     "server/code/app/repo_admin.py:_require_git_proxy_admin": ("git proxy identity",),
     "server/code/app/repo_admin.py:_require_platform_admin": ("self-service repository rule",),
+    "server/code/app/repo_admin.py:_require_reach_admin": ("org reach",),
     "server/code/app/repo_groups.py:_require_admin": ("repository group edit",),
     "server/code/app/search_fanout.py:authorize": ("code search fan-out",),
     "server/erasure/app/handlers.py:_export_sections": ("export of a person, a per-user section",),
@@ -1091,7 +1093,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
     "server/tasks/app/watch_routes.py:_resolve_key": ("watch of another org", "inbox watch"),
     "server/tracker/app/sources.py:_authority": ("tracker source rotation",),
     "server/transport/access_refusal.py:refusal": ("index refusal over MCP, a read",),
-    "server/transport/mcp_auth.py:_not_accessible_result": ("index screen over MCP",),
+    "server/transport/mcp_auth.py:_plane_refusal": ("index screen over MCP",),
     "server/transport/mcp_auth.py:_refusal_body": ("namespace screen over MCP",),
     "server/transport/mcp_auth.py:_screen_tool_call": ("another org over MCP",),
     "server/transport/mcp_call.py:forbidden_result": (

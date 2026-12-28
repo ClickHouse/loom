@@ -19,9 +19,10 @@ import httpx
 import pytest
 
 from tests import end_user_issuer
+from tests.fixtures.mining_sources import mine
 from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import unique_org
-from tests.integration._sources import CONFIG, NAME, seed_source
+from tests.integration._sources import ATTESTED, CONFIG, NAME, seed_source
 from tests.integration._spawn import loom_server
 
 _SOURCE_CREDENTIAL = "source-registry-secret-canary"
@@ -1108,7 +1109,7 @@ async def _ch_connected() -> Any:
 
 
 @pytest.mark.asyncio
-async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
+async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worker(
     control_plane_url: str,
     repository: Any,
     ch_client: Any,
@@ -1124,7 +1125,9 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
     uri = f"https://docs.example.com/document/d/{file_id}/edit"
     repository.uris.append(uri)
     key = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
-    seed_source(ch_client, org, ns, name, credential=seal("knowledge_sources.credential", key))
+    # Attested, so not rolling: its documents are mined.
+    sealed = seal("knowledge_sources.credential", key)
+    seed_source(ch_client, org, ns, name, credential=sealed, kind_options=ATTESTED)
 
     async def _token(account: Any) -> str:
         return "tok"
@@ -1136,7 +1139,9 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
     monkeypatch.setattr(gdrive, "get_client", lambda: client)
     try:
         result = await run_sync(org=org, namespace=ns, only=name)
-        assert (result.changed, result.extracted, result.failed) == (1, 1, 0), result.errors
+        assert (result.changed, result.failed) == (1, 0), result.errors
+        mined = await mine(org, only=name)
+        assert (mined.mined, mined.failed) == (1, 0), mined.errors
         rows = _query(
             ch_client,
             "SELECT memory_key, memory_type, agent, user_id, session_id, actor, source_class, "
@@ -1182,7 +1187,8 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
         assert sync["last_extracted_at"]
         # The document is unchanged on the next pass: nothing is mined again.
         again = await run_sync(org=org, namespace=ns, only=name)
-        assert (again.changed, again.extracted) == (0, 0)
+        assert again.changed == 0
+        assert (await mine(org, only=name)).mined == 0
     finally:
         await client.aclose()
 
@@ -1274,7 +1280,7 @@ async def test_five_pages_under_a_document_bound_of_two(
         third = await run_sync(org=org, namespace=ns, only=name)
         sync, documents = shown()
         assert third.changed == 1, third.errors
-        # The pass may itself be cut by its mining leg; the source's turn ran to its end.
+        # The source's turn ran to its end.
         assert (sync["status"], sync["cut_reason"], len(documents)) == ("ok", "", 5)
         for file_id, word in words.items():
             found = _post(

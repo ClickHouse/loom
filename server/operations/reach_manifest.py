@@ -249,6 +249,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.repo.update": ("sdk_method",),
     "code.repo_group.delete": (
         "sdk_method",
         "dashboard",
@@ -1798,6 +1799,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.restore": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.rollback": (
@@ -1879,6 +1881,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.apply_ontology": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.create": (
         "sdk_method",
         "sdk_example",
@@ -1893,6 +1899,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "org.domain.list": ("sdk_method",),
     "org.domain.remove": ("sdk_method",),
     "org.domain.verify": ("sdk_method",),
+    "org.export_ontology": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.get": (
         "sdk_method",
         "sdk_example",
@@ -1909,14 +1919,31 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.list_ontology": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.model_calls": (
         "sdk_method",
+        "dashboard",
+    ),
+    "org.plan_ontology": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.register_ontology": (
+        "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "org.retention": ("sdk_method",),
     "org.scim.issue": ("sdk_method",),
     "org.scim.revoke": ("sdk_method",),
     "org.set_identity_source": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.set_inherited_ontology": (
         "sdk_method",
         "dashboard",
     ),

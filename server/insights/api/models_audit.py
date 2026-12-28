@@ -114,6 +114,8 @@ class AuditListRow(ProjectedRow):
     # mirror's own name, which no answer carries.
     subject: str
     request_id: str
+    # '' beside a subject that leaves a name, a count or an error's text out; a row
+    # answered without its labels alone keeps the stored hash.
     row_hash: str
     # True for a row `mirror_purges` added: a purge in one of the namespace's mirrors,
     # answered under `namespace`, the namespace that mirror holds documents of.

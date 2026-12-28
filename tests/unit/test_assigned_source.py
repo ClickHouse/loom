@@ -158,6 +158,8 @@ class _Registry:
         self.turn_busy = False
         # The sync state by source name, as written or seeded.
         self.states: dict[str, dict[str, str]] = {}
+        # The name of each live source read.
+        self.source_reads: list[str] = []
 
     def put(
         self, source_id: str, *document_ids: str, actor: str = domain.SYNC_WORKER_ACTOR
@@ -196,6 +198,7 @@ class _Registry:
         return any(domain.is_assigned(row) and row.active for row in self.rows.values())
 
     async def get_source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        self.source_reads.append(name)
         row = self.rows.get(name)
         return row if row is not None and row.active else None
 
@@ -592,6 +595,23 @@ def test_an_unchanged_assignment_writes_no_row(registry: _Registry) -> None:
         registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified("cd" * 32))}
 
 
+def test_an_assignment_never_writes_the_controls_that_hold_its_mining_switch(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later assignment of a source rewrites its controls row: the mining
+    switch a namespace administrator turned on lives there (`mining.switch_of`), while
+    every assignment rewrites the registration row's options."""
+    from server.knowledge.store import source_controls as controls_store
+
+    async def refuse(*_: Any, **__: Any) -> None:
+        raise AssertionError("an assignment wrote the source's controls")
+
+    monkeypatch.setattr(controls_store, "insert_controls", refuse)
+    _assign()
+    changed = _assign(generation=2, max_documents=10)
+    assert changed.changed and len(registry.written) == 2
+
+
 def _qualified(digest: str) -> dict[str, Any]:
     """A sync state whose record holds a live report of the revision `digest`."""
     report = {
@@ -709,6 +729,25 @@ def test_an_mcp_call_keeps_the_digest_the_source_holds_under_the_lease(
     registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified(DIGEST))}
     assert asyncio.run(person()).changed
     assert decode_assigned_source(registry.rows["notes"])[0].profile_digest == DIGEST
+
+
+def test_a_served_mcp_assignment_reads_the_source_once_under_the_lease(
+    registry: _Registry,
+) -> None:
+    """Fails when an MCP assignment that keeps its digest reads the source it changes
+    more than once under the lease: the binding check's read is the one the plan uses."""
+    _assign()
+    change = _body(items=[{"id": "page-1"}])
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(_qualified(DIGEST))}
+
+    async def call() -> Any:
+        with _as(HOST), over_http(False):
+            assert await assigned.assign_person_fields(change) == ()
+            registry.source_reads.clear()
+            return await assigned.handle_knowledge_source_worker_assign(change)
+
+    assert asyncio.run(call()).changed
+    assert registry.source_reads == ["notes"]
 
 
 def _set_paused(paused: bool, caller: Any) -> Any:
@@ -1397,6 +1436,43 @@ def test_a_members_own_document_at_a_look_alike_address_is_not_retired(
     entry = retirement_queue.Retirement(ORG, HOME, "notes", mine, "mcp", HOME)
     assert asyncio.run(cleanup.retire_copies(entry, lambda: False, REMOVED_BY)) is True
     assert pages == [copies]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+def test_a_source_s_documents_count_an_email_thread_once(tmp_path: Path) -> None:
+    """Fails when the count of a source's documents counts an email thread's later
+    parts, or leaves out a first part, a copy of another item type with a `part`, or
+    counts the copy at the address it is told to leave out."""
+    ch = KeptCH(tmp_path, ddl("documents"))
+    mine = "11111111-2222-4333-8444-555555555555"
+    thread = {"source_item_type": "email_thread"}
+    rows = [
+        ("conv-1", {**thread, "part": 0, "parts": 3}),
+        ("conv-1#part-1", {**thread, "part": 1}),
+        ("conv-1#part-2", {**thread, "part": 2}),
+        ("page-1", {}),
+        ("sheet-1", {"source_item_type": "sheet", "part": 2}),
+        ("probe", {}),
+    ]
+    for document_id, metadata in rows:
+        asyncio.run(
+            ch.execute(
+                "INSERT INTO loom.documents (org, namespace, source_uri, content, metadata, "
+                "version, actor) SELECT {org:String}, {ns:String}, {uri:String}, 'text', "
+                "{metadata:String}, 1, {actor:String}",
+                {
+                    "org": ORG,
+                    "ns": HOME,
+                    "uri": assigned_uri(mine, document_id),
+                    "metadata": json.dumps(metadata),
+                    "actor": domain.SYNC_WORKER_ACTOR,
+                },
+            )
+        )
+    probe = assigned_uri(mine, "probe")
+    assert asyncio.run(source_store.count_assigned_copies(ORG, HOME, mine, ch=ch)) == 6
+    counted = source_store.count_assigned_documents(ORG, HOME, mine, besides=probe, ch=ch)
+    assert asyncio.run(counted) == 3
 
 
 def _preview(**changes: Any) -> Any:

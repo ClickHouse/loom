@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from pydantic import BaseModel
 from pydantic.config import JsonDict
+from pydantic.fields import FieldInfo
 
 from server.core.admission import Criticality
 from server.operations.wildcard_namespace import ADMITTED
@@ -70,6 +71,12 @@ MATURITIES: tuple[Maturity, ...] = get_args(Maturity)
 # for on every turn of every session); the op still ACCEPTS it, over MCP by
 # name and over HTTP / the SDKs, so a hidden field is unlisted, not removed.
 MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
+
+
+def marked_mcp_hidden(info: FieldInfo) -> bool:
+    """Whether an input field carries the `MCP_HIDDEN` mark."""
+    extra = info.json_schema_extra
+    return isinstance(extra, dict) and bool(extra.get("x-mcp-hidden"))
 
 
 def mcp_hidden_names(schema: Mapping[str, Any]) -> frozenset[str]:
@@ -155,7 +162,12 @@ class _LedgerHidden:
 # be sent under another name (`server.observability.event_args.read_args`). Written
 # `Annotated[T, LEDGER_HIDDEN]` on a field of the input model itself, as `EXAMPLE_HIDDEN`
 # is, and read by identity from the field's metadata, so the mark changes neither
-# validation nor the schema.
+# validation nor the schema. The lists of a namespace's or collection's settings that name
+# namespaces or people carry the mark too, and the op's audit row keeps each list of
+# namespaces as how many it names, as it keeps each list of people. So do the namespace a
+# document move sends its documents to and the namespaces a declassification drops: the
+# row is filed under the namespace the call addresses and names neither, and the op's
+# audit row names them only to a reader of them.
 LEDGER_HIDDEN = _LedgerHidden()
 
 

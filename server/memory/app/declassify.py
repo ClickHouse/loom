@@ -17,7 +17,9 @@ a failure part-way leaves the rows written so far declassified, a row that chang
 the confirm's selection was read is left as it was (`declassified` then counts fewer
 rows than `count`), and the next dry run shows the rest under a new hash. The audit row
 and the journal record count the rows written, and are written for those rows even when
-a later row fails.
+a later row fails. A journal record that cannot be written is logged and counted
+(`governance_journal.record_widening`), as for any widening record written after its
+change: the rows stand, and the answer, or a row's refusal, is what the caller gets.
 
 `Reader` and `note_read` are what this op and the labelled lists share: what the caller
 reads, decided once per request, the title an answer gives a row, a document's as a read
@@ -59,12 +61,13 @@ from server.memory.api.models_declassify import (
     GovernanceDeclassifyOutput,
     UnreadableGroup,
 )
-from server.memory.app import declassify_places, labels, read_receipts, run_reads
+from server.memory.app import declassify_places, labels, read_receipts, run_reads, webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import TITLE_MAX, ItemKind
 from server.memory.store import declassify as store
 from server.memory.store import label_removals
+from server.memory.store.rows import MemoryRow
 from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
@@ -149,7 +152,8 @@ async def declassifies(org: str, namespace: str) -> bool:
 
 async def authorize_drop(org: str, names: Iterable[str]) -> None:
     """Each of `names` is read by the caller, else 404 as a missing namespace, and its
-    declassify role is held, else 403 naming the role."""
+    declassify role is held, else 403 naming the role. The roles come from the org's
+    cached settings: the confirm reads the names' incarnations once, after this check."""
     wanted = sorted(set(names))
     for name in wanted:
         verdict = await authz.row_reach(org, name, Role.VIEWER)
@@ -157,7 +161,7 @@ async def authorize_drop(org: str, names: Iterable[str]) -> None:
             if verdict is None:
                 note_answered_unverified()
             raise NotFoundError(f"namespace {quoted_name(name)} not found")
-    roles = await namespace_labels.facts(org, wanted)
+    roles = await namespace_labels.settings_of(org, wanted)
     for name in wanted:
         role = roles[name].declassify_role
         if not await holds_role(org, name, role):
@@ -681,6 +685,46 @@ async def _rewrite(
         )
 
 
+async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.LabelSet | None:
+    """A labelled memory row of `target`'s shadow disclosed in place: rewritten through
+    this op's writer (`declassify_places.place`) with its label's namespace entries and
+    removals as they are, and neither its item set nor a kept entry, its new label set
+    stored first. Once the label names nothing, the row moves to the target, read by every
+    reader of it, and is announced to the target's webhooks as a write there is. The label
+    the new version is stored with; None when the row moved since it was read, which
+    leaves it as it was."""
+    selected = store.Selected(
+        table="loom.memory",
+        key=(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key),
+        version=int(row.version),
+        id=str(row.memory_id),
+        title=row.memory_key,
+        input_namespaces=tuple(row.input_namespaces),
+        reach_removed=tuple(row.reach_removed),
+        label_set_id=int(row.label_set_id),
+        run=row.derived_from_run,
+        writer=row.actor,
+        written_at=row.updated_at or row.created_at,
+        first_written_at=row.created_at,
+    )
+    entries, removed = label_rules.declassified(
+        selected.input_namespaces, selected.reach_removed, (), drop_items=True
+    )
+    label = label_rules.LabelSet(
+        entries=entries,
+        reach_removed=removed,
+        writer_rule="person",
+        writer_kind="person",
+        derived_from_run=selected.run,
+    )
+    await labels.record_write(org, target, label, actor=writer_actor() or "")
+    landed: list[bool] = []
+    moved = await declassify_places.place(org, target, selected, label, lambda: landed.append(True))
+    if moved is not None:
+        await webhooks.announce([moved])
+    return label if landed else None
+
+
 async def _lower_summary(
     org: str, target: str, written: Sequence[store.Selected], drop_removals: Sequence[str]
 ) -> None:
@@ -746,22 +790,23 @@ async def _record(
     """The confirm's audit row, then its widening record in the governance journal, each
     counting the rows written. The audit row also names each row written by its kind and
     id, which names no content: at most `declassify_rows_max` ids, more than a journal
-    record holds."""
+    record holds. A record that fails is logged and counted and leaves the rows rewritten
+    (`governance_journal.record_widening`), so the confirm answers what it wrote, or the
+    refusal that stopped it."""
     count, moved = len(written), _moved(written)
     body = _body(input, preview, drop=drop, count=count, moved=moved)
     await _audit(input, {**body, "rows": _ids(written)})
     body.pop("reason")
-    await governance_journal.record(
-        governance_journal.Change(
-            kind=OP,
-            effect="widening",
-            org=input.org,
-            namespace=input.namespace,
-            filed_on="namespace",
-            body=body,
-            actor=writer_actor() or "",
-        )
+    change = governance_journal.Change(
+        kind=OP,
+        effect="widening",
+        org=input.org,
+        namespace=input.namespace,
+        filed_on="namespace",
+        body=body,
+        actor=writer_actor() or "",
     )
+    await governance_journal.record_widening(change, what=OP)
 
 
 __all__ = [
@@ -774,6 +819,7 @@ __all__ = [
     "answers_for_target",
     "authorize_drop",
     "declassifies",
+    "drop_items",
     "drop_terms",
     "handle_governance_declassify",
     "holds_role",

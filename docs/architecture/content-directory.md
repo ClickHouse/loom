@@ -95,7 +95,8 @@ the cell whose Postgres holds the namespace's directory row and writer leases; `
 `namespace` let a reconcile rebuild a lost directory row. Its states are `active`,
 `draining` (a move's source after the flip), `restoring`, `dropping` and `dropped`. The
 shard schema is `schemas/content_migrations/`, applied to each shard's database against that
-database's own `_migrations` ledger (`server/core/schema/content_migrate.py`).
+database's own `_migrations` ledger (`server/core/schema/content_migrate.py`); the
+[content shards](content-shards.md) page describes its tables.
 
 A reader checks its directory entry against the shard's row (`content_placement.verdict`):
 
@@ -159,8 +160,9 @@ as the grant cache keeps its rows ([storage authority](storage-authority.md)):
 
 A shard's statements go to its database on the member its warehouse's row marks as
 inserting (`content_directory.route`), through a `ContentShardClient` that keeps Loom's
-statement settings, guards, query tags and quota key. A change of the warehouse's row is
-heard within the same fence, and the next statement goes to the member it names.
+statement settings, guards, query tags and quota key, and runs every statement with the
+query condition cache off and under sequential consistency. A change of the warehouse's row
+is heard within the same fence, and the next statement goes to the member it names.
 
 The directory reads load the control cell's Postgres by the cache's misses: a read per org
 whose generation moved, per namespace a process has not found yet, per call that names a

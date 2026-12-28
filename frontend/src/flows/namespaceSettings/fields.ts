@@ -10,7 +10,6 @@ import {
   type NamespaceInfo,
   type OptOutEntry,
 } from "../../api";
-import { settingsSaved } from "../../lib/answerSet";
 import { ANSWER_SET_LIMIT, overLimit } from "../../lib/answerSetWords";
 import { ApiError, errorRequestId } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
@@ -18,6 +17,7 @@ import { commaEntries } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
 import { requireApplied } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { settingsSaved } from "../../lib/settingsSaved";
 import type { SettingsSubject, SettingsTab } from "./tabs";
 
 /** How a row is set: a date, a list of names typed or a checklist of the namespaces the
@@ -69,7 +69,8 @@ const PER_ITEM_LIMITS = [
   { value: "off", label: "Off" },
 ] as const;
 
-/** The rows of the General, Answers and Governance tabs, in the order they show. */
+/** The rows of the General, Answers and Governance tabs, in the order they show.
+ *  `REPOSITORY_GOVERNANCE` (`tabs.ts`) names a namespace's Governance rows in words. */
 export const SETTING_FIELDS: readonly SettingField[] = [
   {
     name: "archived_on",
@@ -121,6 +122,15 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     governance: false,
     label: "Decision categories",
     control: "words",
+    adminOnly: true,
+  },
+  {
+    name: "mine_uploads",
+    tab: "governance",
+    // Mining reads what the collection already holds; it widens or narrows no one's reads.
+    governance: false,
+    label: "Mine uploads",
+    control: "on_off",
     adminOnly: true,
   },
   {

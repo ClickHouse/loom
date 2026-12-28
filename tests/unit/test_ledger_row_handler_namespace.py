@@ -1474,6 +1474,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("files_row", "server/transport/gates.py", "_stored_answer_admitted"): 1,
         ("drop_row_namespace", "server/memory/app/apply_everywhere.py", "_not_found"): 1,
         ("drop_row_namespace", "server/memory/app/decision_review.py", "_not_found"): 1,
+        ("drop_row_namespace", "server/memory/app/disclose_row.py", "handle_disclosure_by_id"): 1,
         ("drop_row_namespace", "server/memory/app/handlers.py", "_memory_get_by_id_at.missing"): 1,
         ("drop_row_namespace", "server/memory/app/handlers.py", "_not_served"): 1,
         ("drop_row_namespace", "server/memory/app/update.py", "_no_live_row"): 1,
@@ -1487,6 +1488,9 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
 # (`policy_gate.gate_row`), once it has the row: (file, function) and the op.
 _ASKS_THE_RULES = {
     ("server/memory/app/update.py", "handle_memory_update_by_id"): "memory.update_by_id",
+    # A disclosure of a row by its id, which `handle_memory_update_by_id` hands on before
+    # it finds the row.
+    ("server/memory/app/disclose_row.py", "handle_disclosure_by_id"): "memory.update_by_id",
     ("server/memory/app/handlers.py", "handle_memory_get_by_id"): "memory.get_by_id",
     ("server/memory/app/handlers.py", "_memory_get_by_id_at"): "memory.get_by_id",
     (
@@ -1554,6 +1558,16 @@ _FINDS_IT_FOR = {
     # Files the call under the answer's home namespace once the caller's check there passed.
     ("server/assistant/app/feedback.py", "readable_answer"): {
         ("server/assistant/app/feedback.py", "handle_assistant_feedback_submit")
+    },
+    # Finds the namespace of a kept row its person asks to share without a writer's grant,
+    # to refuse the share there; the caller answers any other call as for a missing row.
+    ("server/memory/app/share.py", "refuse_unwritten"): {
+        ("server/memory/app/update.py", "handle_memory_update_by_id")
+    },
+    # Finds the namespace of the row a disclosure names, which its caller need only read:
+    # on a viewer's reach, then through the caller's label scope.
+    ("server/memory/app/disclose_row.py", "_read_row"): {
+        ("server/memory/app/disclose_row.py", "handle_disclosure_by_id")
     },
 }
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names

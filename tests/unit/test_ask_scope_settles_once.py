@@ -51,6 +51,7 @@ async def test_the_widening_searches_read_the_scope_the_first_search_settled(
         target_k=10,
         window=10,
         recency_weight=0.0,
+        held_out=True,
     )
     await pool._retrieve(run)
     await pool._widen_by_question(run, llm=None, llm_cheap=None, decompose=None)
@@ -97,6 +98,7 @@ async def test_the_entity_follow_search_names_the_class_of_the_pool_it_was_drawn
         target_k=10,
         window=10,
         recency_weight=0.0,
+        held_out=True,
     )
     run.ranked = [NS(memory_key=f"k{i}", source_class=cls) for i, cls in enumerate(pooled)]
     genai.set_identity(org="o", namespace="ns", capture_level="all")

@@ -155,6 +155,14 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   ([the version a report names](../features/runs.md#the-version-a-report-names)).
   A fifth argument, `{ membershipCacheS }`, is how long `agent.audience.checkMembers`
   keeps an answer (0 to 600 seconds, default 600).
+  `agent.automaticRead(name, body, scope)` is `call` for a read no model or person chose,
+  such as a recall before each turn: the body carries `include_per_item` set to the
+  client's `automaticPerItem` and the request `X-Loom-Read: automatic`. The LangChain.js
+  retrievers and the Google ADK memory service read through it, and so do the LangGraph.js
+  store, the OpenAI Agents session, the Mastra storage, the Strands store,
+  `Session.resume` and `Session.history` when they read back their own rows
+  ([per-item content in automatic
+  reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 - **Answering for an audience**
   ([choosing an audience](../guides/audience-scoped-retrieval.md#choosing-an-audience)):
   `agent.withAudience(audience, (scoped) => ...)` runs the callback with an Agent whose
@@ -187,10 +195,38 @@ argument; a content answer that does not echo it rejects with
 `fetch`, `sleep` and `now` for tests. A function given as `fetch` must honour the
 `redirect: "manual"` every request asks it for. Per call (`CallOptions`): `timeoutMs`,
 `idempotencyKey`, `requestId`, `signal`, `retry`, `audience` (this call's
-`X-Loom-Audience`, over the client's) and `runId`, which labels the
+`X-Loom-Audience`, over the client's), `automaticRead` (sends `X-Loom-Read: automatic`,
+the mark of a read the client makes on its own) and `runId`, which labels the
 call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
 value (a character outside printable ASCII) is not sent.
+
+`automaticPerItem` is what a read the client makes on its own sends as `include_per_item`
+(`agent.automaticRead`), `"own"` by default. At `"own"` and `false` a document search
+serves no document read through its own access list; at `true` it serves every one the
+caller's per-item check admits, within each collection's `recall_per_item` limit. Of the
+memory rows drawn from such documents, `"own"` serves the ones the caller wrote, `false`
+none, and `true` every one the check admits, within the same limit, and the caller's own
+ones past it. Any other value throws a `LoomError` of category `input` when the client is
+built. A knowledge reader whose answer left out per-item documents the caller may read
+emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`) per reader
+class, or logs a warning where there is no `process`. The LangGraph store and the OpenAI
+Agents session read back at `true` a row kept for the token's person under any user. A
+store or session emits a process warning of type `LoomKeptWriteWarning`
+(`KEPT_WRITE_WARNING`) at each save the answer kept where it does not read it back, or
+logs one: in another namespace, or under another user than it reads under, below `true`
+for the LangGraph store and the OpenAI Agents session, and at every setting for the
+Strands store and `Session`'s `resume()`, which recall under a named user, and for
+Mastra, which reads only its resource's user
+([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+A store of your own makes the same check with `keptElsewhere(answer, namespace, userId?)`,
+the `withheld` of each row the answer kept outside that scope (typed `Kept`), and words
+it with `keptMessage(writer, kept)`. Pass `userId` for a store whose reads are scoped to
+that user, and for one that reads back through `memory.get`, `memory.list` or
+`memory.bulk_get` under that user below `true`. At `true` an automatic read of those ops
+reads the token's own kept rows whatever user it names, on a server of the SDK's release
+or later. An older server reads them only under the person's user, and against it such a
+store at `true` neither reads such a save back under another user nor warns of it.
 
 `sessionProtection` binds an application-owned handle that observes every answer and
 stops automatic capture once an answer is marked
@@ -336,7 +372,11 @@ server), the `quote` a doc, memory or live citation ends with
 ([quotes](../architecture/assistant.md#quotes)), and `decision`, a `CitationDecision`
 for a citation of a decision
 ([decision citations](../architecture/assistant.md#decision-citations); null for any
-other citation and from an older server)), and its `support` (`AssistantSupport`:
+other citation and from an older server)), its `decisionHistory`, one `DecisionHistory`
+per decision it cites two or more versions of, each `HistoryVersion` naming its
+`citation`'s 1-based number
+([decision answers](../architecture/assistant.md#decision-answers-and-change-histories);
+`[]` from an older server), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
 `AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`, and for a SQL
@@ -423,9 +463,11 @@ caller's label, which takes no note. Send it once the answer's
 `completion.feedbackRecorded` is true. The label is stored under the person the token
 stands for (or acts for) and replaces their earlier label on the run. A run the caller
 cannot read, of another org, past retention or with no record throws the 404
-`RESOURCE_NOT_FOUND` of a missing run. A note longer than `completion.feedbackNoteChars`
-(the server's `answer_feedback_note_chars`, 2,000 by default) throws the 422 with `reason`
-`note_too_long` and the `limit`; it is never cut. It resolves to the server's output
+`RESOURCE_NOT_FOUND` of a missing run. A note longer than the server's
+`answer_feedback_note_chars` at submit (2,000 by default; `completion.feedbackNoteChars` is
+its value when the answer finished, so a later change of the setting can move the bound)
+throws the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
+resolves to the server's output
 (`AnswerFeedback`: `run_id`, `label`, `labeler_kind`, `person` or `automation`,
 `recorded_at`, `drafts_opened`, the review drafts a person's `wrong` filed or found on the
 cited items, and `answer_report`, whether the label waits for the namespace's admins). An

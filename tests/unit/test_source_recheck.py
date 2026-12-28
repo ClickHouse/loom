@@ -627,6 +627,40 @@ def test_a_plans_asks_wait_at_most_the_live_timeout_together(
     assert deadlines == [105.0, 115.0]
 
 
+def test_a_plan_that_follows_another_waits_what_it_left_of_the_live_timeout(
+    mirror: _Mirror, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two plans of one request under a live timeout of 5 s: the first plan's ask waits
+    2 s, and the second plan follows it and checks 10 s later, so its ask ends 3 s after
+    it starts: the two plans wait the timeout once together."""
+    clock, deadlines = [100.0], []
+
+    async def recheck(
+        org: str, targets: Any, *, auth: Any, deadline: float
+    ) -> list[permission_recheck.RecheckOutcome]:
+        deadlines.append(deadline)
+        clock[0] += 2.0
+        return ["admits"] * len(targets)
+
+    monkeypatch.setattr(permission_recheck, "recheck", recheck)
+    monkeypatch.setattr(settings, "knowledge_live_search_timeout_s", 5.0)
+    frozen = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(plan_app, "time", frozen)
+    monkeypatch.setattr(permission_recheck, "time", frozen)
+
+    async def run() -> None:
+        first = await _plan()
+        await first.check([_candidate(1)])
+        clock[0] += 10.0  # the request's other work
+        second = await _plan()
+        second.follow([first])
+        await second.check([_candidate(2)])
+
+    with request_work.bind(request_work.RequestWork()), coverage_tally.collect():
+        asyncio.run(run())
+    assert deadlines == [105.0, 115.0]
+
+
 def test_a_check_made_while_a_copy_is_asked_about_takes_no_answer_for_it(
     mirror: _Mirror, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -25,11 +25,6 @@ async def run_pass() -> PassResult:
         else:
             log_pass_errors(logger, WORKER, result.errors)
         rec.outcome = outcome(result)
-    if result.held is None:
-        # A pass a dependency held stopped before the extraction leg: the last count stands.
-        metrics.set_mining_held(
-            notice=result.mining_held_notice, no_entry=result.mining_held_no_entry
-        )
     if result.tier_held is not None:
         metrics.set_tier_held(result.tier_held)
     if pg.enabled():
@@ -95,12 +90,6 @@ def outcome(result: PassResult) -> dict[str, int | bool | str]:
         "unconverted": result.unconverted,
         "skipped": result.skipped,
         "failed": result.failed,
-        "extracted": result.extracted,
-        "flagged_pinned": result.flagged_pinned,
-        "unextracted": result.unextracted,
-        "extract_deferred": result.extract_deferred,
-        "mining_held_notice": result.mining_held_notice,
-        "mining_held_no_entry": result.mining_held_no_entry,
         "cut": result.cut,
         "cut_reason": result.cut_reason,
         "held": held.get("dependency", ""),

@@ -498,6 +498,25 @@ async def test_a_linear_issue_reads_the_revision_its_turn_stamps(
     )
 
 
+async def test_a_linear_issue_reads_its_revision_under_the_source_s_history_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy written under other history fields reads changed, as its turn writes it
+    again; one under the fields in effect reads unchanged."""
+    _linear_issue(monkeypatch, _issue_state())
+    fields = ["status", "title"]
+    src = _team_source(kind_options={"issue_event_fields": fields})
+    digest = linear_kind.history_digest(fields)
+    for stored, revision in (
+        (ISSUE_UPDATED, f"{ISSUE_UPDATED}#{digest}"),
+        (f"{ISSUE_UPDATED}#{digest}", f"{ISSUE_UPDATED}#{digest}"),
+    ):
+        opts = _opts(upstream_id=ISSUE_ID, stored_revision=stored)
+        got = await native.linear_issue_item(src, ISSUE_ADDRESS, opts)
+        assert isinstance(got, ItemRead)
+        assert (got.revision, got.source_modified_at) == (revision, parse_iso_aware(ISSUE_UPDATED))
+
+
 @pytest.mark.parametrize(
     ("metadata", "kept"),
     [

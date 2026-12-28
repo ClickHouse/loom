@@ -12,7 +12,7 @@ from server.core import ch_params, governance_journal
 from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import delete_scoped
-from server.erasure.store.steps_held import held_params_of
+from server.erasure.store.steps_held import held_params_of, vector_rows_sql
 from server.erasure.store.steps_index_vectors import CHUNK_COPIES
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL, HELD_TARGETS_SQL, covered_sql
 
@@ -35,6 +35,7 @@ WAIT_KEYS_PAGE: Final = 10_000  # not a setting: (org, namespace) keys a discove
 # hold's own view lists them among the erasures waiting on it, since its release runs
 # them.
 DERIVED_SCOPES: Final = ("speaker_derived", "speaker_derived_scrub")
+DERIVED_ERASE, DERIVED_SCRUB = DERIVED_SCOPES
 _NOT_DERIVED: Final = "scope_type NOT IN {derived:Array(String)}"
 
 
@@ -276,7 +277,7 @@ async def derived_wait_counts(
             {
                 "org": org,
                 "ids": sorted(set(erasure_ids)),
-                "erase": DERIVED_SCOPES[0],
+                "erase": DERIVED_ERASE,
                 "kept": kept,
                 "per_item": per_item,
             },
@@ -310,7 +311,7 @@ async def derived_waiting(
                 "org": org,
                 "ns": sorted(set(namespaces)),
                 "id": erasure_id,
-                "erase": DERIVED_SCOPES[0],
+                "erase": DERIVED_ERASE,
                 "per_item": per_item,
                 "lim": limit,
             },
@@ -362,21 +363,24 @@ async def released_vectors_left(
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """Vector rows of `uris` still stored in the document index's build staging table
-    and in the index (`CHUNK_COPIES`, read in that order), per address, of `user_id`'s chunks
-    only when given (what a user's runner deleted): counted after a rebuild. A decision
-    read: an address with none left finishes its wait row."""
+    and in its graph tables (`CHUNK_COPIES`, read in that order), per address, of
+    `user_id`'s chunks only when given (what a user's runner deleted): counted after a
+    rebuild. A decision read: an address with none left finishes its wait row."""
     if not uris:
         return {}
     mine = " AND user_id = {uid:String}" if user_id else ""
+    where = (
+        "org = {org:String} AND namespace = {ns:String} "
+        f"AND source_uri IN {{uris:Array(String)}}{mine}"
+    )
     params = {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id}
     left: dict[str, int] = {}
     with sequential_reads(), decision_reads():
-        for table in CHUNK_COPIES:
+        for tables in CHUNK_COPIES:
             rows = await query_all_sliced(
                 _ch(ch),
-                f"SELECT source_uri, count() AS n FROM {table} WHERE org = {{org:String}} "
-                f"AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}{mine} "
-                "GROUP BY source_uri",
+                "SELECT source_uri, count() AS n FROM "
+                f"({vector_rows_sql('source_uri', where, tables)}) GROUP BY source_uri",
                 params,
                 "uris",
             )

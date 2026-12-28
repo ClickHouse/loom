@@ -4868,6 +4868,62 @@ async def test_the_stage_serves_a_revision_its_own_vectors_or_a_newer_copy_its_c
     assert await pg_memory.staged_vectors(org, ns, [revision(3, a)], "m") == [None]
 
 
+async def test_a_commit_marks_a_delivery_whose_search_document_follows_its_answer(
+    own_pg: Any, org: str
+) -> None:
+    """A revision committed owing its search document with no vectors staged is marked
+    `vectors_follow`; one with its writer's vectors staged, or a stub's empty ones, one
+    owing no search document and one whose writer sends its document under the commit's
+    lease (`follow_ups`: a restore's, a merge's) are not."""
+    from server.memory.store import pg_memory
+    from server.memory.store.pg_publish import audit_row_for
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    rows = [_written(org, ns, key, f"fact {key}") for key in ("follows", "staged", "stub", "row")]
+    ident = ("org", "namespace", "agent", "user_id", "session_id", "memory_key", "version")
+
+    def document(row: dict[str, Any], vector: list[float]) -> dict[str, Any]:
+        return {
+            **{c: row[c] for c in ident},
+            "embedding_model": "m",
+            "embedding": vector,
+            "memory_key_embedding": vector,
+        }
+
+    owed = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
+    await pg_memory.commit_versions(
+        rows,
+        [audit_row_for(r, request_id="", writer="") for r in rows],
+        writer="human:test",
+        rules=rules_off(rows),
+        protection=frozenset(),
+        targets=[owed, owed, owed, pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW],
+        documents=[document(rows[1], [0.5, 0.5]), document(rows[2], [])],
+    )
+    held = [_written(org, ns, "held", "fact held")]
+    await pg_memory.commit_versions(
+        held,
+        [audit_row_for(held[0], request_id="", writer="")],
+        writer="human:test",
+        rules=rules_off(held),
+        protection=frozenset(),
+        targets=owed,
+        follow_ups=True,
+    )
+    marks = await own_pg.fetch(
+        "SELECT j.memory_key, d.vectors_follow FROM loom.memory_deliveries d "
+        "JOIN loom.memory_journal j USING (org, namespace, seq) WHERE d.org = $1",
+        org,
+    )
+    assert {m["memory_key"]: m["vectors_follow"] for m in marks} == {
+        "follows": True,
+        "staged": False,
+        "stub": False,
+        "row": False,
+        "held": False,
+    }
+
+
 async def test_a_gap_below_the_journals_floor_answers_admission_moved(
     own_pg: Any, org: str
 ) -> None:
@@ -9689,7 +9745,12 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ]
     rows = snapshot_rows.checked_rows(
         snapshot_rows.restore_rows(
-            memories, org=org, target_namespace=ns, rebind_agent=None, version_base=1, actor="t"
+            [snapshot_rows.RestoredRow.as_sent(m) for m in memories],
+            org=org,
+            target_namespace=ns,
+            rebind_agent=None,
+            version_base=1,
+            actor="t",
         )
     )
     publish = pg_publish.publish
@@ -9707,7 +9768,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     ch = get_client()
     await ch.connect()
     try:
-        assert await snapshot_rows.insert_version_rows(rows, ch=ch) == (True, 0)
+        assert await snapshot_rows.insert_version_rows(rows, ch=ch) == (True, [])
     finally:
         await ch.disconnect()
         await pg.close_pool()
@@ -10215,7 +10276,26 @@ async def test_a_delayed_copy_holds_the_queue_only_for_readers_of_its_shadow(
     assert ("parked" if parked else repr(ns)) in str(refused.value)
 
 
-async def test_a_parked_memory_delivery_stops_only_its_proposal_queue(
+async def test_the_duplicate_list_sees_a_move_before_the_next_read(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    write = await call("memory.set", _set(ns, "old", "The support rotation is weekly"))
+    assert write.status_code == 200, write.text
+    await _published(pg_conn, org, ns)
+    moved = await call(
+        "memory.move", {"namespace": ns, "agent": "a", "from_key": "old", "to_key": "new"}
+    )
+    assert moved.status_code == 200, moved.text
+    # No intervening read or drain gives the publisher time to catch up.
+    response = await call("memory.dedup_list", {"namespace": ns})
+    assert response.status_code == 200, response.text
+    (group,) = response.json()["clusters"]
+    assert group["canonical_key"] == "new"
+    assert [row["memory_key"] for row in group["duplicates"]] == ["old"]
+
+
+async def test_a_parked_delivery_stops_only_its_namespaces_review_queues(
     call: Any, pg_conn: Any, org: str
 ) -> None:
     from server.memory.store.pg_memory import MEMORY_ROW
@@ -10244,8 +10324,15 @@ async def test_a_parked_memory_delivery_stops_only_its_proposal_queue(
             assert result.json()["detail"]["code"] == "PROJECTION_BEHIND", result.text
         other = await call("memory.proposals", {"namespace": ns + "-other"})
         assert other.status_code == 200 and not other.json()["proposals"]
+        duplicates = await call("memory.dedup_list", {"namespace": ns})
+        assert duplicates.status_code == 503, duplicates.text
+        assert duplicates.json()["detail"]["code"] == "PROJECTION_BEHIND", duplicates.text
+        other = await call("memory.dedup_list", {"namespace": ns + "-other"})
+        assert other.status_code == 200 and not other.json()["clusters"]
     finally:
         await pg_conn.execute(delivery, org, ns, seq, 0, "-infinity")
+    retry = await call("memory.dedup_list", {"namespace": ns})
+    assert retry.status_code == 200 and not retry.json()["clusters"]
     for count_only in (True, False):
         result = await call("memory.proposals", {"namespace": ns, "count_only": count_only})
         assert result.status_code == 200 and result.json()["total"] == 1

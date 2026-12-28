@@ -12,6 +12,7 @@ import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
+import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS, type EventKind } from "./discussion";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { MailboxVerdict } from "../api/knowledgeSources";
@@ -91,12 +92,12 @@ export interface KnowledgeSourceSync {
   /** The share of written documents the notifications' syncs wrote, 0 to 1; null until one
    *  wrote any and for anyone but a namespace admin, absent from an older server. */
   hint_share?: number | null;
-  /** Only on an assigned source: how many copies its last full listing no longer named
-   *  and did not retire, because they were more than the share one turn may retire; 0
-   *  when none is held. Absent from an older server. */
+  /** Only on an assigned source: how many documents its last full listing no longer
+   *  named and did not retire, because they were more than the share one turn may retire;
+   *  0 when none is held. Absent from an older server. */
   absent_held?: number;
-  /** With `absent_held` above 0: the copies the source held when that listing was
-   *  measured; 0 otherwise. Absent from an older server. */
+  /** With `absent_held` above 0: the documents the source held when that listing was
+   *  measured, an email thread once; 0 otherwise. Absent from an older server. */
   copies?: number;
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
    *  importing, and nobody verified it for more than a day; its copies are still stored.
@@ -905,6 +906,8 @@ export interface KnowledgeSource {
    *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
    *  absent otherwise. */
   exclude_authors?: string[] | null;
+  /** Who may publish rows drawn from the source's items; absent from an older server. */
+  disclosure?: "declassify_role" | "off";
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -925,8 +928,9 @@ export interface KnowledgeSource {
   /** How many documents the source's exclusion list keeps out of it; 0 for a source with
    *  no list and for a list the server cannot read. Absent from an older server. */
   excluded?: number;
-  /** Whether decisions are mined from the source's documents; false on a mirrored,
-   *  assigned or rolling Drive source, which is never mined. Absent from an older server. */
+  /** Whether decisions are mined from the source's documents; false on a mirrored or
+   *  rolling Drive source, which is never mined. An assigned source reads its controls'
+   *  switch. Absent from an older server. */
   mine_decisions?: boolean;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
@@ -1070,6 +1074,11 @@ export interface KnowledgeSourceKindOptions {
   /** github: title patterns whose open boards of the repositories' owners are proposed for
    *  approval, at most BOARD_RULES_MAX; absent from an older server. */
   board_rules?: string[] | null;
+  /** github, and linear team or workspace items: the fields of each issue's history shown as
+   *  History turns after its comments (`EVENT_FIELDS` of the kind); an entry answers the stored
+   *  list, the kind's default when none is stored, and an older server none. [] reads no
+   *  history. */
+  issue_event_fields?: string[] | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -1128,7 +1137,8 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
 }
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored, assigned or rolling source is never mined. */
+ *  that states the value. A mirrored or rolling source is never mined; an assigned
+ *  source's switch is set by `mine_decisions` sent alone. */
 export function hasMiningSwitch(
   s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
 ): boolean {
@@ -3123,7 +3133,7 @@ export const RETIREMENT_HELD = "Retirement held";
  *  (`sync.profile_changed`). */
 export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
 
-/** What an assigned source's row says while a retirement is held: how many copies its
+/** What an assigned source's row says while a retirement is held: how many documents its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
 export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "copies">): string {
@@ -3884,6 +3894,9 @@ export interface SourceForm {
   privateTeamsAttested: boolean;
   /** linear, teams or workspace: whether an archived issue is kept or retired. */
   archived: ArchivedChoice;
+  /** github and linear, teams or workspace: the history fields ticked; null keeps the kind's
+   *  default, which the add then leaves out. */
+  historyFields: string[] | null;
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
@@ -4107,6 +4120,7 @@ export function emptySourceForm(): SourceForm {
     privateTeams: "",
     privateTeamsAttested: false,
     archived: "keep",
+    historyFields: null,
     pages: "",
     databases: "",
     notionWorkspace: false,
@@ -5222,6 +5236,43 @@ export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
 }
 
+/** The tracker kind whose issue history a shared add's source reads: a github source, or a
+ *  linear one of teams or the workspace; null for any other. */
+export function historyKind(f: SourceForm): EventKind | null {
+  if (f.credentialMode !== "shared") return null;
+  return f.kind === "github" ? "github" : linearTeams(f) ? "linear" : null;
+}
+
+/** `fields` in the kind's order, each once. */
+export function orderedFields(kind: EventKind, fields: readonly string[]): string[] {
+  return EVENT_FIELDS[kind].filter((f) => fields.includes(f));
+}
+
+/** Whether two lists of history fields name the same fields. */
+export function sameFields(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((f) => b.includes(f));
+}
+
+/** `issue_event_fields` as an add sends it: only when the ticked fields differ from the
+ *  kind's default, so an add that keeps it waits for no rolling upgrade. */
+export function historyFieldsBody(
+  kind: EventKind | null,
+  fields: readonly string[] | null,
+): { issue_event_fields?: string[] } {
+  if (kind === null || fields === null || sameFields(fields, DEFAULT_EVENT_FIELDS[kind])) return {};
+  return { issue_event_fields: orderedFields(kind, fields) };
+}
+
+/** A stored source's history fields as its entry answers them, and its kind; null for a
+ *  source that reads no issue history, or from a server that does not answer them. */
+export function storedHistoryFields(
+  s: Pick<KnowledgeSource, "kind" | "kind_options">,
+): { kind: EventKind; fields: string[] } | null {
+  const fields = s.kind_options?.issue_event_fields;
+  if (!Array.isArray(fields) || (s.kind !== "github" && s.kind !== "linear")) return null;
+  return { kind: s.kind, fields: orderedFields(s.kind, fields) };
+}
+
 /** A shared add's `kind_options`: the author tags chosen, on gdrive the comments ticked, on
  *  github the private repositories' statement, and on a tracker source of teams the
  *  archived issues retired and who reads the private teams, with the attestation for
@@ -5233,6 +5284,7 @@ function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOpti
     ...(f.kind === "gdrive" && f.comments ? { include_comments: true } : {}),
     ...(f.kind === "github" && f.privateAttested ? { private_repositories_attested: true } : {}),
     ...(teams && f.archived === "retire" ? { archived: "retire" as const } : {}),
+    ...historyFieldsBody(historyKind(f), f.historyFields),
     ...(teams && f.privateTeams ? { private_teams: { access: f.privateTeams } } : {}),
     ...(teams && f.privateTeams === "namespace" && f.privateTeamsAttested ? { private_teams_attested: true } : {}),
   };
@@ -5828,6 +5880,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   tier: "the environment tier",
   tier_override_reason: "the tier override reason",
   unfurl: "the unfurl setting",
+  disclosure: "the disclosure setting",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`

@@ -51,13 +51,14 @@ class Writes:
 
     w: PerItemWorld
 
-    async def read(self, *items: ItemRef) -> None:
-        """x's reads of `items`, as item entries under x's writer identity key."""
+    async def read(self, *items: ItemRef, key: str = KEY) -> None:
+        """x's reads of `items`, as item entries under x's writer identity key `key`, that
+        of x's writer token's session unless named."""
         ident = run_reads.Ident(actor="x")
         rows = [
             run_reads._row(
                 self.w.org,
-                KEY,
+                key,
                 ITEM,
                 i.mirror,
                 0,
@@ -134,6 +135,31 @@ class Writes:
             {"org": self.w.org, "id": item_set_id},
         )
         return {ItemRef(str(r["mirror"]), str(r["source_uri"])) for r in rows}
+
+
+async def around_a_read(writes: Writes) -> list[str]:
+    """Writes into `eng` around x's read of `P`. Before it, x's plain `revised` and
+    `beside`. After it, x's `labelled-note` asked labelled, `kept-note` kept for x, a
+    labelled revision of `revised`, stored in the shadow, which tombstones its version in
+    `eng`, and `beside` kept for x, which leaves the shared row live; then bot w's plain
+    `office`, which declares no read. Returns the request ids of x's four writes after the
+    read."""
+    w = writes.w
+    for key in ("revised", "beside"):
+        await writes.ok(key, f"The {key} note.")
+    await writes.read(w.item_p)
+    text = "The list price rises four percent next quarter."
+    after = [
+        await writes.set("labelled-note", text, per_item_outcome="labelled"),
+        await writes.set("kept-note", text),
+        await writes.set("revised", text, per_item_outcome="labelled"),
+        await writes.set("beside", text),
+    ]
+    assert [r.status_code for r in after] == [200] * 4, [r.text[:400] for r in after]
+    assert after[-1].json()["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "office", "labels": []}
+    await w.ok("w", "memory.set", {**body, "value": "The office opens at eight."})
+    return [r.headers["X-Request-Id"] for r in after]
 
 
 def detail(r: httpx.Response) -> dict[str, Any]:

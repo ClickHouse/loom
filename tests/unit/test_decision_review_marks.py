@@ -127,11 +127,13 @@ class _Marks:
                 head.session_id,
                 json.dumps(RECORD),
                 T0 - timedelta(days=2),
+                "derived",
             )
 
-        async def rewrite_decision(row, writer, payload, *, tags, if_match_sha256):
+        async def rewrite_decision(row, writer, payload, *, tags, if_match_sha256, valid_at):
             head = op.head
             assert row.memory_id == head.memory_id
+            assert valid_at is None  # a correction keeps when the decision took effect
             if served_content_sha256(head.value) != if_match_sha256:
                 raise HTTPException(409, detail={"code": "PRECONDITION_FAILED"})
             marks.rewrites.append({"payload": payload, "tags": tags, "sha": if_match_sha256})
@@ -292,7 +294,7 @@ async def test_a_correction_whose_record_read_finds_the_decision_gone_answers_as
 
 @pytest.mark.parametrize(
     "found",
-    [None, WriterRecord("another-agent", "-", "-", json.dumps(RECORD), T0)],
+    [None, WriterRecord("another-agent", "-", "-", json.dumps(RECORD), T0, "derived")],
     ids=["none", "other-writer"],
 )
 async def test_a_correction_whose_writer_has_no_live_record_answers_its_not_found(
@@ -675,4 +677,4 @@ async def test_the_leg_takes_no_lease_for_a_rejected_decision_whose_edges_all_ca
 
 def test_the_reject_text_names_the_review_and_never_the_reason() -> None:
     assert reject_reason_text("r1") == "marked wrong in review r1"
-    assert ERROR_COPY["use_decision_review"].startswith("A decision mined from a meeting")
+    assert ERROR_COPY["use_decision_review"].startswith("A decision mined from a source's")

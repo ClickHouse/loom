@@ -45,6 +45,7 @@ _CENSUSES: dict[tuple[str, str], Literal["keys", "values"]] = {
     ("server/core/governance_fields.py", "GOVERNED_SETTINGS"): "keys",
     ("server/llm/job_models.py", "NOT_JOBS"): "keys",
     ("server/knowledge/domain/archive_jobs.py", "ARCHIVE_SETTINGS"): "values",
+    ("server/memory/app/ask/handler.py", "_PROBATION_HOLD"): "keys",
 }
 
 
@@ -95,9 +96,9 @@ def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[st
     census that `_CENSUSES` names for `path`, the module's path from the repository root,
     on the side `_CENSUSES` gives for it (the governance inventory's `GOVERNED_SETTINGS`,
     which names a setting whose override it classifies, `job_models.NOT_JOBS`, which says
-    why a model setting has no job, and `archive_jobs.ARCHIVE_SETTINGS`, the setting
-    behind an archive import's count): the second, the third and the last read no
-    setting.
+    why a model setting has no job, `archive_jobs.ARCHIVE_SETTINGS`, the setting behind an
+    archive import's count, and the ask's `_PROBATION_HOLD`, the setting an ask reads once
+    and hashes as it read it): the second, the third and the last read no setting.
     `where` is "call" for a read in a plain function body."""
     out: list[tuple[str, int, str]] = []
     not_reads = (

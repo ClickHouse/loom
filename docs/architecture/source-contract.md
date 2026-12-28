@@ -311,9 +311,10 @@ either.
 
 A claim answered `none` lists, among its attention, each mirrored source whose
 `document_permissions` the probe failed, or that no probe has proven while the worker
-lists no `qualify_canary`, as `qualification_required`. A probe that read nothing is no
-failure here: the next run reads again. Its turns go on, each copy read through its own
-access list.
+lists no `qualify_canary`, as `qualification_required`. A push source is never among
+them: its owner sends each access list, and no probe reads one. A probe that read
+nothing is no failure here: the next run reads again. Its turns go on, each copy read
+through its own access list.
 
 ### Requalify
 

@@ -372,13 +372,16 @@ async def with_branch_name(
     the gate authorizes the namespace it names, as it authorizes any other. A name
     that is not that form, or names no repository, is left for the gate to refuse; a
     restricted or closed repository the caller is kept from (`namespace_membership.kept_from`)
-    counts as none.
+    counts as none. No branch is read for a grants-only bot's call of an op the gate
+    refuses whatever it names (`bot_flags.refuses_op`): the gate refuses the name as given.
     Raises UnknownBranchError for a branch the caller cannot read, and the gate's
     PermissionError, marked `unverified`, when a read check could not run. A copy."""
     from server.transport import namespace_resolve as nr
 
     name = args.get("namespace")
     if not (isinstance(name, str) and "@" in name and nr.names_branch(op.name)):
+        return args
+    if auth is not None and bot_flags.refuses_op(auth, op):
         return args
     org = resolve_org(op, args.get("org"), auth)
     if org is None:
@@ -522,17 +525,17 @@ async def audience(
     field in `ignored_args`. Beside it, what a content reply's coverage says of the
     consent behind the read (`consent.delegation_state`); the transport binds both
     (`reach.bound`). A refusal is raised for the transport to answer and ledger, a
-    token's `audience_bound` and a bot's missing audience (`AudienceRequiredError`)
-    counted in `loom.auth.refusals` too, and a bot row that cannot be read answers 503
-    before anything is read. A token that may not act in the call's org, and a
-    grants-only bot calling an op the gate refuses it whatever the call names
-    (`bot_flags.refuses_op`), read for themselves: `authorize` refuses them next, and no
-    group or person is looked up for them, so the answer never tells whether one exists,
-    or has a member. A token pinned to one user's rows, which `read_scope` refuses under
-    an audience that narrows the read, is refused `audience_user_rows` before its
-    audience is looked up, for the same reason, unless the audience is
-    `user:<the person it reads as>`, spelled as the request names that person
-    (`reach.resolve`); as `read_scope`'s, that refusal is not counted in
+    token's `audience_bound`, a public client's `audience_not_permitted` and a bot's
+    missing audience (`AudienceRequiredError`) counted in `loom.auth.refusals` too, and
+    a bot row that cannot be read answers 503 before anything is read. A token that may
+    not act in the call's org, and a grants-only bot calling an op the gate refuses it
+    whatever the call names (`bot_flags.refuses_op`), read for themselves: `authorize`
+    refuses them next, and no group or person is looked up for them, so the answer never
+    tells whether one exists, or has a member. A token pinned to one user's rows, which
+    `read_scope` refuses under an audience that narrows the read, is refused
+    `audience_user_rows` before its audience is looked up, for the same reason, unless
+    the audience is `user:<the person it reads as>`, spelled as the request names that
+    person (`reach.resolve`); as `read_scope`'s, that refusal is not counted in
     `loom.auth.refusals`."""
     from server.auth import consent
     from server.auth.authz import may_act_in_org
@@ -819,7 +822,7 @@ async def handled(
     answer changes nothing. After the handler, a read by a bot that can write whose record
     was not stored is refused, and its answer is dropped with its read receipts and the
     writes it leaves, which wait for the record (`read_receipts.holding`); a call that
-    writes (`content_writes.WRITES`) is never refused then. A reply of a request whose
+    writes (`content_writes.writes`) is never refused then. A reply of a request whose
     label scopes let in a derived shadow names each such shadow as its target
     (`label_scope.present_answer`), after the record took the stored names."""
     from server.memory.app import read_receipts, run_reads

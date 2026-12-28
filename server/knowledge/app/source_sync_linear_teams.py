@@ -35,14 +35,20 @@ its last page was handled with nothing waiting, to the newest change its first p
 showed, never past that read's start less the skew margin.
 
 An issue whose stored copy has the listed revision is skipped without a fetch; a
-changed one has every comment read and is written through `native_write`, so the
-namespace's speaker suppression and keep-out apply to every write. An issue a stream
-shows in the trash is retired at once, decided by its own record (`lookup`), and one
-archived is kept, marked archived, or retired when the source says so (`archived`,
-decided by that `rule`); either is written again once it comes back. Each other data set
-has a stream of its own over the visible teams whose items name it. A full turn reads
-every copy of the source; an incremental one counts them by team and data set and reads
-a page's copies as it reaches them.
+changed one has every comment read and, once every live process writes event turns, its
+history in the source's `issue_event_fields`, the newest page of it with the first page
+of comments and the rest after (`linear.issue_history`), and is written through
+`native_write`, so the namespace's speaker suppression and keep-out apply to every
+write. Its revision carries the digest of those fields once they are not the default
+(`kind.history_digest`): while the digest the last whole full listing recorded differs,
+each turn is full, and its listing fetches again every issue whose copy carries another,
+so a changed list writes each stored issue again. An issue a stream shows in the trash
+is retired at once, decided by its own record (`lookup`), and one archived is kept,
+marked archived, or retired when the source says so (`archived`, decided by that
+`rule`); either is written again once it comes back. Each other data set has a stream
+of its own over the visible teams whose items name it. A full turn reads every copy of
+the source; an incremental one counts them by team and data set and reads a page's
+copies as it reaches them.
 
 An issue moved out of the teams the turn reads leaves their streams, so before them a
 turn reads the moves stream: the issues changed in every other team since its stamp, by
@@ -134,6 +140,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, kinds, source_fields
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
 from server.knowledge.domain.kinds import linear as kind
+from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY, NO_HISTORY, IssueHistory
 from server.knowledge.domain.kinds.linear import (
     TEAM_ARCHIVED,
     TEAM_NOT_VISIBLE,
@@ -157,6 +164,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import documents
 from server.knowledge.store import sources as store
+from server.observability.metrics import record_issue_events_folded
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
@@ -178,6 +186,9 @@ _RECONCILE_CUT = "reconcile_cut"
 # A team entry's mark: the address of the last stored issue its reconcile under way
 # counted, where the next turn resumes it.
 _RECONCILE_AFTER = "reconcile_after"
+# The history digest of the issues the last whole full listing wrote (`kind.history_digest`):
+# while the source's differs, every turn is full.
+HISTORY_DIGEST = "history_digest"
 # A private team's `acl_state` on a source that keeps its copies for its members.
 ACL_OK, ACL_UNREAD, ACL_OVER_LIMIT = "ok", "unread", "members_over_limit"
 _DROPPED = "dropped"  # the scan of `_retire_dropped`, besides one per container
@@ -253,6 +264,14 @@ class _Turn:
     # Issues a lookup found archived, which the source retires (`rule`).
     ruled: set[str] = field(default_factory=set)
     reconciled: int = 0  # teams whose stored issues' comments were all counted
+    # The fields of each written issue's history the turn reads; () reads none.
+    history: tuple[str, ...] = ()
+    # The digest of the source's history fields its issues' revisions carry, and the one
+    # the last whole full listing recorded (`HISTORY_DIGEST`).
+    digest: str = ""
+    listed_digest: str = ""
+    events: int = 0  # field changes the turn's written issues hold
+    events_folded: int = 0  # and those their documents leave out
     # Which publication was owed when a source in the mirror read its copies, empty when
     # none (`documents.publications_owed`): a head not in ClickHouse yet was not among
     # them, so the turn vouches for no list.
@@ -284,9 +303,17 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     goes into the sync state whatever its ending."""
     detail = json_object(state.get("detail", ""))
     result = sync.TurnResult()
-    result.full = bool(detail.get("full")) or sync.full_due(detail)
+    t = _Turn(
+        src,
+        run,
+        result,
+        cycle=source_sync_mirror.ListsCycle.of(detail),
+        digest=kind.history_digest(kinds.option(src, EVENT_FIELDS_KEY)),
+        listed_digest=str(detail.get(HISTORY_DIGEST) or ""),
+    )
+    # A changed list of history fields changed every issue's revision.
+    result.full = bool(detail.get("full")) or sync.full_due(detail) or t.digest != t.listed_digest
     sync.start_waits(result, detail)
-    t = _Turn(src, run, result, cycle=source_sync_mirror.ListsCycle.of(detail))
     t.every = result.full or t.mirrored
     t.streams = _entries(detail.get(STREAMS))
     t.sets = _entries(detail.get(SETS))
@@ -309,6 +336,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         _failed(t, e)
         return result
     await _read_copies(t)
+    t.history = await sync.issue_history_fields(src)
     held = {c for c, n in t.counts.items() if n}
     reads = bool(kind.private_reads(src))
     t.teams = _teams(src, listed, _entries(detail.get(TEAMS)), held, reads=reads)
@@ -692,7 +720,7 @@ async def _issue(t: _Turn, node: dict[str, Any], hint: str, *, refetch: bool = F
     f = {
         "id": node_id,
         "name": f"{node.get('identifier') or ''} {node.get('title') or ''}".strip(),
-        "modifiedTime": kind.revision_of(node, kind.later(hint, held)),
+        "modifiedTime": kind.revision_of(node, kind.later(hint, held), t.digest),
         "webViewLink": str(node.get("url") or ""),
     }
     meta = ItemMeta(
@@ -798,12 +826,23 @@ async def _item(
 async def _write_issue(t: _Turn, node: dict[str, Any], f: dict[str, Any], team_id: str) -> str:
     """Read every comment of an issue, compose it and write it: `written`, `skipped`,
     `waiting`, `given_up`, `held` or `stop`, as `sync.sync_item` expects."""
+    history = NO_HISTORY
     try:
-        comments = await linear.issue_comments(t.key, str(node["id"]))
+        comments, first = await linear.issue_comments(
+            t.key, str(node["id"]), history=bool(t.history)
+        )
+        if t.history:
+            history = await _history(t, node, first)
     except linear.LinearError as e:
         return _fetch_failed(t, f, e)
     doc = kind.issue_document(
-        t.org_id, node, comments, revision=f["modifiedTime"], max_bytes=DOCUMENT_MAX_BYTES
+        t.org_id,
+        node,
+        comments,
+        revision=f["modifiedTime"],
+        max_bytes=DOCUMENT_MAX_BYTES,
+        history=history,
+        events_max=settings.knowledge_issue_events_max,
     )
     if doc is None:
         return sync.counted(t.result, False)
@@ -817,7 +856,22 @@ async def _write_issue(t: _Turn, node: dict[str, Any], f: dict[str, Any], team_i
             *(str(c.get("updatedAt") or "") for c in comments)
         ),
     }
-    return await _write(t, f, _placed(t, doc, team_id), extra)
+    out = await _write(t, f, _placed(t, doc, team_id), extra)
+    if out == "written":
+        folded = doc.counts.get("events_folded", 0)
+        t.events += len(history.events)
+        t.events_folded += folded
+        record_issue_events_folded(folded)
+    return out
+
+
+async def _history(t: _Turn, node: Mapping[str, Any], first: dict[str, Any]) -> IssueHistory:
+    """The issue's field changes of the source's history fields: its whole history, or
+    past the read bound its newest nodes and its oldest page, read on from the newest page
+    its first comment page answered (`linear.issue_history`)."""
+    newest, oldest = await linear.issue_history(t.key, str(node["id"]), first)
+    url = str(node.get("url") or "")
+    return kind.history_of(newest, oldest, t.history, issue_url=url)
 
 
 def _placed(t: _Turn, doc: kinds.NativeDocument, container: str) -> kinds.NativeDocument:
@@ -1038,7 +1092,9 @@ async def _full_listing(t: _Turn) -> None:
     turn read, while the pass lasts, and settle each one listed whole before the next
     (`_reconcile`); then look up each copy of a team the team listing lacked. A withheld
     team's ids are counted alone. Teams go oldest settled first (`listed_at`, which moves
-    once a team is settled), so a pass that ends first settles the others next time."""
+    once a team is settled), so a pass that ends first settles the others next time. One
+    that lists and settles every one records the history digest its issues now carry."""
+    whole = True
     copies = t.by_container
     teams = sorted(
         (
@@ -1054,21 +1110,14 @@ async def _full_listing(t: _Turn) -> None:
         if out == "stop":
             return
         if out == "failed":
+            whole = False
             continue  # nothing of this team is retired or fetched again
         entry = t.teams[team_id]
         if entry["status"] == TEAM_PRIVATE:
             entry.update(withheld=str(len(nodes)), listed_at=utc_now().isoformat())
             continue
         entry["withheld"] = "0"
-        listed: dict[str, str] = {}
-        again: list[str] = []
-        for node in nodes:
-            if node.get("trashed") or (node.get("archivedAt") and kind.retires_archived(t.src)):
-                continue  # absent: its own lookup decides
-            node_id = str(node["id"])
-            listed[node_id] = t.uri("issue", node_id)
-            if _stale(t, node, listed[node_id]):
-                again.append(node_id)
+        listed, again = _listed_issues(t, nodes)
         if not await _reconcile(t, team_id, copies.get(team_id, []), listed, issue_gone, again):
             return
         entry["listed_at"] = utc_now().isoformat()
@@ -1082,6 +1131,7 @@ async def _full_listing(t: _Turn) -> None:
         if out == "stop":
             return
         if out == "failed":
+            whole = False
             continue
         # A document's address is its link, which the id listing lacks: one with a copy is
         # listed at the copy's address.
@@ -1109,6 +1159,24 @@ async def _full_listing(t: _Turn) -> None:
             t, team_id, copies[team_id], {}, issue_gone, []
         ):
             return
+    if whole and t.digest != t.listed_digest:
+        t.result.kind_state[HISTORY_DIGEST] = t.digest
+
+
+def _listed_issues(t: _Turn, nodes: Nodes) -> tuple[dict[str, str], list[str]]:
+    """A team's listed issues by id with their addresses, and the ids to fetch again
+    (`_stale`); one trashed, or archived on a source that retires archived issues, is
+    left out: its own lookup decides."""
+    listed: dict[str, str] = {}
+    again: list[str] = []
+    for node in nodes:
+        if node.get("trashed") or (node.get("archivedAt") and kind.retires_archived(t.src)):
+            continue
+        node_id = str(node["id"])
+        listed[node_id] = t.uri("issue", node_id)
+        if _stale(t, node, listed[node_id], t.digest):
+            again.append(node_id)
+    return listed, again
 
 
 async def _ids(t: _Turn, page: IdPage) -> tuple[str, Nodes]:
@@ -1140,9 +1208,10 @@ async def _pages(t: _Turn, page: IdPage, take: Callable[[Nodes], None]) -> str:
         seen.add(after)
 
 
-def _stale(t: _Turn, node: Mapping[str, Any], uri: str) -> bool:
+def _stale(t: _Turn, node: Mapping[str, Any], uri: str, digest: str = "") -> bool:
     """Whether a listed node is fetched again: the turn did not handle it, and it has no
-    copy (at `uri`, when known), or one older than its listed change."""
+    copy (at `uri`, when known), or one older than its listed change or, an issue's, under
+    another history `digest`."""
     node_id = str(node["id"])
     if node_id in t.handled:
         return False
@@ -1150,6 +1219,8 @@ def _stale(t: _Turn, node: Mapping[str, Any], uri: str) -> bool:
     if prior is None or (uri and prior["source_uri"] != uri):
         return True
     stored = prior["source_revision"]
+    if kind.digest_of(stored) != digest:
+        return True
     return kind.later(str(node.get("updatedAt") or ""), stored) != stored
 
 
@@ -1713,7 +1784,7 @@ def _record(t: _Turn) -> None:
     t.result.newest = max((s for s in stamps if sync.valid_stamp(s)), default="")
     log.info(
         "linear teams turn %s/%s: written=%d withheld=%d removed=%d private_teams=%d "
-        "unread_acl=%d reconciled=%d",
+        "unread_acl=%d reconciled=%d events=%d events_folded=%d",
         t.src.namespace,
         t.src.name,
         t.written,
@@ -1722,6 +1793,8 @@ def _record(t: _Turn) -> None:
         sum(bool(t.teams[i]["private"]) for i in t.reading),
         sum(members is None for members in t.members.values()),
         t.reconciled,
+        t.events,
+        t.events_folded,
     )
 
 

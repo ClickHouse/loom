@@ -380,6 +380,14 @@ def prec_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return env
 
 
+async def _shape(asked: MemoryAskInput, under: Any) -> str:
+    """The shape of `asked` under the settings `under`, hashed by an ask that read the
+    probation hold on, as it is by default."""
+    from server.memory.app.ask.handler import ask_shape_sha256
+
+    return await ask_shape_sha256(asked, under, held_out=True)
+
+
 async def _ask(**overrides: Any):
     from tests.unit.test_memory_ask import _run
 
@@ -614,29 +622,27 @@ async def test_uncited_or_hedged_answers_are_not_stored(prec_env) -> None:
 
 
 async def test_ask_shape_carries_the_user_and_session_the_read_filters_on() -> None:
-    from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import settings
     from tests.unit.test_memory_ask import _input
 
-    base = await ask_shape_sha256(_input(), settings)
-    assert base == await ask_shape_sha256(
+    base = await _shape(_input(), settings)
+    assert base == await _shape(
         _input(query="something else", org="o2", namespace="n2", run_id="r1"), settings
     )
     # A body user filters the read under namespace scope too: its own precedent.
-    assert base != await ask_shape_sha256(_input(user_id="alice"), settings)
-    assert await ask_shape_sha256(_input(user_id="alice"), settings) != await ask_shape_sha256(
+    assert base != await _shape(_input(user_id="alice"), settings)
+    assert await _shape(_input(user_id="alice"), settings) != await _shape(
         _input(user_id="bob"), settings
     )
-    assert base != await ask_shape_sha256(_input(top_k=7), settings)
-    assert base != await ask_shape_sha256(_input(search_mode="semantic"), settings)
-    own = await ask_shape_sha256(_input(read_scope="own_user", user_id="alice"), settings)
-    assert own != await ask_shape_sha256(_input(read_scope="own_user", user_id="bob"), settings)
+    assert base != await _shape(_input(top_k=7), settings)
+    assert base != await _shape(_input(search_mode="semantic"), settings)
+    own = await _shape(_input(read_scope="own_user", user_id="alice"), settings)
+    assert own != await _shape(_input(read_scope="own_user", user_id="bob"), settings)
 
 
 async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     """A setting at its default leaves the shape as it was, so a release that adds one
     keeps the stored precedents; a value off the default is a different shape."""
-    from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import Settings
     from tests.unit.test_memory_ask import _input
 
@@ -644,15 +650,126 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     at_default = base.model_copy(update={"memory_ask_world_knowledge": "forbid"})
     allow = base.model_copy(update={"memory_ask_world_knowledge": "allow"})
     assert Settings.model_fields["memory_ask_world_knowledge"].default == "forbid"
-    assert await ask_shape_sha256(_input(), base) == await ask_shape_sha256(_input(), at_default)
-    assert await ask_shape_sha256(_input(), base) != await ask_shape_sha256(_input(), allow)
-    # At every default the digest is the request's and its label scope's alone, with no
-    # settings key: a release that adds a setting keeps the stored precedents.
+    assert await _shape(_input(), base) == await _shape(_input(), at_default)
+    assert await _shape(_input(), base) != await _shape(_input(), allow)
+    # At every default the digest is the request's, its label scope's, the mark of the
+    # probation hold and the mark that its ask read no raw turn alone, with no settings
+    # key: a release that adds a setting keeps the stored precedents.
     excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
     request = _input().model_dump(exclude=excluded, exclude_defaults=True)
     request["label_scope"] = {"beside": []}
+    request["held_turns"] = True
+    request["read_no_turn"] = True
     canonical = json.dumps(request, sort_keys=True, default=str, separators=(",", ":"))
-    assert await ask_shape_sha256(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
+    assert await _shape(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
+
+
+async def test_ask_shape_marks_the_probation_hold() -> None:
+    """While probation holds rows out the shape carries a mark, so the key of an answer
+    stored by a build that held no raw turn out, which hashed none, matches no ask made
+    under the hold; with the hold off the shape carries the setting's value and no such
+    mark. The hold hashed is the one the ask read (`held_out`), whatever the live setting
+    reads when the shape is hashed. Fails when an answer such a build wrote from an
+    `external` turn is served under the hold, or when the shape reads the setting again."""
+    from server.memory.app.ask.handler import ask_shape_sha256
+    from server.settings import Settings
+    from tests.unit.test_memory_ask import _input
+
+    def digest(shape: dict[str, Any]) -> str:
+        canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    hold_on = Settings(_env_file=None)  # type: ignore[call-arg]
+    hold_off = hold_on.model_copy(update={"memory_ask_exclude_unverified_external": False})
+    excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
+    unmarked = _input().model_dump(exclude=excluded, exclude_defaults=True)
+    unmarked["label_scope"] = {"beside": []}
+    unmarked["read_no_turn"] = True
+    marked = digest({**unmarked, "held_turns": True})
+    off = digest({**unmarked, "settings": {"memory_ask_exclude_unverified_external": False}})
+    assert marked != digest(unmarked) != off
+    for live in (hold_on, hold_off):
+        assert await ask_shape_sha256(_input(), live, held_out=True) == marked
+        assert await ask_shape_sha256(_input(), live, held_out=False) == off
+
+
+@pytest.mark.asyncio
+async def test_an_ask_reads_the_probation_hold_once_for_its_key_and_its_legs(
+    prec_env, settings_override, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hold is a live setting an ask reads once. The second ask here starts with it
+    on and an override turns it off right after the stored answer's key is hashed: that
+    key is the one an ask made wholly under the hold hashes, the pool still holds the
+    unattested `external` row out, and each reader that takes the hold is handed it as
+    on. Fails when a leg reads the setting again."""
+    from server.memory.app import deep_evidence, precedents
+    from server.memory.app.ask import handler
+    from server.settings import settings
+    from tests.unit.test_memory_ask import _hit
+
+    assert settings.memory_ask_exclude_unverified_external is True
+    page = _hit("vendor_page", excerpt="the vendor page says green")
+    prec_env.hits.append(page.model_copy(update={"source_class": "external"}))
+    hash_key = handler._ask_precedent
+    shapes: list[str] = []
+    handed: dict[str, bool] = {}
+
+    async def keyed(*args: Any, **kwargs: Any) -> Any:
+        key, shape, scopes = await hash_key(*args, **kwargs)
+        shapes.append(shape)
+        if len(shapes) == 2:
+            settings_override(memory_ask_exclude_unverified_external=False)
+        return key, shape, scopes
+
+    def recording(name: str, result: Any) -> Any:
+        async def read(*_args: Any, held_out: bool, **_kwargs: Any) -> Any:
+            handed[name] = held_out
+            return result
+
+        return read
+
+    monkeypatch.setattr(handler, "_ask_precedent", keyed)
+    monkeypatch.setattr(precedents, "fast_reuse", recording("served before retrieval", None))
+    monkeypatch.setattr(precedents, "reuse", recording("served for the window", None))
+    monkeypatch.setattr(deep_evidence, "fetch_raw_evidence", recording("deep pass", []))
+
+    await _ask(depth="raw")
+    assert set(handed.values()) == {True} and len(handed) == 3
+    handed.clear()
+    out = await _ask(depth="raw")
+    assert settings.memory_ask_exclude_unverified_external is False
+    assert handed == {
+        "served before retrieval": True,
+        "served for the window": True,
+        "deep pass": True,
+    }
+    assert [h.memory_key for h in out.results] == ["m1", "m2"]
+    assert not any("vendor page" in user for _system, user in prec_env.llm.calls)
+    await _ask(depth="raw")
+    under_the_hold, overridden, hold_off = shapes
+    assert overridden == under_the_hold != hold_off
+
+
+def test_a_label_scope_shapes_a_precedent_as_stored_precedents_were_hashed() -> None:
+    """Fails when the JSON of a scope that is not plain changes, such as `admit`'s entries
+    nested another way: every precedent stored under such a scope would stop matching. The
+    order of the person entries across processes is `test_label_scope`'s digest test."""
+    from server.core.label_scope import AdmitContext, LabelScope
+    from server.memory.app.ask.handler import _label_shape
+
+    held = frozenset({"g2#0", "g1#0"})
+    admit = AdmitContext(
+        allowed=held, reader="p@o.test", bot="bot", audience="user:p@o.test", writer="bot:fam"
+    )
+    scope = LabelScope(
+        targets=("a",), shadows={"a~derived": (5,)}, allowed=held, org="o", admit=admit
+    )
+    shape = json.dumps(_label_shape("a", {"a": scope}), sort_keys=True, separators=(",", ":"))
+    assert shape == (
+        '{"scopes":[[["a"],[],false,[["a~derived",[5]]],["g1#0","g2#0"],[],"o",'
+        '[["g1#0","g2#0"],[["user:p@o.test","user:p@o.test/bot"],"user:p@o.test/"],'
+        '"user:bot:fam#kept"],[],[],"",null]]}'
+    )
 
 
 @pytest.mark.asyncio
@@ -992,7 +1109,7 @@ async def test_an_ask_that_shows_source_passages_keeps_no_precedent_under_the_ho
     from server.memory.app.ask import pipeline
 
     with monkeypatch.context() as older:
-        older.setattr(pipeline, "_shows_held_passages", lambda _input: False)
+        older.setattr(pipeline, "_shows_held_passages", lambda _input, _held: False)
         await _ask(bodies="source")
     assert len(fast_env.inserts) == 1
     second = await _ask(bodies="source")
@@ -1265,7 +1382,6 @@ async def test_a_retrieving_hit_moves_the_retrieval_time_so_the_next_ask_is_fast
 async def test_an_operational_setting_leaves_the_shape_as_it_was() -> None:
     """A timeout, a wait or retry bound or a cache lifetime changes no stored answer:
     raising one during an incident keeps every stored precedent."""
-    from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import Settings
     from tests.unit.test_memory_ask import _input
 
@@ -1279,9 +1395,7 @@ async def test_an_operational_setting_leaves_the_shape_as_it_was() -> None:
         ("memory_search_fallback_max_wall_ms", 9000),
     ):
         changed = base.model_copy(update={name: value})
-        assert await ask_shape_sha256(_input(), changed) == await ask_shape_sha256(
-            _input(), base
-        ), name
+        assert await _shape(_input(), changed) == await _shape(_input(), base), name
 
 
 async def test_ask_shape_names_the_fanout_an_all_mine_ask_reads(
@@ -1291,7 +1405,6 @@ async def test_ask_shape_names_the_fanout_an_all_mine_ask_reads(
     share a precedent, though no label narrows either, and one fan-out read in another
     order is one shape."""
     from server.auth import fanout
-    from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import settings
     from tests.unit.test_memory_ask import _input
 
@@ -1301,12 +1414,12 @@ async def test_ask_shape_names_the_fanout_an_all_mine_ask_reads(
         return fanout.Fanout(org=org, namespaces=caller["reads"], cap=10)
 
     monkeypatch.setattr(fanout, "resolve_fanout", resolve)
-    wide = await ask_shape_sha256(_input(namespace_scope="all_mine"), settings)
+    wide = await _shape(_input(namespace_scope="all_mine"), settings)
     caller["reads"] = ("ns",)
-    narrow = await ask_shape_sha256(_input(namespace_scope="all_mine"), settings)
+    narrow = await _shape(_input(namespace_scope="all_mine"), settings)
     caller["reads"] = ("team-a", "ns")
     assert wide != narrow
-    assert wide == await ask_shape_sha256(_input(namespace_scope="all_mine"), settings)
+    assert wide == await _shape(_input(namespace_scope="all_mine"), settings)
 
 
 async def test_ask_shape_hashes_the_identity_the_token_pins() -> None:
@@ -1315,7 +1428,6 @@ async def test_ask_shape_hashes_the_identity_the_token_pins() -> None:
     token still shares one shape across readers."""
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
-    from server.memory.app.ask.handler import ask_shape_sha256
     from server.operations.base import Role
     from server.settings import settings
     from tests.unit.test_memory_ask import _input
@@ -1332,23 +1444,21 @@ async def test_ask_shape_hashes_the_identity_the_token_pins() -> None:
 
     try:
         set_current_auth(_token("alice"))
-        alice = await ask_shape_sha256(_input(), settings)
+        alice = await _shape(_input(), settings)
         # Under alice's token a body that already names alice hashes as the pinned default does.
-        named_alice = await ask_shape_sha256(
-            _input(read_scope="own_user", user_id="alice"), settings
-        )
+        named_alice = await _shape(_input(read_scope="own_user", user_id="alice"), settings)
         set_current_auth(_token("bob"))
-        bob = await ask_shape_sha256(_input(), settings)
+        bob = await _shape(_input(), settings)
         set_current_auth(_token(""))
-        shared = await ask_shape_sha256(_input(), settings)
+        shared = await _shape(_input(), settings)
     finally:
         set_current_auth(None)
     assert alice != bob
-    assert shared == await ask_shape_sha256(_input(), settings)
+    assert shared == await _shape(_input(), settings)
     assert alice == named_alice
     # With no token the same body is served every bot's rules, and the pinned token
     # (which signs no agent) none, so the two never share a shape.
-    assert alice != await ask_shape_sha256(_input(read_scope="own_user", user_id="alice"), settings)
+    assert alice != await _shape(_input(read_scope="own_user", user_id="alice"), settings)
 
 
 async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> None:
@@ -1357,11 +1467,7 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
     keys must differ; a caller with no pin hashes the shape without a rule_agent key."""
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
-    from server.memory.app.ask.handler import (
-        _ASK_SHAPE_EXCLUDE,
-        _shape_settings,
-        ask_shape_sha256,
-    )
+    from server.memory.app.ask.handler import _ASK_SHAPE_EXCLUDE, _shape_settings
     from server.memory.domain.precedents import precedent_key
     from server.operations.base import Role
     from server.settings import settings
@@ -1379,7 +1485,7 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
         )
 
     async def _key() -> str:
-        return precedent_key(_input().query, await ask_shape_sha256(_input(), settings))
+        return precedent_key(_input().query, await _shape(_input(), settings))
 
     unpinned = await _key()
     try:
@@ -1397,9 +1503,11 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
     exclude = set(_ASK_SHAPE_EXCLUDE)
     exclude |= {f for f in ("user_id", "session_id") if getattr(body, f) in (None, "-")}
     shape = body.model_dump(exclude=exclude, exclude_defaults=True)
-    if shaped := _shape_settings(settings):
+    if shaped := _shape_settings(settings, True):
         shape["settings"] = shaped
     shape["label_scope"] = {"beside": []}
+    shape["held_turns"] = True
+    shape["read_no_turn"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     without_pin = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     assert unpinned == precedent_key(body.query, without_pin)

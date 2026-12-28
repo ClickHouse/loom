@@ -364,6 +364,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "Documents page shows the copies as documents"
         ),
     },
+    {"code.repo.update": f"{NOT_YET_IN_DASHBOARD}: the Repositories page's settings"},
     {"live.query": AGENT_READ},
     # ---- a bot reading as a person
     {

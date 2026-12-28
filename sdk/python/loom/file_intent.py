@@ -1,0 +1,209 @@
+"""Separate a reported condition from a single request for a source location."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection
+from typing import NamedTuple
+
+_REQUEST = re.compile(r"\b(?:where|which|what|why|how|who)\b", re.I)
+_LOCATION = re.compile(
+    r"(?:where|(?:which|what) (?:function|method|check|rule|code|line|(?:java )?(?:file|class))) ",
+    re.I,
+)
+
+
+class LocationRequest(NamedTuple):
+    report: str
+    action: str
+
+
+def location_request(query: str) -> LocationRequest | None:
+    """Leave all modifiers and literals for the operation that can check them."""
+    if len(query) > 256 or not query.isascii() or not query.isprintable():
+        return None
+    text = query[:-1] if query.endswith(("?", ".")) else query
+    if "?" in text:
+        return None
+    starts = [m.start() for m in _REQUEST.finditer(text)]
+    if len(starts) != 1:
+        return None
+    offset = starts[0]
+    if offset and text[offset - 1] != " ":
+        return None
+    action = text[offset:]
+    if not _LOCATION.match(action):
+        return None
+    report = text[:offset].rstrip()
+    if report.endswith((",", ".")):
+        report = report[:-1]
+    return LocationRequest(report, action)
+
+
+_PREFACE = re.compile(
+    r"^(?:(?:can|could|would|will) you (?:please )?|please |"
+    r"i(?:'m| am) (?:trying|looking) to |i(?:'d| would) like to )",
+    re.I,
+)
+
+
+_COMMAND = re.compile(
+    r"(?:find|locate|identify|show|point|trace|follow|walk|tell|explain|describe|give) ",
+    re.ASCII | re.I,
+)
+
+
+def command_text(query: str) -> str:
+    """Drop one request preface before an explicit command, keeping its arguments intact."""
+    if len(query) > 256 or not query.isprintable():
+        return query
+    # The apostrophe in a contraction can be typographic. Never fold an identifier.
+    normalized = query.replace("’", "'")
+    if not normalized.isascii():
+        return query
+    opening = _PREFACE.match(normalized)
+    if opening and _COMMAND.match(query, opening.end()):
+        return query[opening.end() :]
+    return query
+
+
+_INLINE = re.compile(r"(?<!\S)`([a-zA-Z_]\w*)`(?=[.,?]?(?: |$))", re.ASCII)
+
+
+def inline_names(query: str, owners: Collection[str]) -> str:
+    """Read standalone inline code names only when every span names a declaration."""
+    if "`" not in query or len(query) > 256:
+        return query
+    # Quoted strings, operators and code fragments can carry literal backticks.
+    prose = query.replace("’", "'")
+    if not re.fullmatch(r"[a-zA-Z0-9_ ,.?'`-]+", prose) or re.search(
+        r"(?<!\w)['-]|['-](?!\w)", prose
+    ):
+        return query
+    names = _INLINE.findall(query)
+    if len(names) * 2 != query.count("`"):
+        return query
+    # A capital at the start of a word or sentence is not enough evidence.
+    if any(
+        name not in owners
+        or not name.strip("_")
+        or not ("_" in name or re.search("[A-Z]", name[1:]))
+        for name in names
+    ):
+        return query
+    return query.replace("`", "")
+
+
+class Sentence(NamedTuple):
+    """Retain spelling and word order, including the object of a negation."""
+
+    text: str
+    asked: bool
+    words: tuple[str, ...]
+
+    @property
+    def lower(self) -> str:
+        return self.text.lower()
+
+    @property
+    def action(self) -> str:
+        """Remove an optional request preface. Keep exclusions and modifiers."""
+        return _PREFACE.sub("", self.text, count=1)
+
+    def has(self, *alternatives: str) -> bool:
+        """Test for a whole word, without changing the spelling used for binding."""
+        return any(word.lower() in alternatives for word in self.words)
+
+
+def sentences(query: str) -> tuple[Sentence, ...]:
+    """Split a bounded report and its requests without breaking code or decimals."""
+    if len(query) > 256:
+        return ()
+    text = query.replace("’", "'").strip(" ")
+    if not text or not text.isascii() or not text.isprintable():
+        return ()
+    pieces = re.split(r"(?<=[?.]) +", text)
+    if len(pieces) > 3:
+        return ()
+    result = []
+    for part in pieces:
+        asked = part.endswith("?")
+        prose = part[:-1] if part.endswith(("?", ".")) else part
+        if not prose or "?" in prose or prose.endswith("."):
+            return ()
+        words = tuple(re.findall(r"\w+(?:['-]\w+)*", prose))
+        if not words:
+            return ()
+        result.append(Sentence(prose, asked, words))
+    return tuple(result)
+
+
+class LocationPair(NamedTuple):
+    report: str
+    first: str
+    second: str
+
+
+_PAIR_OPEN = re.compile(
+    r"^(?:(?:show|tell|find|identify|locate|point) (?:me )?(?:to )?)?(?:both )?",
+    re.I,
+)
+_PAIR_JOIN = re.compile(r",? and (?=(?:where|which|what|how) )", re.I)
+_PAIR_HEAD = re.compile(r"(?:where|which|what|how) ", re.I)
+_FILE_ROLE = re.compile(r"which (file|module|function|method|helper) ", re.I)
+_REFERENCE = re.compile(r"which one ", re.I)
+
+
+def paired_locations(query: str) -> LocationPair | None:
+    """Keep a shared report separate. Resolve 'which one' only after a named role."""
+    if len(query) > 256 or " and " not in query.lower():
+        return None
+    parts = sentences(query)
+    if not 1 <= len(parts) <= 2:
+        return None
+    report = ""
+    if len(parts) == 2:
+        lead = parts[0]
+        if (
+            lead.asked
+            or _COMMAND.match(lead.action)
+            or _PAIR_HEAD.match(lead.action)
+            or lead.action.partition(" ")[0].lower()
+            in {"inspect", "review", "compare", "check", "list"}
+        ):
+            return None
+        report = lead.text
+    steps = _PAIR_JOIN.split(_PAIR_OPEN.sub("", parts[-1].action, count=1))
+    if len(steps) != 2 or not _PAIR_HEAD.match(steps[0]) or _REFERENCE.match(steps[0]):
+        return None
+    first, second = steps
+    if reference := _REFERENCE.match(second):
+        if not (role := _FILE_ROLE.match(first)):
+            return None
+        second = role[0] + second[reference.end() :]
+    return LocationPair(report, first, second)
+
+
+_BOUNDARY = re.compile(r"(?:\? +(?:and +)?|; +|,? +and +)(where|which|how|what) +", re.ASCII | re.I)
+
+
+def pair_text(query: str) -> str:
+    """Read two location questions under one report without changing either argument."""
+    if len(query) > 256 or not ("?" in query[:-1] or ";" in query or "  " in query):
+        return query
+    joins = list(_BOUNDARY.finditer(query))
+    # An infinitive such as "determine how to display it" belongs to its verb.
+    if len(joins) != 1 or len(_REQUEST.findall(re.sub(r"\bhow to ", "", query))) != 2:
+        return query
+    join = joins[0]
+    before, after = query[: join.start()], query[join.end() :]
+    # Do not interpret punctuation in a string, code sample or URL as a connective.
+    actions = before.rpartition(". ")[2] + " " + after
+    if not re.fullmatch(r"[\w ,.?'’-]+", actions, re.ASCII) or re.search(
+        r"(?<!\w)['’]|['’](?!\w)", actions, re.ASCII
+    ):
+        return query
+    candidate = before + " and " + join[1].lower() + " " + after
+    # Two standalone questions can ask for an explanation of a single location.
+    pair = paired_locations(candidate)
+    return candidate if pair and pair.report else query

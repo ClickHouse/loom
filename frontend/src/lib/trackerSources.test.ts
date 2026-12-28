@@ -566,8 +566,8 @@ describe("a tracker on Loom's store", () => {
       row("ops", { role: "viewer" }),
       row("later", { status: "pending" }),
     ];
-    expect(readNamespaceChoices(person, mine, ["kept"])).toEqual(["docs", "kept", "team"]);
-    expect(readNamespaceChoices(null, mine, ["kept"])).toEqual(["kept"]);
+    expect(readNamespaceChoices(person, mine, ["kept"], "dev")).toEqual(["docs", "kept", "team"]);
+    expect(readNamespaceChoices(null, mine, ["kept"], "dev")).toEqual(["kept"]);
   });
 
   it("offers a read namespace by the role the server's gate gives the token there", () => {
@@ -587,30 +587,30 @@ describe("a tracker on Loom's store", () => {
       org: "dev",
       ns_roles: { team: "writer", docs: "admin" },
     };
-    const granted = [row("team", { token_role: "writer" }), row("docs", { token_role: "admin" })];
-    expect(readNamespaceChoices(scoped, granted, [])).toEqual(["docs"]);
-    // each row is offered by its own role, not by another row of the same namespace
-    const person: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["writer"] };
-    expect(readNamespaceChoices(person, [row("team", { role: "viewer" }), row("team")], [])).toEqual(["team"]);
+    // list_mine says it read the token's roles (`token_roles_read`) where it answers them
+    const answered = (rows: MyNamespaceEntry[]) => Object.assign(rows, { token_roles_read: true });
+    const granted = answered([row("team", { token_role: "writer" }), row("docs", { token_role: "admin" })]);
+    expect(readNamespaceChoices(scoped, granted, [], "dev")).toEqual(["docs"]);
     // an org admin's own token, which the server admits past its claim and grants, administers
     // every namespace the list shows, a claim-only row too
     const orgAdmin: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["org_admin"], reads_org: true };
     const claimed = [row("team", { role: "jwt" }), row("ops", { role: "viewer" }), row("t", { kind: "qa" })];
-    expect(readNamespaceChoices(orgAdmin, claimed, [])).toEqual(["ops", "team"]);
+    expect(readNamespaceChoices(orgAdmin, claimed, [], "dev")).toEqual(["ops", "team"]);
     // a flat admin claim over named namespaces is read per row: its claim-only row, not a
     // namespace where its subject holds a lower grant
     const flat: WhoAmI = { ...orgAdmin, roles: ["admin"], namespaces: ["team"], reads_org: false };
-    expect(readNamespaceChoices(flat, claimed, [])).toEqual(["team"]);
+    expect(readNamespaceChoices(flat, claimed, [], "dev")).toEqual(["team"]);
     // a delegated token's admin claim is capped at its creator's grants, read per row
     const delegated: WhoAmI = { ...orgAdmin, delegated: true, reads_org: false };
     expect(
       readNamespaceChoices(
         delegated,
-        [row("team", { token_role: "viewer" }), row("docs", { token_role: "admin" })],
+        answered([row("team", { token_role: "viewer" }), row("docs", { token_role: "admin" })]),
         [],
+        "dev",
       ),
     ).toEqual(["docs"]);
-    // a scoped token's roles list_mine could not read are unknown, not none: the server decides
+    // a scoped token's roles list_mine did not read are unknown, not none: the server decides
     const unread = Object.assign(
       [
         row("team", { token_role: null }),
@@ -619,7 +619,40 @@ describe("a tracker on Loom's store", () => {
       ],
       { token_roles_read: false },
     );
-    expect(readNamespaceChoices(scoped, unread, [])).toEqual(["ops", "team"]);
-    expect(readNamespaceChoices(scoped, Object.assign([...unread], { token_roles_read: true }), [])).toEqual([]);
+    expect(readNamespaceChoices(scoped, unread, [], "dev")).toEqual(["ops", "team"]);
+    expect(readNamespaceChoices(scoped, [...unread], [], "dev")).toEqual(["ops", "team"]);
+    expect(readNamespaceChoices(scoped, answered([...unread]), [], "dev")).toEqual([]);
+    // a `*` admin claim on a token that also names a namespace is capped there at its grant
+    const star: WhoAmI = { ...orgAdmin, roles: ["admin"], namespaces: ["*", "ops"] };
+    expect(
+      readNamespaceChoices(star, [row("team", { role: "viewer" }), row("ops", { role: "viewer" })], [], "dev"),
+    ).toEqual(["team"]);
+  });
+
+  // An org or platform admin's own reach covers no repository: a tracker reads one only
+  // where the caller is its maintainer.
+  it("offers a repository by the repository's own role, never by an admin's reach alone", () => {
+    const row = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
+      namespace,
+      role: "admin",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      ...over,
+    });
+    const answered = (rows: MyNamespaceEntry[]) => Object.assign(rows, { token_roles_read: true });
+    const orgAdmin: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["org_admin"], reads_org: true };
+    const mine = answered([
+      row("team", { role: "viewer" }),
+      row("code-read", { role: "viewer", kind: "code" }),
+      row("code-kept", { kind: "code" }),
+      // the gate's own answer on a restricted namespace the token holds no direct grant on
+      row("sealed", { role: "jwt", token_role: null }),
+    ]);
+    expect(readNamespaceChoices(orgAdmin, mine, [], "dev")).toEqual(["code-kept", "team"]);
+    // a `*` admin claim covers a repository of the token's org at the gate's claim step
+    const star: WhoAmI = { ...orgAdmin, roles: ["admin"], namespaces: ["*"] };
+    expect(readNamespaceChoices(star, mine, [], "dev")).toEqual(["code-kept", "code-read", "team"]);
   });
 });

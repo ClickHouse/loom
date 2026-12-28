@@ -1,0 +1,310 @@
+"""What a row's label view offers the caller (`disclosure.row_facts`): Publish to the row's
+own target (`can_disclose`, `disclosure_target`) only on a person's dashboard session that
+holds the declassify role on every item's collection, is on every item's list, writes the
+target and reads sources that allow disclosure; Share (`can_share`) only on a kept row of
+the caller's own within the item limit. A row with an audience person entry or kept in a
+personal collection offers neither, and a page of rows reads its items' documents and
+mirrors together and the sources' controls once per source, as plain reads: a
+disclosure's own check reads them again as decision statements."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+
+from server.core import ch, request_work
+from server.core.label_scope import ItemRef
+from server.knowledge.app import item_check
+from server.memory.app import disclosure
+from server.settings import settings
+
+H = "h@acme.example"
+X = "x@acme.example"
+P = ItemRef("kb-docs", "https://wiki.acme.example/p")
+Q = ItemRef("hr-docs", "https://wiki.acme.example/q")
+LABELLED = ["eng", "kb"]
+KEPT_X = ["t", f"user:{X}#kept"]
+
+
+@dataclass
+class World:
+    """The facts each check reads, as the test sets them."""
+
+    session: bool = True
+    person: str = H
+    writes: set[str] = field(default_factory=lambda: {"eng", "t"})
+    declassifies: set[str] = field(default_factory=lambda: {"kb"})
+    listed: set[ItemRef] = field(default_factory=lambda: {P, Q})
+    off: set[str] = field(default_factory=set)
+    items: tuple[ItemRef, ...] = (P,)
+    # The items of a label set by id, past `items` for every other set.
+    sets: dict[int, tuple[ItemRef, ...]] = field(default_factory=dict)
+    controls_reads: list[list[Any]] = field(default_factory=list)
+    document_reads: list[list[Any]] = field(default_factory=list)
+    owner_reads: list[list[Any]] = field(default_factory=list)
+    set_reads: int = 0
+    # Each mirror, document and controls read: whether it was a decision statement and
+    # whether it read with sequential consistency.
+    scopes: list[tuple[bool, bool]] = field(default_factory=list)
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    w = World()
+    collection = {P.mirror: "kb", Q.mirror: "hr"}
+
+    def scoped() -> None:
+        w.scopes.append((ch.decision_reads_var.get(), ch.sequential_reads_active()))
+
+    async def items_of_sets(org: str, wanted: Any) -> dict[Any, Any]:
+        w.set_reads += 1
+        held = {(ns, n): w.sets.get(n, w.items) for ns, n in wanted}
+        return {pair: (pair[1] if items else 0, items) for pair, items in held.items()}
+
+    async def row_reach(org: str, namespace: str, role: Any) -> bool:
+        return namespace in w.writes
+
+    async def declassifies(org: str, namespace: str) -> bool:
+        return namespace in w.declassifies
+
+    async def items_admitted(org: str, items: Any) -> frozenset[ItemRef]:
+        return frozenset(i for i in items if i in w.listed)
+
+    async def owners_of(keys: Any, *, live_only: bool) -> dict[tuple[str, str], str]:
+        w.owner_reads.append(list(keys))
+        scoped()
+        return {(o, m): collection[m] for o, m in keys}
+
+    async def documents(org: str, pairs: Any) -> dict[tuple[str, str], dict[str, Any]]:
+        w.document_reads.append(list(pairs))
+        scoped()
+        return {
+            (m, u): {"source_uri": u, "tags": [f"source_id:{m}"], "title": "Handbook"}
+            for m, u in pairs
+        }
+
+    async def active_sources(org: str, namespaces: Any) -> list[dict[str, Any]]:
+        return [
+            {"namespace": c, "source_id": m, "name": f"{c}-wiki"}
+            for m, c in collection.items()
+            if c in namespaces
+        ]
+
+    async def read_controls_across(org: str, keys: Any) -> dict[Any, Any]:
+        w.controls_reads.append(list(keys))
+        scoped()
+        sid = {c: m for m, c in collection.items()}
+        return {
+            k: {"source_id": sid[k[0]], "disclosure": "off" if k[0] in w.off else ""} for k in keys
+        }
+
+    monkeypatch.setattr(disclosure, "person_session", lambda: w.session)
+    monkeypatch.setattr(disclosure.labels, "request_person", lambda: w.person)
+    monkeypatch.setattr(disclosure.labels, "items_of_sets", items_of_sets)
+    monkeypatch.setattr(disclosure.authz, "row_reach", row_reach)
+    monkeypatch.setattr(disclosure.declassify, "declassifies", declassifies)
+    monkeypatch.setattr(disclosure.namespace_labels, "items_admitted", items_admitted)
+    monkeypatch.setattr(item_check.mirrors_repo, "owners_of", owners_of)
+    monkeypatch.setattr(item_check, "_documents", documents)
+    monkeypatch.setattr(item_check, "source_id", lambda uri, tags: tags[0].split(":", 1)[1])
+    monkeypatch.setattr(item_check.store, "active_sources", active_sources)
+    monkeypatch.setattr(item_check.controls_store, "read_controls_across", read_controls_across)
+    return w
+
+
+def _facts(namespace: str, entries: list[str], label_set_id: int = 7) -> disclosure.RowFacts:
+    async def run() -> disclosure.RowFacts:
+        with request_work.bind(request_work.RequestWork()):
+            return await disclosure.row_facts("acme", namespace, entries, label_set_id)
+
+    return asyncio.run(run())
+
+
+# Fails when a holder of every right is not offered Publish to the labelled row's own
+# target, or when the target offered is not the one the row is written to.
+def test_a_holder_on_its_dashboard_session_may_publish_a_labelled_row(world: World) -> None:
+    assert _facts("eng~derived", LABELLED) == disclosure.RowFacts(
+        can_disclose=True, disclosure_target="eng", can_share=False
+    )
+
+
+# Fails when Publish is offered off a person's own dashboard session (a CLI login, a
+# personal agent, a bot, a delegated or acting-for call), or when such a call reads a
+# labelled row's items, which can offer it nothing there.
+def test_no_publish_off_the_dashboard(world: World) -> None:
+    world.session = False
+    assert _facts("eng~derived", LABELLED) == disclosure.NO_FACTS
+    assert world.set_reads == 0
+
+
+# Fails when the declassify role on the target stands in for the role on the item's
+# collection.
+def test_the_role_is_held_on_the_items_collection(world: World) -> None:
+    world.declassifies = {"eng", "t"}
+    assert not _facts("eng~derived", LABELLED).can_disclose
+
+
+# Fails when a caller an item's list leaves out, or a source set to `off`, is offered
+# Publish.
+def test_each_item_admits_and_allows_it(world: World) -> None:
+    world.listed = {Q}
+    assert not _facts("eng~derived", LABELLED).can_disclose
+    world.listed = {P, Q}
+    world.off = {"kb"}
+    assert not _facts("eng~derived", LABELLED).can_disclose
+
+
+# Fails when a row whose label holds an audience person entry offers an action.
+def test_an_audience_person_entry_offers_nothing(world: World) -> None:
+    assert _facts("eng~derived", [*LABELLED, f"user:{H}"]) == disclosure.NO_FACTS
+
+
+# Fails when a row of the caller's own kept in a target's shadow is not offered Publish to
+# that target and Share, or when Share outlives the item limit or writer on the target.
+def test_a_kept_row_of_ones_own_in_a_target(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.person = X
+    world.declassifies = {"kb"}
+    assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(
+        can_disclose=True, disclosure_target="t", can_share=True
+    )
+    monkeypatch.setattr(settings, "write_label_max_items", 1)
+    world.items = (P, Q)
+    world.declassifies = {"kb", "hr"}
+    facts = _facts("t~derived", KEPT_X)
+    assert facts.can_disclose and not facts.can_share
+    world.writes = {"eng"}
+    assert _facts("t~derived", KEPT_X) == disclosure.NO_FACTS
+
+
+# Fails when another person's kept row, or a row kept in a personal collection, offers an
+# action: neither has a target its reader may publish to.
+def test_no_target_offers_nothing(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _facts("t~derived", KEPT_X) == disclosure.NO_FACTS
+    world.person = X
+    world.writes = {"t", "personal-x"}
+    monkeypatch.setattr(disclosure.sharing, "is_personal", lambda ns: ns == "personal-x")
+    kept = ["personal-x", f"user:{X}#kept"]
+    assert _facts("personal-x~derived", kept) == disclosure.NO_FACTS
+
+
+# Fails when a row that carries no item set, or one stored outside a shadow, offers an
+# action.
+def test_a_row_without_items_offers_nothing(world: World) -> None:
+    assert _facts("eng~derived", LABELLED, label_set_id=0) == disclosure.NO_FACTS
+    assert _facts("eng", LABELLED) == disclosure.NO_FACTS
+    world.items = ()
+    assert _facts("eng~derived", LABELLED) == disclosure.NO_FACTS
+
+
+# Fails when a page of rows reads a source's controls more than once in a request.
+def test_a_page_reads_each_sources_controls_once(world: World) -> None:
+    world.items = (P, Q)
+    world.declassifies = {"kb", "hr"}
+
+    async def page() -> list[disclosure.RowFacts]:
+        with request_work.bind(request_work.RequestWork()):
+            return [
+                await disclosure.row_facts("acme", "eng~derived", LABELLED, n) for n in range(1, 51)
+            ]
+
+    facts = asyncio.run(page())
+    assert all(f.can_disclose for f in facts)
+    assert sum(len(keys) for keys in world.controls_reads) == 2
+    assert len(world.controls_reads) <= 2
+
+
+# Fails when a page whose rows draw on different items reads their documents or their
+# mirrors once per row: the page reads them for all its rows together first.
+def test_a_page_of_rows_on_different_items_reads_their_documents_once(world: World) -> None:
+    world.declassifies = {"kb", "hr"}
+    world.sets = {1: (P,), 2: (Q,)}
+    rows = [
+        {"namespace": "eng~derived", "input_namespaces": LABELLED, "label_set_id": n}
+        for n in (1, 2)
+    ]
+
+    async def page() -> list[disclosure.RowFacts]:
+        with request_work.bind(request_work.RequestWork()):
+            await disclosure.prime_row_facts("acme", rows)
+            return [await disclosure.row_facts("acme", "eng~derived", LABELLED, n) for n in (1, 2)]
+
+    facts = asyncio.run(page())
+    assert all(f.can_disclose for f in facts)
+    assert world.document_reads == [sorted([(P.mirror, P.source_uri), (Q.mirror, Q.source_uri)])]
+    assert len(world.owner_reads) == 1
+
+
+# Fails when a page reads the documents or sources of a row with an item in a collection
+# whose declassify role the caller does not hold: no such row may be offered Publish.
+def test_a_page_reads_no_source_of_a_row_the_caller_cannot_declassify(world: World) -> None:
+    world.sets = {1: (P,), 2: (Q,)}
+    rows = [
+        {"namespace": "eng~derived", "input_namespaces": LABELLED, "label_set_id": n}
+        for n in (1, 2)
+    ]
+
+    async def page() -> list[bool]:
+        with request_work.bind(request_work.RequestWork()):
+            await disclosure.prime_row_facts("acme", rows)
+            facts = [await disclosure.row_facts("acme", "eng~derived", LABELLED, n) for n in (1, 2)]
+            return [f.can_disclose for f in facts]
+
+    world.declassifies = set()
+    assert asyncio.run(page()) == [False, False]
+    assert world.document_reads == [] and world.controls_reads == []
+    world.declassifies = {"kb"}
+    assert asyncio.run(page()) == [True, False]
+    assert world.document_reads == [[(P.mirror, P.source_uri)]]
+
+
+# Fails when a fact that cannot be read offers an action: the row's item set, or its
+# sources' controls, which leave Share alone.
+def test_an_unread_fact_offers_nothing(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def down(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("store unreachable")
+
+    world.person = X
+    monkeypatch.setattr(item_check.controls_store, "read_controls_across", down)
+    assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(can_share=True)
+    monkeypatch.setattr(disclosure.labels, "items_of_sets", down)
+    assert _facts("t~derived", KEPT_X) == disclosure.NO_FACTS
+
+
+# Fails when a row's facts read as decision statements, which every page of the list
+# path would pay for, or when a disclosure's own check is answered by those plain reads.
+def test_a_rows_facts_read_plainly_and_a_decision_reads_again(world: World) -> None:
+    async def run() -> tuple[disclosure.RowFacts, int, bool]:
+        with request_work.bind(request_work.RequestWork()):
+            facts = await disclosure.row_facts("acme", "eng~derived", LABELLED, 7)
+            shown = len(world.scopes)
+            return facts, shown, await disclosure.may_disclose("acme", [P], decision=True)
+
+    facts, shown, decided = asyncio.run(run())
+    assert facts.can_disclose and decided
+    assert shown and world.scopes[:shown] == [(False, False)] * shown
+    assert world.scopes[shown:] == [(True, True)] * 3
+
+
+# Fails when a writer check of the target that cannot be verified offers an action, or
+# marks the read the server's: the row is served whole either way.
+def test_an_unverified_writer_check_offers_nothing_and_marks_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unverified(org: str, namespace: str, role: Any) -> None:
+        return None
+
+    async def run(namespace: str, entries: list[str]) -> tuple[disclosure.RowFacts, bool]:
+        bag = request_work.RequestWork()
+        with request_work.bind(bag):
+            facts = await disclosure.row_facts("acme", namespace, entries, 7)
+        return facts, bag.answered_unverified
+
+    world.person = X
+    offered = disclosure.RowFacts(can_disclose=True, disclosure_target="t", can_share=True)
+    assert asyncio.run(run("t~derived", KEPT_X)) == (offered, False)
+    monkeypatch.setattr(disclosure.authz, "row_reach", unverified)
+    for namespace, entries in (("eng~derived", LABELLED), ("t~derived", KEPT_X)):
+        assert asyncio.run(run(namespace, entries)) == (disclosure.NO_FACTS, False)

@@ -867,8 +867,24 @@ describe("HealthSources for a namespace admin", () => {
     const whoami = { authenticated: true as const, subject: "n@example.com", org: "acme", roles: ["USER"] };
     const mine = [grant("zeta"), grant("alpha"), { ...grant("pending"), status: "pending" as const }];
     mine.push({ ...grant("viewed"), role: "viewer" });
-    expect(administered(whoami, mine)).toEqual(["alpha", "zeta"]);
-    expect(administered(whoami, null)).toEqual([]);
+    expect(administered(whoami, mine, "acme")).toEqual(["alpha", "zeta"]);
+    expect(administered(whoami, null, "acme")).toEqual([]);
+  });
+
+  // An org or platform admin's own reach covers no repository: its sources are read only
+  // by a maintainer.
+  it("counts a repository by the repository's own role, never by an admin's reach alone", () => {
+    const own = { authenticated: true as const, subject: "o@example.com", org: "acme", roles: ["ORG_ADMIN"] };
+    const whoami = { ...own, reads_org: true };
+    const mine = Object.assign(
+      [
+        { ...grant("team"), role: "viewer" as const },
+        { ...grant("code-read"), role: "viewer" as const, kind: "code" as const },
+        { ...grant("code-kept"), kind: "code" as const },
+      ],
+      { token_roles_read: true },
+    );
+    expect(administered(whoami, mine, "acme")).toEqual(["code-kept", "team"]);
   });
 
   // Fails when the poll reads every namespace Show more loaded, or none past the first page.

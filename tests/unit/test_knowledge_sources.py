@@ -754,9 +754,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # store workspace source's traversal, and a page store source's id pass, from its
     # stored state; null for any other.
     derived |= {"repositories", "traversal", "unshare"}
-    # Counted by the list from the source's held values, and when read from its waits;
-    # never stored.
-    counted = {"held_now", "failed_counts"}
+    # Counted by the list from the source's held values, when read from its waits, and
+    # from its mining rows (the documents queued for its mining budget); never stored.
+    counted = {"held_now", "failed_counts", "mining_queued"}
     # Judged by the list from the stored state, as the org-wide list judges it.
     judged = {"health", "last_success_age_s", "lag_bound_s"}
     # Read from the revocation purge queue; null with no entry.
@@ -4738,6 +4738,7 @@ class _Governed:
             "bot_threads_keep_channels": [],
             "bot_threads_keep_authors": [],
             "backfill_days": None,
+            "disclosure": "",
             "version": 3,
             **over,
         }
@@ -5431,6 +5432,7 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "bot_threads_keep_channels": [],
         "bot_threads_keep_authors": [],
         "backfill_days": None,
+        "disclosure": "",
         "version": 1,
     }
 

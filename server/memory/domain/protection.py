@@ -69,6 +69,7 @@ Cause = Literal[
     "retention",
     "restore",
     "source_purge",
+    "capture",
 ]
 
 # The (org, namespace) pairs of a batch whose rule is on and judges it, each a target and
@@ -648,5 +649,11 @@ ROUTES: tuple[Route, ...] = (
         "deletes what was read from a source whose terms or whose owner removed it",
         modules=("server.memory.app.decision_cascade",),
         cause="source_purge",
+    ),
+    Route(
+        EXEMPT,
+        "lands, after its answer, a capture that a call the rule did not judge accepted",
+        modules=("server.memory.app.capture_landing",),
+        cause="capture",
     ),
 )

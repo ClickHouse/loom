@@ -1002,12 +1002,12 @@ async def holds_own_admin(client: Any, org: str, namespace: str, subject: str) -
     `namespace` that is not a copy from outside the operator entries
     (`_not_from_config`). Read under the caller's claims: a copy revoked since the gate
     passed counts as none."""
-    from server.auth.aliases import lowered, subject_aliases
+    from server.auth.aliases import grant_spellings, lowered, subject_aliases
 
     repo = repo_of(org, namespace)
     sources = _branches(org, repo) if repo is not None else {}
     config = [b for b, source in sources.items() if source == "config"]
-    spellings = lowered(await subject_aliases(org, subject))
+    spellings = lowered(grant_spellings(subject, await subject_aliases(org, subject)))
     # The live admin rows, as the gate counts them.
     if pg.enabled():
         rows = await pg.fetch_rows(

@@ -350,12 +350,14 @@ export interface NamespaceInfo {
   preferred_namespaces?: string[] | null;
   /** The factor a down-ranked search multiplies its archived hits by; null for the server's. */
   archived_down_rank_factor?: number | null;
-  /** The namespaces an answer here reads when its request names none: whole to an admin,
-   *  else only those the caller reaches; absent from a server a release behind. */
+  /** The namespaces an answer here reads when its request names none: whole to an admin
+   *  outside an audience that narrows the request, else only those the caller reaches;
+   *  absent from a server a release behind. */
   assistant_default_namespaces?: string[] | null;
   /** The most namespaces one answer reads, this one included (the server's setting). */
   assistant_max_namespaces?: number | null;
-  /** The attribution opt-out list, oldest first; null unless the caller administers it. */
+  /** The attribution opt-out list, oldest first; null unless the caller administers it, and
+   *  under an audience that narrows the request, so it comes only with the whole default set. */
   attribution_opt_out?: OptOutEntry[] | null;
   /** "deny" when facet counts and group-by on person facets are refused here; absent from a
    *  server that does not keep the setting. */
@@ -366,6 +368,8 @@ export interface NamespaceInfo {
   /** The categories its mined decisions take; [] while it holds none, so the defaults
    *  apply. Absent from a server a release behind. */
   decision_categories?: string[] | null;
+  /** Whether decisions are mined from its uploads. Absent from a server a release behind. */
+  mine_uploads?: boolean | null;
   /** Its label settings; null while each holds its default, or when they could not be read,
    *  which `degraded` names (`namespace.get: label_settings_unread`); absent from a server a
    *  release behind. */
@@ -468,6 +472,7 @@ export interface SharedSettingsFields {
   facet_person_grouping?: PersonGrouping;
   /** The whole list; [] clears it, so the defaults apply. */
   decision_categories?: string[];
+  mine_uploads?: boolean;
   /** The whole list; [] clears it. An org admin's, previewed. */
   default_label?: string[];
   /** The whole list; [] clears it. An org admin's, previewed. */
@@ -488,6 +493,7 @@ const SHARED_SETTINGS = Object.keys({
   attribution_opt_out_remove: 1,
   facet_person_grouping: 1,
   decision_categories: 1,
+  mine_uploads: 1,
   default_label: 1,
   working_for: 1,
   declassify_role: 1,
@@ -958,6 +964,10 @@ export interface AdminBotRow {
   flags?: BotFlags;
   label?: string;
   audience_groups?: string[];
+  /** A client on a person's device that holds no key, named by `client_id_url`. */
+  public_client?: boolean;
+  /** The public client's metadata document URL: shown as text, never requested. */
+  client_id_url?: string;
   reads_as?: BotMapping[];
   /** False when more sources map its labels than the answer lists. */
   reads_as_complete?: boolean;
@@ -1918,6 +1928,50 @@ export interface MemoryHistoryEntry {
   amend?: boolean;
 }
 
+/** One document that said a decision version (`LineageOut`). Its title, address and link
+ *  are '' when the caller cannot read the document's namespace. */
+export interface DecisionVersionSource {
+  origin: string;
+  source_title: string;
+  /** Who said it, as the document labels the speaker; '' when unknown or removed. */
+  speaker: string;
+  said_at: string | null;
+  link: string;
+  /** Milliseconds into the recording; null when the quote has no turn in one. */
+  offset_ms: number | null;
+  address: string;
+  stance: string;
+}
+
+/** One version of a decision, as its sources said it (`DecisionVersionOut`). */
+export interface DecisionVersion {
+  version_id: string;
+  said_at: string | null;
+  current: boolean;
+  superseded: boolean;
+  /** The outcome and its reason; '' where the text is not returned. */
+  statement: string;
+  /** The writer of its first memory version; '' for a version found after a later one. */
+  changed_by: string;
+  /** The documents that said it, by said time. */
+  lineage: DecisionVersionSource[];
+  /** The `rows` versions that hold its text, as `version_text`; [] for a version found
+   *  after a later one. */
+  memory_versions: string[];
+  /** A person stood behind it and its only source was removed. */
+  source_gone: boolean;
+}
+
+/** A page of memory.history. A decision's first page with no period also lists its
+ *  versions by said time (`decision_versions`), absent otherwise and from a server a release
+ *  behind. */
+export interface MemoryHistoryPage {
+  rows: MemoryHistoryEntry[];
+  next_cursor?: string | null;
+  decision_versions?: DecisionVersion[];
+  degraded?: string[];
+}
+
 /** Version-by-version timeline for a single memory key, newest first. `since` and `until`
  *  are record times that keep the versions recorded after the one and by the other, and
  *  `cursor` is the `next_cursor` of the page before, sent with the same period. A server
@@ -1929,9 +1983,9 @@ export async function memoryHistory(
   limit: number = 10,
   period: { since?: string; until?: string; cursor?: string } = {},
   opts: RequestOpts = {},
-): Promise<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null }> {
+): Promise<MemoryHistoryPage> {
   const sent = Object.fromEntries(Object.entries(period).filter(([, value]) => value));
-  const out = await post<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null; ignored_args?: string[] }>(
+  const out = await post<MemoryHistoryPage & { ignored_args?: string[] }>(
     "/v1/memory.history",
     { ...id, memory_key: memoryKey, limit, ...sent },
     opts.signal,

@@ -94,6 +94,30 @@ async def test_list_for_doc_filters_and_hydrates() -> None:
 
 
 @pytest.mark.asyncio
+async def test_list_for_doc_omits_embedding_and_keeps_model_metadata() -> None:
+    ch = StubCH()
+    row = _chunk_row()
+    row.pop("embedding")
+    ch.query_all_returns.append([row])
+    rows = await list_for_doc(
+        "clickhouse",
+        "ns",
+        "kb://policy.md",
+        embedding_model="text-embedding-3-small",
+        ch=ch,
+    )
+    sql, _ = ch.query_all_calls[0]
+    select_part = sql.split("FROM loom.chunks", 1)[0].split("SELECT", 1)[1]
+    columns = [c.strip().split()[-1] for c in select_part.split(",")]
+    assert "embedding" not in columns
+    assert "embedding_model" in columns
+    assert "embedding_dim" in columns
+    assert not hasattr(rows[0], "embedding")
+    assert rows[0].embedding_model == "text-embedding-3-small"
+    assert rows[0].embedding_dim == 1536
+
+
+@pytest.mark.asyncio
 async def test_mark_doc_superseded_lists_the_ingestions_instead_of_updating() -> None:
     """A supersede inserts the live (model, uri, doc_version)
     tuples into loom.chunk_supersessions; no UPDATE of loom.chunks, which

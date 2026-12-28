@@ -55,10 +55,6 @@ def reads(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any
     for name in _COPY_READS:
         monkeypatch.setattr(source_sync.store, name, recorded(name))
 
-    async def no_extraction(*a: Any, **kw: Any) -> None:
-        return None  # the extraction leg reads its own copies after the turns
-
-    monkeypatch.setattr(source_sync, "_extract_pending", no_extraction)
     return calls
 
 

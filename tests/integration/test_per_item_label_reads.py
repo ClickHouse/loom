@@ -2,7 +2,7 @@
 that requires a token (`per_item_world`).
 
 Two rows of `eng~derived` carry the copy `P`, whose list names x and l. `memory.get`,
-`memory.list` and its count serve them, and `memory.search` finds them among its
+`memory.list` and its count with `include_per_item` serve them. `memory.search` finds them among its
 candidates, for x and l, and for none of r, whom the list leaves out, bot b and an admin
 of every namespace, both of whom the label's entries admit; under the id bound and past
 it, once two label sets without items join the shadow. Once l is taken off `P`'s list,
@@ -43,26 +43,33 @@ async def _got(w: PerItemWorld, who: str) -> set[str]:
     """The rows `memory.get` serves `who`, by key."""
     found = set()
     for key in ROWS:
-        got = await w.ok(who, "memory.get", {"namespace": ENG, "agent": AGENT, "memory_key": key})
+        body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "include_per_item": True}
+        got = await w.ok(who, "memory.get", body)
         if got["found"]:
             found.add(key)
     return found
 
 
 async def _listed(w: PerItemWorld, who: str) -> set[str]:
-    listed = await w.ok(who, "memory.list", {"namespace": ENG, "agent": AGENT})
+    body = {"namespace": ENG, "agent": AGENT, "include_per_item": True}
+    listed = await w.ok(who, "memory.list", body)
     return {e["memory_key"] for e in listed["entries"]}
 
 
 async def _counted(w: PerItemWorld, who: str) -> int:
-    body = {"namespace": ENG, "agent": AGENT, "count_only": True}
+    body = {"namespace": ENG, "agent": AGENT, "include_per_item": True, "count_only": True}
     return int((await w.ok(who, "memory.list", body))["total"])
 
 
 async def _found(w: PerItemWorld, who: str) -> int:
     """How many rows `memory.search` finds for `who`: its candidates, the rows its
     statements let in, which the served hits are taken from."""
-    query = {"namespace": ENG, "query": ROWS["pricing"], "read_scope": "namespace"}
+    query = {
+        "namespace": ENG,
+        "query": ROWS["pricing"],
+        "read_scope": "namespace",
+        "include_per_item": True,
+    }
     return int((await w.ok(who, "memory.search", query))["candidates_total"])
 
 
@@ -96,6 +103,19 @@ async def test_the_rows_read_for_those_every_item_admits(
             assert await _reads(w, who) == EVERY, (who, bound)
         for who in REFUSED:
             assert await _reads(w, who) == NONE, (who, bound)
+
+
+async def test_listing_by_default_keeps_other_writers_items_out(
+    per_item: PerItemWorld,  # noqa: F811
+) -> None:
+    # Both sources admit x. Only an explicit bulk read includes another writer's rows.
+    body = {"namespace": ENG, "agent": AGENT}
+    listed = await per_item.ok("x", "memory.list", body)
+    counted = await per_item.ok("x", "memory.list", {**body, "count_only": True})
+    assert not listed["entries"]
+    assert counted["total"] == 0
+    assert await _listed(per_item, "x") == ALL
+    assert await _counted(per_item, "x") == len(ALL)
 
 
 async def test_a_reader_taken_off_the_list_reads_nothing_next(

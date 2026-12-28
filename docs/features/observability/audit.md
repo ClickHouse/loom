@@ -34,7 +34,7 @@ primitive, not a compliance certification.
 | Loom retiring memories on its own                                                  | `memory.auto_supersede`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `reason`, `count` and `retired`: up to 200 retired rows (id, key, agent, user and session, the row and key each retired behind, the judge's label, `judge_verdict`, `judge_confidence`, `judge_model` and `judge_prompt_version` for a conflict-resolver retirement, and `unconfirmed` (`"true"`) when the re-read could not confirm the retirement). Never the value. More rows split across several events                                                                                                                                                                                                                                                                                             |
 | A retirement Loom refused for standing                                             | `memory.auto_supersede_refused`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `reason` (`lower_standing_successor`), `path` (the retirement reason it would have recorded), `count` and `kept`: up to 200 rows left live (id, key, agent, user and session, and the row and key each would have retired behind). Never the value. More rows split across several events                                                                                                                                                                                                                                                                                                                                                                                                                |
 | A replacement flagging the rows that restate the value it replaced                 | `memory.restates_flagged`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | the replacing row's id, key and `content_sha256`, the replaced value's `retired_sha256`, `count`, and `flagged`: each row flagged (id, key, agent, user and session, its `value_sha256`, `was_conflicted`, and the `version` and `conflict_with` the flag wrote), and `already`: rows flagged against it before. Never a value                                                                                                                                                                                                                                                                                                                                                                           |
-| A new key's verdict reached after `memory.set` answered `pending`                  | `memory.set.verdict`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | the row's id, key and the `content_sha256` it held (left out for a `high` row), `verdict` (`conflict`, `rejected` for a close pinned row, `duplicate` or `merge`), the `status` it left on the row, and `peers`: the rows it was reached against, or its canonical row, less any deleted or replaced since the check. Never a value. A refinement is recorded as `memory.auto_supersede` for the rows it retires and `memory.auto_supersede_refused` for a peer of higher standing it leaves live                                                                                                                                                                                                        |
+| A verdict reached after `memory.set` answered `pending`                            | `memory.set.verdict`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | the row's id, key and the `content_sha256` it held (left out for a `high` row), `verdict` (`conflict`, `rejected` for a close pinned row, `duplicate` or `merge`), the `status` it left on the row, and `peers`: the rows it was reached against, or its canonical row, less any deleted or replaced since the check. Never a value. A refinement is recorded as `memory.auto_supersede` for the rows it retires and `memory.auto_supersede_refused` for a peer of higher standing it leaves live                                                                                                                                                                                                        |
 | `memory.copy_rule.run`                                                             | `memory.copy_rule.run`; `memory.copy_to` for each proposal a run writes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | the rule id, `revision`, `conditions_sha256`, the source namespace, `dry_run`, the counts, `pending`, `reasons` and `truncated`; a run adds `applied_rows`, one entry a proposal written (the source's key, the copy's id and the `content_sha256` copied). The `memory.copy_to` row holds the source and copy ids, `proposed` and `copy_rule` (`<rule_id>@<revision>`). Never the value. A reader without the viewer role on the rule's source namespace gets the run row without `matched`, `would_apply`, `noop`, `refused`, `already_copied`, `truncated` and `reasons`, and with `source_counts: "withheld"` ([who reads a run's record](../../architecture/copy-rules.md#who-reads-a-runs-record)) |
 | `memory.restore` of a superseded row                                               | `memory.unsupersede`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | key, memory id, `superseded_by`, the restored `content_sha256` and `version`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | A `grants.revoke` row taken under another spelling, or one of several              | `grants.revoke`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `namespace`, the stored `subject`, `named` (the subject the call named), and `landed` (`"unknown"`) when the row's insert raised. Beside the op's own row, which holds the input                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -118,7 +118,8 @@ Grant `loom.audit_log` like the data it describes.
 
 `namespace.register` creates a namespace or writes the settings of a registered one, and
 its row says which. Its `audit_subject` keeps the input as above, each attribution opt-out
-list as how many people it names, and adds two values of the answer. `registered` is false
+list as how many people it names and each list of namespaces the call sends as how many it
+names, with no length of either, and adds two values of the answer. `registered` is false
 when the call wrote nothing: a dry run, or a previewed change sent without
 `preview_sha256`, whose input holds `dry_run` false. `created` is true when the call
 created the namespace, and false when it wrote nothing or wrote a registered namespace's
@@ -134,6 +135,13 @@ creation. A namespace a first write registered has no creation in the log either
 write leaves no `namespace.register` row, and the call that completes its registration
 writes a registered namespace's settings. A call that registers a deleted namespace again
 reads as a change too.
+
+The lists of namespaces are `default_label`, `preferred_namespaces` and
+`assistant_default_namespaces`: one the call sends is kept as how many namespaces it names,
+0 for an empty list, and one it leaves out as null. The row of `collection.settings_set`
+keeps its lists the same way. The ledger row of either call and that row's digest are
+built without those lists and the opt-out lists
+([ledger arguments](../../architecture/security.md#secrets)).
 
 The ops that change how an org's people and services sign in, its org admins, its identity
 source and its default retention, and a live source's removal, declare an `audit_subject`
@@ -281,6 +289,17 @@ argument the op does not declare but a key the transports read
 can be tested against offline, until ledger retention removes it
 ([rule 712](../../architecture/rolling-upgrades.md#the-rules)).
 
+The same mark keeps two namespace names out of a ledger row and its digest: the namespace
+a `knowledge.move` call sends its documents to (`to_namespace`) and the namespaces a
+`governance.declassify` call drops (`drop_namespaces`). Each row is filed under the
+namespace the call addresses, whose admin may read none of them, and the audit row of each
+call names them only to a reader of them ([reading the trail](#reading-the-trail)). A
+copy's ledger row keeps its source in `from_namespace`, which `erasure.export` answers
+blank to a caller who does not read the source; beside a blank `from_namespace` it answers
+`_sha256` as `''`, since the digest covers the name. A move's or a declassification's row
+an earlier build wrote keeps a digest that covers the names, until ledger retention
+removes it ([rule 979](../../architecture/rolling-upgrades.md#the-rules)).
+
 ## The row
 
 `loom.audit_log` is a `MergeTree` partitioned by month and ordered by
@@ -319,6 +338,14 @@ kind, and every subject without the labels of the rows it names (`row_labels`), 
 recomputed from those rows can differ from the stored one. So does one
 from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name.
 `loom compliance verify-chain` checks the stored rows.
+
+`audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
+subject leaves a name, a count or an error's text out (a cut failure reason, a copy's
+source, a label change's namespaces, a repository group's members, a trunk access
+change's branches, a document move's other end, a declassification's dropped namespaces)
+answers `row_hash` as `''`. A row returned as stored, or without its labels alone,
+answers the hash the row stores. `erasure.export`, `namespace.snapshot` and an evidence
+pack answer no `row_hash`.
 
 ## Per-row hashes and checkpoints
 
@@ -552,23 +579,32 @@ See [telemetry](./telemetry.md#backlogs-and-process-state) for the rest of the c
 inside one write: the rows one request wrote in the same millisecond come on one page, so
 a page can hold more than `limit` rows. A `memory.copy_rule.run` row's counts of the rule's
 source namespace are answered only to a caller who reads that namespace; `erasure.export`
-answers the same way, and the audit tail of `namespace.snapshot` withholds them for every
-caller. A `code.repo_group.set` or `code.repo_group.delete` row names only the members
-`code.repos` lists to the caller and counts the others in `hidden_members`
+and the audit tail of `namespace.snapshot` answer the same way. A `code.repo_group.set`
+or `code.repo_group.delete` row names only the members `code.repos` lists to the caller
+and counts the others in `hidden_members`
 ([repository groups](../../architecture/repository-groups.md#audit)). A
 `code.repo.set_access` row on a trunk names in `applied_to` only the branches it changed
 that `code.repos` lists to the caller and counts the others in `hidden_branches`
 ([branch inheritance](../../architecture/branch-inheritance.md#a-trunks-access-change)).
-A `namespace.label_settings` row names in `default_label`, before and after, only the
-label namespaces the caller reads, in stored order, and counts the others beside each
-list in `default_label_hidden`, as the settings read does; a row that leaves a name out
-carries its `preview_sha256`, which covers the names, as `{"chars": 64}`
-([default label](../../architecture/labels.md#setting-it)). `erasure.export` and the
-audit tail of `namespace.snapshot` answer the same way.
-A row that names a labelled row, one stored apart because a bot wrote it from a restricted
-read, is listed only to a caller who reads that row, by `audit.list`, `erasure.export`,
-the audit tail of `namespace.snapshot` and the audit chain of `memory.lineage` alike, and
-never with its label
+The audit tail of `namespace.snapshot` names no member of a group and no branch of a
+trunk, for every caller. A `namespace.label_settings` row names in `default_label`,
+before and after, only the label namespaces the caller reads, in stored order, and counts
+the others beside each list in `default_label_hidden`, as the settings read does; a row
+that leaves a name out carries its `preview_sha256`, which covers the names, as
+`{"chars": 64}` ([default label](../../architecture/labels.md#setting-it)). A
+`knowledge.move` row names the namespace at the move's other end only to a caller who
+reads it and leaves it blank for any other: `to_namespace` on the row filed where the
+documents were, `from_namespace` on the row filed where they went
+([moving documents](../knowledge.md#moving-documents)). A `governance.declassified` row
+names in `dropped` only the namespaces the caller reads, in stored order, and counts the
+others in `dropped_hidden`; a row that leaves a name out carries its `preview_sha256`,
+which covers the entries dropped, as `{"chars": 64}`
+([declassify](../../architecture/labels.md#declassify)). `erasure.export` and the audit
+tail of `namespace.snapshot` answer the three the same way. A row that names a labelled
+row, one stored apart because a bot wrote it from a restricted read, is listed only to a
+caller who reads that row, by `audit.list`, `erasure.export`, the audit tail of
+`namespace.snapshot` and the audit chain of `memory.lineage` alike, and never with its
+label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 A page whose rows the caller is served none of still carries the next page's cursor.
 
@@ -579,7 +615,7 @@ A page whose rows the caller is served none of still carries the next page's cur
 | `event_type` | exact match                                                          |
 | `actor`      | 1 to 20 exact actors; a row of any of them matches                   |
 | `since`      | rows with `ts >= since`                                              |
-| `term_kind`  | only the saves and confirmations of terms of this kind               |
+| `term_kind`  | only the history of terms of this kind                               |
 | `term_name`  | with `term_kind`, only those of the term with this exact name        |
 | `limit`      | 1–500, default 50                                                    |
 | `cursor`     | `next_cursor` from the previous page; pass the filters again with it |
@@ -823,8 +859,10 @@ async with Agent(org="acme", namespace="support", agent="auditor") as admin:
 
 An erasure keeps the audit trail, including its own audit row; the residue census does not
 require `loom.audit_log` to be empty. For a `user_id` scope the export matches `subject` by
-substring, since the table has no `user_id` column. See
-[retention and erasure](../memory/retention-and-erasure.md).
+substring, since the table has no `user_id` column, and serves a row only when a part of
+its subject the caller is answered as stored holds the user id: a row that holds the id
+only in a name the caller does not read is not in that caller's export. See
+[retention and erasure](../memory/retention-and-erasure.md#exporting-what-loom-holds).
 
 ## Settings
 

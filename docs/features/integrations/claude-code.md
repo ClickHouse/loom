@@ -577,10 +577,23 @@ which outranks the option, or for one session with `LOOM_AUTOMATIC_PER_ITEM`, wh
 outranks both. Each takes `own`, `false` or `true` in any case, and reads `on`, `yes` and
 `1` as `true` and `off`, `no` and `0` as `false`. Name the same value as `include_per_item`
 in `server_url`, beside `toolset`, for the MCP connection, where a server that reads it takes
-the same words; a server that does not read `include_per_item` from the MCP URL ignores it
-there. The plugin cannot change the URL Claude Code connects to, so where
-`server_url` names another value than the option (none counts as `own`), the SessionStart
-primer says so.
+the same words and the connection's startup instructions outside `code` mode inline your
+profile as it says ([MCP reference](../../reference/mcp.md#endpoint)); a server that does
+not read `include_per_item` from the MCP URL ignores it there. The plugin cannot change the
+URL Claude Code connects to, so where `server_url` names another value than the option (none
+counts as `own`), the SessionStart primer says so.
+
+When the start pack serves profile sections you wrote that carry per-item content, the
+SessionStart primer names them, and no item, or counts them when their names are too long to
+list, in one line: loading them is a per-item read, so the session's writes carry their
+items, and readers the items' access lists leave out cannot read those writes, whether a
+write is kept in your own scope or labelled. The line gives the ways to end that: the option
+at `false` (and `include_per_item=false` in `server_url`, or in the MCP server's URL under
+Codex and a hand-wired client), or deleting the sections, and a new session. A per-item read
+counts toward the writes of your sign-in session, bot or token for
+[`LOOM_LABELS_TOKEN_RUN_WINDOW_S`](../../reference/configuration.md), so the new session's
+writes stop carrying those items once that window has passed since the sections were last
+loaded. They are your own rows, so the session is not flagged.
 
 **The session rule.** An answer that served per-item content carries `mirrored: true`, and
 one that served only your own rows does not. Once a session has seen such an answer, from
@@ -628,13 +641,19 @@ A forked session's run begins with the run of the session it was made from as
 `parent_run`, so what that run read counts as this run's. Where the server refuses the link
 (a parent run it does not find, or a chain too long), the begin is sent again without it.
 
-The report of a `loom: save` says which of the memories it kept are in your own memories
-alone, as the write's answer names them (`withheld.kept_in`), and the answer to
-`loom: save "<sentence>"` says so after the key it kept. Its list of what the save kept
-reads per-item rows as `automatic_per_item` says, so with `false` it counts those memories
-apart from the ones it lists. A save the server extracts later has no such answer: with
-`false`, its report counts only the memories its list returns, and where the list returns
-none, it says Loom could not confirm what the save kept.
+The server keeps a memory in your own memories alone when it drew on per-item content that
+not every reader of the namespace may see, and names it so on the write's answer
+(`withheld.kept_in`). The answer to `loom: save "<sentence>"` says so after the key it
+kept, and the report of a bare `loom: save` says so of each memory its write's answer
+names, by key. It lists what the save kept in the save's own scope and, beside it, where
+the answer says those memories are kept, and its lists read per-item rows as
+`automatic_per_item` says: with `false` they leave those memories out, and the report
+counts them apart from the ones it lists. A save the server extracts later has no answer
+to read: with `false`, its report counts only the memories its list returns, and where the
+list returns none, it says Loom could not confirm what the save kept. A save whose write
+did not answer in time has no answer to read either: its report lists the save's own scope
+alone, so where every memory the save kept is in your own memories, it says Loom could not
+confirm what the save kept.
 
 ## Requirements
 
@@ -1898,7 +1917,10 @@ as before, and are labelled from the same run once they read it.
   `/clear` the hooks' reads go under the cleared session's run, as the connection's tool
   calls do, so `run.reliance` lists what they served under that run. A memory window names
   as its `run_id` the run these reads go under, by which the server finds the memories a
-  [user correction](../memory/user-corrections.md) can name. The server records a
+  [user correction](../memory/user-corrections.md) can name. After a `/clear` that run is
+  the cleared session's, which its SessionEnd closed, so with `LOOM_PLUGIN_RUN_RETAIN` set
+  to `demote` or `expire` the facts the new session's windows yield take that mode as they
+  are written, not at the new session's end. The server records a
   read under a run only once the run began. In a session that opened its own connection, the
   SessionStart primer and the hooks' reads at its first prompt go out before the run's begin
   and label no write: a write that restates what only they served carries none of their

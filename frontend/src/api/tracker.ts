@@ -150,7 +150,8 @@ export async function trackerItem(
  *  — the `code.repos` of the tracker plane. `tracker.source.list` is org-level, viewer
  *  role, experimental; this literal is its dashboard reach in the manifest
  *  (`server/operations/reach_manifest.py`, `dashboard`). A deployment that does not
- *  serve it answers 404, which the section renders as a stated result. */
+ *  serve it answers as `isOpAbsent` reads, which the section renders as a stated
+ *  result. */
 export async function listTrackerSources(
   org: string,
   opts: RequestOpts & { fresh?: boolean } = {},
@@ -250,8 +251,8 @@ export async function setTrackerMapping(
 }
 
 /** Switch the store a registered tracker reads, or change its store spec: `store_spec` for
- *  Loom's store, and on a switch to its external database a `mapping` (omitted keeps the
- *  stored one). `allow_address_ids` accepts items whose ids follow their address. A dry run
+ *  Loom's store; a switch to its external database keeps the stored mapping.
+ *  `allow_address_ids` accepts items whose ids follow their address. A dry run
  *  checks and writes nothing. A server of a release before store switching names `store`
  *  in `ignored_args` and serves the call as a mapping change with no mapping, which a real
  *  switch stores: that answer is a refusal (`NotAppliedError`), never a switch. */

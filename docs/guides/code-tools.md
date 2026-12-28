@@ -126,8 +126,12 @@ partial results, source locations and revision hints. The SDK requests
 neither model reranking nor text generation. The server may embed the query.
 
 For triage, `shortlist` suggests the definition path or a tuple of likely files.
-A search suggestion needs a fresh, low-risk preview, a common revision and
-both lexical and vector support for each proposed file. The leading source
+A search suggestion needs a fresh, low-risk preview and a common revision.
+For an explicit question such as `Where is factory.readFrame implemented?`,
+a single exact symbol can supply the path. An implementation question also
+needs a matching nested function opening in the script. The caller still
+gets the preview. Ordinary topic searches rely on both lexical and vector
+support for each proposed file. The leading source
 file can match a word by its file name, plural or prefix. A competing
 file or directory name can rule that out. Several names in the question
 can point to distinct owners in the index. A question naming one declaration
@@ -217,8 +221,14 @@ A name can identify an implementation file. A question such as
 be qualified, and all matching declarations must belong to one file.
 A question that asks for an implementation also requires every match
 to be a function. A declaration alone can point to an interface that
-another file implements. A condition or follow-up in the question
-rules out this shortcut.
+another file implements.
+
+You can ask two or three independent questions in separate sentences,
+such as “Where is `Resize` defined? Which file declares `Rotate`?”
+The catalog checks each name separately and returns paths in question
+order only if each question identifies a distinct file. A condition or
+a follow-up about behavior rules out this shortcut.
+
 Two named endpoints can identify two files. A topic can match a
 module and its declarations. A filename that only names the destination
 of a later action does not suffice. For example, “decode a frame and save it
@@ -244,6 +254,12 @@ endpoint, matching words at the other end and a link between the two.
 For example, a question can name `send_batch` and describe the packet
 encoder it calls. If several pairs match, use live search. The extra
 read and response bytes apply only when you ask for links.
+
+In a JavaScript or TypeScript listing, the same option can also locate a
+nested function by its enclosing name. For example, if `factory` declares
+`readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.
+The helper does not become a global definition of `readFrame`. A competing
+address or incomplete scope list leaves the choice to live search.
 
 Each local lookup uses the original snapshot and makes no request. A
 same-commit repair, erasure or change to access can make that snapshot
@@ -275,8 +291,11 @@ for question in questions:
     print(paths)
 ```
 
-The catalog checks declarations first. When only a pair of files could
-answer, the client waits for the live preview before it reads the checkout.
+The catalog checks declarations first. In TypeScript, local `shortlist`
+can follow an exported interface's default type argument through a
+named import and suggest both the interface file and the sibling file
+that declares the type. For pairs inferred from search, the client
+waits for the live preview before it reads the checkout.
 It skips the read if the preview already answers or rules out a pair.
 The first successful read builds the full source index. Reuse it only for
 the same reader, grants, repository, index and checkout.
@@ -296,18 +315,94 @@ question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. The original catalog gets the first choice. If it abstains, the
-source index can suggest one file for a question of up to 256 ASCII
+source index can suggest files for a question of up to 256 ASCII
 characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
-For a question about two locations, pass the result of `with_sources`
+With `include_links=True`, the source index can also locate a simple
+error check in a nested script function. For example, “Where does
+`readFrame` throw the stream buffer error?” can point to the function
+body even if an interface in another file declares `readFrame`. The
+catalog needs one matching local function and one interface member.
+The opening condition and a literal error message must support the
+question. A file suggestion does not establish which implementation
+a caller uses.
+
+In a Python source catalog, a question such as “Where is the input
+key copied to the result when policy=KEEP?” can locate a copy inside
+a conditional branch. The client checks the syntax of the comparison
+and the assignment. The same key must index an input argument and
+the local mapping returned by the function. A default parameter or a
+mention in a comment does not establish the copy. A suggestion still
+needs verification against the caller and its runtime arguments.
+
+For a Go caller with one indexed call to another file, `shortlist` can
+suggest both files locally with `include_links=True`. For example, “Where
+does `Stream.PublishFrames` delegate frame validation and which helper
+returns the decoding error?” needs both the call and a matching error
+return. The caller must assign the helper's error. The helper must check
+the named operation's error and return it directly. Inspect both files to
+confirm the behavior. A missing link or competing call leaves the choice
+to live search.
+
+When the SDK has its `scip` extra, a Java source catalog can answer
+“Where does the encoder escape Unicode em dash and copyright sign?”
+by looking up both character names. The client checks the Java syntax
+for a comparison, the matching escape string and a write of the same
+value. Both characters must occur in one branch chain. A mode in the
+question must select the lookup table in that chain. Without the Java
+parser this check supplies no suggestion.
+
+For Python classes with the same name, `include_links=True` lets the
+source index check a constructor call across files. For example, “Where
+does `GroupCode` insert its default check before custom rules, and why
+can the suffix `~pilot` skip the regular expression?” asks for two
+locations. The client checks the import, insertion at index zero, literal
+exception and guarded pattern match. Inspect both files to confirm how
+the application uses the check.
+
+For a Java trace, the input and result types can describe a call
+without naming either file to inspect. With the Python SDK's `scip`
+extra, the source catalog can suggest a caller and a static helper.
+It checks the imports, declaration spans and parameter types. The
+caller must return the call with its argument unchanged. The helper
+must return a constant of the named class under a matching condition.
+A question about restoring a setting needs a matching getter and a
+setter in `finally`. Inspect both files to check the runtime behavior.
+Missing syntax support or ambiguous calls leave the choice to live search.
+
+For a Rust library, the Python SDK's `scip` extra can help trace two
+operations past public methods in `src/lib.rs`. For example, “How does
+the writer store the checksum and how does the reader check the offset?”
+can point to the modules that receive the calls. The client checks
+arguments and imports, then follows up to two calls inside each module.
+Both modules must mention both details in code. If matching types lead
+to different file pairs, use live search. Inspect the files to confirm
+how the code runs.
+
+To check a search preview locally, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
 The live call sends the usual query. The client can check an undecided
 preview against the local ranking without sending source, hashes or paths.
 Use the same authorized reader, repository and checkout throughout.
 
-For example, “Where does checkout record the invoice currency and where
+For a report followed by one location question, the client can check
+which implementation branches on the reported inputs. For example, a
+description of a damaged parcel and a question about its backup carrier
+can match a condition that uses both details. The client checks identifiers
+in code, including the words in a name such as `backup_carrier`. A comment
+alone cannot establish the match. One file must stand out across the
+checkout and appear in both search rankings at the catalog commit.
+
+This check uses the optional syntax parsers for Python, Go, Java and
+TypeScript. It covers a single language and up to 1 MiB of source.
+Both compiler and syntax records need to match a local declaration by
+name and line range.
+A suggestion identifies a file to inspect. It does not establish that
+the branch ran.
+
+“Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.
 This check handles plain prose. It skips calls and quoted expressions.
 The rankings must agree on the first two files. The live reply must match
@@ -315,6 +410,13 @@ the catalog scope and commit. Both files need matching declarations and
 support for the two operations. If the same words appear in both files,
 a relevant link can distinguish the pair. A suggestion follows the live
 ranking. Check the code before inferring a call or its direction.
+
+A filename example such as “a filename ending in daily-sales.csv” can
+look like a symbol. When a hyphenated example describes the input to
+the first operation, the SDK can use the rest of the question if the
+caller and target names identify the same pair through a cataloged
+call. It still checks other identifiers in the question.
+Use `include_links=True` to include calls in the catalog.
 
 `source_paths` lists the required implementation files. It returns `()`
 for unsupported file types or missing size information. `with_sources`
@@ -364,6 +466,14 @@ Use links as leads. A missing link does not rule out a dependency.
 Loom skips test files and uncertain owners. It can omit all links when
 the graph is unavailable, the reply would exceed its budget or the
 bounded read runs out of time. Declarations can still be available.
+
+A file can also carry `local_functions`. Its `total` counts nested functions
+across this reply. Its `spans` list belongs to this file. Each entry gives
+the zero-based enclosing declaration, the relative name and the inclusive
+first and last line, counted from one. For example, `[0, "open::readFrame", 8, 13]`
+names a helper in the `open` method under declaration 0. Only use a set whose
+totals agree and match the number of entries. These spans do not occupy
+declaration positions or identify call targets.
 
 ## Inspect Python methods in a checkout
 

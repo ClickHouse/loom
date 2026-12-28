@@ -93,15 +93,11 @@ def _world_knowledge_allowed(world_knowledge: str | None, settings: Any) -> bool
     return str(_wk_mode or "forbid").lower() == "allow"
 
 
-def _shows_held_passages(search_input: Any) -> bool:
+def _shows_held_passages(search_input: Any, held_out: bool) -> bool:
     """Whether the ask shows source passages (`bodies: "source"`) while probation holds
-    rows out of its pool. Probation holds a passage by its evidence row, which no stored
-    window names, so such an ask neither serves nor stores a precedent."""
-    from server.settings import settings
-
-    return getattr(search_input, "bodies", "") == "source" and bool(
-        settings.memory_ask_exclude_unverified_external
-    )
+    rows out of its pool (`held_out`). Probation holds a passage by its evidence row, which
+    no stored window names, so such an ask neither serves nor stores a precedent."""
+    return held_out and getattr(search_input, "bodies", "") == "source"
 
 
 def _pin_identity(search_input: Any, precedent_key: str) -> tuple[Any, str]:
@@ -140,7 +136,7 @@ async def _fast_precedent(
             shape_sha256=precedent_shape,
             max_age_hours=int(_settings.memory_ask_precedents_fast_max_age_hours),
             targets=sorted(run.precedent_scopes or ()),
-            held_out=bool(_settings.memory_ask_exclude_unverified_external),
+            held_out=run.held_out,
         )
         if _prior is not None:
             return MemoryAskResult(
@@ -183,7 +179,7 @@ async def _reuse_precedent(
             shape_sha256=precedent_shape,
             max_age_hours=int(_settings.memory_ask_precedents_max_age_hours),
             retrieved_at=run.retrieved_at,
-            held_out=bool(_settings.memory_ask_exclude_unverified_external),
+            held_out=run.held_out,
         )
         if prior is not None:
             _shown_keys = _keys_of(run.memories)
@@ -211,11 +207,26 @@ def _answer_class(run: _AskRun, reader: _AskReader, ans: _AskAnswer, block: AskB
     `imported` when a synthesis read text it cannot class: the working-memory blocks of
     the run the ask names, which name no class and can hold a tool's output, or session
     turns (the order window's, the not-recorded second reading's or the deep pass's),
-    whose stored class the ask does not read."""
+    whose class the ask reads for its probation and its fence, not for the answer's."""
     turns = reader.order_turns_text or ans.when_turns_used > 0 or ans.answered_depth == "raw"
     if reader.scratchpad or turns:
         return "imported"
     return answer_class([*run.ranked, *run.memories, *run.followed_from], block.passages)
+
+
+def _read_turns(run: _AskRun, reader: _AskReader, ans: _AskAnswer) -> bool:
+    """Whether the ask read a raw session turn on any of its paths: a batch still waiting
+    for extraction, literal completion, the order window, the not-recorded second reading
+    or the deep pass. Which turns each path reads depends on the caller (its session
+    reach and read scope), so such an answer is the caller's own and is stored as no
+    precedent."""
+    return bool(
+        run.pending_evidence_n
+        or run.literal_turns_n
+        or reader.order_turns_text
+        or ans.when_turns_used > 0
+        or ans.deep_fired
+    )
 
 
 def _synthesized_result(
@@ -291,8 +302,15 @@ def _synthesized_result(
     )
 
 
-def _presupposition_on(presupposition_rule: bool | None) -> bool:
-    return True if presupposition_rule is None else bool(presupposition_rule)
+def _presupposition_rule_on(presupposition_rule: bool | None, question: str | None) -> bool:
+    """Whether the answer may say the memories do not record what the question presupposes:
+    the rule is on (the default, with none given) and the question is no advice request,
+    which presupposes no recorded event ("would it be a good idea to attend my reunion?"):
+    its answer is the advice, never a note that the memories hold no reunion."""
+    from server.memory.app.ask_when_evidence import is_advice_request
+
+    on = True if presupposition_rule is None else bool(presupposition_rule)
+    return on and not is_advice_request(question or "")
 
 
 def _start_knowledge_read(
@@ -325,8 +343,7 @@ async def _fill_pool(
     # Loom's model answers from this pool and never read the request's instruction file:
     # the searches leave out nothing that file carries. A pool that holds unattested
     # external rows out has the aggregate the searches compute leave them out too.
-    held = bool(run.settings.memory_ask_exclude_unverified_external)
-    with without_request_repo(), probation.holding_out(held):
+    with without_request_repo(), probation.holding_out(run.held_out):
         await _retrieve(run)
         notes = await _widen_by_question(run, llm=llm, llm_cheap=llm_cheap, decompose=decompose)
         await _order_pool(run)
@@ -424,6 +441,7 @@ async def _generate_answer(
             premise=premise,
             precedent_key=precedent_key,
             precedent_shape=precedent_shape,
+            read_turns=_read_turns(run, reader, ans),
             carried=carried,
         )
     if checked is not None:
@@ -511,6 +529,7 @@ async def ask(
     route_prior_max_cheap: float | None = None,
     default_answer_chars: int | None = None,
     prepared_knowledge: PreparedKnowledge | None = None,
+    held_out: bool,
 ) -> MemoryAskResult:
     """Retrieve then optionally synthesize. `search_input` is a ready
     MemorySearchInput; `llm`, `allow_synthesis` and `budget_capped` are decided
@@ -538,7 +557,11 @@ async def ask(
     served, without an LLM call, if the synthesis window is byte-identical
     to the evidence it was written from; after a fresh answer that cites,
     the answer is stored as the new precedent, unless its window holds a row that
-    `precedent_scopes`, the label scopes the key was hashed from, leave out."""
+    `precedent_scopes`, the label scopes the key was hashed from, leave out.
+
+    `held_out` is the probation hold the handler read once for the ask, the value that
+    key was hashed with: every leg takes it (`_AskRun.held_out`) and none reads the
+    live setting, which can change while the ask runs."""
     if prepared_knowledge is None:
         prepared_knowledge = await prepare_knowledge(
             search_input, question or search_input.query, enabled=knowledge
@@ -546,18 +569,12 @@ async def ask(
     with prepared_knowledge.scope():
         # Run notes are no part of a precedent's key or evidence, and neither is the row
         # probation holds a source passage by.
-        if prepared_knowledge.plan.marked or scratchpad or _shows_held_passages(search_input):
+        shows_held = _shows_held_passages(search_input, held_out)
+        if prepared_knowledge.plan.marked or scratchpad or shows_held:
             precedent_key = ""
         recent_block = recent_turns_block(recent_messages or [])
         search_input, precedent_key = _pin_identity(_unmarked(search_input), precedent_key)
-        # An advice request presupposes no recorded event ("would it be a good idea to
-        # attend my reunion?"): its answer is the advice, never a note that the
-        # memories hold no reunion.
-        from server.memory.app.ask_when_evidence import is_advice_request
-
-        presupposition = _presupposition_on(presupposition_rule) and not is_advice_request(
-            question or ""
-        )
+        presupposition = _presupposition_rule_on(presupposition_rule, question)
         _knowledge_task = _start_knowledge_read(
             search_input, question, knowledge, prepared_knowledge
         )
@@ -577,6 +594,7 @@ async def ask(
                 question,
                 set_window=set_window,
                 settings=_settings,
+                held_out=held_out,
             )
             run.precedent_scopes = precedent_scopes
             _prior_result = await _fast_precedent(run, precedent_key, precedent_shape)

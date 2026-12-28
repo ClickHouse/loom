@@ -398,7 +398,7 @@ def _ask_run(*hits: object) -> object:
     from server.memory.app.ask.pool import _AskRun
 
     search = SimpleNamespace(org=ORG, namespace="open")
-    run = _AskRun(search, "q", settings, target_k=2, window=2, recency_weight=0.0)
+    run = _AskRun(search, "q", settings, target_k=2, window=2, recency_weight=0.0, held_out=True)
     run.memories, run.query_text = list(hits), "q"
     return run
 
@@ -439,6 +439,7 @@ async def test_a_deferred_consistency_judge_carries_the_answers_namespaces(
             premise=PremiseVerdict(),
             precedent_key="",
             precedent_shape="",
+            read_turns=False,
             carried=carried,
         )
         return judge

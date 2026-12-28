@@ -145,6 +145,7 @@ def test_inspect_prints_each_section_of_an_assigned_source(
         f"uri_prefix: {PREFIX}",
         "mine_decisions: no",
         "discover_org_wide: no",
+        "disclosure: declassify_role",
         "access_rule:",
         "  reader_policy: collection_wide",
         "  stores_copy: yes",
@@ -427,14 +428,22 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         "mine_decisions: no",
         "discover_org_wide: no",
     ]
+    # The server answers every source's disclosure option, whose default is a word: it
+    # prints after the identity fields and before the blocks.
+    disclosure = "disclosure: declassify_role"
     # The empty `sync` a caller without the source's details is answered holds
     # `silent: false`: it prints no header.
-    assert _shown(monkeypatch, capsys, _plain()) == defaults
+    assert _shown(monkeypatch, capsys, _plain()) == [*defaults, disclosure]
     silent = _plain(sync=KnowledgeSourceSync(silent=True))
-    assert _shown(monkeypatch, capsys, silent) == [*defaults, "sync:", "  silent: yes"]
+    assert _shown(monkeypatch, capsys, silent) == [*defaults, disclosure, "sync:", "  silent: yes"]
     # 0 withheld copies is a withheld source that holds none; null is one not withheld.
     withheld = _plain(sync=KnowledgeSourceSync(copies_withheld=0))
-    assert _shown(monkeypatch, capsys, withheld) == [*defaults, "sync:", "  copies_withheld: 0"]
+    assert _shown(monkeypatch, capsys, withheld) == [
+        *defaults,
+        disclosure,
+        "sync:",
+        "  copies_withheld: 0",
+    ]
 
     # `identity_stream: false` is every source whose worker reads no users and groups.
     streamed = _plain(identity_stream=True, identity_kind="employee")
@@ -442,10 +451,12 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         *defaults,
         "identity_stream: yes",
         "identity_kind: employee",
+        disclosure,
     ]
     rule = KnowledgeSourceAccessRule(reader_policy="unavailable", stores_copy=False)
     assert _shown(monkeypatch, capsys, _plain(access_rule=rule)) == [
         *defaults,
+        disclosure,
         "access_rule:",
         "  reader_policy: unavailable",
         "  stores_copy: no",
@@ -1239,6 +1250,25 @@ def test_a_slack_source_prints_its_opt_out_reaction(
     assert "optout_reaction: no_entry_sign" in shown
     unset = _shown(monkeypatch, capsys, _plain(kind="slack"))
     assert not any(line.startswith("optout_reaction") for line in unset)
+
+
+def test_an_issue_source_prints_its_history_fields_on_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when inspect leaves out the fields a source shows as History turns, prints no
+    word for a source that reads no history, or prints the line for an answer without
+    the list."""
+
+    def history(options: dict[str, Any] | None) -> list[str]:
+        shown = _shown(monkeypatch, capsys, _plain(kind="github", kind_options=options))
+        return [line for line in shown if line.startswith("History fields")]
+
+    assert history({"issue_event_fields": ["status", "assignee"]}) == [
+        "History fields: status, assignee"
+    ]
+    assert history({"issue_event_fields": []}) == ["History fields: none"]
+    assert history({"private_repositories_attested": True}) == []
+    assert history(None) == []
 
 
 def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to_sync(

@@ -155,7 +155,8 @@ async def test_each_index_counts_a_namespace_indexed_by_its_own_build_row(
     index_state.reset_cache()
     try:
         for spec, indexed in ((MEMORY_INDEX, "memory-kept"), (MEMORY_CHUNK_INDEX, "chunks-kept")):
-            assert await index_state.indexed_namespaces(spec, ORG) == {indexed}
+            state = await index_state._state(spec, ORG)
+            assert state is not None and state.indexed == {indexed}
     finally:
         index_state.reset_cache()
 
@@ -232,7 +233,7 @@ async def test_a_chunk_write_sends_its_index_rows_before_its_chunks(
     async def publication(*_a: Any, **_kw: Any):
         yield
 
-    copies: frozenset[tuple[str, str]] = frozenset()
+    copies: dict[tuple[str, str], int] = {}
 
     async def read_targets(_rows: Any) -> chunk_repo.Targets:
         return chunk_repo.Targets({ORG: {NS: ("m", 4)}}, copies)
@@ -244,16 +245,16 @@ async def test_a_chunk_write_sends_its_index_rows_before_its_chunks(
     assert [table for table, _ in sent] == [MEMORY_CHUNK_INDEX.index_table, "loom.memory_chunks"]
     assert [r["chunk_index"] for r in sent[0][1]] == [2]  # the tombstone takes none
     assert len(sent[1][1]) == 2
-    # A namespace set to `ivf` takes its copy rows first, in the fresh tier.
+    # A namespace set to `ivf` takes its copy rows first, in the fresh tier of its band.
     sent.clear()
-    copies = frozenset({(ORG, NS)})
+    copies = {(ORG, NS): 64}
     await refusals.insert_content_rows(_CH(), "loom.memory_chunks", rows)  # type: ignore[arg-type]
     assert [table for table, _ in sent] == [
         "loom.memory_chunk_ivf",
         MEMORY_CHUNK_INDEX.index_table,
         "loom.memory_chunks",
     ]
-    assert [(r["chunk_index"], r["cid"]) for r in sent[0][1]] == [(2, 0)]
+    assert [(r["chunk_index"], r["cid"], r["band"]) for r in sent[0][1]] == [(2, 0, 64)]
 
 
 # --- Erasure ---
@@ -600,12 +601,14 @@ def _rows(*pairs: tuple[str, int]) -> list[dict[str, Any]]:
     ]
 
 
-async def _search(monkeypatch: pytest.MonkeyPatch, plan: leg.ChunkPlan, ch: _StageCH) -> None:
+async def _search(
+    monkeypatch: pytest.MonkeyPatch, plan: leg.ChunkPlan, ch: _StageCH, *, run_id: str | None = None
+) -> None:
     async def chunk_candidates(q: Any, limit: int, *, ch: Any) -> leg.ChunkPlan:
         return plan
 
     monkeypatch.setattr(chunks, "chunk_candidates", chunk_candidates)
-    q = _q(scope="private", query_text="deploy window", top_k=5)
+    q = _q(scope="private", query_text="deploy window", top_k=5, run_id=run_id)
     await chunks._search_memory_chunks(ch, q, {"q": q.query_vec})  # type: ignore[arg-type]
 
 
@@ -630,12 +633,27 @@ async def test_stage_one_ranks_the_graphs_chunks_by_their_distance_without_the_v
     assert "{g_sess:Array(String)}" in stage1.split("FROM loom.memory FINAL", 1)[1]
     for term in ("c.org = {org:String}", "c.tombstoned_at IS NULL", "c.agent = {agent:String}"):
         assert term in stage1
+    # the writer the read beside stage 2 keys a set chunk's rows by (`pool.set_chunk_keys`)
+    assert "c.agent AS agent" in stage1 and "c.user_id AS user_id" in stage1
     assert (p1["g_sess"], p1["g_idx"], p1["g_sha"]) == (["s1", "s2"], [0, 3], [NEW, OLD])
     assert p1["g_ident"] == [f"s1\x1f0\x1f{NEW}", f"s2\x1f3\x1f{OLD}"]
     assert p1["g_dist"] == [0.1, 0.2]
     # Stage 2 is the keyed read of the candidates stage 1 kept, as for the scan.
     assert "FROM loom.memory_chunks AS c FINAL" in stage2
     assert (p2["cand_sess"], p2["cand_idx"]) == (["s1"], [0])
+
+
+@pytest.mark.asyncio
+async def test_a_graph_candidate_is_read_only_in_the_requested_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _StageCH(_rows(("s1", 0)), [])
+    await _search(monkeypatch, _planned(False, ("s1", 0, NEW, 0.1)), ch, run_id="r1")
+    assert len(ch.calls) == 2
+    assert "{g_sess:Array(String)}" in ch.calls[0][0]
+    for sql, params in ch.calls:
+        assert "AND c.run_id = {run_id:String}" in sql
+        assert params["run_id"] == "r1"
 
 
 @pytest.mark.asyncio

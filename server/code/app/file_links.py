@@ -20,15 +20,18 @@ from server.code.app.symbol.resolve import _indexed_commit
 from server.code.domain.index.test_gate import is_test_path
 from server.code.store.index import CodeRepo
 from server.code.store.index.edges import EDGE_READ_IDS_MAX
-from server.core import ch
+from server.core import ch, request_work
 from server.embedding.embedder import served_model_label
-from server.observability import degradations
+from server.observability import budgets, degradations
 from server.settings import settings
+from server.settings.catalog import OP_BUDGETS_P99_MS
 
 _MAX_READS = 8  # not a setting: edge and owner reads together, including retries
 _MAX_SYMBOLS = (_MAX_READS - 1) * EDGE_READ_IDS_MAX
 _MAX_SITES = 4096  # not a setting: total rows across both tiers, before deduplication
-_SECONDS = 0.1  # not a setting: the optional reads share this deadline
+_STATEMENT_S = 0.1  # not a setting: a single read cannot spend both passes' time
+_SECONDS = 0.2  # not a setting: upper bound across all batches and retries
+_RESERVE_S = 0.1  # not a setting: leave time to check publication and fit the reply
 type Row = dict[str, Any]
 type Link = tuple[int, int, int, str]
 
@@ -39,6 +42,19 @@ class _Node(NamedTuple):
     row: Row
 
 
+class _ReadLimit(TimeoutError):
+    """No more read attempts fit, even when time remains."""
+
+
+def _deadline(started: float | None) -> float:
+    now = time.monotonic()
+    spent = max(request_work.age_s(), now - started if started is not None else 0.0)
+    target = budgets.effective_budget_ms("code.files", OP_BUDGETS_P99_MS["code.files"]) / 1000
+    # The latency target can extend the shared allowance up to two reads' worth.
+    # A small target still permits the ordinary single statement's worth of work.
+    return now + min(_SECONDS, max(_STATEMENT_S, target - spent - _RESERVE_S))
+
+
 @dataclass
 class _ReadBudget:
     deadline: float
@@ -46,7 +62,9 @@ class _ReadBudget:
     reserved: int = 1  # Even a single link needs an owner read.
 
     def charge(self) -> None:
-        if self.left <= self.reserved or time.monotonic() >= self.deadline:
+        if self.left <= self.reserved:
+            raise _ReadLimit
+        if time.monotonic() >= self.deadline:
             raise TimeoutError
         self.left -= 1
 
@@ -172,7 +190,7 @@ async def _read(
     edge_batches = ceil(len(nodes) / EDGE_READ_IDS_MAX)
     owner_batches = ceil(len(endpoints) / EDGE_READ_IDS_MAX)
     if edge_batches + owner_batches > _MAX_READS or owner_batches > budget.left:
-        return None
+        raise _ReadLimit
     budget.reserved = 0
     verified = await _verified_owners(repo, org, ns, nodes, endpoints) if endpoints else set()
     links: dict[int, set[Link]] = {}
@@ -214,22 +232,24 @@ async def linked_files(
     ns: str,
     files: list[Row],
     rows: dict[str, list[Row]],
+    *,
+    started: float | None,
 ) -> list[Row] | None:
     if len(rows) < 2:
         return None
-    budget = _ReadBudget(time.monotonic() + _SECONDS)
 
     with code_span("files.links") as span:
-        nodes = _nodes(files, rows)
-        if len(nodes) > _MAX_SYMBOLS or len({n.file for n in nodes.values()}) < 2:
-            return None
         try:
+            budget = _ReadBudget(_deadline(started))
+            nodes = _nodes(files, rows)
+            if len(nodes) > _MAX_SYMBOLS or len({n.file for n in nodes.values()}) < 2:
+                return None
             with (
                 degradations.scoped(),
                 ch.stops_when_cut(),
                 ch.sequential_reads(),
                 ch.checked_read_attempts(budget.charge),
-                ch.statement_timeout(_SECONDS),
+                ch.statement_timeout(_STATEMENT_S),
                 ch.statement_ceilings(
                     max_rows_to_read=250_000,
                     max_bytes_to_read=32 << 20,
@@ -240,15 +260,19 @@ async def linked_files(
             ):
                 async with asyncio.timeout(budget.deadline - time.monotonic()):
                     links = await _read(repo, org, ns, nodes, budget)
-                if (
-                    links is None
-                    or not degradations.keepable()
-                    or time.monotonic() >= budget.deadline
-                ):
+                if time.monotonic() >= budget.deadline:
+                    raise TimeoutError
+                if links is None or not degradations.keepable():
                     span_attrs(span, route="withheld")
                     return None
         except (PermissionError, HTTPException):
             raise
+        except _ReadLimit:
+            span_attrs(span, route="read_limit")
+            return None
+        except TimeoutError:
+            span_attrs(span, route="timeout")
+            return None
         except Exception:  # noqa: BLE001 — an unavailable graph leaves the declarations intact
             span_attrs(span, route="unavailable")
             return None

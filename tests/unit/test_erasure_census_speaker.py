@@ -9,7 +9,7 @@ import pytest
 
 from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.erasure.domain.scopes import PERSON_DECISION_MIGRATION, SPEAKER_ERASURE_MIGRATION
-from server.erasure.store import census
+from server.erasure.store import census, steps_ledgers
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
@@ -55,7 +55,7 @@ def test_the_person_decision_gate_names_its_comment_only_migration() -> None:
     assert all(ln.startswith("--") for ln in migration.read_text().splitlines() if ln.strip())
 
 
-def test_nineteen_tables_belong_to_a_speaker_step() -> None:
+def test_twenty_five_tables_belong_to_a_speaker_step() -> None:
     owned = {s.table: s.speaker_step for s in census._CENSUS if s.speaker_step}
     assert owned == {
         **dict.fromkeys(
@@ -75,6 +75,13 @@ def test_nineteen_tables_belong_to_a_speaker_step() -> None:
         "loom.discussion_turns": "speaker.rewrite",
         "loom.read_receipts": "speaker.receipts",
         "loom.read_receipts_private": "speaker.receipts",
+        "loom.citation_credits": "speaker.receipts",
+        # The other read records that can name a person a trusted caller read for.
+        "loom.run_reads": "speaker.receipts",
+        "loom.answer_feedback": "speaker.receipts",
+        "loom.search_misses": "speaker.receipts",
+        "loom.memory_exposures": "speaker.receipts",
+        "loom.search_trace_log": "speaker.receipts",
         "loom.entity_records": "speaker.entities",
         "loom.entity_pairs": "speaker.entities",
         "loom.item_links": "speaker.entities",
@@ -84,6 +91,20 @@ def test_nineteen_tables_belong_to_a_speaker_step() -> None:
         "loom.address_alias_owners": "speaker.entities",
     }
     assert census.census_tables("speaker") == [s.table for s in census._CENSUS if s.speaker_step]
+
+
+def test_every_table_the_receipts_census_counts_by_name_is_a_row_of_its_step() -> None:
+    """Fails when the receipts step's census (`steps_ledgers.count_speaker_rows`) counts a
+    table under its own name that no census row gives `speaker.receipts`: its residue
+    would reopen no step, so the saga could never clear it, and the census of the
+    speaker scope would not list it. The ledger streams and the spend rollup count under
+    `events:`, which reopens the step without a row of their own."""
+    owned = {s.table: s.speaker_step for s in census._CENSUS if s.speaker_step}
+    named = set(steps_ledgers._SPEAKER_CENSUS) - steps_ledgers.SPEAKER_EVENT_TABLES
+    assert named, "the census counts no table under its own name"
+    assert {t: owned.get(t) for t in named} == dict.fromkeys(named, "speaker.receipts")
+    for table in named:
+        assert census.steps_to_reopen({table: 1}, "speaker") == {"speaker.receipts"}
 
 
 def test_the_suppressions_are_a_guard_a_speaker_census_does_not_count() -> None:
@@ -103,8 +124,12 @@ def test_the_suppressions_are_a_guard_a_speaker_census_does_not_count() -> None:
         ({"decision_scrub:loom.memory_record_fields": 1}, {"speaker.decisions"}),
         ({"decision_people:loom.memory": 2}, {"speaker.decisions"}),
         ({"loom.read_receipts_private": 1}, {"speaker.receipts"}),
+        ({"loom.citation_credits": 1}, {"speaker.receipts"}),
         ({"events:loom.agent_events": 2}, {"speaker.receipts"}),
         ({"events:loom.agent_spend_hourly": 1}, {"speaker.receipts"}),
+        ({"loom.run_reads": 1}, {"speaker.receipts"}),
+        ({"answer_feedback": 2}, {"speaker.receipts"}),
+        ({"loom.search_misses": 1, "loom.memory_exposures": 3}, {"speaker.receipts"}),
         ({"loom.entity_records": 1}, {"speaker.entities"}),
         ({"address_alias_owners": 1}, {"speaker.entities"}),
         ({"loom.documents": 0, "versions:loom.chunks": 0}, set()),
@@ -112,6 +137,19 @@ def test_the_suppressions_are_a_guard_a_speaker_census_does_not_count() -> None:
 )
 def test_a_speaker_residue_key_reopens_its_step(residue: dict[str, int], steps: set[str]) -> None:
     assert census.steps_to_reopen(residue, "speaker") == steps
+
+
+def test_under_postgres_the_runs_reads_reopen_the_postgres_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the runs' reads and their item entries live there: their
+    residue reopens the step that deletes them, and a speaker census lists them."""
+    monkeypatch.setattr(census.pg, "enabled", lambda: True)
+    residue = {"pg:loom.run_reads": 1, "pg:loom.run_read_items": 2}
+    assert census.steps_to_reopen(residue, "speaker") == {"speaker.pg_reads"}
+    assert census.census_tables("speaker")[-2:] == ["pg:loom.run_reads", "pg:loom.run_read_items"]
+    monkeypatch.setattr(census.pg, "enabled", lambda: False)
+    assert census.steps_to_reopen(residue, "speaker") == set()
 
 
 async def test_a_speaker_census_is_never_a_table_count() -> None:

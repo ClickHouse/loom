@@ -260,6 +260,13 @@ class PrOverlay:
         }
 
 
+def scoped_key_matches(key: str, kind: str, requested: str) -> bool:
+    """A local key includes its owner. A quoted key containing :: still needs one."""
+    if kind == "local_function":
+        return "::" in requested
+    return "::" not in key or requested.endswith("::" + key)
+
+
 def symbols_named[S: Any](symbols: Collection[S], name: str) -> list[S]:
     """The definitions among `symbols` that `name` names: by the exact qualified name, else a
     `::`-suffix of it, else the bare name, else `Job.step` for `Job::step`, as
@@ -269,7 +276,12 @@ def symbols_named[S: Any](symbols: Collection[S], name: str) -> list[S]:
         return []
     out = [s for s in symbols if s.qualified_name == name]
     if not out:
-        out = [s for s in symbols if s.qualified_name.endswith("::" + name)]
+        out = [
+            s
+            for s in symbols
+            if s.qualified_name.endswith("::" + name)
+            and scoped_key_matches(s.name, getattr(s, "kind", ""), name)
+        ]
     if not out and "::" not in name:
         out = [s for s in symbols if s.name == name]
         if not out and "." in name:
@@ -956,7 +968,7 @@ class _Facts(NamedTuple):
         """Bytes it holds, near enough for the cache's `maxweight`: a repository chooses the
         size of its files."""
         text = len(self.text.code) + len(self.text.quoted) + len(self.text.imported)
-        rows = len(self.sites or ()) + len(self.registrations or ())
+        rows = len(self.sites or ()) + len(self.registrations or ()) + len(self.text.go_selectors)
         return text + 500 * len(self.symbols) + 100 * rows
 
 
@@ -966,6 +978,7 @@ class _Edges(NamedTuple):
     found: tuple[OverlayEdge, ...] = ()
     misses: tuple[CallSite, ...] = ()
     failed: bool = False  # their extraction raised, which the same file and rows do again
+    conversions: tuple[tuple[str, str, int], ...] = ()  # qualified caller, local type, line
 
 
 @dataclass(slots=True)
@@ -1233,6 +1246,19 @@ def _file_edges(pf: Any, names: _Names) -> _Edges:
             from server.code.domain.extract.ts_call_sites import script_calls
 
             edges, misses = script_calls(pf, edges, misses)
+        conversions: tuple[tuple[str, str, int], ...] = ()
+        if pf.lang == "go":
+            from server.code.domain.extract.lang_go import go_type_uses
+
+            calls = edges
+            edges = go_type_uses(pf, calls)
+            # The overlay lists every site. One edge can hold several on a line.
+            conversions = tuple(
+                (norm(e.from_qualified_name), e.to_qualified_name, e.line)
+                for call, e in zip(calls, edges, strict=True)
+                if e.edge_kind == "uses_type"
+                for _ in call.site_ranges
+            )
         edges = [*edges, *lane_call_edges(pf, table)]
         declined = declined_sites(pf, misses)
     except Exception as e:  # noqa: BLE001 — per file, never the overlay
@@ -1252,7 +1278,7 @@ def _file_edges(pf: Any, names: _Names) -> _Edges:
         for ed in edges
         if ed.edge_kind in ("calls", "inherits")
     )
-    return _Edges(found, declined)
+    return _Edges(found, declined, conversions=conversions)
 
 
 async def _parse_post_image(
@@ -1656,6 +1682,7 @@ def _merged_files(
                 rows=prefer_scip_edges([*compiler, *parser]),
                 twins=parser,
                 parsed=f.edges.found if f else (),
+                conversions=f.edges.conversions if f else (),
                 sites=(f.facts.sites or ()) if f else (),
                 missed=f.edges.misses if f else (),
                 declined=declined.get(at, ()),
@@ -1683,11 +1710,9 @@ def row_definition(r: Mapping[str, Any]) -> Definition:
 
 
 def _sent_definition(s: Any) -> Definition:
-    from server.code.domain.extract.treesitter import symbol_id
-
     return Definition(
         name=norm(s.qualified_name),
-        symbol_id=symbol_id(s.qualified_name, s.signature),
+        symbol_id=s.id,
         kind=s.kind,
         start=int(s.start_line),
         end=int(s.end_line),

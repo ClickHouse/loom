@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
-from server.auth import machines
+from server.auth import machines, reach
 from server.core.errors import BackendUnavailableError
 from server.identity.api.models_attribution import AttributionPreview, OptOutEntryOut
 from server.knowledge.domain.attribution_optout import COLUMN, decode, encode
@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 
 CHANGED_EVENT = "namespace.attribution_opt_out.changed"
 OPT_OUT_FIELDS = ("attribution_opt_out_add", "attribution_opt_out_remove")
+# The lists of the same inputs that name namespaces: a default label, the replacements of
+# an archived namespace and a default answer set.
+NAMESPACE_LISTS = ("default_label", "preferred_namespaces", "assistant_default_namespaces")
 _UNREAD = (
     "Loom couldn't read this namespace's opt-out list, so nothing was changed. Try again "
     "in a minute."
@@ -74,11 +77,17 @@ def person_fields(input: Any) -> tuple[str, ...]:
 
 def audit_subject(input: Any, _response: Any) -> dict[str, Any]:
     """The op's audit row: the input as rows are shaped (`audit.input_subject`), each
-    opt-out list as how many people it names, never an address or its hash."""
+    opt-out list as how many people it names, never an address or its hash, and each list
+    of namespaces (`NAMESPACE_LISTS`) the call sends as how many it names, never a name or
+    the length of one: every viewer of the namespace reads the row."""
     subject = audit.input_subject(input)
     for f in OPT_OUT_FIELDS:
         if f in subject:
             subject[f] = len(getattr(input, f, None) or [])
+    for f in NAMESPACE_LISTS:
+        sent = getattr(input, f, None)
+        if f in subject and sent is not None:
+            subject[f] = len(sent)
     return subject
 
 
@@ -146,8 +155,16 @@ def read_back(row: Mapping[str, Any] | None) -> list[OptOutEntryOut] | None:
     return [OptOutEntryOut(hint=e.hint, added_at=e.added_at) for e in entries]
 
 
+def served(row: Mapping[str, Any] | None, *, admin: bool) -> list[OptOutEntryOut] | None:
+    """The list as `namespace.get` serves it (`read_back`): to an admin of the namespace,
+    unless an audience narrows the request (`server.auth.reach`), whose people read the
+    answer and hold no admin's role; None to anyone else."""
+    return read_back(row) if admin and not reach.narrowed() else None
+
+
 __all__ = [
     "CHANGED_EVENT",
+    "NAMESPACE_LISTS",
     "OPT_OUT_FIELDS",
     "Change",
     "audit_change",
@@ -156,5 +173,6 @@ __all__ = [
     "person_fields",
     "plan",
     "read_back",
+    "served",
     "start_rewrite",
 ]

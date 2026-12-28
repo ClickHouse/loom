@@ -2,7 +2,7 @@
 reviews (docs/architecture/labels.md, "Declassify").
 
 A declassification rewrites rows of the labelled tables a write stores labelled rows in
-(`TABLES`); the other labelled tables hold no such row, each for its reason
+(`TABLES`); the other labelled tables are not rewritten, each for its reason
 (`NOT_REWRITTEN`), and a census test keeps the two equal to `label_scope.LABELLED_TABLES`.
 Every selection is one decision statement per table over a target and its derived shadow,
 read with sequential consistency: what a confirm hashes and rewrites is what every replica
@@ -21,7 +21,8 @@ a title the caller's own label scope does not admit (`label_scope.admits`), and 
 the rest. The writes' declarations and cited items are read from their audit rows, always by
 the namespace and a time bound: the audit log's sort key is `(org, namespace, event_type,
 ts)`. A write's audit row names its target, never the shadow its row is stored in, so every
-audit read takes the target alone.
+audit read takes the target alone. The one read past a namespace is the first boot's under
+the Postgres memory authority, of the item sets every disclosure names (`disclosed_sets`).
 """
 
 from __future__ import annotations
@@ -145,10 +146,21 @@ _NO_LABELLED_WRITE = (
     "no write path stores a labelled row here: its rows keep the default label columns, so "
     "no selection finds one"
 )
+# A record's versions carry the label of its writer's memory row (every version a write, a
+# close or a reconcile publishes under the Postgres authority, where a restamp keeps the
+# label of the version it rewrites; a decision's removals in both modes), and a
+# declassification rewrites the row alone.
+_RECORD_VERSIONS = (
+    "a record's versions carry the label of its writer's memory row, which a "
+    "declassification rewrites (memory_current under the Postgres authority, whose head "
+    "reads then serve the record); memory.record.query and memory.record.history leave its "
+    "published versions out until the record is written again, so the record stays hidden "
+    "and is never served sooner than its row"
+)
 NOT_REWRITTEN: Final[Mapping[str, str]] = MappingProxyType(
-    dict.fromkeys(
+    {"loom.memory_records": _RECORD_VERSIONS}
+    | dict.fromkeys(
         (
-            "loom.memory_records",
             "loom.conversations",
             "loom.session_briefs",
             "loom.skills",
@@ -581,6 +593,92 @@ async def declared(
         )
         for r in rows
     ]
+
+
+_DISCLOSURES_SQL: Final = """
+SELECT ts, actor, JSONExtractString(subject, 'op') AS op,
+       JSONExtractString(subject, 'memory_id') AS memory_id,
+       JSONExtractString(subject, 'from_memory_id') AS from_memory_id,
+       JSONExtractString(subject, 'person') AS person,
+       JSONExtractUInt(subject, 'item_count') AS item_count,
+       toUInt64OrZero(JSONExtractString(subject, 'item_set')) AS item_set,
+       row_hash
+FROM loom.audit_log
+WHERE org = {org:String} AND namespace = {target:String}
+  AND event_type = 'memory.disclosed' AND ts >= {since:DateTime64(3)}
+  /*more*/
+ORDER BY ts DESC, row_hash DESC
+LIMIT {cap:UInt32}
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Disclosed:
+    """One disclosure's audit row: when, by whom (the actor and the person), through which
+    op, the row its target's readers now read and the row it was published from, how many
+    items it published and the id of the stored item set that holds them. `row_hash`
+    orders rows of one instant for the cursor."""
+
+    ts: datetime
+    actor: str
+    op: str
+    memory_id: str
+    from_memory_id: str
+    person: str
+    item_count: int
+    item_set: int
+    row_hash: str
+
+
+async def disclosures(
+    org: str, target: str, *, since: datetime, cap: int, before: Sequence[Any] | None = None
+) -> list[Disclosed]:
+    """The newest first of the disclosures published to `target` since `since`, at most
+    `cap`, past the cursor `before` (ts, row hash) when given: by the audit log's sort key
+    prefix, one namespace and a time bound."""
+    params: dict[str, Any] = {
+        "org": org,
+        "target": target,
+        "since": to_naive_utc(since),
+        "cap": cap,
+    }
+    more = ""
+    if before is not None:
+        params |= {"b_ts": before[0], "b_hash": before[1]}
+        more = "AND (ts, row_hash) < ({b_ts:DateTime64(3)}, {b_hash:String})"
+    with ch.query_tag("governance.labelled.disclosures"):
+        rows = await ch.get_client().query_all(_DISCLOSURES_SQL.replace("/*more*/", more), params)
+    return [
+        Disclosed(
+            ts=r["ts"],
+            actor=str(r["actor"]),
+            op=str(r["op"]),
+            memory_id=str(r["memory_id"]),
+            from_memory_id=str(r["from_memory_id"]),
+            person=str(r["person"]),
+            item_count=int(r["item_count"]),
+            item_set=int(r["item_set"]),
+            row_hash=str(r["row_hash"]),
+        )
+        for r in rows
+    ]
+
+
+# The copy of its items each disclosure's audit row names, in every org: a one-time read.
+_DISCLOSED_SETS_SQL: Final = """
+SELECT DISTINCT org, toUInt64OrZero(JSONExtractString(subject, 'item_set')) AS item_set
+FROM loom.audit_log
+WHERE event_type = 'memory.disclosed'
+"""
+
+
+async def disclosed_sets(client: Any) -> set[tuple[str, int]]:
+    """The (org, item set id) of the copy of its items each disclosure's audit row names,
+    read by `client`: sets no label set carries (`labels.record_opaque_item_set`), which the
+    first boot under the Postgres memory authority copies beside the label sets."""
+    with ch.query_step_tag("memory.disclosed_sets"):
+        rows = await client.query_all(_DISCLOSED_SETS_SQL, params={})
+    return {(str(r["org"]), int(r["item_set"])) for r in rows if int(r["item_set"])}
 
 
 _EXTERNAL_SQL: Final = f"""
@@ -1167,6 +1265,7 @@ __all__ = [
     "TABLE_OF_KIND",
     "WAITING_MAX",
     "Declared",
+    "Disclosed",
     "Head",
     "Selected",
     "Selector",
@@ -1174,6 +1273,8 @@ __all__ = [
     "cited",
     "declared",
     "declared_runs",
+    "disclosed_sets",
+    "disclosures",
     "external_counts",
     "heads",
     "last_review",

@@ -57,7 +57,7 @@ The labelled outputs a caller reviews: the label namespaces whose declassify rol
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | rows, removal_lapsed: the label namespace; namespaces: the page's namespace; the others: the target. |
-| `view` | `Literal['namespaces', 'rows', 'removal_lapsed', 'target_counts', 'declared_complete', 'external_content']` | required | What to list. |
+| `view` | `Literal['namespaces', 'rows', 'removal_lapsed', 'target_counts', 'declared_complete', 'external_content', 'disclosures']` | required | What to list. |
 | `writer` | `str \| None` | `None` | external_content: one writer's rows. |
 | `day` | `date \| None` | `None` | external_content: one day's rows. |
 | `since` | `datetime \| None` | `None` | Writes at or after it: 30 days back by default, at most 90. |
@@ -68,12 +68,13 @@ The labelled outputs a caller reviews: the label namespaces whose declassify rol
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `view` | `Literal['namespaces', 'rows', 'removal_lapsed', 'target_counts', 'declared_complete', 'external_content']` | The view answered. |
+| `view` | `Literal['namespaces', 'rows', 'removal_lapsed', 'target_counts', 'declared_complete', 'external_content', 'disclosures']` | The view answered. |
 | `namespaces` | `list[LabelledNamespace]` | namespaces. |
 | `rows` | `list[LabelledRow]` | rows, removal_lapsed. |
 | `counts` | `list[LabelledCount]` | target_counts. |
 | `declared` | `list[DeclaredRow]` | declared_complete, and external_content's drill-down. |
 | `external` | `list[ExternalCount]` | external_content. |
+| `disclosures` | `list[DisclosureRow]` | disclosures. |
 | `next_cursor` | `str \| None` | Send as cursor for the next page. |
 
 <!-- prettier-ignore-end -->

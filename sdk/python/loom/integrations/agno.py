@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from contextlib import AbstractContextManager
 from dataclasses import asdict
 from typing import Any
 from uuid import uuid4
@@ -22,6 +23,7 @@ from loom import Agent, SyncAgent
 from loom.errors import LoomError
 from loom.integrations._outside import write_from_outside
 from loom.integrations._session_protection import _CallbackProtection
+from loom.per_item import read_back_user, warn_kept
 from loom.session_protection import automatic_roots
 
 
@@ -49,6 +51,16 @@ class LoomMemoryDb(BaseDb):
     rebinding. Native user and store ids partition data; they do not select
     session protection. Explicit database calls remain explicit after an
     automatic callback ends.
+
+    Every read of the memories is a read the client makes on its own
+    (``Agent.automatic_read``), which sends the client's ``automatic_per_item``
+    (``loom.per_item``): a memory that carries per-item content, one Loom kept or
+    labelled, comes back at ``True``, and at ``"own"`` when the client's token wrote it,
+    and ``clear_memories`` clears the ones it reads. So at ``False``, and at ``"own"`` for
+    one another writer saved, a kept memory stays when the memories are cleared, and an
+    upsert of its id writes over it with a new ``created_at``. A save kept
+    in another namespace or under another user, where the database does not read it back,
+    warns with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(self, agent: SyncAgent, *, user_id: str, store: str = "default") -> None:
@@ -77,9 +89,19 @@ class LoomMemoryDb(BaseDb):
         return self._prefix + _digest(memory_id)
 
     def _call(self, op: str, **body: Any) -> dict[str, Any]:
-        scope = self._protection.automatic if automatic_roots() else self._protection.observing
-        with scope(self._agent.transport.session_protection):
+        with self._scope():
             return self._agent.call(op, body, user_id=self._user_id, session_id=self._session)
+
+    def _read(self, op: str, **body: Any) -> dict[str, Any]:
+        """`op` as a read the client makes on its own (`Agent.automatic_read`)."""
+        with self._scope():
+            return self._agent.automatic_read(
+                op, body, user_id=self._user_id, session_id=self._session
+            )
+
+    def _scope(self) -> AbstractContextManager[None]:
+        scope = self._protection.automatic if automatic_roots() else self._protection.observing
+        return scope(self._agent.transport.session_protection)
 
     def _decode(self, value: Any) -> dict[str, Any]:
         if isinstance(value, str):
@@ -92,13 +114,13 @@ class LoomMemoryDb(BaseDb):
         rows: dict[str, dict[str, Any]] = {}
         offset = 0
         while True:
-            page = self._call("memory.list", prefix=self._prefix, limit=100, offset=offset)
+            page = self._read("memory.list", prefix=self._prefix, limit=100, offset=offset)
             entries = page.get("entries", [])
             for entry in entries:
                 key = entry["memory_key"]
                 value = entry.get("value")
                 if entry.get("value_truncated"):
-                    full = self._call("memory.get", memory_key=key)
+                    full = self._read("memory.get", memory_key=key)
                     if not full.get("found"):
                         continue
                     value = full["value"]
@@ -129,13 +151,15 @@ class LoomMemoryDb(BaseDb):
         data["updated_at"] = (
             data["updated_at"] if preserve_updated_at and data["updated_at"] is not None else now
         )
-        write_from_outside(
+        answer = write_from_outside(
             self._call,
             "memory.set",
             memory_key=self._key(memory.memory_id),
             value=json.dumps(data),
             memory_type="episodic",
         )
+        user = read_back_user(self._agent.transport.automatic_per_item, self._user_id)
+        warn_kept(self, answer, self._agent.namespace, user)
         return UserMemory.from_dict(data) if deserialize else data
 
     def upsert_user_memory(
@@ -155,7 +179,7 @@ class LoomMemoryDb(BaseDb):
         self, memory_id: str, deserialize: bool | None = True, user_id: str | None = None
     ) -> UserMemory | dict[str, Any] | None:
         self._user(user_id)
-        row = self._call("memory.get", memory_key=self._key(memory_id))
+        row = self._read("memory.get", memory_key=self._key(memory_id))
         if not row.get("found"):
             return None
         data = self._decode(row["value"])

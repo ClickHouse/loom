@@ -435,7 +435,16 @@ def test_every_column_a_profile_maps_has_its_admitted_types() -> None:
     """Fails when a profile may map a column the columns check has no type for, when the
     check admits types for a column no profile maps, or when it admits a SHA-256 held as
     32 raw bytes, which the row read never takes as the 64 hex digits it requires."""
-    assert set(table_reader._Columns.model_fields) == set(table_kit.ADMITTED_TYPES)
+    thread = {
+        f"thread_{key}"
+        for block in (table_reader._ThreadColumns, table_reader._EmailThreadColumns)
+        for key in block.model_fields
+    }
+    mapped = {
+        *table_reader._Columns.model_fields,
+        *thread - {"thread_shape", "thread_event_fields"},
+    }
+    assert mapped == set(table_kit.ADMITTED_TYPES)
     for logical, found in (
         ("updated_at", "DateTime64(3, 'UTC')"),
         ("container", "LowCardinality(String)"),

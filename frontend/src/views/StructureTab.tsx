@@ -50,9 +50,13 @@ import {
   type SchemaField,
   type SchemaFieldType,
   type TypedRecord,
+  ORG_LAYER,
+  scopeWords,
 } from "../api/structure";
+import { hasOrgAdminClaim } from "../lib/role";
 import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
+import { parseChTime } from "../lib/chTime";
 import { useAbortableEffect } from "../lib/hooks";
 import { ApiError } from "../lib/errors";
 import { isOpAbsent } from "../lib/opAbsent";
@@ -63,6 +67,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { PastTimeControl, timeChosen, usePastTime } from "../components/PastTimeControl";
 import { NO_STATED_DATE, NOT_ANSWERED, pastCoverage, RECORDED, SINCE } from "../lib/pastTimeWords";
+import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { ListState } from "../components/ui/ListState";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { EmptyState } from "../components/EmptyState";
@@ -80,6 +85,8 @@ import { namesakeRepos } from "./structure/CodeRefChip";
 import { copyFields, undoOf } from "./structure/InheritedActions";
 import { memoryFactsConfirmed } from "./structure/MemoryFactsConfirm";
 import { movedWords } from "./structure/MovedNotice";
+import { OrgChangeDialog, keepCopy } from "./structure/OrgChangeDialog";
+import { OrgNotice } from "./structure/OrgNotice";
 import { type RowAction, type Settled, TermRow, isStale } from "./structure/TermRows";
 import { TryPrompt } from "./structure/TryPrompt";
 import { type Placed, treeOrder } from "./structure/treeOrder";
@@ -110,7 +117,7 @@ import {
  * shown unavailable, with the role it needs, to anyone else.
  * Setup keys it by namespace, so a switch starts it afresh.
  */
-export function StructureTab() {
+export function StructureTab({ tracker = false }: { tracker?: boolean } = {}) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
@@ -118,20 +125,68 @@ export function StructureTab() {
   // Every re-read of the vocabulary re-reads the derived rules: a relation registered or
   // retired changes the steps a rule may follow.
   const [vocabularyReads, setVocabularyReads] = useState(0);
+  // An org admin edits the org's vocabulary here too, which every namespace inherits.
+  const orgAdmin = hasOrgAdminClaim(whoami);
+  // The address keeps the scope (`?scope=org`), so a reload or a copied link opens it.
+  const [vocabularyScope, setVocabularyScope] = useState<"namespace" | "org">(() =>
+    urlParam("scope") === "org" ? "org" : "namespace",
+  );
+  // A switch drops Changed in the last 7 days, which org rows cannot answer, and Show reach,
+  // which only the org scope has; on the way to the org scope it drops the filters it does
+  // not offer (the namespace's own terms, Possibly stale).
+  const pickScope = (picked: "namespace" | "org") => {
+    setVocabularyScope(picked);
+    setViewParam("scope", picked === "org" ? "org" : null);
+    setViewParam("changed", null);
+    setViewParam("reach", null);
+    if (picked === "org" && urlParam("origin") === "namespace") setViewParam("origin", null);
+    if (picked === "org" && urlParam("filter") === "stale") setViewParam("filter", null);
+  };
+  // Only an org admin has the switch: anyone else's address drops the scope it carries.
+  useEffect(() => {
+    if (!orgAdmin && urlParam("scope") !== null) setViewParam("scope", null);
+  }, [orgAdmin]);
+  const atOrg = orgAdmin && vocabularyScope === "org";
   return (
     <div className="max-w-4xl space-y-6">
-      <RecordSchemas registerReason={why("memory_schema.register")} decideReason={why("memory_schema.approve")} />
-      <ProfileSchemaPanel setReason={why("profile_schema.set")} clearReason={why("profile_schema.clear")} />
+      {/* A tracker namespace reads relation verbs alone: its memory panels make no read. */}
+      {!tracker && (
+        <>
+          <RecordSchemas registerReason={why("memory_schema.register")} decideReason={why("memory_schema.approve")} />
+          <ProfileSchemaPanel setReason={why("profile_schema.set")} clearReason={why("profile_schema.clear")} />
+        </>
+      )}
+      {orgAdmin && (
+        <ChoiceGroup
+          inline
+          label={docsText("ui.structure.scope_label")}
+          value={vocabularyScope}
+          onChange={pickScope}
+          options={[
+            { value: "namespace", label: identity.namespace },
+            { value: "org", label: docsText("ui.structure.scope_org", { org: identity.org }) },
+          ]}
+          description={atOrg ? docsText("ui.structure.scope_org_help", { org: identity.org }) : undefined}
+        />
+      )}
       <Vocabulary
-        registerReason={why("namespace.register_ontology")}
+        key={vocabularyScope}
+        orgScope={atOrg}
+        orgSwitch={orgAdmin}
+        tracker={tracker}
+        registerReason={atOrg ? null : why("namespace.register_ontology")}
         confirmReason={why("namespace.confirm_ontology")}
-        inheritedReason={why("namespace.set_inherited_ontology")}
+        inheritedReason={atOrg ? null : why("namespace.set_inherited_ontology")}
         onReread={() => setVocabularyReads((n) => n + 1)}
-        applyReason={why("namespace.apply_ontology")}
+        applyReason={atOrg ? null : why("namespace.apply_ontology")}
       />
-      <DerivedRules registerReason={why("namespace.register_ontology")} vocabularyReads={vocabularyReads} />
-      <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
-      <Categories addReason={why("namespace.register_category")} />
+      {!tracker && (
+        <>
+          <DerivedRules registerReason={why("namespace.register_ontology")} vocabularyReads={vocabularyReads} />
+          <EntityIdentityPanel readReason={why("entity.history")} decideReason={why("entity.decide")} />
+          <Categories addReason={why("namespace.register_category")} />
+        </>
+      )}
     </div>
   );
 }
@@ -691,6 +746,15 @@ const findable = (text: string) => text.toLowerCase().replace(/[-_\s]+/g, "");
 const found = (e: OntologyEntry, query: string) =>
   [e.name, ...(e.aliases ?? [])].some((n) => findable(n).includes(query));
 
+/** How far back the org notice and Changed in the last 7 days reach (the server's
+ *  `ORG_CHANGES_DAYS`). */
+const ORG_CHANGES_MS = 7 * 86_400_000;
+/** Whether the org changed the term in the last 7 days. */
+function changedByOrg(e: OntologyEntry): boolean {
+  const at = parseChTime(e.inherited_updated_at);
+  return at !== null && Date.now() - at.getTime() <= ORG_CHANGES_MS;
+}
+
 /** The rows `filter` and `origin` list, the pending terms before the accepted ones by
  *  default, each entity type under its parent type whatever its status, siblings by name
  *  (`treeOrder`), narrowed by Find's folded `query`, each with the parent types above it
@@ -736,6 +800,7 @@ function useTermLink(
   refresh: () => void,
   list: MutableRefObject<HTMLUListElement | null>,
   arrive: (filter: Filter, term: string, listed: boolean) => void,
+  orgScope: boolean,
 ): string | null {
   const term = useUrlParam("term");
   // The list the link arrived over, which it does not decide on.
@@ -749,7 +814,7 @@ function useTermLink(
   }, [term]);
   useEffect(() => {
     if (!term || data === null || data === over.current) return;
-    const filter = filterOf(urlParam("filter"));
+    const filter = filterOf(urlParam("filter"), orgScope);
     const listed = termsUnder(data, filter, "all", "").some((p) => termKey(p.entry) === term);
     arrive(filter, term, listed);
     if (listed) landing.current = term;
@@ -795,6 +860,7 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
   retire: "tombstoned",
   restore: "accepted",
   restore_pending: "pending",
+  own: "accepted",
 };
 
 /**
@@ -820,12 +886,21 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
  * prompt delivers.
  */
 function Vocabulary({
+  orgScope = false,
+  orgSwitch = false,
+  tracker = false,
   registerReason,
   confirmReason,
   inheritedReason,
   onReread,
   applyReason,
 }: {
+  /** Lists and edits the org's vocabulary rather than the namespace's. */
+  orgScope?: boolean;
+  /** The scope switch shows: the org layer is in play even while the org holds no term. */
+  orgSwitch?: boolean;
+  /** A tracker namespace: its first-run block offers no starter and no code draft. */
+  tracker?: boolean;
   registerReason: Reason;
   confirmReason: Reason;
   inheritedReason: Reason;
@@ -833,15 +908,33 @@ function Vocabulary({
   onReread: () => void;
   applyReason: Reason;
 }) {
-  const identity = useIdentity();
-  const section = useSection<OntologyList>((signal) => listOntology(identity, { signal }));
+  const current = useIdentity();
+  const identity = orgScope ? { ...current, namespace: ORG_LAYER } : current;
+  // How a sentence names the scope: the org at the org scope, never its reserved namespace.
+  const where = scopeWords(identity);
+  // At the org scope, each term the org layer holds a row of with the namespaces that copy,
+  // hide or shadow it: a read of the whole org's vocabulary, so asked for only while shown,
+  // which the address keeps (`?reach=1`).
+  const [withReach, setWithReach] = useState(() => orgScope && urlParam("reach") === "1");
+  const section = useSection<OntologyList>((signal) => listOntology(identity, { signal, withReach }));
   const { data, setData, error } = section;
   const refresh = () => {
     section.refresh();
     onReread();
   };
-  const [filter, setFilter] = useState<Filter>(() => filterOf(urlParam("filter")));
-  const [origin, setOrigin] = useState<Origin>(() => originOf(urlParam("origin")));
+  const showReach = (on: boolean) => {
+    setWithReach(on);
+    setViewParam("reach", on ? "1" : null);
+    section.refresh();
+  };
+  const [filter, setFilter] = useState<Filter>(() => filterOf(urlParam("filter"), orgScope));
+  const [origin, setOrigin] = useState<Origin>(() => originOf(urlParam("origin"), orgScope));
+  // In a namespace, the list narrowed to the terms the org changed in the last 7 days
+  // (`?changed=7d`), set by the org notice's Show them; org rows carry no org change.
+  const [changed, setChanged] = useState(() => !orgScope && urlParam("changed") === "7d");
+  const changedChip = useRef<HTMLDivElement>(null);
+  // Show them gives the focus to the chip it draws.
+  const toChip = useRef(false);
   const [find, setFind] = useState("");
   const query = findable(useDeferredValue(find).trim());
   // The term the dialog edits: null for a new one, undefined while it is closed.
@@ -867,10 +960,16 @@ function Vocabulary({
   // The entity type a retire asks about, with the live types naming it as their parent type.
   const [subtypes, setSubtypes] = useState<{ entry: OntologyEntry; children: string[] } | null>(null);
   const [subtypesBusy, setSubtypesBusy] = useState(false);
+  // The org layer is in play: the org holds terms, or the scope switch shows.
+  const orgLayer = orgSwitch || (data?.orgLayer ?? false);
+  // The copy whose org change Review org change compares.
+  const [reviewing, setReviewing] = useState<OntologyEntry | null>(null);
   const headingId = useId();
   const filterBox = useRef<HTMLDivElement>(null);
   const vocab = data ?? NO_LIST;
   const { entries, delivery, warnings = [] } = vocab;
+  // The rows the filters choose from: those Changed in the last 7 days leaves.
+  const listedEntries = useMemo(() => (changed ? entries.filter(changedByOrg) : entries), [entries, changed]);
   const latestFile = vocab.files?.[0] ?? null;
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
   const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
@@ -879,13 +978,13 @@ function Vocabulary({
     // A derived rule is listed under Derived rules, and edited there.
     () =>
       termsUnder(
-        entries.filter((e) => !e.derived),
+        listedEntries.filter((e) => !e.derived),
         filter,
         origin,
         query,
         settled?.key,
       ),
-    [entries, filter, origin, query, settled],
+    [listedEntries, filter, origin, query, settled],
   );
   const rows = useMemo(() => placed.map((p) => p.entry), [placed]);
   // How far each subtype row is indented: the parent types above it among the rows. A row
@@ -929,7 +1028,7 @@ function Vocabulary({
   // the list: the list's own sentence then takes its place.
   const changeFilter = (next: Filter) => {
     settle();
-    if (termsUnder(entries, next, origin, query).length === 0) setNotice("");
+    if (termsUnder(listedEntries, next, origin, query).length === 0) setNotice("");
     setFilter(next);
     setViewParam("filter", next === "live" ? null : next);
   };
@@ -939,14 +1038,42 @@ function Vocabulary({
   };
   const changeOrigin = (next: Origin) => {
     settle();
-    if (termsUnder(entries, filter, next, query).length === 0) setNotice("");
+    if (termsUnder(listedEntries, filter, next, query).length === 0) setNotice("");
     showOrigin(next);
   };
   const changeFind = (text: string) => {
     settle();
-    if (termsUnder(entries, filter, origin, findable(text.trim())).length === 0) setNotice("");
+    if (termsUnder(listedEntries, filter, origin, findable(text.trim())).length === 0) setNotice("");
     setFind(text);
   };
+  const showChanged = (on: boolean) => {
+    setChanged(on);
+    setViewParam("changed", on ? "7d" : null);
+  };
+  // The org notice's Show them: the changed terms under All and Accepted and pending, as
+  // the chip keeps the seed relations the org changed too, with the focus on the chip.
+  const showOrgChanges = () => {
+    settle();
+    setNotice("");
+    showOrigin("all");
+    setFilter("live");
+    setViewParam("filter", null);
+    showChanged(true);
+    toChip.current = true;
+  };
+  useLayoutEffect(() => {
+    if (!toChip.current || !changed) return;
+    toChip.current = false;
+    changedChip.current?.querySelector<HTMLElement>("button")?.focus();
+  }, [changed]);
+  // The chip's Remove: the focus goes to the filter it leaves.
+  const removeChanged = () => {
+    settle();
+    showChanged(false);
+    filterBox.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
+  };
+  // How many rows Show them would list, for the notice's count of the rest.
+  const orgChangesListed = useMemo(() => termsUnder(entries.filter(changedByOrg), "live", "all", "").length, [entries]);
   const add = () => {
     setForVerb(null);
     setEditing(null);
@@ -1021,18 +1148,25 @@ function Vocabulary({
   }, [firstRun]);
 
   // A worklist link: its filter, and its row drawn past Show more with "What changed" open;
-  // a term its filter does not list is said so. Find, and an Origin that hides the term, are
-  // dropped.
-  const linked = useTermLink(data?.entries ?? null, refresh, list, (next, term, listed) => {
-    setFilter(next);
-    setFind("");
-    const e = data?.entries.find((x) => termKey(x) === term);
-    if (e && !fromOrigin(e, origin)) showOrigin("all");
-    if (listed) {
-      setReveal(term);
-      setDisclosed((d) => new Map(d).set(term, true));
-    } else setNotice(notListed(term, next));
-  });
+  // a term its filter does not list is said so. Find, and an Origin or Changed in the last 7
+  // days that hides the term, are dropped.
+  const linked = useTermLink(
+    data?.entries ?? null,
+    refresh,
+    list,
+    (next, term, listed) => {
+      setFilter(next);
+      setFind("");
+      const e = data?.entries.find((x) => termKey(x) === term);
+      if (e && !fromOrigin(e, origin)) showOrigin("all");
+      if (e && changed && !changedByOrg(e)) showChanged(false);
+      if (listed) {
+        setReveal(term);
+        setDisclosed((d) => new Map(d).set(term, true));
+      } else setNotice(notListed(term, next));
+    },
+    orgScope,
+  );
 
   // The settled row's sentence takes the focus from the panel it replaces.
   useLayoutEffect(() => {
@@ -1103,7 +1237,7 @@ function Vocabulary({
           refresh();
           return setSubtypes({ entry: e, children: err.detail.children as string[] });
         }
-        const full = entriesMax(err, identity.namespace);
+        const full = entriesMax(err, where);
         if (full) return toast(full, "info");
         const moved = termMoved(err);
         if (!moved) return toastError(docsText("ui.structure.change_failed", { name }), err);
@@ -1119,6 +1253,7 @@ function Vocabulary({
           const told = answer.entry?.delivered && !pastCap(e, latest.current.entries, latest.current.delivery);
           toast(docsText(told ? "ui.structure.accepted_delivered" : "ui.structure.accepted", { name }), "ok");
         } else if (action === "restore") toast(docsText("ui.structure.restored", { name }), "ok");
+        else if (action === "own") toast(docsText("ui.structure.made_own", { name, namespace: where }), "ok");
         else if (action === "restore_pending") toast(docsText("ui.structure.restored_pending", { name }), "ok");
         else {
           // The answer says which it was: a term never accepted is rejected, any other retired.
@@ -1177,11 +1312,11 @@ function Vocabulary({
           ),
           "info",
         );
-      const full = entriesMax(err, identity.namespace);
+      const full = entriesMax(err, where);
       if (full) return toast(full, "info");
       toastError(docsText("ui.structure.change_failed", { name }), err);
     },
-    [identity.namespace, refresh],
+    [where, refresh],
   );
 
   // A shadowed decision relation's copy of relation fields, dropped from the row's menu once
@@ -1221,12 +1356,12 @@ function Vocabulary({
   // was read, a busy server or another save says so in the toast and the list is read again.
   const multiFailed = useCallback(
     (context: string) => (err: unknown) => {
-      const said = termsFailure(err, identity.namespace);
+      const said = termsFailure(err, where);
       if (said) toast(said, "info");
       else toastError(context, err);
       refresh();
     },
-    [identity.namespace, refresh],
+    [where, refresh],
   );
 
   // The subtypes dialog's two actions: retire the type with every live type below it, or
@@ -1308,18 +1443,21 @@ function Vocabulary({
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
       const at = drawnAt(key);
-      const words = { name: e.name, namespace: identity.namespace };
+      const words = { name: e.name, namespace: where, org: identity.org };
       const failed = (sent: InheritedAction | "copy") => inheritedFailed(e.name, sent);
       const undoFailed = (sent: InheritedAction | "copy") => (err: unknown) => {
         failed(sent)(err);
         focusUndone(key, at);
       };
-      // A pending copy shown again is pending, not applying.
+      // A pending copy shown again is pending, not applying; an org term follows the org;
+      // while the org layer is in play, an inherited memory-facts use is the org's.
+      const doneKey = (sent: InheritedAction | "copy", entry?: OntologyEntry) => {
+        if (sent === "show" && entry?.status === "pending") return "show_pending";
+        if (sent === "inherit_memory_facts" && orgLayer) return "inherit_memory_facts_org";
+        return sent === "follow" && e.origin === "org" ? "follow_org" : sent;
+      };
       const doneText = (sent: InheritedAction | "copy", entry?: OntologyEntry) =>
-        docsText(
-          `ui.structure.inherited_done.${sent === "show" && entry?.status === "pending" ? "show_pending" : sent}`,
-          words,
-        );
+        docsText(`ui.structure.inherited_done.${doneKey(sent, entry)}`, words);
       // An Undo that went through.
       const done = (sent: InheritedAction | "copy", entry?: OntologyEntry) => {
         toast(doneText(sent, entry), "ok");
@@ -1328,7 +1466,7 @@ function Vocabulary({
       };
       // Over the term as this change left it, so an Undo after a later change is refused.
       const undoOfAnswer = (answer: InheritedAnswer) => {
-        const back = undoOf(action, answer.previous);
+        const back = undoOf(action, answer.previous, orgScope);
         if (back === "copy")
           return () =>
             void registerOntologyTerm(identity, answer.entry, copyFields(answer.previous))
@@ -1360,7 +1498,7 @@ function Vocabulary({
         setBusyKeys(new Set(busy.current));
       }
     },
-    [identity, refresh, settle, inheritedFailed],
+    [identity, refresh, settle, inheritedFailed, orgLayer],
   );
 
   // "Open {other}" in the dialog's name check, or Reload after a save refused because the
@@ -1386,6 +1524,7 @@ function Vocabulary({
     refresh();
     changeFilter(other.status === "tombstoned" ? "retired" : "live");
     if (!fromOrigin(other, origin)) showOrigin("all");
+    if (changed && !changedByOrg(other)) showChanged(false);
     if (!found(other, findable(find.trim()))) setFind("");
     setReveal(termKey(other));
     setEditing(undefined);
@@ -1421,6 +1560,20 @@ function Vocabulary({
     setEditing(other);
   };
 
+  // The first-run block's Apply a file; a viewer previews what a file would change.
+  const fileFirst = (
+    <Button type="secondary" htmlType="button" onClick={() => setApplying(true)}>
+      {docsText(applyReason ? "ui.structure.review.preview_first" : "ui.structure.review.open_first")}
+    </Button>
+  );
+  // Keep this copy: the row's line leaves at once, drawn again from what this browser kept.
+  const keepReviewed = (e: OntologyEntry) => {
+    keepCopy(identity, e);
+    const key = termKey(e);
+    setData((all) => all && { ...all, entries: all.entries.map((x) => (termKey(x) === key ? { ...x } : x)) });
+    toast(docsText("ui.structure.org_change_kept", { name: e.name, namespace: where }), "ok");
+    setReviewing(null);
+  };
   const empty =
     find.trim() !== ""
       ? docsText("ui.structure.find_none", { text: find.trim() })
@@ -1428,9 +1581,14 @@ function Vocabulary({
         ? docsText("ui.structure.empty_retired")
         : filter === "stale"
           ? docsText("ui.structure.empty_stale")
-          : origin === "all"
-            ? docsText("ui.structure.empty_live")
-            : docsText(`ui.structure.empty_origin.${origin}`, { namespace: identity.namespace });
+          : changed
+            ? docsText("ui.structure.empty_changed", { org: identity.org })
+            : origin === "all"
+              ? docsText("ui.structure.empty_live")
+              : docsText(`ui.structure.empty_origin.${origin === "org" && orgScope ? "org_own" : origin}`, {
+                  namespace: where,
+                  org: identity.org,
+                });
   return (
     <Panel>
       <SectionHeading
@@ -1452,8 +1610,20 @@ function Vocabulary({
           {w.text}
         </p>
       ))}
+      {!orgScope && data && (
+        <OrgNotice
+          scope={identity}
+          changes={data.orgChanges ?? []}
+          total={data.orgChangesTotal ?? 0}
+          listed={orgChangesListed}
+          onShow={showOrgChanges}
+        />
+      )}
+      {orgScope && withReach && data?.shadowChecked === false && (
+        <p className="m-0 mt-1 text-xs text-text-muted">{docsText("ui.structure.reach_shadow_unchecked")}</p>
+      )}
       <VocabularyToolbar
-        namespace={identity.namespace}
+        scope={identity}
         find={find}
         onFind={changeFind}
         filter={filter}
@@ -1468,6 +1638,10 @@ function Vocabulary({
         onStarter={() => setStarting(true)}
         onExport={() => setExporting(true)}
         onApply={() => setApplying(true)}
+        reach={orgScope ? { on: withReach, onChange: showReach } : undefined}
+        changed={changed}
+        onChangedRemove={removeChanged}
+        changedChip={changedChip}
       />
       {exporting && <ExportDialog scope={identity} onExported={setNotice} onClose={() => setExporting(false)} />}
       {applying && (
@@ -1516,7 +1690,7 @@ function Vocabulary({
         onFailed={(err, starter) => multiFailed(docsText("ui.structure.bulk.failed", { starter }))(err)}
       />
       {latestFile && (
-        <p className="m-0 mt-1 break-all text-xs text-text-muted">
+        <p className="m-0 mt-1 break-words text-xs text-text-muted">
           {latestFile.commit
             ? docsText("ui.structure.file_notice_at", {
                 source: latestFile.source,
@@ -1528,25 +1702,32 @@ function Vocabulary({
                 source: latestFile.source,
                 by: latestFile.by,
                 ago: relativeTime(latestFile.at),
-              })}
+              })}{" "}
+          {docsText("ui.structure.file_edit_note")}
         </p>
       )}
       <SectionState error={error} loading={data === null} things="the team vocabulary" onRetry={refresh} />
       {firstRun && (
         <EmptyState
           icon="book"
-          title={docsText("ui.structure.empty", { namespace: identity.namespace })}
+          title={
+            orgScope
+              ? docsText("ui.structure.empty_org", { org: identity.org })
+              : docsText("ui.structure.empty", { namespace: where })
+          }
           actions={
             <>
               <AddTermButton primary reason={registerReason} onAdd={add} />
-              {/* A viewer previews what a starter or a file would change. */}
-              <Button type="secondary" htmlType="button" onClick={() => setStarting(true)}>
-                {docsText(applyReason ? "ui.structure.starter.preview_first" : "ui.structure.starter.open_first")}
-              </Button>
-              <Button type="secondary" htmlType="button" onClick={() => setApplying(true)}>
-                {docsText(applyReason ? "ui.structure.review.preview_first" : "ui.structure.review.open_first")}
-              </Button>
-              <DraftFromCode />
+              {/* The org scope, the same from any kind of namespace, leads with a file; a
+                  tracker namespace has no starter (relation verbs alone) and no code draft. */}
+              {orgScope && fileFirst}
+              {(orgScope || !tracker) && (
+                <Button type="secondary" htmlType="button" onClick={() => setStarting(true)}>
+                  {docsText(applyReason ? "ui.structure.starter.preview_first" : "ui.structure.starter.open_first")}
+                </Button>
+              )}
+              {!orgScope && fileFirst}
+              {!orgScope && !tracker && <DraftFromCode />}
             </>
           }
         />
@@ -1596,6 +1777,9 @@ function Vocabulary({
                   : ""
               }
               onAcceptWithParent={acceptWithParent}
+              orgLayer={orgLayer}
+              onReviewOrgChange={setReviewing}
+              files={vocab.files}
             />
           ))}
         </ul>
@@ -1614,7 +1798,7 @@ function Vocabulary({
         </Button>
       )}
       {/* An admin's, once the list is read: adding a term for a verb takes the register's role. */}
-      {!registerReason && data !== null && (
+      {!registerReason && data !== null && !orgScope && (
         <VerbsOutsidePanel
           scope={identity}
           listed={data}
@@ -1626,7 +1810,30 @@ function Vocabulary({
         />
       )}
       {/* After a list is read: its refs name the repositories a file path can be in. */}
-      {data !== null && <TryPrompt scope={identity} entries={entries} onGone={() => heading()?.focus()} />}
+      {data !== null && !orgScope && <TryPrompt scope={identity} entries={entries} onGone={() => heading()?.focus()} />}
+      {reviewing && (
+        <OrgChangeDialog
+          scope={identity}
+          entry={reviewing}
+          followReason={inheritedReason}
+          busy={busyKeys.has(termKey(reviewing))}
+          onFollow={() => {
+            setReviewing(null);
+            void actInherited(reviewing, "follow");
+          }}
+          onKeep={() => keepReviewed(reviewing)}
+          onClose={() => setReviewing(null)}
+          onCloseAutoFocus={(ev) => {
+            // The row's open button: Review org change leaves the row with the line.
+            const open = list.current?.querySelector<HTMLElement>(
+              `[data-row-open][data-key="${CSS.escape(termKey(reviewing))}"]`,
+            );
+            if (!open) return;
+            ev.preventDefault();
+            open.focus();
+          }}
+        />
+      )}
       {kindOf && (
         <EntityKindEditor
           scope={identity}
@@ -1643,6 +1850,7 @@ function Vocabulary({
           entry={editing}
           entries={entries}
           delivery={delivery}
+          files={vocab.files}
           verb={editing === null ? forVerb : null}
           onClose={() => {
             setEditing(undefined);

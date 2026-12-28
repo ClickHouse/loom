@@ -112,6 +112,7 @@ _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _mail_mailboxes_refused: Any = None
+_mail_threads: Any = None
 _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
@@ -149,6 +150,7 @@ _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
 _change_requests_written: Any = None
+_issue_events_folded: Any = None
 _board_items: Any = None
 _decision_cascade: Any = None
 _decision_lineage: Any = None
@@ -218,6 +220,7 @@ _assistant_charts_dropped: Any = None
 _assistant_sink_withheld: Any = None
 _answer_judgments: Any = None
 _quote_checks: Any = None
+_citation_credits: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -238,6 +241,7 @@ _listing_tokens: Any = None
 _mcp_requests: Any = None
 _knowledge_windows: Any = None
 _mining_held: Any = None
+_decision_mining_spend: Any = None
 _tier_held: Any = None
 _live_legs: Any = None
 _live_leg_duration: Any = None
@@ -993,8 +997,9 @@ def record_facet_query(kind: str, ms: float) -> None:
 
 def _init_revalidation_instruments(meter: Any) -> None:
     """The instruments of the revalidation pass at the end of a source's sync turn and of
-    the change requests a sync writes, which that pass reads again while they are open."""
-    global _revalidation, _change_requests_written
+    the change requests a sync writes, which that pass reads again while they are open,
+    and of the field changes the issues a sync writes leave out."""
+    global _revalidation, _change_requests_written, _issue_events_folded
     _revalidation = meter.create_counter(
         name="loom.knowledge.revalidation",
         description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
@@ -1004,6 +1009,12 @@ def _init_revalidation_instruments(meter: Any) -> None:
     _change_requests_written = meter.create_counter(
         name="loom.knowledge.change_requests_written",
         description="Change request documents a source's sync wrote",
+        unit="1",
+    )
+    _issue_events_folded = meter.create_counter(
+        name="loom.knowledge.issue_events_folded_total",
+        description="Field changes the issue documents a source's sync wrote left out past "
+        "knowledge_issue_events_max",
         unit="1",
     )
 
@@ -1188,7 +1199,7 @@ def _init_unfurl_instruments(meter: Any) -> None:
 def _init_hidden_text_instruments(meter: Any) -> None:
     """The instruments of text an original file hid, and of the acts only a person takes."""
     global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
-    global _hidden_recheck, _mail_mailboxes_refused
+    global _hidden_recheck, _mail_mailboxes_refused, _mail_threads
     _hidden_marked = meter.create_counter(
         name="loom.knowledge.hidden_passages_marked",
         description="Hidden passages document writes stored as an ingest, a source sync or an "
@@ -1215,6 +1226,13 @@ def _init_hidden_text_instruments(meter: Any) -> None:
         name="loom.knowledge.mail_mailboxes_refused",
         description="Mailboxes of mail sources a turn's claim withheld as refused by the "
         "personal-mailbox guard, by rule, counted at each claim",
+        unit="1",
+    )
+    _mail_threads = meter.create_counter(
+        name="loom.knowledge.mail_threads",
+        description="Email threads a worker, a mapped or table reader or a push sent, by "
+        "outcome: written, unchanged, mailbox_refused, invalid_format, or a put status "
+        "that wrote none",
         unit="1",
     )
     _hidden_recheck = meter.create_counter(
@@ -1460,9 +1478,10 @@ def _init_run_instruments(meter: Any) -> None:
         unit="1",
     )
     # Writes drawn from per-item reads, by outcome (`labelled`, `kept`, `withheld`,
-    # `refused`) and writer kind: a rising `kept` share means writers draw on items their
-    # targets' readers may not open. A write is counted as its item set is stored, before
-    # the checks after it (a precondition, a quota, a conflict), so one those refuse counts.
+    # `refused`, `disclosed`) and writer kind: a rising `kept` share means writers draw on
+    # items their targets' readers may not open. A write is counted as its item set is
+    # stored, before the checks after it (a precondition, a quota, a conflict), so one those
+    # refuse counts; a disclosure is counted once its row is published.
     _write_derived_from_mirror = meter.create_counter(
         name="loom.write.derived_from_mirror",
         description=(
@@ -1613,14 +1632,21 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
 
 
 def _init_mining_held_instruments(meter: Any) -> None:
-    """Unmined chat documents the source sync's extraction leg holds back, by why."""
-    global _mining_held
-    # A level, set by each sync pass that reached the extraction leg; 0 on a process that
-    # stops running the sync.
+    """Unmined chat documents the decision mining worker holds back, by why, and what its
+    model calls spend, by kind."""
+    global _mining_held, _decision_mining_spend
+    _decision_mining_spend = meter.create_counter(
+        name="loom.decision.mining.spend_usd",
+        description="USD the decision mining worker's model calls spent, counted against each "
+        "source's daily mining budget, by kind (mining, lineage)",
+        unit="USD",
+    )
+    # A level, set by the mining pass of the process that runs the sharded workers'
+    # deployment-wide part, 0 on every other and on one that stops running the worker.
     _mining_held = meter.create_gauge(
         name="loom.knowledge.source.mining_held",
-        description="Unmined chat documents the last sync pass's extraction leg held back, "
-        "by reason (notice, no_entry)",
+        description="Unmined chat documents waiting for their channel's notice after the "
+        "last decision mining pass, by reason (notice, no_entry)",
         unit="1",
     )
 
@@ -2119,12 +2145,12 @@ def _init_live_instruments(meter: Any) -> None:
 
 
 def _init_assistant_instruments(meter: Any) -> None:
-    """The native assistant's instruments."""
+    """The native assistant's instruments, and the credits of checked citations."""
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     global _assistant_wrap_ups, _assistant_recoverable, _answer_record_failures
     global _answer_support, _answer_feedback, _assistant_charts_dropped
-    global _assistant_sink_withheld, _answer_judgments, _quote_checks
+    global _assistant_sink_withheld, _answer_judgments, _quote_checks, _citation_credits
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2257,6 +2283,19 @@ def _init_assistant_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
+    # Each item a checked citation credited, or did not: `written` counts the credits of
+    # each basis (one op each) queued for the read batch, and a rise of `gated` or `error`
+    # says credits are lost before the queue. A queued credit the batch drops is counted
+    # in `loom.read_batch.dropped_rows{table="loom.citation_credits"}`.
+    _citation_credits = meter.create_counter(
+        name="loom.citation.credits",
+        description=(
+            "Checked citations credited to their run, by basis (quote_verified,"
+            " citation_check, person_label), kind (document, memory; none for error) and"
+            " outcome (written, mirror, private, gated, error)"
+        ),
+        unit="{credit}",
+    )
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
@@ -2267,8 +2306,11 @@ def _init_assistant_instruments(meter: Any) -> None:
 # `grants_only_read`: its other op calls that answer content, a write such as `memory.set`
 # included, answered as a missing namespace (server/auth/bot_flags.py).
 # `delegation_inactive`: a delegation token while delegation is off or its bot or person is
-# no longer active (server/auth/consent.py);
+# no longer active (server/auth/consent.py); `delegation_required`: one whose consent was
+# revoked (server/auth/jwt.py);
 # `delegation_route`: one on a route its consent does not bound (server/auth/bearer.py).
+# `audience_not_permitted`: a public client's content read for another person
+# (server/auth/reach.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
     "malformed",
@@ -2281,12 +2323,14 @@ AUTH_REFUSAL_REASONS = (
     "grants_only",
     "grants_only_read",
     "delegation_inactive",
+    "delegation_required",
     "delegation_route",
     "dpop_proof_required",
     "dpop_proof_invalid",
     "audience_bound",
     "audience_unsupported",
     "audience_required",
+    "audience_not_permitted",
 )
 # `loom.auth.security_events`' outcomes.
 SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")
@@ -2552,6 +2596,18 @@ def record_quote_check(result: str) -> None:
         return
     try:
         _quote_checks.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_citation_credit(*, basis: str, kind: str, outcome: str, n: int = 1) -> None:
+    """`n` ticks of `loom.citation.credits`; `basis`, `kind` and `outcome` are already
+    bounded labels. Never raises."""
+    if _citation_credits is None:
+        return
+    try:
+        _citation_credits.add(n, attributes={"basis": basis, "kind": kind, "outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -4128,6 +4184,17 @@ def record_change_request_written() -> None:
         pass
 
 
+@public_only
+def record_issue_events_folded(count: int) -> None:
+    """Add the field changes an issue document a source's sync wrote left out past its
+    event bound. No attribute. Never raises."""
+    try:
+        if _issue_events_folded is not None and count > 0:
+            _issue_events_folded.add(count)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 BOARD_ITEM_STATES = frozenset({"member", "withheld"})
 
 
@@ -4357,6 +4424,19 @@ def record_mail_mailbox_refused(*, rule: str) -> None:
         return
     try:
         _mail_mailboxes_refused.add(1, attributes={"rule": str(rule)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_mail_thread(*, outcome: str) -> None:
+    """One email thread a source's put answered: `written` for `stored`, else the put's
+    status. Never a mailbox, org or namespace."""
+    if _mail_threads is None:
+        return
+    try:
+        label = "written" if outcome == "stored" else str(outcome)[:24]
+        _mail_threads.add(1, attributes={"outcome": label})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -5148,8 +5228,9 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
 
 
 def set_mining_held(*, notice: int, no_entry: int) -> None:
-    """`loom.knowledge.source.mining_held` from a sync pass: the unmined documents of the
-    chat sources it mined that its extraction leg held back, by reason: `notice` (their
+    """`loom.knowledge.source.mining_held` from a decision mining pass of the process that
+    runs the deployment-wide part of the sharded workers: the unmined documents of the
+    chat sources it mined that wait for their channel, by reason: `notice` (their
     channel's members were not told that a model reads it) or `no_entry` (the source
     records no entry for their channel). Never raises."""
     if _mining_held is None:
@@ -5157,6 +5238,17 @@ def set_mining_held(*, notice: int, no_entry: int) -> None:
     try:
         _mining_held.set(notice, attributes={"reason": "notice"})
         _mining_held.set(no_entry, attributes={"reason": "no_entry"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_decision_mining_spend(kind: str, usd: float) -> None:
+    """`loom.decision.mining.spend_usd` += `usd` for one document's mining: `kind` is
+    `mining` (the extraction's calls) or `lineage` (the placement's). Never raises."""
+    if _decision_mining_spend is None or usd <= 0:
+        return
+    try:
+        _decision_mining_spend.add(usd, attributes={"kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -5173,7 +5265,7 @@ def set_tier_held(n: int) -> None:
 
 
 def clear_mining_held() -> None:
-    """`loom.knowledge.source.mining_held` at 0: this process runs no more sync passes, and
+    """`loom.knowledge.source.mining_held` at 0: this process runs no more mining passes, and
     a gauge keeps exporting its last value. Never raises."""
     set_mining_held(notice=0, no_entry=0)
 

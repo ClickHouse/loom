@@ -39,7 +39,9 @@ server/code/app/common.py::record_code_shunt::1                                 
 server/code/app/common.py::record_hook_events::1                                       telemetry
 server/code/app/common.py::schedule_code_trace._write::1                               telemetry
 server/code/app/common.py::schedule_code_trace_validation_failure::1                   telemetry
+server/code/app/file_declarations.py::_outline::1                                      answer  # an incomplete scope list leaves the choice to live search (docs/guides/code-tools.md): a scoped read past its row or byte limit reads the declarations alone, as a capped one does, and a nested name is left to live search
 server/code/app/file_links.py::linked_files::1                                         answer  # links are leads (docs/guides/code-tools.md): left out, no row gets a links list; a note would drop the listing's declarations (keepable) and make the SDK catalog refuse the reply
+server/code/app/file_links.py::linked_files::timeout::1                                deadline  # past the listing budget left for links: links are leads, so no row gets a links list and the declarations are served whole
 server/code/app/grep.py::_cover_batch_chunks::timeout::1                               deadline  # cut at what the caller's deadline_ms left; partial_reason names the scan
 server/code/app/grep.py::_extra_related_source::timeout::1                             deadline  # cut at what the caller's deadline_ms left; partial_reason names the stage
 server/code/app/grep_bodies.py::definitions_for::timeout::1                            deadline  # cut at what the caller's deadline_ms left; definitions_partial says so
@@ -155,6 +157,7 @@ server/core/vectors/index/build.py::_warm::1                                    
 server/core/vectors/index/build.py::read_pass::1                                       logged_only_nonanswer  # the index build worker's pass: an unread memory budget is noted on the pass, and no build begins or is called ready
 server/core/vectors/index/build.py::run_once::1                                        logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
 server/core/vectors/index/class_index.py::nearest::1                                   full_answer_fallback  # a failed graph or keyed read of a class's index: the class's scan answers in full in the same request, and this process scans the scope for `INDEX_SKIP_SECONDS`
+server/core/vectors/index/copy_routers.py::_cached_load::1                             full_answer_fallback  # unread centroids: a read scans the scope's whole coded copy as one cluster, and a writer stores its rows in the fresh tier, which every read probes
 server/core/vectors/index/state.py::_state::1                                          write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
 server/core/vectors/index/state.py::request_purge_within::1                            write  # a delete's purge window: an unread state writes a `purge` row instead, which the next audit answers
 server/core/vectors/index/state.py::verified_states::1                                 noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
@@ -192,6 +195,7 @@ server/knowledge/app/catalog_probe.py::_fields_noted::1                         
 server/knowledge/app/catalog_section.py::_refresh_noted::1                             logged_only_nonanswer  # the index refresh started after a card or source write, which answered already; logged, and the governance pass refreshes the namespace
 server/knowledge/app/catalog_section.py::search::1                                     noted_by_caller  # an embed that fails serves the exact names alone; CatalogSection.run answers the catalog leg partial with the error's code
 server/knowledge/app/chunk_writes.py::reset_after_erasure::1                           write  # the index reset or partition drop after an erased write; the write's own answer stands and the erasure step resets too
+server/knowledge/app/citation_credits.py::record::1                                    telemetry  # a citation credit, queued after the citing call answered; counted as an error and logged once a minute
 server/knowledge/app/composite_run.py::_part::1                                        answer  # a part that fails answers status unavailable, reason internal_error, beside the others: its coverage leg says so and call_status counts it in the call's status
 server/knowledge/app/composite_run.py::_part::timeout::1                               answer  # a part not answered in time answers cut_off: deadline at the call's deadline, or unavailable: timeout at a timer of its handler's own, beside the others: its coverage leg says so and call_status counts it in the call's status
 server/knowledge/app/composite_run.py::route::timeout::1                               deadline  # the serving read outlived the live.query request's deadline: the call answers cut_off, reason deadline, naming nothing
@@ -205,6 +209,7 @@ server/knowledge/app/conversations.py::_store_batch::1                          
 server/knowledge/app/conversations.py::_store_batch::2                                 write  # a turn's vector stored after the answer; the repair walk embeds a turn left without it
 server/knowledge/app/copy_freshness.py::_with_clocks::1                                noted_by_caller  # an answer that is not whole: _native puts its namespaces in unread_clocks and notes knowledge: source_withhold_unread
 server/knowledge/app/copy_freshness.py::_with_clocks::2                                noted_by_caller  # an answer that is not whole: _native puts its namespaces in unread_clocks and notes knowledge: source_withhold_unread
+server/knowledge/app/coverage_sources.py::_count_queued::1                             logged_only_nonanswer  # the background count of the sources' documents queued for a mining budget; a failed count leaves the one before listed until it expires, and a later states read counts again
 server/knowledge/app/corrections_apply.py::_resolve::1                                 write  # the resolve of a report after its fix is published; the answer's own line for the report says resolve_failed
 server/knowledge/app/datasets.py::_forget_quietly::1                                   write  # a snapshot the approval no longer serves; an erasure deletes it
 server/knowledge/app/decision_link_pass.py::_orgs::1                                   logged_only_nonanswer  # the decision-link worker's pass: a failed org read keeps the orgs it read last, noted on the pass
@@ -212,6 +217,17 @@ server/knowledge/app/decision_link_pass.py::_probes.one::1                      
 server/knowledge/app/decision_link_pass.py::backfill_step::1                           logged_only_nonanswer  # the decision-link worker's backfill: one namespace's failure is noted on the pass, counted failing and retried next pass
 server/knowledge/app/decision_link_pass.py::check_namespace::1                         logged_only_nonanswer  # the decision-link worker's pass: one namespace's failure is noted on the pass, counted failing and retried next pass
 server/knowledge/app/decision_link_pass.py::sweep_step::1                              logged_only_nonanswer  # the decision-link worker's daily sweep: a failed slice is noted on the pass, counted failing, and the sweep resumes from its cursor next pass
+server/knowledge/app/decision_mining.py::run_pass::1                                   logged_only_nonanswer  # the decision mining worker's discovery in one org; counted in the pass, the next pass discovers again
+server/knowledge/app/decision_mining.py::_count_held::1                                telemetry  # the held documents' gauge; a failed count leaves the gauge as it stands
+server/knowledge/app/decision_mining.py::_count_queued_past::1                         telemetry  # the gauge of the sources queued past the alert days; a failed count leaves the gauge as it stands and is named in the pass's errors
+server/knowledge/app/decision_mining.py::keep_counts::1                                logged_only_nonanswer  # the decision mining worker's count of an org's rows for the source list; counted in the pass, the list serves the counts kept before until a later pass keeps them
+server/knowledge/app/decision_mining.py::_forget_stopped::1                            logged_only_nonanswer  # the decision mining worker's read of the discovery states; counted in the pass, a later pass clears them and mining goes on
+server/knowledge/app/decision_mining.py::_forget_stopped::2                            logged_only_nonanswer  # the decision mining worker's clear of one org's discovery state; counted in the pass, a later pass clears it and mining goes on
+server/knowledge/app/decision_mining.py::_mine_orgs.one::1                             logged_only_nonanswer  # the decision mining worker's mining in one org; counted in the pass, its rows wait for the next
+server/knowledge/app/decision_mining.py::_mine_source::1                               logged_only_nonanswer  # the decision mining worker's mining of one source; counted in the pass, its rows wait for the next
+server/knowledge/app/decision_mining.py::_rejudge::1                                   logged_only_nonanswer  # the decision mining worker's check of a source's options after its turn skipped documents; a failed check leaves them skipped until their documents change
+server/knowledge/app/decision_mining.py::_mine_row::1                                  logged_only_nonanswer  # the decision mining worker's mining of one document; recorded as its failed try
+server/knowledge/app/decision_mining.py::_book_spend::1                                write  # a mined document's spend rows; the turn still counts the spend against the source's budget
 server/knowledge/app/dependency_checks.py::_upstream_down::1                           logged_only_nonanswer  # a sync turn's upstream check: a probe that cannot run confirms no outage, so the items carry their own failures as they did before the check
 server/knowledge/app/dependency_checks.py::down::1                                     logged_only_nonanswer  # the outage check of a sync turn or an ingest run: a check that raises holds, logged with its type, and the hold is recorded on the source or the job; no item is charged
 server/knowledge/app/dependency_checks.py::services_down::1                            logged_only_nonanswer  # the check of the extractor services an ingest run or a sync turn failed on: a check that raises holds them, logged with its type, and the hold is recorded on the job or the source
@@ -253,6 +269,7 @@ server/knowledge/app/ingest_lane.py::_unfurled::2                               
 server/knowledge/app/ingest_lane.py::_with_pages::1                                    answer  # one entry's unfurl failure ends the batch: that entry answers its error and each later one not_attempted
 server/knowledge/app/ingest_lane.py::_write::1                                         answer  # the write is whole or absent: its first entry answers the error and the rest not_attempted
 server/knowledge/app/ingest_lane.py::_write_planned::1                                 fail_closed  # an unreadable keep-out list writes nothing: the first planned entry answers its error and the rest not_attempted
+server/knowledge/app/ingest_lane.py::_write_thread::1                                  answer  # one thread's failure ends the batch: that entry answers its error and each later one not_attempted
 server/knowledge/app/ingest_run.py::_delete_unsent::1                                  logged_only_nonanswer  # the ingest worker's delete of the chunk version a run whose job row is gone saved as its own clock stamp: the run ends as a deleted job's and the failure is logged with the job's id
 server/knowledge/app/ingest_run.py::_delete_unsent::2                                  logged_only_nonanswer  # the same run's delete of that version's dataset rows: logged with the job's id, and the run ends the same way
 server/knowledge/app/ingest_run.py::_gone::1                                           logged_only_nonanswer  # the ingest or transcribe worker's one read of its job after a lost lease: unread, the run deletes nothing and ends as a lost lease
@@ -276,7 +293,7 @@ server/knowledge/app/item_links_write.py::behind::1                             
 server/knowledge/app/item_links_write.py::carry_on_move::1                             write  # a moved document's links and aliases written again where it went: the move stands and answers, and the failure is logged
 server/knowledge/app/item_links_write.py::catch_up::1                                  logged_only_nonanswer  # the sync turn's links catch-up, stopped by a failure a retry may pass or by its home unread: counted deferred, a failed wave marks its copies pending, and every later turn takes them up again with the source's other pending records
 server/knowledge/app/item_links_write.py::on_wave::1                                   write  # a stored write's item links: the write stands, the failure is counted deferred and its records read pending, so a later derive states them again; a deleted document's links are retracted by its pending record at the next sync turn the server runs for the source that wrote it (catch_up), and one no source wrote, or of a source assigned to a worker subject, keeps them until its address is written again or purged
-server/knowledge/app/ivf_routers.py::_cached_load::1                                   full_answer_fallback  # unread centroids: a read scans the namespace's whole coded copy as one cluster, and a writer stores its rows in the fresh tier, which every read probes
+server/knowledge/app/item_links_write.py::relabel_owner::1                             write  # the rows a declassified document owns, written again with its head's new label: the relabelled head stands, the failure is logged, and a row left under its old label keeps the entries and removals the head dropped, so it serves fewer readers, never more
 server/knowledge/app/lexical_leg.py::_add::1                                           telemetry  # a counter of the ranked lexical leg; the page is whole
 server/knowledge/app/leak_probe.py::probe::1                                           fail_closed  # the last commit's leak probe: an unreadable read fails document_permissions as leak_probe:unread, which the report records and which owes no requalify; the commit stands
 server/knowledge/app/links_expand.py::prepare::1                                       noted_by_caller  # `decorate` notes search: links_expand_dropped from the failure `Expanding` carries (`_failed`) if the answer holds a knowledge hit, or answers the leg cut off at the op's deadline
@@ -380,10 +397,6 @@ server/knowledge/app/source_search.py::hydrate::1                               
 server/knowledge/app/source_search_passes.py::SearchPasses.collect::1                  fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.finish::1                   fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_set_rules.py::note_removed::1                              write  # a rule's removed count and swept mark; the next pass sweeps the rule again
-server/knowledge/app/source_sync.py::_extract_one::1                                   logged_only_nonanswer  # the sync worker's mining of one document; recorded as its failed try
-server/knowledge/app/source_sync.py::_extract_pending::1                               logged_only_nonanswer  # the sync worker's extraction leg; one source's failed read is counted
-server/knowledge/app/source_sync.py::_extract_pending::2                               logged_only_nonanswer  # the sync worker's extraction leg; one source's failed write is counted
-server/knowledge/app/source_sync.py::_extract_source::2                                logged_only_nonanswer  # the sync worker's mining of one source; counted in the pass
 server/knowledge/app/source_sync.py::_fetch_and_write::1                               logged_only_nonanswer  # the sync worker's file fetch; the file waits for a later pass
 server/knowledge/app/source_sync.py::_fetch_and_write::2                               logged_only_nonanswer  # the sync worker's file write; the file waits for a later pass
 server/knowledge/app/source_sync.py::_publish_freshness::1                             telemetry  # the sources' freshness gauges; a failed publish stops no sync pass
@@ -545,6 +558,8 @@ server/memory/app/capacity.py::_count::1                                        
 server/memory/app/capacity.py::_rates::1                                               telemetry
 server/memory/app/capacity.py::observe::1                                              telemetry
 server/memory/app/capacity.py::observe::2                                              telemetry
+server/memory/app/capture_landing.py::_land_accepted::1                                logged_only_nonanswer
+server/memory/app/capture_landing.py::_try_landing::1                                  logged_only_nonanswer  # a landing after the answer, by the request's own step, crystallize, a fix record's read of its session or the sweep: the entry stays for a later landing or is refused and counted
 server/memory/app/change_requests.py::_close::1                                        write  # the deferred close of the changes a list read found settled: the list answered without them, the failure is logged, and the next read finds them settled again
 server/memory/app/change_requests.py::decide::1                                        write  # the decision row of an accepted change, written after the change itself: the memory is revised and the answer says accepted either way, the failure is logged, and a later list read closes the change its memory settled
 server/memory/app/change_requests.py::explain::1                                       fail_closed  # whether the caller may read the refused memory: unread, the refusal withholds what names the memory, as for one the caller may not read; the refusal answers either way and the failure is logged
@@ -641,7 +656,7 @@ server/memory/app/decision_extract.py::_record_edges::1                         
 server/memory/app/decision_extract.py::_supersede_proposals::1                         write  # the extract run's proposal supersede after a delete: reported as refused; a proposal left pending reads stale
 server/memory/app/decision_extract.py::symbol_definitions::1                           logged_only_nonanswer
 server/memory/app/decision_lineage_links.py::_erase_one::1                             write  # a decision purge's read of the decisions linking to a purged one: those links name a key no read resolves, and each holder's next lineage event sends its set
-server/memory/app/decision_lineage_links.py::after_rewrite::1                          logged_only_nonanswer  # decision.outcome and a reviewer's correction: the version is written, and a lineage link set not sent waits for its decision's next lineage event
+server/memory/app/decision_lineage_links.py::after_rewrite::1                          logged_only_nonanswer  # decision.outcome and a reviewer's correction or accept: the version is written, and a lineage link set not sent waits for its decision's next lineage event
 server/memory/app/decision_lineage_links.py::erase_purged::gather::1                   write  # a decision purge's link erase: the key is left out of those answered gone, so the purge reads it again
 server/memory/app/decision_lineage_write.py::_search_scopes::gather::1                 logged_only_nonanswer  # the extract run's scope search: a link scope that cannot be searched defers the comparison, and the document is left for a mining of the same revision
 server/memory/app/decision_lineage_write.py::link_scopes::1                            logged_only_nonanswer  # the extract run's link scopes: unread, every comparison is deferred, and the document is left for a mining of the same revision
@@ -657,6 +672,9 @@ server/memory/app/decision_trust.py::_guidance_reads::gather::4                 
 server/memory/app/declassify.py::_lower_summary::1                                     write  # lowers the removal estimates after the audit row and the journal record: the next recount corrects them
 server/memory/app/declassify_places.py::_memory::1                                     write  # relabels a declassified row's vectors: the row's new version stands, and vectors under the old label serve fewer readers
 server/memory/app/digest_chain.py::link_digest::1                                      write
+server/memory/app/disclosure.py::may_disclose::1                                       fail_closed  # the disclosure rights on the items (their collections, the declassify role, their sources' controls): unread, none is held, so a preview or confirm is refused as the server's and a row offers no Publish
+server/memory/app/disclosure.py::prime_row_facts::1                                    cache_fallback  # a page's disclosure facts read at once: unread, each row's own read decides
+server/memory/app/disclosure.py::row_facts::1                                          fail_closed  # a row's item set or the target's writer check: unread, the row offers neither Publish nor Share
 server/memory/app/drops.py::_count::1                                                  telemetry
 server/memory/app/drops.py::_flush_and_rearm::1                                        telemetry
 server/memory/app/drops.py::flush_drops::1                                             telemetry
@@ -705,7 +723,8 @@ server/memory/app/graph_write_marks.py::_end::1                                 
 server/memory/app/graph_write_marks.py::_record_write::1                               write
 server/memory/app/graph_write_marks.py::flush_now::1                                   write
 server/memory/app/graph_write_marks.py::track._begin::1                                write
-server/memory/app/handlers.py::_delete_unserved::1                                     write  # a hidden version's removal; the delete answers as for a missing key
+server/memory/app/handlers.py::_delete_unserved::1                                     write  # a hidden version's removal; the answer must not reveal a hidden version
+server/memory/app/handlers.py::_key_still_live::1                                      write  # a kept delete's key state: an unread liveness keeps the ledger, record and summaries, as a live shared version does; the tombstone stands
 server/memory/app/handlers.py::_restore_newer_chunks::1                                write
 server/memory/app/handlers.py::_restore_newer_chunks::2                                write
 server/memory/app/handlers.py::_restore_newer_chunks::3                                write
@@ -744,6 +763,7 @@ server/memory/app/namespace_retrieval_defaults.py::parse::1                     
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings
 server/memory/app/namespace_types.py::get_type_config::1                               settings
 server/memory/app/observe.py::_coerce_str::1                                           full_answer_fallback
+server/memory/app/observe.py::_write_durably::1                                        full_answer_fallback  # the capture is written before the answer instead
 server/memory/app/ops.py::_open_conflict_for_edge::1                                   write
 server/memory/app/ops.py::_open_conflict_for_edge::2                                   write
 server/memory/app/ops.py::_page_vectors::timeout::1                                    deadline  # the write deadline's handoff: handle_memory_reindex ends its page at the last row decided
@@ -797,6 +817,9 @@ server/memory/app/precedents.py::schedule_store._bg::1                          
 server/memory/app/private_notes.py::_records::1                                        fail_closed  # the team's recording switch for a saved private note's answer: unread, it is told as on, so the answer warns that the conversation is recorded; the note is saved either way
 server/memory/app/procedure.py::handle_procedure_record_run::1                         telemetry
 server/memory/app/procedure_evolve.py::_record_evolve_metric::1                        telemetry
+server/memory/app/profile.py::_left_out_keys::1                                        fail_closed  # the documents a render's left-out sections carry, unread: none is counted and the answer's include_per_item entry names no count
+server/memory/app/profile.py::_refused_sets::1                                         fail_closed  # the collection limits on a render's per-item sets, unread: every set is refused, the answer is marked the server's and its include_per_item entry names no count
+server/memory/app/profile.py::_shadow_carries_items::1                                 fail_closed  # a shadow's label sets, unread: the shadow is told as carrying items, so the scope's load reads the sets again, and one that cannot read them serves no shadow row
 server/memory/app/profile_search.py::_queue_detached::1                                write
 server/memory/app/profile_search.py::queue_profile_reembed::1                          write
 server/memory/app/profile_search.py::reembed_after_write::1                            write
@@ -823,9 +846,13 @@ server/memory/app/restore.py::_insert_restore::1                                
 server/memory/app/restore.py::_mirror_landed::1                                        write
 server/memory/app/restore.py::_restore_landed::1                                       write
 server/memory/app/restore.py::handle_memory_restore::1                                 write
+server/memory/app/retrieval/memory_vector_leg.py::_clustered::1                        noted_by_caller  # a failed clustered read of a scope's coded copy: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
 server/memory/app/retrieval/memory_vector_leg.py::_graph::1                            noted_by_caller  # a failed read of a scope's graph: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
-server/memory/app/retrieval/memory_vector_leg.py::_counted.once::1                     full_answer_fallback  # a failed count of the rows a request's terms keep: the scan answers in full, and `memory_vector_leg.record` names the namespace `filtered` or `permission`; a count past its time limit is an answer, which leaves the graph serving with the larger candidate count and the scan behind a short page
+server/memory/app/retrieval/memory_vector_leg.py::_counted.once::1                     full_answer_fallback  # a failed count of the rows a request's terms keep: the scan answers in full, and `memory_vector_leg.record` names the namespace `filtered` or `permission`; a count past its time limit is an answer, which leaves the graph serving with the larger candidate count and the scan behind a short page; a write's conflict read whose count fails ranks the scope by its scan, in full
+server/memory/app/retrieval/memory_vector_leg.py::peer_keys::1                         full_answer_fallback  # a failed read of the graph or the clusters a write's conflict read takes its candidates from: the read ranks the scope by its scan, in full, as it does with no index
+server/memory/app/retrieval/pool.py::_set_chunk_rows::1                                full_answer_fallback  # a failed read beside stage 2: the read after the legs takes its keys, and notes set_chunks_dropped when it fails too
 server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1                    full_answer_fallback
+server/memory/app/rows_left_out.py::note_total_left_out::1                             fail_closed  # a listing's total of the rows its scope leaves out, unread: no row is counted and the answer's include_per_item entry names no count
 server/memory/app/run_feedback.py::record_report::1                                    write  # a usage label of a run's report: its failure is logged and left out of the close's event counts
 server/memory/app/run_reads.py::durability_shape::1                                    telemetry  # Health's probe of the run record's storage shape: unread, it reports none and keeps that for the hour
 server/memory/app/run_reads.py::identity::1                                            write  # the run record's reader columns: an unread reader names the token's subject alone; the answer is whole
@@ -836,7 +863,7 @@ server/memory/app/search/anchor_pool.py::_stamp_row_owner::1                    
 server/memory/app/search/assemble.py::_assemble_final_hits::4                          full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::5                          telemetry
 server/memory/app/search/embed.py::_embed_text_and_window::1                           telemetry
-server/memory/app/search/evidence.py::_apply_min_similarity_floor::1                   full_answer_fallback
+server/memory/app/search/evidence.py::mark_below_floor::1                              full_answer_fallback  # under ids_only, a hit that refuses an emptied excerpt keeps it: the row is served whole, marked below the floor
 server/memory/app/search/key_match.py::_key_match_rows._rows_for_ns::1                 full_answer_fallback
 server/memory/app/search/output.py::_embedder_name::1                                  telemetry
 server/memory/app/search/payload.py::_fill_hit_tags::2                                 full_answer_fallback
@@ -862,7 +889,6 @@ server/memory/app/search_tag_filter.py::stamp_row_tags::1                       
 server/memory/app/sensitivity_sweep.py::_close_mined_facts::1                          logged_only_nonanswer
 server/memory/app/sensitivity_sweep.py::_close_owed_now::1                             logged_only_nonanswer
 server/memory/app/sensitivity_sweep.py::apply::1                                       logged_only_nonanswer
-server/memory/app/served_duplicates.py::_substitute::1                                 full_answer_fallback
 server/memory/app/served_reads.py::records_served.wrap.handle.record::1                telemetry  # the served-day row of an answer already built; the read returns it whole
 server/memory/app/served_reads.py::schedule_served._write::1                           telemetry
 server/memory/app/session_outcomes.py::distil_contrasts::1                             logged_only_nonanswer
@@ -899,6 +925,8 @@ server/memory/app/upstream.py::_read_notes::1                                   
 server/memory/app/upstream_worklist.py::evaluate::1                                    deadline  # cut at the slice of the op's budget: the worklist answers capped and memory.health a lower_bound
 server/memory/app/value_updates.py::link_value_updates._one::1                         write
 server/memory/app/value_updates.py::link_value_updates::1                              write
+server/memory/app/vector_ivf_build.py::run_once::1                                     logged_only_nonanswer  # the index build worker's memory ivf builds: one namespace's failure is noted on the pass and counted, and its build stays as it is
+server/memory/app/vector_ivf_build.py::sweep::1                                        logged_only_nonanswer  # the index build worker's sweep of the memory copies of namespaces that left ivf: one namespace's failed delete is noted on the pass and counted, and copy rows a failed delete leaves are swept again
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write
 server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
 server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error

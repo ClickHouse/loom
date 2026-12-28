@@ -31,7 +31,8 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, naming, per_item_scope
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.vectors import patch_parts
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -280,6 +281,22 @@ async def test_a_request_the_graph_cannot_answer_is_scanned_with_why(
     plan = await _plan(_q(**over))
     assert (plan.leg.method, plan.leg.skipped, plan.fact_keys) == ("codes_first", skipped, None)
     assert world["reads"] == []
+
+
+@pytest.mark.parametrize(("own", "skipped"), [({7}, vi.SKIP_FILTERED), (set(), None)])
+async def test_a_read_of_the_callers_own_rows_of_a_shadow_is_scanned(
+    world: dict[str, Any], own: set[int], skipped: str | None
+) -> None:
+    """The graph holds none of a shadow's rows: a request that serves its own per-item rows
+    alone (`include_per_item: "own"`) is scanned, named `filtered`, when its scope reads
+    a set of the namespace's shadow on the caller's rows, and reads the graph when the
+    caller holds no row of such a set."""
+    scope = label_scope.LabelScope(
+        targets=(NS,), own_only={naming.shadow_of(NS): frozenset(own)}, own_actor="human:x"
+    )
+    with per_item_scope.bound(PerItemScope(Items.NONE, Rows.OWN, own_actor="human:x")):
+        plan = await _plan(_q(label=scope))
+    assert plan.leg.skipped == skipped and (plan.fact_keys is None) == bool(own)
 
 
 @pytest.mark.parametrize(

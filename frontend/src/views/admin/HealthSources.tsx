@@ -360,7 +360,7 @@ interface NamespaceRead {
 function NamespaceSources({ org }: { org: string }) {
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
-  const names = administered(whoami, mine);
+  const names = administered(whoami, mine, org);
   const [shown, setShown] = useState(NS_PAGE);
   const [reads, setReads] = useState<Record<string, NamespaceRead>>({});
   // Each namespace whose last read failed, with its error.

@@ -15,7 +15,20 @@ hash of the alias's address (`alias_rows.alias_id`). So the input marks each suc
 `LEDGER_HIDDEN`, and the map and its digest are built without it and without every argument
 the input does not declare (`event_args.read_args`). The digest still covers the call's
 other arguments, and the policy gate, a `policy.check` dry run and the stored row read it
-alike."""
+alike.
+
+`namespace.register` and `collection.settings_set` take lists that name namespaces and
+people: a default label, the replacements of an archived namespace, a default answer set
+and the attribution opt-out lists. The settings read names a namespace of them only to a
+reader who reaches it, and a person never whole, and the op's audit row keeps how many
+each list names (`attribution_settings.audit_subject`). Their inputs mark each list
+`LEDGER_HIDDEN` too, so the digest covers none of them.
+
+`knowledge.move` names the namespace its documents go to and `governance.declassify` the
+namespaces it drops from labels. The ledger row of each is filed under the namespace the
+call addresses and keeps neither name, and the audit row names them only to a reader of
+them (`audit_naming.NAMING_EVENTS`). Their inputs mark the field `LEDGER_HIDDEN`, so the
+digest of the two covers no namespace the row does not name."""
 
 from __future__ import annotations
 
@@ -62,6 +75,19 @@ _CRAWL = {
 # one, ending in an argument the digest covers.
 _TERMS_PAGE = {"org": "acme", "limit": 10}
 _TERMS_CHANGE = {"org": "acme", "detectors": {"email": "block"}}
+# The rest of a call of each settings op, ending in an argument the digest covers, and two
+# values of each list of theirs that names namespaces or people.
+_SETTINGS_OPS = (
+    ("collection.settings_set", {**_SCOPE, "declassify_role": "admin"}),
+    ("namespace.register", {**_SCOPE, "owner_email": "boss@example.com"}),
+)
+_SETTINGS_LISTS: list[tuple[str, tuple[Any, Any]]] = [
+    ("default_label", (["board", "finance"], ["legal"])),
+    ("preferred_namespaces", (["team-next"], ["team-next", "team-archive"])),
+    ("assistant_default_namespaces", (["wiki"], ["wiki", "handbook"])),
+    ("attribution_opt_out_add", (["Ada Lovelace <ada@example.com>"], ["bob@example.com"])),
+    ("attribution_opt_out_remove", (["ada@example.com"], ["bob@example.com"])),
+]
 # Each field an input marks `LEDGER_HIDDEN`: the op, the field, the rest of a call (its
 # last argument one the digest still covers, when the op has one beside its identity),
 # and two values of the field.
@@ -74,6 +100,11 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
             [dict(path="a.py", start_line=1, end_line=2, commit="a" * 40, blob_sha="b" * 40)],
             [dict(path="b.py", start_line=3, end_line=4, commit="c" * 40, blob_sha="d" * 40)],
         ),
+    ),
+    *(
+        (op_name, field, rest, values)
+        for op_name, rest in _SETTINGS_OPS
+        for field, values in _SETTINGS_LISTS
     ),
     ("content.screen_terms.list", "after", _TERMS_PAGE, ("a" * 24, "b" * 24)),
     ("content.screen_terms.list", "contains", _TERMS_PAGE, ("falcon", "billing")),
@@ -120,6 +151,13 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
         "crawl_options",
         {**_SCOPE, "name": "people"},
         (_CRAWL, {**_CRAWL, "directory_subject": "other@example.com"}),
+    ),
+    ("knowledge.move", "to_namespace", {**_SCOPE, "source_uris": ["doc://a"]}, ("vault", "board")),
+    (
+        "governance.declassify",
+        "drop_namespaces",
+        {**_SCOPE, "run": "r1"},
+        (["vault"], ["board", "finance"]),
     ),
     (
         "knowledge.suites.add_draft",
