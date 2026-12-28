@@ -75,6 +75,16 @@ def test_tasks_listing_is_the_roster_plus_the_synthetic_tools() -> None:
     assert not unlisted & by["loom_search"]["inputSchema"]["properties"].keys()
 
 
+def test_task_guidance_routes_notes_separately_from_lease_renewal() -> None:
+    tools = {t["name"]: t for t in _listing("tasks")}
+    heartbeat = tools["loom_task_heartbeat"]
+    assert "note" not in heartbeat["inputSchema"]["properties"]
+    assert "task.progress (via loom_op)" in heartbeat["description"]
+    assert "task.progress (via loom_op)" in tools["loom_task_complete"]["description"]
+    assert "max_attempts" not in tools["loom_task_fail"]["description"]
+    assert "trust" not in tools["loom_task_wont_do"]["description"]
+
+
 def test_catalogue_facet_names_the_toolset_and_readonly_is_unchanged() -> None:
     # experimental task ops: on their own roster, not on the `all` listing
     assert op_toolsets("task.pull") == ["tasks"]

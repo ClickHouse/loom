@@ -115,7 +115,7 @@ Claim a todo task under a lease; the returned fence guards every later progress,
 
 ## `task.complete`
 
-WHAT: Finish a task you claimed: pass the fence from task.pull and an outcome (links, ids, a short result).
+WHAT: Finish claimed work with the fence from task.pull and an outcome.
 
 `POST /v1/task.complete` · MCP `loom_task_complete` · role `writer` · write · not listed under the MCP `all` toolset · experimental
 
@@ -202,7 +202,7 @@ Count tasks by status for one inbox or every inbox of a namespace.
 
 ## `task.defer`
 
-WHAT: Put a claimed task back with a resume_at; the sweeper returns it to the queue at that time.
+WHAT: Defer a claim with a reason until resume_at or task.resume, up to max_defers.
 
 `POST /v1/task.defer` · MCP `loom_task_defer` · role `writer` · write · not listed under the MCP `all` toolset · experimental
 
@@ -229,7 +229,7 @@ WHAT: Put a claimed task back with a resume_at; the sweeper returns it to the qu
 
 ## `task.fail`
 
-WHAT: Mark a claimed task failed with a reason; the owner side may reopen it, and the inbox's max_attempts decides when it is blocked on a human instead.
+WHAT: Mark a claimed task failed with a reason.
 
 `POST /v1/task.fail` · MCP `loom_task_fail` · role `writer` · write · not listed under the MCP `all` toolset · experimental
 
@@ -282,7 +282,7 @@ One task by `task_id`: its state, lease, poster, result and history.
 
 ## `task.heartbeat`
 
-WHAT: Renew the lease on a task you claimed (fence from task.pull) and optionally leave a progress note.
+WHAT: Renew a lease with the fence from task.pull.
 
 `POST /v1/task.heartbeat` · MCP `loom_task_heartbeat` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
 
