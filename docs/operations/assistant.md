@@ -160,25 +160,30 @@ counts tool calls refused for their arguments, which the model corrects instead 
 answer failing.
 
 In a namespace with documents, an answer's system block also holds the source catalogue
-and the namespace's guide ([corpus context](../architecture/assistant.md#corpus-context)),
-each within a live setting:
+and the guide of each namespace of the answer's set
+([corpus context](../architecture/assistant.md#corpus-context)), each within a live
+setting:
 
 | Setting                        | Default | Bounds       | Past the bound                                                                       |
 | ------------------------------ | ------- | ------------ | ------------------------------------------------------------------------------------ |
 | `LOOM_ASSISTANT_CATALOG_CHARS` | 12,000  | 1,000–64,000 | item descriptions, then item names, then counts and dates, with a line counting them |
-| `LOOM_ASSISTANT_GUIDE_CHARS`   | 8,000   | 0–32,000     | the guide is cut at a line break, with a note; 0 leaves it out                       |
+| `LOOM_ASSISTANT_GUIDE_CHARS`   | 8,000   | 0–32,000     | a guide over its share is cut at a line break, with a note; 0 leaves them out        |
 
-Both bounds count characters, headings and fences included, so a guide bound too small to
-hold the guide's heading and fence also leaves the guide out. A character takes up to 4
-bytes of UTF-8, so at their defaults the two take 20,000 to 80,000 bytes of
-`LOOM_ASSISTANT_MAX_CONTEXT_BYTES` (100,000 bytes). Every model turn sends the system
-block again: a turn's request is checked against `LOOM_ASSISTANT_MAX_TOKENS` and its cost
-reserved against `LOOM_ASSISTANT_ANSWER_CEILING_USD` by its size in bytes, and the input
-the turn was billed for, cache reads included, counts toward the token bound after it. A
-namespace whose catalogue and guide fill their bounds therefore brings an answer of
-several turns to `token_budget` or `cost_ceiling` sooner: raise the context, token and
-cost bounds before these two. Each process keeps a catalogue and a guide it read for 60
-seconds, so an edit of a source's card or of the guide shows in answers within a minute.
+Both bounds count characters, headings and fences included. The guides take equal shares
+of theirs, a short guide leaving what it does not use to the others. When the bound
+cannot hold 200 characters of each guide, or the whole of a shorter one, the last in
+order are left out, the home namespace's guide coming first and the others by name, and a
+line counts them; a bound too small to hold the heading, a fence and the note leaves the
+guides out. A character takes up to 4 bytes of UTF-8, so at their defaults the two take
+20,000 to 80,000 bytes of `LOOM_ASSISTANT_MAX_CONTEXT_BYTES` (100,000 bytes). Every model
+turn sends the system block again: a turn's request is checked against
+`LOOM_ASSISTANT_MAX_TOKENS` and its cost reserved against
+`LOOM_ASSISTANT_ANSWER_CEILING_USD` by its size in bytes, and the input the turn was
+billed for, cache reads included, counts toward the token bound after it. A set whose
+catalogue and guides fill their bounds therefore brings an answer of several turns to
+`token_budget` or `cost_ceiling` sooner: raise the context, token and cost bounds before
+these two. Each process keeps a catalogue and each guide it read for 60 seconds, so an
+edit of a source's card or of a guide shows in answers within a minute.
 
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).
@@ -217,7 +222,7 @@ expect from what one request holds:
 
 - P, the prefix: the instructions and corpus block (about 7 KB), the tool definitions
   (about 26 KB with SQL, facet counting and charts offered), the catalogue and the
-  guide, within `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About
+  guides, within `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About
   54 KB of ASCII text at the defaults.
 - H, the caller's thread, at most `LOOM_ASSISTANT_HISTORY_SHARE` (0.3) of the context
   bound; older messages past it are left out and counted in `history_used`.
@@ -256,8 +261,8 @@ asked to wrap up; a context bound of 285,000 holds it. At the defaults the same 
 reads one round: its thread is cut to 30,000 bytes, the history share of a 100,000-byte
 context bound, and its second turn passes the token share and then the token bound,
 ending on `token_budget`.
-With a catalogue and guide at their bounds, P grows by about 20 KB, so raise the context
-bound by 25,000 or plan on fewer results.
+With the catalogue and the guides at their bounds, P grows by about 20 KB, so raise the
+context bound by 25,000 or plan on fewer results.
 
 The first turn's reservation alone must fit too. A token takes at least one byte, so
 counting bytes as tokens bounds any text, and loosely for English text and tool
@@ -267,7 +272,7 @@ the `anthropic` route at the defaults, a first turn is asked to wrap up past abo
 request bytes and refused as `cost_ceiling` past about 71,800 with `5m`, and past about
 34,900 and 44,900 with `1h`. An answer's first request holds P, H, Q and the planned
 search's results. Before any result it is about 32 KB for a question with no thread outside
-corpus mode, and about 55 KB in a namespace whose catalogue and guide fill their default
+corpus mode, and about 55 KB in a namespace whose catalogue and guides fill their default
 bounds. For a first turn to fit under the share whenever its request fits under the
 context bound's, set the ceiling to at least (0.8 × `LOOM_ASSISTANT_MAX_CONTEXT_BYTES` ×
 the input rate × the write multiple + `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` × the output

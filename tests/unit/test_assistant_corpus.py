@@ -32,7 +32,6 @@ from server.auth import reach
 from server.core import ttl_cache
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import LegCoverage, present_coverage
-from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.app import namespace_guide
 from server.llm import agent as model
 from server.llm.billing import Usage
@@ -92,15 +91,16 @@ _WITHHELD: dict[str, dict[str, str]] = {
 
 class Seam:
     """The answer's catalogue reply and its namespaces' guides (or the error either read
-    raises): a namespace's in `guide_of`, else `guide`; and what its tools and reads were
-    sent; each tool call is answered by `answer`."""
+    raises): a namespace's in `guide_of`, else `guide`, a guide read raising the error of
+    any namespace it reads; and what its tools and reads were sent, each guide read as its
+    org and namespaces; each tool call is answered by `answer`."""
 
     def __init__(self) -> None:
         self.catalogue: dict[str, Any] | Exception = {"sources": [SOURCE], "truncated": False}
         self.guide: str | Exception = ""
         self.guide_of: dict[str, str | Exception] = {}
         self.reads: list[tuple[str, dict[str, Any]]] = []
-        self.guides: list[tuple[str, str]] = []
+        self.guides: list[tuple[str, tuple[str, ...]]] = []
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.answer: Callable[[str, dict[str, Any]], dict[str, Any]] = lambda *_: {}
 
@@ -134,17 +134,17 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> Seam:
         seam.calls.append((name, args))
         return seam.answer(name, args)
 
-    async def guide(org: str, namespace: str) -> NamespaceGuideGetOutput:
-        seam.guides.append((org, namespace))
-        text = seam.guide_of.get(namespace, seam.guide)
-        if isinstance(text, Exception):
-            raise text
-        return NamespaceGuideGetOutput(found=bool(text), content=text)
+    async def guides(org: str, namespaces: list[str]) -> dict[str, str]:
+        seam.guides.append((org, tuple(namespaces)))
+        texts = {ns: seam.guide_of.get(ns, seam.guide) for ns in namespaces}
+        if failed := [text for text in texts.values() if isinstance(text, Exception)]:
+            raise failed[0]
+        return {ns: text for ns, text in texts.items() if isinstance(text, str) and text}
 
     monkeypatch.setattr(runtime, "_afford", affordable)
     monkeypatch.setattr(tools.Tools, "read_op", read_op)
     monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
-    monkeypatch.setattr(namespace_guide, "current_guide", guide)
+    monkeypatch.setattr(namespace_guide, "current_guides", guides)
     return seam
 
 
@@ -489,10 +489,10 @@ def test_an_answer_over_a_set_holds_the_guide_of_every_namespace_of_it(
     offline: Seam, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each guide under its namespace's name, the home namespace's first, then the others
-    by name, whatever order the request named them in."""
+    by name, whatever order the request named them in; one statement reads them all."""
     offline.guide_of = dict(SET_GUIDES)
     system = _set_system(offline, monkeypatch, tuple(SET_SOURCES))
-    assert sorted(offline.guides) == sorted(("acme", ns) for ns in SET_SOURCES)
+    assert offline.guides == [("acme", tuple(SET_SOURCES))]
     assert system.endswith(
         corpus_context.render_guides(
             list(SET_GUIDES.items()), settings.assistant_guide_chars, prompt_fence.new_nonce
@@ -510,21 +510,27 @@ def test_a_namespace_outside_the_answers_set_adds_no_guide(
     read, and its guide is not in the block."""
     offline.guide_of = {**SET_GUIDES, "docs-private": "Private pages are keyed secret/<name>."}
     system = _set_system(offline, monkeypatch, ("handbook", "docs-public"))
-    assert sorted(offline.guides) == [("acme", "docs-public"), ("acme", "handbook")]
+    assert offline.guides == [("acme", ("handbook", "docs-public"))]
     assert SET_GUIDES["docs-public"] in system and SET_GUIDES["docs-guides"] not in system
     assert "docs-private" not in system and "secret/" not in system
 
 
-def test_an_unread_guide_of_a_set_leaves_its_line_and_keeps_the_others(
+def test_a_failed_guide_read_leaves_the_line_of_each_guide_it_read_and_keeps_the_kept_ones(
     offline: Seam, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    offline.guide_of = {**SET_GUIDES, "docs-public": OSError("the store did not answer")}
+    """The home namespace's guide, kept from an earlier answer, is not read again and
+    renders as it would; the statement that reads the others fails, and each of them
+    leaves its line."""
+    offline.guide_of = dict(SET_GUIDES)
+    _set_system(offline, monkeypatch, ("handbook",))
+    offline.guide, offline.guide_of = OSError("the store did not answer"), {}
     system = _set_system(offline, monkeypatch, tuple(SET_SOURCES))
+    assert offline.guides == [("acme", ("handbook",)), ("acme", ("docs-public", "docs-guides"))]
     assert f"\n### 'docs-public'\n{corpus_context.GUIDE_UNREAD}" in system
-    assert SET_GUIDES["handbook"] in system and SET_GUIDES["docs-guides"] in system
+    assert f"\n### 'docs-guides'\n{corpus_context.GUIDE_UNREAD}" in system
     assert system.endswith(
         corpus_context.render_guides(
-            [(ns, None if ns == "docs-public" else text) for ns, text in SET_GUIDES.items()],
+            [(ns, text if ns == "handbook" else None) for ns, text in SET_GUIDES.items()],
             settings.assistant_guide_chars,
             prompt_fence.new_nonce,
         )
@@ -837,7 +843,7 @@ def test_the_system_block_holds_the_catalogue_then_the_guide_and_the_time_ends_t
     assert "- wiki (web); tags: hr. The handbook." in system and "tickets" not in system
     assert question == f"Caller context: viewer\n\n{QUESTION}\n\nCurrent time: 2026-12-17T10:31:07Z"
     assert "Current time" not in system and "2026-12-17" not in system
-    assert offline.guides == [("acme", "handbook")]
+    assert offline.guides == [("acme", ("handbook",))]
 
 
 def test_the_prefix_is_the_same_a_minute_apart_while_the_time_line_moves(

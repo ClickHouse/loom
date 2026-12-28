@@ -569,43 +569,57 @@ replica serves the listing the spec pins.
      --trust-snapshot bench/out/trust_snapshot.json
    ```
 
-Each `--items` line is `{id, cohort, question, gold}`, with gold a person wrote or
-verified ([gold](./methodology.md#gold-a-person-wrote-or-verified)), and no id is listed
-twice. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
+Each `--items` line is `{id, cohort, question, gold}`, and no id is listed twice. A
+person wrote or verified the gold of each item an answer names
+([gold](./methodology.md#gold-a-person-wrote-or-verified)); an item no answer names is not
+judged. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
 `arm`, `trial`, `answer`, `answer_usd` and `models`, every model that answered, ranked or
 reranked it, for the circular check; `run` refuses a repeated `answer_id` and a second
 answer of one arm to one item in one trial. `run` writes `judgments.jsonl`, one line per
 answer with its repeat labels, each claim's decision and citations and no answer text, and
-`run.json` with the spend and the counts by reason. `gate` always prints the verdict
-block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refuses: rows
-of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, an arm
-that judges one item and trial twice, or rows of a `--record-confidence` run.
+`run.json` with the spend and the counts by reason. The gate clusters by item, so over
+fewer than 50 items its verdict reads the [few-cluster rule](./methodology.md#few-clusters).
+`gate` always prints the verdict block, and exits 0 on pass, 1 on fail, 3 on any other
+verdict and 2 when it refuses: rows of two judges, rows whose judge is not the one
+`--spec` and `--scoring` describe, an arm that judges one item and trial twice, rows of a
+`--record-confidence` run, or a `--from-run` folder whose `trials.jsonl` cannot be read
+or names an item `--items` lacks.
 
-`gate --by cohort` then gates each cohort the judgments lines name, under the same judge
-and trust snapshot. A cohort of 30 items or more (`min_units` in `bench/goal_report.py`)
-prints its own verdict block, under the [few-cluster rule](./methodology.md#few-clusters);
-a smaller one prints its interval as `reported` and no verdict. Only the pooled verdict
-sets the exit code, and a judgments line without a cohort refuses.
+`gate --by cohort` then gates each cohort the judgments lines name, under the same judge,
+trust snapshot and few-cluster rule. A cohort of 30 items or more (`min_units` in
+`bench/goal_report.py`) prints its own verdict block. A smaller one is reported: it prints
+the block's run health and intervals, the judge-calibrated one included, and no verdict.
+Only the pooled verdict sets the exit code, and a judgments line without a cohort refuses.
 
 `answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
-folder as an `--answers` file, and calls no model:
+folder as an `--answers` file, and calls no model. Its `--items` is the items file the run
+read (`read_surface.py run --items`), which is then the `--items` file of `run` and `gate`:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py answers \
-  --from-run /tmp/read_surface/run --out bench/out/answers.jsonl
+  --from-run /tmp/read_surface/run --items items.jsonl --out bench/out/answers.jsonl
 ```
 
 Each line is one trial that answered: its `prompt_id` as `answer_id`, its `case_id` as
 `item_id`, its arm and trial, the text of the transcript's last assistant turn, its
 `model_cost_usd` as `answer_usd`, and as `models` the plan's model, which answered every
 request of the run. A trial only the run's label judge failed to grade answered and is
-written. The trials that broke before an answer are left out and printed with their
-reasons: the gate withholds a comparison in which one arm lacks an item and trial the
-other answered ([run health](./methodology.md#run-health)). The command exits 2 with
-nothing written when the plan or `trials.jsonl` cannot be read, or a transcript is missing
-or its answer does not hash to the trial's `answer_sha256`. It does not read
-`proofs.json`: gate only arms whose proof passed. The items file the run read
-(`read_surface.py run --items`) is the `--items` file.
+written. Two kinds of trial are left out and printed apart:
+
+- The trials of an item whose gold no person wrote or verified, such as one a read-surface
+  run plans without gold, printed once per item with the reason. No answer names the item,
+  so `run` does not read its gold.
+- The trials that broke before an answer, printed with their reasons. Given the run
+  folder as `--from-run`, the gate counts each as a broken run of its arm, under
+  `--gate-failure-limit`, as the run's own gate does. Without it the gate withholds a
+  comparison in which one arm lacks an item and trial the other answered
+  ([run health](./methodology.md#run-health)).
+
+The command exits 2 with nothing written when `--items`, the plan or `trials.jsonl`
+cannot be read, a trial's item is not in `--items`, a transcript is missing or does not
+hold a trial's messages, its answer does not hash to the trial's `answer_sha256`, or a
+trial makes no valid `--answers` line, such as one whose answer is over 20,000
+characters. It does not read `proofs.json`: gate only arms whose proof passed.
 
 A spec may name a grounding checker to ask before the verifier (`grounding_checker`, the
 identity the checker reports) and a second family to ask after it (`second_family`); the

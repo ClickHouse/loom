@@ -72,6 +72,8 @@ from tests.integration.per_item_questions import (  # noqa: F401 — fixture reu
 )
 from tests.integration.per_item_world import R1, ROWS, SHADOW, PerItemWorld, set_limits
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
+    PER_ITEM_KEYS,
+    Bulk,
     Writes,
     kept_entries,
     labelled_reads,
@@ -82,8 +84,6 @@ pytestmark = pytest.mark.asyncio
 NOTE = "The list price rises four percent next quarter."
 # A note long enough that its write stores chunks beside its row.
 LONG = " ".join(f"Supplier {n} holds the list price through the quarter." for n in range(60))
-# The rows the cases read, by key, with the user each is stored under.
-KEYS = {"pricing": "-", "roadmap": "-", "kept-note": "x"}
 # A line of `P`'s text, which any read that serves `P` holds.
 PRICE = "The price list."
 QUESTION = "Do we hold the list price next quarter?"
@@ -101,70 +101,6 @@ def _entry(requested: Any, items: str, rows: str, left_out: int) -> dict[str, An
     return without_unset(expected_per_item(requested, items, rows, left_out))
 
 
-class _Bulk:
-    """x's bulk reads of `eng`, each sending `include_per_item` as `asked` (None: left
-    out) with `headers`, over HTTP, or with `mcp` as `loom_op` tool calls, which serve
-    `memory.list` and `memory.export_evidence` alone."""
-
-    def __init__(
-        self, w: PerItemWorld, asked: Any, headers: dict[str, str], *, mcp: bool = False
-    ) -> None:
-        self.w, self.asked, self.headers, self.mcp = w, asked, headers, mcp
-
-    async def ok(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
-        sent = body if self.asked is None else {**body, "include_per_item": self.asked}
-        return await self.w.call("xw", op, {"namespace": ENG, **sent}, self.headers, mcp=self.mcp)
-
-    async def listed(self) -> set[str]:
-        """The keys `memory.list` serves with every identity at `*`."""
-        body = {"agent": "*", "user_id": "*", "session_id": "*"}
-        entries = (await self.ok("memory.list", body)).get("entries", [])
-        return {e["memory_key"] for e in entries} & set(KEYS)
-
-    async def keyed(self) -> tuple[set[str], dict[str, Any] | None]:
-        """The keys `memory.keys` names, and its entry."""
-        answer = await self.ok("memory.keys", {})
-        return {k["memory_key"] for k in answer.get("keys", [])} & set(KEYS), _per_item(answer)
-
-    async def bulk(self) -> tuple[set[str], set[str], list[Any]]:
-        """The keys `memory.bulk_get` serves and answers missing, one call for the keys of
-        each user they are stored under, and each answer's entry."""
-        found: set[str] = set()
-        missing: set[str] = set()
-        entries = []
-        for user in sorted(set(KEYS.values())):
-            keys = [k for k, u in KEYS.items() if u == user]
-            body = {"agent": AGENT, "user_id": user, "memory_keys": keys}
-            answer = await self.ok("memory.bulk_get", body)
-            found |= set(answer.get("results", {}))
-            missing |= set(answer.get("missing", []))
-            entries.append(_per_item(answer))
-        return found, missing, entries
-
-    async def edges(self) -> tuple[set[tuple[str, str]], dict[str, Any] | None]:
-        answer = await self.ok("memory.export_evidence", {"kind": "edges"})
-        edges = answer.get("edges", [])
-        return {(e["from_key"], e["to_key"]) for e in edges}, _per_item(answer)
-
-    async def chunked(self) -> tuple[set[str], dict[str, Any] | None]:
-        """The rows the exported chunks were cut from, by key, and the page's entry."""
-        answer = await self.ok("memory.export_evidence", {"kind": "chunks"})
-        return {c["parent_memory_key"] for c in answer.get("chunks", [])}, _per_item(answer)
-
-    async def digested(self) -> dict[str, Any] | None:
-        """The entry of the digest page: a digest stands on no labelled row, so the page
-        holds none of these rows' digests, and counts what its label scope left out."""
-        return _per_item(await self.ok("memory.export_evidence", {"kind": "digests"}))
-
-
-async def _linked(w: PerItemWorld) -> None:
-    """x's typed links from `kept-note` and from `pricing` to `anchor`, a key no row
-    holds: an exported link follows the rows at its ends."""
-    for key in ("kept-note", "pricing"):
-        body = {"namespace": ENG, "from_key": key, "to_key": "anchor", "relation": "related_to"}
-        await w.ok("xw", "memory.link", body)
-
-
 async def test_a_bulk_read_serves_the_callers_own_row_from_a_client_of_any_release(
     writes: Writes,  # noqa: F811
 ) -> None:
@@ -176,13 +112,13 @@ async def test_a_bulk_read_serves_the_callers_own_row_from_a_client_of_any_relea
     await writes.read(w.item_p)
     await writes.ok("kept-note", NOTE)
     assert (await writes.ok("kept-long", LONG))["chunks_written"] > 0
-    await _linked(w)
+    await writes.link("kept-note", "pricing")
     for read in (
-        _Bulk(w, None, {}),
-        _Bulk(w, None, {"X-Loom-SDK": previous_build("loom-py")}),
-        _Bulk(w, None, {"X-Loom-SDK": release_build("loom-py")}),
-        _Bulk(w, None, {"X-Loom-SDK": release_build("loom-ts")}),
-        _Bulk(w, None, {}, mcp=True),
+        Bulk(w, None, {}),
+        Bulk(w, None, {"X-Loom-SDK": previous_build("loom-py")}),
+        Bulk(w, None, {"X-Loom-SDK": release_build("loom-py")}),
+        Bulk(w, None, {"X-Loom-SDK": release_build("loom-ts")}),
+        Bulk(w, None, {}, mcp=True),
     ):
         how = (read.headers, read.mcp)
         counted = _entry(None, "none", "own", 1)
@@ -198,23 +134,23 @@ async def test_a_bulk_read_serves_the_callers_own_row_from_a_client_of_any_relea
         # One call per user, each counting the one document of the rows left out.
         assert entries == [counted] * 2, how
 
-    refused = _Bulk(w, False, {})
+    refused = Bulk(w, False, {})
     counted = _entry(False, "none", "none", 1)
     assert await refused.listed() == set()
     assert await refused.keyed() == (set(), counted)
     found, missing, entries = await refused.bulk()
-    assert (found, missing) == (set(), set(KEYS))
+    assert (found, missing) == (set(), set(PER_ITEM_KEYS))
     assert entries == [counted] * 2
     assert await refused.edges() == (set(), counted)
     assert await refused.chunked() == (set(), counted)
     assert await refused.digested() == counted
 
-    asked = _Bulk(w, True, {})
-    assert await asked.listed() == set(KEYS)
+    asked = Bulk(w, True, {})
+    assert await asked.listed() == set(PER_ITEM_KEYS)
     # Nothing is left out, so no read counts.
-    assert await asked.keyed() == (set(KEYS), None)
+    assert await asked.keyed() == (set(PER_ITEM_KEYS), None)
     found, missing, entries = await asked.bulk()
-    assert (found, missing, entries) == (set(KEYS), set(), [None, None])
+    assert (found, missing, entries) == (set(PER_ITEM_KEYS), set(), [None, None])
     assert await asked.edges() == ({("kept-note", "anchor"), ("pricing", "anchor")}, None)
     assert await asked.chunked() == ({"kept-long"}, None)
     assert await asked.digested() is None
@@ -267,7 +203,7 @@ async def test_a_read_that_serves_no_row_leaves_the_next_write_stored(
         "memory.suggestions": ("suggestions",),
     }
     for key, (asked, op, body) in reads.items():
-        answer = await _Bulk(w, asked, {}).ok(op, body)
+        answer = await Bulk(w, asked, {}).ok(op, body)
         assert not any(answer.get(f) for f in holding[op]), answer
         wrote = await writes.ok(key, NOTE)
         (head,) = await writes.heads(key)
@@ -280,7 +216,12 @@ async def _got(
 ) -> dict[str, Any]:
     """`who`'s `memory.get` of `key` under the user it is stored at, sent with `headers`
     over HTTP, or with `mcp` as a `loom_op` tool call."""
-    body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "user_id": KEYS.get(key, "-")}
+    body = {
+        "namespace": ENG,
+        "agent": AGENT,
+        "memory_key": key,
+        "user_id": PER_ITEM_KEYS.get(key, "-"),
+    }
     return await w.call(who, "memory.get", body, headers, mcp=mcp)
 
 
@@ -564,7 +505,7 @@ async def test_a_bulk_limit_at_people_refuses_a_bot_the_items_admit(
     )
     opened = ItemRef(w.p.mirror, str(copy["source_uri"]))
     await writes.bot_wrote("bot-open", "open-note", NOTE, item=opened)
-    stored = {**KEYS, "open-note": "-"}
+    stored = {**PER_ITEM_KEYS, "open-note": "-"}
     rows = set(stored)
 
     async def bulk() -> tuple[list[set[str]], list[dict[str, Any] | None]]:
