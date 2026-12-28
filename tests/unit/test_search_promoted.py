@@ -23,9 +23,9 @@ from server.memory.app.search import promoted
 from server.memory.app.search.assemble import _drop_excluded_and_duplicates
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.verdict import _finalize_abstain
-from server.memory.domain.context_block import assemble_context_block
+from server.memory.domain.context_block import assemble_context_block, seat_promoted
 from server.memory.domain.replaced_names import names
-from server.memory.domain.search_types import RowKey
+from server.memory.domain.search_types import RowKey, hit_sort_key
 from server.memory.store import reads
 from server.memory.store.dedup import CanonicalRow, SupersededSuccessor
 from server.observability import degradations
@@ -133,9 +133,7 @@ def _search(*hits: _MemorySearchHit, **fields: Any) -> SearchContext:
 
 async def _served(ctx: SearchContext) -> list[str]:
     await _drop_excluded_and_duplicates(ctx)
-    return [h.memory_key for h in sorted(ctx.all_hits, key=lambda h: h.rank_score, reverse=True)][
-        : ctx.input.top_k
-    ]
+    return [h.memory_key for h in assemble_context_block(ctx.all_hits, top_k=ctx.input.top_k)]
 
 
 async def test_the_live_fact_is_served_and_names_the_replaced_key(store: _Store) -> None:
@@ -146,7 +144,6 @@ async def test_the_live_fact_is_served_and_names_the_replaced_key(store: _Store)
     assert hit.similarity == 0.6 and "Valkey" in hit.content_excerpt
     assert hit.model_dump()["matched_via_superseded"] == "old"
     assert "matched_via_superseded" not in ctx.all_hits[0].model_dump()
-    assert ctx.actual_work["successors_promoted"] == 1
 
 
 async def test_an_empty_pool_is_answered_by_the_live_fact(store: _Store) -> None:
@@ -194,19 +191,41 @@ async def test_promoted_facts_take_the_last_places_and_at_most_half_the_page(
     assert await _served(_search(*pool, top_k=1)) == ["x0"]
 
 
+@pytest.mark.parametrize("quality", [False, True])
 @pytest.mark.parametrize("held", [False, True])
-async def test_passages_and_ties_do_not_push_a_promoted_fact_off_the_page(
-    store: _Store, held: bool
+async def test_no_other_row_pushes_a_promoted_fact_off_the_page(
+    store: _Store, held: bool, quality: bool
 ) -> None:
+    """Passages, digests, ties and the lift the quality filter gives facts."""
+
     async def page(*pool: _MemorySearchHit, top_k: int) -> list[str]:
-        ctx = _search(*pool, *([_hit("new", 0.1)] if held else []), top_k=top_k)
-        await _drop_excluded_and_duplicates(ctx)
-        return [h.memory_key for h in assemble_context_block(ctx.all_hits, top_k=top_k)]
+        rest = [_hit("new", 0.1)] if held else []
+        return await _served(_search(*pool, *rest, top_k=top_k, quality_filter=quality))
 
     facts = [_hit(f"x{n}", 0.9 - n / 10) for n in range(4)]
-    chunks = [_hit(f"chunk:s:{n}", 0.85 - n / 100, source="chunk") for n in range(2)]
-    assert await page(*facts, *chunks, top_k=4) == ["x0", "chunk:s:0", "chunk:s:1", "new"]
+    for source in ("chunk", "summary"):
+        others = [_hit(f"{source}:s:{n}", 1.0 - n / 100, source=source) for n in range(2)]
+        served = await page(*facts, *others, top_k=4)
+        assert len(served) == 4 and served[-1] == "new", served
+        assert (await page(*facts[:2], others[0], top_k=2))[-1] == "new"
     assert await page(_hit("x1", 0.8), _hit("x2", 0.8), top_k=2) == ["x1", "new"]
+
+
+async def test_a_named_answer_keeps_its_place(store: _Store) -> None:
+    named = [_hit("x", 0.9), _hit("y", 0.8)]
+    for h in named:
+        h.score_components["named_match"] = 1.0
+    assert await _served(_search(*named, top_k=2)) == ["x", "y"]
+    assert await _served(_search(*named, _hit("z", 0.7), top_k=3)) == ["x", "y", "new"]
+
+
+def test_a_later_sort_and_cut_keep_the_seat() -> None:
+    new = _hit("new", 0.1)
+    new.matched_via_superseded = "old"
+    first = seat_promoted([_hit("x", 0.9), _hit("y", 0.8), new], 2)
+    assert [h.memory_key for h in first] == ["x", "new", "y"]
+    again = sorted([*first[:2], _hit("z", 0.95)], key=hit_sort_key)
+    assert [h.memory_key for h in seat_promoted(again, 2)[:2]] == ["z", "new"]
 
 
 async def test_a_live_fact_on_the_page_keeps_its_place_and_one_past_it_moves_up(

@@ -4,7 +4,7 @@
 fact that named the variable: the default search leaves the replaced row out, and the one
 that stands does not repeat the old name. When the query uses a specific name that no fact
 of the pool mentions, this step looks for replaced rows that do, follows `superseded_by` to
-the live fact and seats that fact, which names the replaced key in `matched_via_superseded`.
+the live fact and serves that fact, which names the replaced key in `matched_via_superseded`.
 The replaced row itself is never served here (`include_superseded` serves it)."""
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from server.memory.app.search.sql import superseded_naming_sql
 from server.memory.app.search.vector_legs import _search_query_for
 from server.memory.app.served_duplicates import _canonicals, _matching_canonicals, _substitute
 from server.memory.app.served_superseded import hide_superseded, speaks_for
-from server.memory.domain.context_block import is_tier0
+from server.memory.domain.context_block import PROMOTED_MAX, is_tier0
 from server.memory.domain.replaced_names import TEXT_MAX, Name, mentions, names, tokens_of
 from server.memory.domain.search_sql import _build_where, names_key_sql
 from server.memory.domain.search_types import hit_row_key, is_replaced, record_row_key
@@ -40,11 +40,10 @@ from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
-# not a setting: the names of a query looked up, the replaced rows read a namespace, the
-# facts promoted on one page and the links followed from one replaced row
+# not a setting: the names of a query looked up, the replaced rows read a namespace and the
+# links followed from one replaced row
 NAMES_PROBED: Final = 4
 ROWS_READ: Final = 20
-PROMOTED_MAX: Final = 3
 HOPS_MAX: Final = 4
 
 _rank = attrgetter("rank_score")
@@ -160,11 +159,6 @@ async def _current(ctx: SearchContext, matches: list[_Match]) -> list[_Found]:
     ]
 
 
-def _competes(hit: _MemorySearchHit) -> bool:
-    """Whether a row is cut to the page by its score as it stands (`_seat`)."""
-    return not is_tier0(hit) and hit.source not in ("summary", "entity_summary")
-
-
 def _seated(found: _Found, home: str) -> _MemorySearchHit:
     """The live fact as a hit. It carries the similarity of the text that matched, as the
     canonical of a duplicate does: its own text is far from the old name."""
@@ -173,61 +167,46 @@ def _seated(found: _Found, home: str) -> _MemorySearchHit:
     return out
 
 
-def _seat(ctx: SearchContext, found: list[_Found]) -> int:
-    """Give each live fact a place on the page and name the replaced key on it. One the page
-    already holds stays there. The others take the free places, else the last ones, at most
-    `PROMOTED_MAX` and half the page, behind every other row the page keeps. Passages compete
-    for the page as facts do; the assembler scores the digests later, so one can still take a
-    place from the last row."""
+def _join(ctx: SearchContext, found: list[_Found]) -> None:
+    """Name the replaced key on each live fact the pool holds, and add at most `PROMOTED_MAX`
+    others behind every row. The page keeps places for them where it is cut
+    (`seat_promoted`), since the trims in between score the pool again."""
     input, home = ctx.input, str(ctx.input.namespace)
-    ranked = sorted((h for h in ctx.all_hits if _competes(h)), key=_rank, reverse=True)
-    page = {id(h) for h in ranked[: input.top_k]}
-    pooled = {hit_row_key(h, home): h for h in reversed(ranked) if _is_fact(h)}
-    room = min(PROMOTED_MAX, max(input.top_k // 2, input.top_k - len(ranked)))
-    marked: set[int] = set()
-    moved: list[_MemorySearchHit] = []
+    pooled = {hit_row_key(h, home): h for h in reversed(ctx.all_hits) if _is_fact(h)}
+    last = min((h for h in ctx.all_hits if not is_tier0(h)), key=_rank, default=None)
+    score = last.rank_score if last else 0.0
+    # The digests take their scores from the band of the raw ones: stay inside it.
+    raws = [h.score_components.get("rank_score_raw", h.rank_score) for h in pooled.values()]
+    added: list[_MemorySearchHit] = []
     for f in found:
-        old = f.match.hit
-        held = pooled.get(record_row_key(f.row))
-        if held is not None and id(held) in marked:
+        old, key = f.match.hit, record_row_key(f.row)
+        held = pooled.get(key)
+        if held is not None and held.matched_via_superseded:
             continue
         hit = held or _seated(f, home)
         # One user's replaced fact speaks only for a fact of that user.
         if not speaks_for(hit, old) or tag_demoted(input, hit):
             continue
-        if held is None or id(held) not in page:
-            if len(moved) == room:
+        if held is None:
+            if len(added) == PROMOTED_MAX:
                 continue
-            moved.append(hit)
+            score = math.nextafter(score, -math.inf) if last else hit.similarity
+            hit.rank_score = score
+            raw = min(raws, default=score)
+            hit.score_components |= {"rank_score": score, "rank_score_raw": raw}
+            added.append(hit)
         if old.similarity > hit.similarity:
             hit.similarity, hit.distance = old.similarity, old.distance
         hit.matched_via_superseded = old.memory_key
         hit._superseded_names = f.match.names
-        pooled[record_row_key(f.row)] = hit
-        marked.add(id(hit))
-    taken = {id(h) for h in moved}
-    others = [h for h in ranked if id(h) not in taken]
-    kept = input.top_k - len(moved)
-    above = others[:kept][-1] if others else None
-    score = above.rank_score if above else 0.0
-    for hit in moved:
-        score = math.nextafter(score, -math.inf) if above else hit.similarity
-        hit.rank_score = score
-        # The digests take their scores from the band of the raw ones: stay inside it.
-        raw = above.score_components.get("rank_score_raw", score) if above else score
-        hit.score_components |= {"rank_score": score, "rank_score_raw": raw}
-    for h in others[kept:] if moved else ():  # one that tied with the last row kept
-        if h.rank_score >= score:
-            h.rank_score = h.score_components["rank_score"] = math.nextafter(score, -math.inf)
-    held_ids = {id(h) for h in ctx.all_hits}
-    ctx.all_hits += [h for h in moved if id(h) not in held_ids]
-    return len(marked)
+        pooled[key] = hit
+    ctx.all_hits += added
 
 
 async def promote_successors(ctx: SearchContext) -> None:
-    """Seat the live facts whose replaced versions use a name of the query that no fact of
-    the pool mentions. A query with no such name costs no statement. A failed read leaves
-    the pool as it was and says so in `degraded`."""
+    """Bring to the pool the live facts whose replaced versions use a name of the query that
+    no fact of the pool mentions. A query with no such name costs no statement. A failed read
+    leaves the pool as it was and says so in `degraded`."""
     if not _asked(ctx.input):
         return
     asked = unmentioned(ctx.input.query, ctx.all_hits)
@@ -240,4 +219,5 @@ async def promote_successors(ctx: SearchContext) -> None:
         degradations.partial("memory.search", "successors_unread", e)
         log.warning("memory.search: the read of replaced facts by name failed: %s", e)
         return
-    ctx.actual_work["successors_promoted"] = _seat(ctx, found) if found else 0
+    ctx.actual_work["successors_promoted"] = 0  # counted once the page is cut
+    _join(ctx, found)

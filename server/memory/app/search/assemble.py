@@ -84,7 +84,8 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     pool, so a dropped row leaves no hole in top_k and a parked page's tail is as clean as
     the first page. When asked, the facts the found ones replaced join the pool first and
     take their places once their successors are named (`replaced`); when not, the live fact
-    behind a replaced one that the query names joins it (`promoted`)."""
+    behind a replaced one that the query names joins it (`promoted`) and has its place kept
+    where the window is cut (`seat_promoted`)."""
     await promote_successors(ctx)  # with the next, before every trim
     brought = await bring_replaced(ctx)  # first, so every trim below judges these rows too
     _drop_excluded_keys(ctx)
@@ -269,6 +270,10 @@ async def _assemble_final_hits(
         summary_chars=_summary_chars(input, int(_asm_settings.memory_search_excerpt_chars)),
         settled_only=input._serve_line is not None,
     )
+    if "successors_promoted" in ctx.actual_work:
+        ctx.actual_work["successors_promoted"] = sum(
+            1 for h in final_hits if h.matched_via_superseded
+        )
     # Fact rows first: verbatim chunks hold at most the request's share of the block; surplus
     # chunks give their slots to the best stored fact rows the window did not reach. 0 = off.
     chunk_cap_share = float(getattr(input, "chunk_cap_share", None) or 0.0)
