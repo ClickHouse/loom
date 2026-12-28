@@ -29,7 +29,7 @@ from bench import documents_scale_corpus as cf
 from bench import documents_scale_load as dsl
 from bench._gate import Verdict
 from bench.scale_load import LoopResult, bounded_samples
-from server.core.bm25 import MIN_TERM_LEN
+from server.core.bm25 import MIN_TERM_LEN, words_sql
 from server.core.vectors.index.classes import (
     VECTOR_CLASSES,
     VECTOR_COLUMNS,
@@ -2185,11 +2185,15 @@ def test_a_tie_at_the_cut_that_runs_to_the_end_of_a_full_page_is_not_judged() ->
     pruned = dsc.Page(
         _hits(*((f"u{i}", 1.0) for i in range(dsc.LEXICAL_TOP_K))), "pruned", "searched"
     )
-    exhaustive = {0: (pruned, full), 1: (_page(), _page("exhaustive"))}
-    got = dsc.lexical_equality(["q", "r"], [pruned, _page()], exhaustive, [])
+    exhaustive = {0: full, 1: _page("exhaustive")}
+    got = dsc.lexical_equality(["q", "r"], [pruned, _page()], exhaustive, [], page=page)
     assert got["verdict"] == "pass"
     assert got["tie_past_page"] == ["q"]
     assert got["judged"] == 1
+    # A deployment whose search may ask for more shows the same group whole.
+    longer = dsc.lexical_equality(["q", "r"], [pruned, _page()], exhaustive, [], page=page + 1)
+    assert longer["tie_past_page"] == []
+    assert longer["differ"] == ["q"]
 
 
 def test_a_requests_cpu_sums_its_statements_whatever_follows_its_id() -> None:
@@ -2208,6 +2212,7 @@ def test_a_requests_cpu_sums_its_statements_whatever_follows_its_id() -> None:
 
 
 STOPS = ("der", "und", "die")
+PAGE = 100  # the exhaustive pass's page: `search_top_k_max` as the run reads it
 
 
 def test_the_stop_word_queries_are_the_scopes_most_posted_terms() -> None:
@@ -2223,7 +2228,7 @@ def test_the_stop_word_queries_are_the_scopes_most_posted_terms() -> None:
     # view splits one, and only their postings are counted, by key.
     assert "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} " in sql
     assert f"LIMIT {dsc.STOP_SAMPLE_CHUNKS})" in sql
-    assert "splitByNonAlpha(lowerUTF8(content))" in sql
+    assert f"arrayDistinct({words_sql('lowerUTF8(content)')}) AS w" in sql
     assert f"length(w) >= {MIN_TERM_LEN}" in sql
     assert f"LIMIT {dsc.STOP_CANDIDATES}) GROUP BY term" in sql
     assert "AND term IN (SELECT w FROM" in sql
@@ -2240,7 +2245,7 @@ def test_a_capped_query_is_excluded_and_listed() -> None:
     texts = ["common words", "rare words", *dsc.stop_queries(STOPS, 1)]
     stop = dsc.Page(_hits(("s", 1.0)), "capped", "partial")
     pruned = [_page("capped"), _page(), stop]
-    got = dsc.lexical_equality(texts, pruned, {1: (pruned[1], _page("exhaustive"))}, [2])
+    got = dsc.lexical_equality(texts, pruned, {1: _page("exhaustive")}, [2], page=PAGE)
     assert got["verdict"] == "pass"
     assert got["capped_excluded"] == ["common words"]
     assert got["judged"] == 1
@@ -2249,7 +2254,7 @@ def test_a_capped_query_is_excluded_and_listed() -> None:
 def test_an_uncapped_stop_word_query_fails() -> None:
     texts = ["rare words", *dsc.stop_queries(STOPS, 1)]
     pruned = [_page(), _page("pruned")]
-    got = dsc.lexical_equality(texts, pruned, {0: (pruned[0], _page("exhaustive"))}, [1])
+    got = dsc.lexical_equality(texts, pruned, {0: _page("exhaustive")}, [1], page=PAGE)
     assert got["verdict"] == "fail"
     assert "1 stop-word queries not capped and partial" in got["reason"]
     assert got["stop_words_uncapped"] == [dsc.stop_queries(STOPS, 1)[0]]
@@ -2257,8 +2262,8 @@ def test_an_uncapped_stop_word_query_fails() -> None:
 
 def test_a_judged_query_whose_top_differs_fails() -> None:
     pruned = [_page("pruned", "searched", ("a", 3.0), ("b", 2.0))]
-    exhaustive = {0: (pruned[0], _page("exhaustive", "searched", ("b", 3.0), ("a", 2.0)))}
-    got = dsc.lexical_equality(["q"], pruned, exhaustive, [])
+    exhaustive = {0: _page("exhaustive", "searched", ("b", 3.0), ("a", 2.0))}
+    got = dsc.lexical_equality(["q"], pruned, exhaustive, [], page=PAGE)
     assert got["verdict"] == "fail"
     assert got["differ"] == ["q"]
 
@@ -2426,13 +2431,18 @@ def test_the_hook_restarts_one_replica_then_every_replica_at_once(
     calls: list[str] = []
     together: threading.Barrier
 
-    def fake(command: str, **kw: Any) -> subprocess.CompletedProcess[str]:
-        assert kw["shell"] is True
-        calls.append(command)
-        together.wait(timeout=5)  # every call of a phase is running at once
-        return subprocess.CompletedProcess(command, 0, "", "")
+    class Hook:
+        returncode = 0
 
-    monkeypatch.setattr(subprocess, "run", fake)
+        def __init__(self, command: str, **kw: Any) -> None:
+            assert kw["shell"] is True and kw["start_new_session"] is True
+            calls.append(command)
+
+        def communicate(self, timeout: float) -> tuple[str, str]:
+            together.wait(timeout=5)  # every call of a phase is running at once
+            return "", ""
+
+    monkeypatch.setattr(subprocess, "Popen", Hook)
     command = "ops/restart --replica {replica} --drop-cache"
     for _name, targets in phases:
         together = threading.Barrier(len(targets))
@@ -2449,12 +2459,18 @@ def test_the_hook_runs_through_a_shell_as_the_load_mixs_does(tmp_path: Path) -> 
     assert dsl.hook_shell(command, "ch 2") == command.replace("{replica}", "'ch 2'")
 
 
-def test_a_hook_that_exits_non_zero_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake(command: str, **_kw: Any) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(command, 3, "", "no such replica\n")
+def test_a_hook_that_exits_non_zero_is_a_failure() -> None:
+    command = "echo no such replica >&2; exit 3"
+    assert dsc.restart(command, ["r9"], 60) == ["r9: exit 3: no such replica"]
 
-    monkeypatch.setattr(subprocess, "run", fake)
-    assert dsc.restart("restart {replica}", ["r9"], 60) == ["r9: exit 3: no such replica"]
+
+def test_a_hook_past_its_time_is_stopped_with_every_process_it_started(tmp_path: Path) -> None:
+    done = tmp_path / "done"
+    # The hook's own child would go on into the next phase if only the shell were stopped.
+    command = f"(sleep 0.5; touch {done}) & wait"
+    assert dsc.restart(command, ["r1"], 0.1) == ["r1: still running after 0.1 s, stopped"]
+    time.sleep(1.0)
+    assert not done.exists()
 
 
 def test_a_hook_without_its_replica_or_without_the_other_flag_refuses_the_setup(
@@ -2602,6 +2618,66 @@ def test_graphs_that_never_warm_fail_the_phase() -> None:
     got = dsc.cold_phase_row(_MIX, _sent([]), [], {"g": "hnsw"}, {"g": (1.0, 2.0)}, {"g": None}, {})
     assert got["verdict"] == "fail"
     assert got["reason"] == "graphs still cold: g"
+
+
+def test_a_ready_graph_no_search_reads_must_warm_and_needs_no_cold_read() -> None:
+    """Every ready graph scope is sampled: one the phase does not search counts toward
+    the warm-up times and must warm, and is not withheld for want of a cold read."""
+    methods = {"g": "hnsw"}
+    n = bounded_samples(0.95)
+    got = _sent([_read(dsc.SCAN, dsc.COLD, dsc.COLD)] * n, sent_at=15.0)
+    scopes = ["g"] * n
+    cold = {"g": (10.0, 20.0)}
+    warmed = dsc.cold_phase_row(_MIX, got, scopes, methods, cold, {"g": 30.0, "other": 90.0}, {})
+    assert warmed["verdict"] == "pass"
+    assert warmed["warmup_s"] == {"g": 30.0, "other": 90.0}
+    still = dsc.cold_phase_row(_MIX, got, scopes, methods, cold, {"g": 30.0, "other": None}, {})
+    assert (still["verdict"], still["reason"]) == ("fail", "graphs still cold: other")
+
+
+def test_the_scan_scope_is_the_largest_rung_the_class_reads_codes_first() -> None:
+    name = dsc.THRESHOLD_SETTINGS["codes"].format("documents")
+    run = _run()
+    run.settings[name] = {"name": name, "value": 2_200_000}
+    assert dsc.admitted_scan_rows(run) == 2_000_000
+    run.measured.append(dsc.Measured(name, 600_000, "thresholds"))
+    assert dsc.admitted_scan_rows(run) == 500_000  # the run's own measure first
+    run.measured.append(dsc.Measured(name, 10_000, "ivf"))
+    assert dsc.admitted_scan_rows(run) == dsc.LADDER[0]
+    large = _run(cls="100m")
+    large.settings[name] = {"name": name, "value": 50_000_000}
+    assert dsc.admitted_scan_rows(large) == max(dsc.LADDER)  # below the graph scope's rows
+
+
+def test_the_cold_read_setting_is_stored_above_every_methods_warm_p99() -> None:
+    methods = {"g": "hnsw", "s": dsc.SCAN}
+    scopes = ["g", "g", "s", "s", "s"]
+    ids = ["c-0", "c-1", "c-2", "c-3", None]  # the last call failed
+    slowest = {"c-0": 4.0, "c-1": 6.0, "c-2": 30.0, "c-3": 41.0}
+    p99 = dsc.warm_read_p99(scopes, methods, ids, slowest)
+    assert p99 == {"hnsw": 6.0, dsc.SCAN: 41.0}
+    assert dsc.cold_read_ms(p99.values()) == 70  # 41 x 1.5, rounded up to 10 ms
+    assert dsc.cold_read_ms([0.2]) == 10
+    assert dsc.cold_read_ms([50_000.0]) == 60_000  # the setting's bound
+    assert dsc.cold_read_ms([]) is None
+
+
+def test_a_searchs_slowest_vector_statement_is_read_by_its_leg() -> None:
+    class Ch(_Ch):
+        def query(self, sql: str, **kw: Any) -> _Result:
+            self.queries.append(sql)
+            self.params = kw["parameters"]
+            return _Result([("class-ab-0", 41), ("class-ab-9", 12)])
+
+    ch = Ch()
+    got = _sent([None])
+    got.tag, got.request_ids = "class-ab", ["class-ab-0"]
+    assert dsc.vector_statement_ms(_run(ch), "knowledge.search", got) == {"class-ab-0": 41.0}
+    sql = ch.queries[-1]
+    assert "max(query_duration_ms)" in sql
+    assert "position(log_comment, {leg:String}) > 0" in sql
+    assert ch.params["leg"] == "leg:knowledge_vector:"
+    assert ch.params["c"] == "knowledge.search class-ab-"
 
 
 def test_the_page_cache_share_scales_the_vectors_by_the_hot_rows() -> None:

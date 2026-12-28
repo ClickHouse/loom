@@ -1902,8 +1902,24 @@ run.
 `--restart-command` takes the same form in the load mix and in the
 [class run](#documents-class-run): a shell command, written by the operator, that
 restarts one ClickHouse replica and exits 0 once it answers again. Each `{replica}` in
-it is replaced by the replica's name, shell-quoted, and the result runs through a shell,
-so `docker restart {replica} && sync` works in both. The harness only runs it.
+it is replaced by the replica's name, shell-quoted, and the result runs through a shell.
+The harness only runs it, and stops a hook still running past its time with every
+process it started. The class run's hook must also drop the host's page cache, or its
+cold rows measure warm reads ([what it must do](./results.md#class-run)):
+`docker restart` alone keeps the page cache and returns before ClickHouse answers. On a
+host whose ClickHouse containers are named after the replicas, a script run as root,
+passed as `--restart-command './restart-replica.sh {replica}'`, does both:
+
+```sh
+#!/bin/sh
+# restart-replica.sh <container>: restart a ClickHouse container with a cold page cache.
+set -e
+docker stop "$1"
+sync
+echo 3 > /proc/sys/vm/drop_caches
+docker start "$1"
+until docker exec "$1" clickhouse-client -q 'SELECT 1' >/dev/null 2>&1; do sleep 1; done
+```
 
 To measure searches while a ClickHouse replica restarts, pass `--restart-command` and
 `--restart-replica`, the replica it restarts. The run starts it once, `--restart-at`
@@ -1915,7 +1931,7 @@ minutes end past `--sustain-s` refuses the setup.
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
     --tokens tokens.json --spend-cap-usd 150 \
-    --restart-command 'docker restart {replica}' --restart-replica clickhouse-2
+    --restart-command './restart-replica.sh {replica}' --restart-replica clickhouse-2
 ```
 
 ### Documents scale ladder
