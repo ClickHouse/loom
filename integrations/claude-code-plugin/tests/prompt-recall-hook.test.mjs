@@ -19,7 +19,7 @@ import { noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { readLog } from "../lib/session-log.mjs";
 import { shown } from "../lib/shown-records.mjs";
-import { readJsonFile, sessionStatePath } from "../lib/tmp-state.mjs";
+import { readJsonFile, readSessionState, sessionStatePath } from "../lib/tmp-state.mjs";
 import { writeVocabularyStub } from "../lib/vocabulary.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { lateLauncher } from "./late-launcher.mjs";
@@ -151,6 +151,11 @@ for (const client of ["claude-code", "codex"]) {
     assert.match(context, /Check the storage queue/);
     assert.doesNotMatch(context, /unrelated/);
     assert.deepEqual(shownIn(tmp), ["memory:n/cases/OPS-42"]);
+    // The file hook can still deliver the rest of a linked record.
+    assert.deepEqual(
+      withTmpdir(tmp, () => readSessionState("file-context", "session").held ?? {}),
+      {},
+    );
     assert.equal((await run(CASE_PROMPT)).out, "");
     assert.equal(requests.length, 1);
   });

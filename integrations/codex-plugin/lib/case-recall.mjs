@@ -116,5 +116,6 @@ export async function readCase(key, scope, payload, options) {
   const cite = `memory:${namespace}/${key}`;
   const cites = text ? [cite] : [];
   const printed = text ? [{ cite, section: "memories", text }] : [];
-  return { res, text, cites, printed, whole: cites, silent: text ? "" : res ? "not_confident" : "no_answer" };
+  // Only the lead was shown. A linked file can still supply the full record.
+  return { res, text, cites, printed, whole: [], silent: text ? "" : res ? "not_confident" : "no_answer" };
 }
