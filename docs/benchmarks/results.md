@@ -3133,8 +3133,9 @@ whose op or setting the build lacks is withheld as "not built":
   beside the load mix. Each reply's documents leg must name `literal: index`, and the
   p95 is held to 300 ms. A build whose replies name no literal path is withheld as not
   built.
-- `cold`: a graph scope (the largest documents scope on `hnsw`) and a scan scope of
-  1,000,000 rows, searched at 4 a second beside the load mix. A warm baseline of 5
+- `cold`: a graph scope (the largest documents scope on `hnsw`), a clusters scope of
+  the same rows on `ivf` and a scan scope of 1,000,000 rows, searched at 4 a second
+  beside the load mix. A warm baseline of 5
   minutes runs first. Then the restart hook restarts the first replica, and later every
   replica at once. From the hook's return on, each graph scope's
   `knowledge.vector_search_status` is read every 5 seconds, while the mix starts and its
@@ -3158,8 +3159,9 @@ whose op or setting the build lacks is withheld as "not built":
   worker's next pass. The baseline also reports the share of `--host-memory-gb` that the
   full-precision vectors of the most searched namespaces need. Those are the fewest
   namespaces that took 80% of the mix's searches in the baseline, a mirror's among them
-  and the leg's own left out, and their bytes are the `embedding` column's stored bytes
-  on one replica scaled by their share of its rows.
+  and the leg's own left out, and their bytes are the stored bytes of the copy's
+  `embedding` column (`chunk_ivf`, which holds the full-precision vector of every
+  namespace but a derived shadow) on one replica, scaled by their share of its rows.
 - `backfill`: an hour of `knowledge.bulk_add` at 100,000 documents an hour into a new
   documents namespace, with the run's admin token, beside the load mix with its own
   back-fill stream off, while the largest documents scope on `hnsw` is searched once a
@@ -3169,17 +3171,19 @@ whose op or setting the build lacks is withheld as "not built":
     the samples of the parts that failed to read, which are counted and never fail the
     row. The row is withheld when the writes started more than 5% below their schedule.
   - `search`: the other scope's p95, held to 1,500 ms.
-  - `intact`: the other scope's graph stays `ready` with the same `built_at`. No
-    `MATERIALIZE INDEX` runs on a graph table, no part of its graph goes except into a
-    merge, and its searches read the graph (`USearchSearchCount`) in every whole 5
-    minutes of their stream.
+  - `intact`: every other documents scope whose graph served, ready, before the
+    writes, the searched one among them, stays `ready` with the same `built_at`, and the
+    row names them. No `MATERIALIZE INDEX` runs on a graph table, no part of their
+    graphs goes except into a merge, and the searched scope's searches read the graph
+    (`USearchSearchCount`) in every whole 5 minutes of their stream.
   - `build`: exactly one staging `REPLACE PARTITION` into a graph table for the new
     namespace since its method was set, and the build time from the first staging part
     to `built_at`. A build whose staging table took no part and that replaced nothing
     ran before the first write landed: the row is withheld, as it measured no build.
   - `merge`: the graph's merge CPU on every replica over 30 minutes of writes at
-    `--steady-docs-per-hour` (10,000) after the build, which replace documents of the
-    back-fill.
+    `--steady-docs-per-hour` (10,000) after the build. They write at the back-fill's
+    addresses with text of their own, so each replaces a document of the back-fill: a
+    document written again with the same text is left unchanged.
   - `copy`: withheld as "no copy back-fill in this build: nothing to upgrade". The row
     does not count toward admission or the exit status.
 
@@ -3194,8 +3198,10 @@ statement or a merge is logged on the replica that ran it; without a cluster the
 ClickHouse knows, they read the connected one alone.
 
 **Admission.** After the legs, the report's `admission` lists every row's verdict, the
-rows that do not count and the legs that did not run. `admits_class` is true only when
-every leg ran on an admitting corpus and every row that counts passed. A row that does
+rows that do not count, the legs that did not run and the settings a sweep could not set
+back (`unrestored`). `admits_class` is true only when every leg ran on an admitting
+corpus, every row that counts passed and no setting was left moved, which fails the run
+whatever its rows say. A row that does
 not count carries `applies: false`: `ivf-vs-scan`'s row at `10m`, where it does not run,
 its arms at `100m` that are reported with no bar, and the `copy` row of a build with
 nothing to upgrade. Such a row leaves the run's exit status alone too. Any other
@@ -3204,14 +3210,13 @@ exits 3. A run in which no row counts, such as `ivf-vs-scan` alone at `10m`, mea
 nothing: it is withheld and exits 3 as well.
 
 **The restart hook.** The cold leg runs `--restart-command` once for each name of
-`--replicas`, with `{replica}` replaced by that name, split as a shell splits it and run
-without a shell. The operator supplies it: it must restart that ClickHouse replica, drop
+`--replicas`, through a shell with `{replica}` replaced by that name, as the load mix
+runs its own ([restart hook](./running.md#restart-hook)). The operator supplies it: it must restart that ClickHouse replica, drop
 its host's page cache, and exit 0 once ClickHouse answers again. A restart alone leaves
 the vectors' pages in the page cache, and the leg would read warm. The names come from
 `--replicas` alone, never from the cluster, so only the bench deployment's replicas
 restart. Without both flags the cold rows are withheld as "no restart hook"; a command
-without `{replica}`, one a shell cannot split, or either flag without the other, refuses
-the setup. A graph scope's warm-up time counts toward the time a deployment takes to
+without `{replica}`, or either flag without the other, refuses the setup. A graph scope's warm-up time counts toward the time a deployment takes to
 recover from a restart: searches of that scope read its scan until the graph is warm on
 every replica.
 

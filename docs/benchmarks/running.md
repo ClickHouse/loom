@@ -1897,14 +1897,20 @@ names another file. The loader writes no link graph, facet items or live source,
 the entries that read them answer as not built against any build, which withholds the
 run.
 
-To measure searches while a ClickHouse replica restarts, pass `--restart-command`, a
-shell command that restarts one replica and exits 0 once it answers again, with
-`{replica}` where its name goes, and `--restart-replica`. The run starts it once,
-`--restart-at` seconds into the schedule (1,500 by default), and judges the searches of
-the 10 minutes after it in the `restart` row. A command still running after those 10
-minutes is stopped, with every process it started, and withholds the row. A restart
-whose 10 minutes end past `--sustain-s` refuses the setup. The command is the
-operator's: the harness only runs it.
+#### Restart hook
+
+`--restart-command` takes the same form in the load mix and in the
+[class run](#documents-class-run): a shell command, written by the operator, that
+restarts one ClickHouse replica and exits 0 once it answers again. Each `{replica}` in
+it is replaced by the replica's name, shell-quoted, and the result runs through a shell,
+so `docker restart {replica} && sync` works in both. The harness only runs it.
+
+To measure searches while a ClickHouse replica restarts, pass `--restart-command` and
+`--restart-replica`, the replica it restarts. The run starts it once, `--restart-at`
+seconds into the schedule (1,500 by default), and judges the searches of the 10 minutes
+after it in the `restart` row. A command still running after those 10 minutes is
+stopped, with every process it started, and withholds the row. A restart whose 10
+minutes end past `--sustain-s` refuses the setup.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
@@ -1986,11 +1992,11 @@ scope's namespace stays for the next run, so a second run of the same class load
 nothing. The report is written as each row is judged, to
 `bench/out/documents_scale/class-<class>.json` unless `--out` names another file.
 
-The `cold` leg restarts ClickHouse replicas through an operator's hook
-([contract](./results.md#class-run)): `--restart-command` with `{replica}` in it, and
-`--replicas` naming the bench deployment's replicas, comma-separated; a command without
-`{replica}`, one a shell cannot split, or either flag without the other, refuses the
-setup (exit 2).
+The `cold` leg restarts ClickHouse replicas through an operator's
+[restart hook](#restart-hook), run once for each replica
+([what it must do](./results.md#class-run)): `--restart-command` with `{replica}` in it,
+and `--replicas` naming the bench deployment's replicas, comma-separated; a command
+without `{replica}`, or either flag without the other, refuses the setup (exit 2).
 `--host-memory-gb` gives each ClickHouse host's memory for the page-cache share, and
 `--cold-wait-s` how long a phase waits for the graphs to warm. The `backfill` leg writes
 `--steady-docs-per-hour` after its hour of back-fill, then erases its namespace. The legs
