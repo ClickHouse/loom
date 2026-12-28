@@ -1288,7 +1288,8 @@ jobs:
         run: python -m server.cli migrate
       # the TypeScript rename fixture's tests run under Node's type stripping (22.18 or
       # later) in whichever part holds them, and the isolation part runs the TypeScript
-      # memory recalls of the per-item recall cases
+      # memory recalls of the per-item recall cases and drives the TypeScript stores' kept
+      # save from the framework stores' cases
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -1450,6 +1451,7 @@ jobs:
           --ignore=tests/integration/test_collection_per_item_limits.py
           --ignore=tests/integration/test_sdk_per_item_recall.py
           --ignore=tests/integration/test_framework_stores_per_item.py
+          --ignore=tests/integration/test_per_item_census.py
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
@@ -1634,6 +1636,7 @@ jobs:
           tests/integration/test_per_item_reads.py
           tests/integration/test_collection_per_item_limits.py
           tests/integration/test_sdk_per_item_recall.py
+          tests/integration/test_per_item_census.py
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_result_audience_labels.py
           tests/integration/test_read_labels.py
@@ -1767,16 +1770,18 @@ jobs:
             tests/integration/test_sdk_per_item_recall.py::test_autogen_s_memory_recall_reads_as_the_client_asks
       # The framework stores' reads of their own rows, a save kept for its person's and a
       # labelled one's among them, with the SDK's OpenAI Agents, Agno and Haystack extras in a
-      # private target, outside the server's environment. The import check comes first:
-      # without an extra its cases would skip, not fail. The OpenAI Agents session's case
-      # skips here, on a server that does not serve memory.append_batch, and runs in the
-      # integration-postgres job's auth-on step.
+      # private target, outside the server's environment, and the TypeScript SDK's
+      # dependencies, which its stores' kept save runs on. The import and dependency checks
+      # come first: without an extra or the dependencies their cases would skip, not fail.
+      # The OpenAI Agents session's case skips here, on a server that does not serve
+      # memory.append_batch, and runs in the integration-postgres job's auth-on step.
       - name: Install the framework store extras in a private target
         id: store_extras
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
-        run: >-
-          uv pip install --python "$PWD/.venv/bin/python"
-          --target "$RUNNER_TEMP/loom-store-extras" './sdk/python[openai-agents,agno,haystack]'
+        run: |
+          uv pip install --python "$PWD/.venv/bin/python" \
+            --target "$RUNNER_TEMP/loom-store-extras" './sdk/python[openai-agents,agno,haystack]'
+          npm --prefix sdk/typescript ci --ignore-scripts --no-audit --no-fund
       - name: Framework stores' own scope reads (auth on)
         if: >-
           matrix.part == 'isolation' && !cancelled() && steps.store_extras.outcome == 'success'
@@ -1786,6 +1791,7 @@ jobs:
           PYTHONPATH: ${{ runner.temp }}/loom-store-extras
         run: |
           python -c 'import agents, agno, haystack'
+          test -d sdk/typescript/node_modules
           pytest -q tests/integration/test_framework_stores_per_item.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
@@ -2231,6 +2237,7 @@ jobs:
           tests/integration/test_run_read_items_pg.py
           tests/integration/test_label_sets_pg.py
           tests/integration/test_doctor_rollback_pg.py
+          tests/integration/test_publication_holder_recheck.py
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
@@ -2499,6 +2506,7 @@ jobs:
           tests/integration/test_content_directory_pg.py
           tests/integration/test_content_source_keys_pg.py
           tests/integration/test_access_groups_pg.py
+          tests/integration/test_content_postings_pg.py
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
@@ -2615,21 +2623,7 @@ jobs:
           tests/integration/test_structured_profile.py
           tests/integration/test_dispute_mark_rows.py::test_under_the_postgres_authority_a_listed_definition_serves_a_trailing_claim_at_its_head
           tests/integration/test_schema_check_runs.py::test_a_report_cites_a_drift_result_and_a_second_tenant_cannot_resolve_it
-          tests/integration/test_namespace_worklist.py::test_an_empty_namespace_answers_every_kind_with_zero
-          tests/integration/test_namespace_worklist.py::test_a_suite_with_pending_drafts_is_listed_to_an_admin_until_they_are_taken_or_dismissed
-          tests/integration/test_namespace_worklist.py::test_two_hundred_suites_at_the_draft_ceiling_answer_inside_the_budget
-          tests/integration/test_namespace_worklist.py::test_open_reports_are_listed_to_an_admin_oldest_first
-          tests/integration/test_namespace_worklist.py::test_a_writer_and_a_viewer_get_the_report_kind_in_not_listed
-          tests/integration/test_namespace_worklist.py::test_a_resolved_or_dismissed_report_leaves_the_list
-          tests/integration/test_namespace_worklist.py::test_a_report_on_a_mirrored_document_names_no_address
-          tests/integration/test_namespace_worklist.py::test_reports_filed_and_resolved_during_the_read_never_fail_it
-          tests/integration/test_namespace_worklist.py::test_an_interrupted_correction_is_listed_and_opens_its_record
-          tests/integration/test_namespace_worklist.py::test_a_plan_awaiting_review_is_listed_until_applied_or_rejected
-          tests/integration/test_namespace_worklist.py::test_a_writer_sees_only_the_corrections_they_opened
-          tests/integration/test_namespace_worklist.py::test_a_viewer_gets_the_correction_kind_in_not_listed
-          tests/integration/test_namespace_worklist.py::test_the_oldest_waiting_correction_is_listed_when_more_wait_than_the_limit
-          tests/integration/test_namespace_worklist.py::test_the_worklist_and_the_correction_list_agree_on_what_waits
-          tests/integration/test_namespace_worklist.py::test_a_correction_cancelled_during_the_read_never_fails_it
+          tests/integration/test_namespace_worklist.py
           tests/integration/test_knowledge_job_leases_pg.py
           tests/integration/test_pg_learnings_erasure.py
           tests/integration/test_learnings_postgres.py
@@ -2924,6 +2918,7 @@ jobs:
           tests/integration/test_per_item_reads.py
           tests/integration/test_collection_per_item_limits.py
           tests/integration/test_sdk_per_item_recall.py
+          tests/integration/test_per_item_census.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_run_presence_leakage.py

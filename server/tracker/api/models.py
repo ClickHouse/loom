@@ -927,7 +927,7 @@ class TrackerSourceSetMappingInput(BaseModel):
     mapping: dict[str, Any] | None = Field(
         None,
         description="As tracker.source.add's `mapping`; on a switch to store external, omitted "
-        "keeps the stored one.",
+        "keeps the stored one; refused, `null` included, with store loom or a `store_spec`.",
     )
     dry_run: bool = Field(False, description="Check and write nothing.")
     store: TrackerStore | None = Field(

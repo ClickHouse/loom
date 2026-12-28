@@ -421,7 +421,8 @@ async def _handle_memory_list(
     sort_by="score" orders by how much each memory helped (`usage_score`), most first, with
     an optional per-memory_type `quotas` cap; otherwise newest-first. Both filter
     tombstoned rows. `truncated` flags that more rows would have returned. An automatic
-    read lists the caller's own kept rows beside a user it names (`PerItemScope.own_kept`).
+    read, or an earlier store read (`per_item_scope._reads_back_own_saves`), lists the
+    caller's own kept rows beside a user it names (`PerItemScope.own_kept`).
     """
     import server.memory.store as memory_repo
     from server.operations import read_projection

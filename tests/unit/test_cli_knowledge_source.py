@@ -44,7 +44,8 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"app_key_file": None, "app_id": None, "installation_id": None}
     base |= {"private_repositories_attested": None}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
-    base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
+    base |= {"mining": None, "paused": None, "read_again": []}
+    base |= {"mining_budget": None, "quiet_period": None, "mining_select": [], "mining_exclude": []}
     base |= {"backfill_days": None, "confirm_channel": [], "notice_sha256": None}
     base |= {"meeting_id": [], "recording_links": False, "config": None}
     base |= {"participants_notified": None, "rule_json": []}
@@ -279,6 +280,7 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         changed_since=False,
         max_documents=None,
         paused=True,
+        mining=None,
         access=None,
         permission_lag_bound_s=None,
         identity_stream=None,
@@ -377,6 +379,141 @@ def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
         run_source([*update, "--mining", "--no-mining"])
     assert refused.value.code == 2 and len(calls) == sent
     assert "not allowed with" in capsys.readouterr().err
+
+
+def test_add_takes_mining_on_and_refuses_both_switches(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--mining` turns mining on for an origin the deployment does not mine by default;
+    with `--no-mining` beside it argparse refuses the run before any call."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source([*add, "--mining"]) == 0 and calls[-1][1]["mine_decisions"] is True
+    sent = len(calls)
+    with pytest.raises(SystemExit) as refused:
+        run_source([*add, "--mining", "--no-mining"])
+    assert refused.value.code == 2 and len(calls) == sent
+    assert "not allowed with argument --mining" in capsys.readouterr().err
+
+
+def test_add_sends_its_mining_option_flags_with_the_source(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    """An add's option flags reach the request as `mining`, only the options named and
+    beside the switch when one is given; an add without them sends neither."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source([*add, "--mining-budget", "5", "--mining-select", "channels=C024BE91L"]) == 0
+    sent = calls[-1][1]
+    assert sent["mining"] == {"daily_budget_usd": 5.0, "select": {"channels": ["C024BE91L"]}}
+    assert "mine_decisions" not in sent
+    assert run_source([*add, "--no-mining", "--quiet-period", "default"]) == 0
+    assert calls[-1][1]["mining"] == {"reset": ["quiet_period_s"]}
+    assert calls[-1][1]["mine_decisions"] is False
+    assert run_source(add) == 0
+    assert "mining" not in calls[-1][1] and "mine_decisions" not in calls[-1][1]
+
+
+def test_the_mining_option_flags_send_only_the_options_named(calls: list[Any]) -> None:
+    """A run that sent an option it did not name would change the stored selection with the
+    budget; `default`, `all` and `none` name their field in `reset` and send no value."""
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    assert run_source([*update, "--mining-budget", "50"]) == 0
+    assert calls[-1] == (
+        "knowledge.source.update",
+        {"name": "decks", "mining": {"daily_budget_usd": 50.0}},
+    )
+    assert (
+        run_source([*update, "--quiet-period", "3600", "--mining-exclude", "label=draft,wip"]) == 0
+    )
+    assert calls[-1][1]["mining"] == {
+        "quiet_period_s": 3600,
+        "exclude": [{"facet": "label", "values": ["draft", "wip"]}],
+    }
+    argv = [*update, "--mining-select", "channels=C024BE91L", "--mining-select", "projects=Alpha"]
+    assert run_source(argv) == 0
+    assert calls[-1][1]["mining"] == {"select": {"channels": ["C024BE91L"], "projects": ["Alpha"]}}
+    argv = [*update, "--mining-budget", "default", "--quiet-period", "default"]
+    argv += ["--mining-select", "all", "--mining-exclude", "none"]
+    assert run_source(argv) == 0
+    assert calls[-1][1]["mining"] == {
+        "reset": ["daily_budget_usd", "quiet_period_s", "select", "exclude"]
+    }
+    # The switch may go with them.
+    assert run_source([*update, "--mining", "--mining-budget", "0"]) == 0
+    assert calls[-1][1] == {
+        "name": "decks",
+        "mining": {"daily_budget_usd": 0.0},
+        "mine_decisions": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--mining-budget", "-1"],
+        ["--mining-budget", "100001"],
+        ["--quiet-period", "604801"],
+        ["--quiet-period", "1.5"],
+    ],
+)
+def test_a_mining_option_out_of_its_bound_is_refused_before_any_call(
+    argv: list[str], calls: list[Any]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        run_source(["update", "--namespace", "docs", "--name", "decks", *argv])
+    assert refused.value.code == 2 and calls == []
+
+
+def test_mining_options_beside_another_change_are_refused_before_any_call(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["update", "--namespace", "docs", "--name", "decks", "--mining-budget", "5"]
+    assert run_source([*argv, "--link", LINK]) == 2 and calls == []
+    assert "given alone" in capsys.readouterr().err
+
+
+def test_add_prints_the_default_it_took_with_the_update_that_changes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "linear"]
+    add += ["--link", "https://linear.app/acme/project/roadmap-0123456789ab"]
+    add += ["--credential-file", str(key)]
+    applied = {"field": "mine_decisions", "requested": None, "served": False}
+    applied |= {"setting": "knowledge_mine_decisions_default_origins", "reason": "default"}
+    answer = {"name": "decks", "kind": "linear", "applied": [applied], "mining_origin": "issue"}
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source(add) == 0
+    err = capsys.readouterr().err
+    assert "Decision mining: off (default for issue sources; loom knowledge source update" in err
+    assert "--name decks --mining turns it on)" in err
+    answer["applied"] = [{**applied, "served": True}]
+    answer["mining_origin"] = "meeting"
+    assert run_source(add) == 0
+    assert "--no-mining turns it off)" in capsys.readouterr().err
+    answer["applied"] = []
+    assert run_source([*add, "--mining"]) == 0
+    assert "Decision mining: on (set by you)" in capsys.readouterr().err
+    # A sent switch the default holds, as the add after a Slack notice sends it, is the
+    # default's, as the source card says.
+    answer |= {"applied": [{**applied, "requested": False}], "mining_origin": "chat"}
+    assert run_source([*add, "--no-mining"]) == 0
+    err = capsys.readouterr().err
+    assert "Decision mining: off (default for chat sources;" in err and "set by you" not in err
+    answer["applied"] = []
+    # An older server's answer names no default: no line.
+    assert run_source(add) == 0
+    assert "Decision mining" not in capsys.readouterr().err
+    # A dry run stores no switch: its answer's `applied` is the default it would take.
+    answer["applied"] = [applied]
+    assert run_source([*add, "--dry-run"]) == 0
+    assert "Decision mining" not in capsys.readouterr().err
 
 
 def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_channels(
@@ -1343,6 +1480,57 @@ def test_a_slack_add_without_the_attestation_sends_a_dry_run_and_prints_the_noti
         [SLACK_LINK],
         args.credential_file,
     )
+
+
+# The `applied` entry of an answer that took the mining default.
+def _mining_applied(served: bool) -> dict[str, Any]:
+    return {
+        "field": "mine_decisions",
+        "requested": None,
+        "served": served,
+        "setting": "knowledge_mine_decisions_default_origins",
+        "reason": "default",
+    }
+
+
+@pytest.mark.parametrize(("served", "flag"), [(False, "--no-mining"), (True, "--mining")])
+def test_the_slack_add_command_after_the_notice_sends_the_switch_the_notice_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    served: bool,
+    flag: str,
+) -> None:
+    """Fails when the add printed after a notice sends no switch: the notice names decision
+    mining by the default the dry run took, and a replica that defaults otherwise would
+    store a switch the posted notice never named."""
+    answer = {"notice": NOTICE, "backfill_days": 30, "applied": [_mining_applied(served)]}
+    answer["mining_origin"] = "chat"
+    _slack_server(monkeypatch, 200, answer)
+    assert cli._cmd_add(_slack_args(tmp_path)) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert [w for w in command if w in ("--mining", "--no-mining")] == [flag]
+    again = _command(command[1:])
+    assert (again.mining, again.members_notified) == (served, True)
+    # A switch the run gave is replayed as given, and nothing is added beside it.
+    assert cli._cmd_add(_slack_args(tmp_path, extra=["--mining"])) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert [w for w in command if w in ("--mining", "--no-mining")] == ["--mining"]
+
+
+def test_the_command_printed_again_replays_each_mining_option_as_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a budget is replayed rounded: the add the notice confirms would store
+    another budget than the one typed."""
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    extra = ["--mining-budget", "12345.67", "--quiet-period", "3600"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert command[command.index("--mining-budget") + 1] == "12345.67"
+    assert command[command.index("--quiet-period") + 1] == "3600"
+    again = _command(command[1:])
+    assert (again.mining_budget, again.quiet_period) == (12345.67, 3600)
 
 
 def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(

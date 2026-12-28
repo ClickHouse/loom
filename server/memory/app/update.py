@@ -1249,21 +1249,28 @@ async def _land_revision(
     committed revision whose publication failed returns its PublicationPending, so the
     caller's follow-ups still run; any other failure raises. `own`: the revision is the
     caller's, which the request's idempotency key commits with it under Postgres once the
-    fleet reads such a key (`_commits_key`)."""
+    fleet reads such a key (`_commits_key`). Once it lands, the open publication requests of
+    a kept head are withdrawn (`publish_requests.withdraw_on_revision`): their holders were
+    asked about the version this replaced."""
+    from server.memory.app import publish_requests
+
+    pending = None
     if pg.enabled():
-        return await _land_committed(
+        pending = await _land_committed(
             existing, memory_row, emb_rows, policy, ch, high=high, record=record, op=op, own=own
         )
-    await _land_inserted(
-        existing,
-        memory_row,
-        emb_rows,
-        ch,
-        retire_vectors=not searchable,
-        high=high,
-        record=record,
-    )
-    return None
+    else:
+        await _land_inserted(
+            existing,
+            memory_row,
+            emb_rows,
+            ch,
+            retire_vectors=not searchable,
+            high=high,
+            record=record,
+        )
+    await publish_requests.withdraw_on_revision(memory_row["org"], existing, memory_row)
+    return pending
 
 
 async def _land_inserted(

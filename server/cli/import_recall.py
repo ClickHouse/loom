@@ -18,6 +18,7 @@ from typing import Any
 from server.cli._client import (
     count_notes,
     error_line,
+    json_headers,
     refused_for_agent,
     require_address,
     resolve_token,
@@ -817,9 +818,10 @@ def _make_http_writer(
     token, source = resolve_token(args.token)
     if refused_for_agent(source):
         raise SystemExit(2)
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
     client = httpx.AsyncClient(
-        timeout=timeout_s, headers=headers, event_hooks={"response": [drop_location]}
+        timeout=timeout_s,
+        headers=json_headers(token, may_declare=False),
+        event_hooks={"response": [drop_location]},
     )
     base = base_url.rstrip("/")
 

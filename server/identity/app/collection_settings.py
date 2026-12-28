@@ -1,6 +1,7 @@
 """A collection's settings: in its directory row its archive (the date it is archived
 from, the namespaces that replace it, the down-rank factor of its hits), the categories
-its mined decisions take (`decision_categories`), its default answer set
+its mined decisions take (`decision_categories`), whether decisions are mined from its
+uploads (`upload_mining`), its default answer set
 (`answer_defaults`), its attribution opt-out list (`attribution_settings`), whether reads
 may group by its person facets (`facet_grouping`) and its limits on the per-item content a
 clamped read serves (`per_item_limits`); its label settings in their own table
@@ -33,6 +34,7 @@ from server.identity.app import (
     label_settings,
     namespace_lifecycle,
     per_item_limits,
+    upload_mining,
 )
 from server.identity.domain import settings_preview
 from server.identity.store import collections as collections_repo
@@ -49,7 +51,11 @@ async def handle_collection_settings_set(
     list, the default label or the bots it works for is previewed first: a dry run, or a
     call without the dry run's `preview_sha256`, answers the previews and writes nothing."""
     org, namespace = input.org, input.namespace
-    patch = {**namespace_lifecycle.patch_of(input), **decision_categories.patch_of(input)}
+    patch = {
+        **namespace_lifecycle.patch_of(input),
+        **decision_categories.patch_of(input),
+        **upload_mining.patch_of(input),
+    }
     grouping = input.facet_person_grouping
     if (defaults := answer_defaults.sent(input)) is not None:
         patch[answer_defaults.FIELD] = defaults
@@ -58,6 +64,7 @@ async def handle_collection_settings_set(
     ch = get_client()
     await namespace_lifecycle.admit(namespace, patch, ch)
     await decision_categories.admit(patch, ch)
+    await upload_mining.admit(patch, ch)
     # `released` starts the opt-out rewrite once the lock is released, even when the label
     # write fails: a task started under the lock would keep its statement bound and
     # sequential reads.
@@ -83,6 +90,7 @@ async def handle_collection_settings_set(
         held = {
             **namespace_lifecycle.stored(row),
             **decision_categories.stored(row),
+            **upload_mining.stored(row),
             answer_defaults.FIELD: answer_defaults.stored_of(row),
         }
         changed = (
@@ -168,6 +176,7 @@ async def _answer(
         ),
         archived_down_rank_factor=float32_shown(served["archived_down_rank_factor"]),
         decision_categories=decision_categories.stored(row)[decision_categories.FIELD],
+        mine_uploads=upload_mining.stored(row)[upload_mining.FIELD],
         attribution_preview=opt_out.preview(verdict.shown) if opt_out is not None else None,
         label_preview=labels.preview(verdict.shown) if labels is not None else None,
         label_settings=(

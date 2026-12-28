@@ -1,13 +1,14 @@
 """Under the Postgres authority, the first boot's copy of the record heads from their
-ClickHouse projection, and the reconcile of the two after a restore
-(`server/memory/app/records_boot.py` runs both): the projection's pages and reads, and the
-Postgres statements. The heads and their write path are `pg_records`'s."""
+ClickHouse projection, the reconcile of the two after a restore and the one-time relabel
+of the heads (`server/memory/app/records_boot.py` runs all three): the projection's pages
+and reads, and the Postgres statements. The heads and their write path are
+`pg_records`'s."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 from server.core import jobs, pg
@@ -161,25 +162,39 @@ async def projection_keys_since(
     return [(r["org"], r["namespace"], r["schema_name"], r["memory_key"]) for r in rows]
 
 
+# The rows of one namespace's (schema_name, memory_key) pairs (`_keys_params`).
+_OF_KEYS = (
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND (schema_name, memory_key) IN {keys:Array(Tuple(String, String))}"
+)
+
+
+def _keys_params(org: str, namespace: str, keys: Sequence[tuple[str, str]]) -> dict[str, Any]:
+    return {"org": org, "ns": namespace, "keys": [tuple(k) for k in keys]}
+
+
+async def active_of_keys(
+    org: str, namespace: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The active records the projection holds at the (schema_name, memory_key) pairs."""
+    return await (ch or _default_client()).query_all(
+        f"SELECT {_COPIED_RECORD} FROM loom.memory_records FINAL {_OF_KEYS} AND {_KEYED_ACTIVE}",
+        params=_keys_params(org, namespace, keys),
+    )
+
+
 async def projection_of_keys(
     org: str, namespace: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """The active records the projection holds at the (schema_name, memory_key) pairs, and
-    the newest version it holds of each record of the keys, by record id."""
+    """The active records the projection holds at the (schema_name, memory_key) pairs
+    (`active_of_keys`), and the newest version it holds of each record of the keys, by
+    record id."""
     ch = ch or _default_client()
-    params = {"org": org, "ns": namespace, "keys": [tuple(k) for k in keys]}
-    scope = (
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND (schema_name, memory_key) IN {keys:Array(Tuple(String, String))}"
-    )
-    active = await ch.query_all(
-        f"SELECT {_COPIED_RECORD} FROM loom.memory_records FINAL {scope} AND {_KEYED_ACTIVE}",
-        params=params,
-    )
+    active = await active_of_keys(org, namespace, keys, ch=ch)
     newest = await ch.query_all(
         "SELECT toString(record_id) AS rid, max(version) AS newest FROM loom.memory_records "
-        f"{scope} GROUP BY record_id",
-        params=params,
+        f"{_OF_KEYS} GROUP BY record_id",
+        params=_keys_params(org, namespace, keys),
     )
     return active, {str(r["rid"]): int(r["newest"]) for r in newest}
 
@@ -265,6 +280,50 @@ async def head_keys_since(after: datetime) -> list[tuple[str, str, str, str]]:
     return [(r["org"], r["namespace"], r["schema_name"], r["memory_key"]) for r in rows]
 
 
+# The cursor before every head of `heads_page`: no record id is the nil UUID.
+HEADS_START: Final = ("", "", str(UUID(int=0)))
+# Heads per page of the one-time relabel (`records_boot.relabel_page`), whose statements
+# the `record_relabel` worker's room for a page counts (`_PAGE_ROOM_S`).
+RELABEL_PAGE = 1000  # not a setting: a one-time walk's page
+
+
+async def heads_page(
+    after: Sequence[str], limit: int = RELABEL_PAGE, *, org: str | None = None
+) -> list[dict[str, Any]]:
+    """The next `limit` heads past `after` (org, namespace, record id) in that order, which
+    the unique key `records_id` reads in, of `org` alone when it is given (a range of the
+    key that ends at the org's last head): each with its org, namespace, record id, schema
+    name and key, and whether it stores no published label (`published_unstored`), as a
+    build before that column left it."""
+    of_org = "" if org is None else "AND org = $5 "
+    rows = await pg.fetch(
+        "SELECT org, namespace, record_id::text AS record_id, schema_name, memory_key, "
+        f"{_PUBLISHED} IS NULL AS published_unstored "
+        f"FROM loom.records WHERE (org, namespace, record_id) > ($1, $2, $3::uuid) {of_org}"
+        "ORDER BY org, namespace, record_id LIMIT $4",
+        *after,
+        int(limit),
+        *(() if org is None else (org,)),
+    )
+    return [dict(r) for r in rows]
+
+
+async def orgs_with_heads(orgs: Sequence[str]) -> set[str]:
+    """Of `orgs`, those that hold a head: one descent of `records_id` each."""
+    rows = await pg.fetch(
+        "SELECT o AS org FROM unnest($1::text[]) AS o "
+        "WHERE EXISTS (SELECT 1 FROM loom.records r WHERE r.org = o)",
+        list(orgs),
+    )
+    return {r["org"] for r in rows}
+
+
+async def clock() -> datetime:
+    """Postgres's clock, which stamps a job's `created_at`."""
+    value: datetime = await pg.fetchval("SELECT clock_timestamp()")
+    return value
+
+
 async def heads_of_keys(
     org: str, namespace: str, keys: Sequence[tuple[str, str]], *, conn: Any = None
 ) -> dict[tuple[str, ...], pg_records.Prior]:
@@ -299,6 +358,40 @@ async def heads_of_keys(
         )
         for r in rows
     }
+
+
+# The relabel's store of the label a head's version was published with, on each head of
+# one namespace ($1, $2) still at the version read and storing none.
+_STORE_PUBLISHED = (
+    f"UPDATE loom.records r SET {_PUBLISHED} = s.label "
+    "FROM unnest($3::uuid[], $4::bigint[], $5::jsonb[]) AS s(record_id, version, label) "
+    "WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = s.record_id "
+    f"AND r.version = s.version AND r.{_PUBLISHED} IS NULL"
+)
+
+
+async def store_published(
+    org: str, namespace: str, heads: Sequence[tuple[pg_records.Prior, Mapping[str, Any]]]
+) -> int:
+    """The relabel's store of the label of one namespace's heads that store none, each
+    with the projection's active row of it at its version: in one transaction under the
+    keys' record locks, one statement stores on each head that row's label columns, which
+    its version was published with, while the head is still that version and stores none,
+    as the first boot's copy stores those of the row it copies. Nothing is sent: the
+    projection carries that label already. Returns the heads stored on."""
+    if not heads:
+        return 0
+    async with pg.transaction() as conn:
+        await pg_records.lock_keys(conn, org, namespace, [_key_of(p.record) for p, _ in heads])
+        status = await conn.execute(
+            _STORE_PUBLISHED,
+            org,
+            namespace,
+            [UUID(p.record["record_id"]) for p, _ in heads],
+            [p.record["version"] for p, _ in heads],
+            [_label_value(row) for _, row in heads],
+        )
+    return int(status.rsplit(" ", 1)[-1])
 
 
 async def republish(

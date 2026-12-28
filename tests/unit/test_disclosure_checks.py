@@ -196,6 +196,36 @@ def test_the_hash_is_of_the_sets() -> None:
     assert disclosure.preview_hash(_subject(op="memory.set"), frozenset({"a", "b"})) != a
 
 
+# Fails when a writer check of the target that cannot be verified refuses a preview or a
+# confirm as the caller's: it refuses as writer not held, and the request is the server's.
+# A target the caller does not write marks nothing.
+@pytest.mark.parametrize(("reach", "marked"), [(None, True), (False, False)])
+def test_an_unverified_writer_check_refuses_as_the_servers(
+    monkeypatch: pytest.MonkeyPatch, reach: bool | None, marked: bool
+) -> None:
+    async def ready() -> bool:
+        return True
+
+    async def may(org: str, items: Any, *, decision: bool = False) -> bool:
+        return True
+
+    async def row_reach(org: str, namespace: str, role: Role) -> bool | None:
+        assert (namespace, role) == ("eng", Role.WRITER)
+        return reach
+
+    monkeypatch.setattr(disclosure.labels, "per_item_ready", ready)
+    monkeypatch.setattr(disclosure, "person_session", lambda: True)
+    monkeypatch.setattr(disclosure, "may_disclose", may)
+    monkeypatch.setattr(disclosure.authz, "row_reach", row_reach)
+    for dry_run in (True, False):
+        bag = request_work.RequestWork()
+        with request_work.bind(bag), pytest.raises(AuthInsufficientError) as refused:
+            _decide(_subject(), items=IDS, dry_run=dry_run, preview_sha256="0" * 64)
+        assert refused.value.extra["reason"] == "disclosure_not_allowed"
+        assert refused.value.message == disclosure.DISCLOSURE_WRITER_TEXT.format(target="eng")
+        assert bag.answered_unverified is marked
+
+
 # Fails when the checks run out of their order, or a refusal stores nothing but says the
 # wrong thing: each case passes every check before the one it fails.
 @pytest.mark.parametrize(

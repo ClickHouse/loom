@@ -170,6 +170,11 @@ class _Op:
             op.clock += timedelta(seconds=10)
             return op.clock
 
+        async def no_item_reads(ctx: Any) -> None:
+            return None
+
+        # The reviewer read no per-item document; `test_per_item_write` holds the refusal.
+        monkeypatch.setattr(dr.labels, "refuse_drawn_from_items", no_item_reads)
         monkeypatch.setattr(dr, "namespace_for_id", namespace_for_id)
         monkeypatch.setattr(dr.decision_sources, "edges_of_decisions", edges)
         monkeypatch.setattr(dr.discussion_reads, "item_facts", item_facts)

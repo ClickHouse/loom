@@ -1096,6 +1096,12 @@ says; then:
    the restore predates them ([storage
    layout](../architecture/storage-layout.md#deliveries)); the dry run counts the heads it
    would send, those sent at their version included, and the records it would close.
+   After a ClickHouse restore, `--apply` also deletes the record relabel's row of
+   `loom.mode_step_passes` (`record_heads_labelled`) unless its walk passed before the
+   point less the write margin, so the `record_relabel` worker walks every head again: the
+   restore took back the versions the walk sent again after that, and nothing else sends
+   them ([labels](../architecture/labels.md#every-rewrite-carries-them)). The dry run
+   says when it would.
    After a Postgres restore, `--apply` also stores in the label removal summary each
    removal entry a ClickHouse row carries, since ClickHouse keeps the rows published after
    the point and a row whose entry the restored summary lacks would be read by every
@@ -1368,11 +1374,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   open is left to the recovery worker, its checkpoint written again with the steps the
   restore undid reopened; after a ClickHouse restore, one whose restored row shows it
   completed or abandoned has its Postgres ledger row marked so instead. One of an org
-  with a legal hold the journal's replay did not make again is held back instead: the
-  run prints it as held back and lists it `re-issue`, leaves its Postgres ledger row as
-  it is and, unless it is a session erasure, writes its restored row, where that row
-  would still run, as `failed` with "replay after a restore pending", until a run after
-  the hold is placed again leaves the erasure to the recovery worker
+  with a legal hold the journal's replay did not make again, unless it is a session
+  erasure, is held back instead: the run prints it as held back and lists it
+  `re-issue`, leaves its Postgres ledger row as it is and writes its restored row,
+  where that row would still run, as `failed` with "replay after a restore pending",
+  until a run after the hold is placed again leaves the erasure to the recovery worker
   ([replaying the governance journal](#replaying-the-governance-journal)). After a
   ClickHouse restore the open ones are the erasures the Postgres ledger records with no
   terminal state, or as abandoned since the point, that were requested in the last 88
@@ -1420,11 +1426,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   erasure); republishes the memory revisions ClickHouse may lack, in bulk
   ([republication](#republication)), and publishes the held knowledge deliveries only
   when every erasure it ran again completed, every open one it left to the recovery
-  worker was requeued and it held back no completed one for a legal hold, a session
-  erasure apart (after any other run they stay held, so the replay of the next run
-  reads the addresses the restored ClickHouse lists, and records no document published
-  since); then runs again every redaction Postgres records after the point, which
-  scrubs what ClickHouse restored and the cached answers and precedents quoting it;
+  worker was requeued and it held back no completed one for a legal hold (after any
+  other run they stay held, so the replay of the next run reads the addresses the
+  restored ClickHouse lists, and records no document published since); then runs again
+  every redaction Postgres records after the point, which scrubs what ClickHouse
+  restored and the cached answers and precedents quoting it;
 - after a ClickHouse restore, in the cleanup step: removes again each source worker
   registration whose account Postgres does not hold
   ([above](#connected-account-authority-after-a-restore));
@@ -2045,36 +2051,37 @@ The run lists for the operator (`re-issue`):
   opted-out person's purge, a source removal or retirement and the rest. Each retires what
   was derived from the removed rows through its own path, and this build has no replay of
   it;
-- every erasure of an org with a legal hold that the run did not make again: each one
-  that completed after the hold, by its receipt or by the erasure ledger under the
-  Postgres authority, and each one with no completion, which may have been running when
-  the hold was placed: one the journal records with no receipt and, under the Postgres
-  authority, one the reconcile counts as still open, whose checkpoint it then does not
-  write again. The restored store lacks the hold, and an erasure keeps the documents a
-  hold names only through the holds it reads. Where the restored ledger holds a row of
-  such an erasure that would still run, an applied run writes it as `failed` with "replay
-  after a restore pending", every other column kept, a row neither the recovery worker nor
-  `loom erasure-re-verify --resume` runs; a session erasure's row is left as it is, since
-  its steps delete no document. The run writes nothing to Postgres for an erasure it holds
-  back. While the erasure waits, the memory intake it may reach is refused, of its org for
-  a user erasure and of its namespace for a namespace erasure, where the policy read of a
-  memory write lists a ledger row of it with no terminal state: with no Postgres authority
-  its ClickHouse row, which a waiting row is, and under the Postgres authority its
-  Postgres row. An erasure with no such row refuses none: under the Postgres authority one
-  the Postgres ledger records as completed or abandoned, and with no Postgres authority
-  one the restored ledger holds no such row of, as one requested after the backup. Such a
-  refusal ends when the erasure completes, once the run after the hold is placed again has
-  replayed or requeued it. While one that completed waits, a session erasure apart, the
-  run publishes no knowledge document it held for publication, and says so. Place the hold
-  again, then run `loom reconcile` again before the deployment starts: once the hold's
-  record reads `held`, the run runs each completed one again, publishes the held
-  documents, and leaves each open one to the recovery worker. The record reads `held` when
-  its namespace holds a hold of its number, so place a namespace's holds again in the
-  order the run lists them, before any other hold of that namespace. An erasure a later
-  run still lists is requested again (`erasure.request` with the same scope) once the
-  deployment runs, and the row of the first request stays `failed`, and such a refusal
-  lasts, until the ledger drops it. A hold covers documents alone, so a redaction or a
-  clear runs;
+- every erasure, a session erasure apart, of an org with a legal hold that the run did not
+  make again: each one that completed after the hold, by its receipt or by the erasure
+  ledger under the Postgres authority, and each one with no completion, which may have
+  been running when the hold was placed: one the journal records with no receipt and,
+  under the Postgres authority, one the reconcile counts as still open, whose checkpoint
+  it then does not write again. The restored store lacks the hold, and an erasure keeps
+  the documents a hold names only through the holds it reads. Where the restored ledger
+  holds a row of such an erasure that would still run, an applied run writes it as
+  `failed` with "replay after a restore pending", every other column kept, a row neither
+  the recovery worker nor `loom erasure-re-verify --resume` runs. A session erasure
+  deletes no document and reads no hold, so the run holds none back: it runs a completed
+  one again and leaves an open one to the recovery worker, as for any org. The run writes
+  nothing to Postgres for an erasure it holds back. While the erasure waits, the memory
+  intake it may reach is refused, of its org for a user erasure and of its namespace for a
+  namespace erasure, where the policy read of a memory write lists a ledger row of it with
+  no terminal state: with no Postgres authority its ClickHouse row, which a waiting row
+  is, and under the Postgres authority its Postgres row. An erasure with no such row
+  refuses none: under the Postgres authority one the Postgres ledger records as completed
+  or abandoned, and with no Postgres authority one the restored ledger holds no such row
+  of, as one requested after the backup. Such a refusal ends when the erasure completes,
+  once the run after the hold is placed again has replayed or requeued it. While one that
+  completed waits, the run publishes no knowledge document it held for publication, and
+  says so. Place the hold again, then run `loom reconcile` again before the deployment
+  starts: once the hold's record reads `held`, the run runs each completed one again,
+  publishes the held documents, and leaves each open one to the recovery worker. The
+  record reads `held` when its namespace holds a hold of its number, so place a
+  namespace's holds again in the order the run lists them, before any other hold of that
+  namespace. An erasure a later run still lists is requested again (`erasure.request` with
+  the same scope) once the deployment runs, and the row of the first request stays
+  `failed`, and such a refusal lasts, until the ledger drops it. A hold covers documents
+  alone, so a redaction or a clear runs;
 - an erasure with no receipt whose request record was committed 88 days or more before the
   run started, five for a session erasure: a day after the run the recovery worker resumes
   no request that old. Request the erasure again, with the same scope;

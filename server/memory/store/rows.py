@@ -46,8 +46,9 @@ LIVE_HEADS_IDS_MAX = 1000
 
 class IdHead(NamedTuple):
     """The newest row of one key that carries a memory id (`live_heads`), with the label
-    columns a read tests it by (`label_scope.admits`) and its writer, which a write's
-    own-writer clause tests."""
+    columns a read tests it by (`label_scope.admits`), its writer, which a write's
+    own-writer clause tests, and its content hash, which names the version an open
+    publication request admits (`label_scope.row_version`)."""
 
     namespace: str
     memory_id: str
@@ -58,6 +59,7 @@ class IdHead(NamedTuple):
     label_set_id: int = 0
     actor: str = ""
     input_namespaces: tuple[str, ...] = ()
+    content_sha256: str = ""
 
 
 def row_field(row: Any, name: str) -> Any:

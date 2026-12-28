@@ -24,6 +24,7 @@ from server.knowledge.domain.addresses import (
 )
 from server.knowledge.domain.item_links import LINEAGE_ASSERTER, LogicalLink
 from server.memory.api.models_chain import MemoryChainInput
+from server.memory.api.models_decision import DecisionRow
 from server.memory.app import chain, decision_history, decision_versions_read, past_time
 from server.memory.app.decision_history import (
     ChainEnd,
@@ -671,6 +672,12 @@ def _head(
     )
 
 
+def _newer(namespace: str, n: int) -> KindHead:
+    """A row another writer holds at KEY, `n` hours newer than the mined decision."""
+    h = _head(namespace, KEY, f"Note {n}", mined=False, at=_AT + timedelta(hours=n))
+    return replace(h, agent=f"writer-{n}", memory_id=f"{h.memory_id}-{n}")
+
+
 def _end(
     namespace: str, version: str, hop: int, title: str, said: int, source_class: str = "derived"
 ) -> ChainEnd:
@@ -903,6 +910,73 @@ async def test_a_link_sentence_quotes_a_decision_end_by_its_mined_row(
         f"{KEY} in {COMPANY} (decision, decided) revises {KEY} (decision, decided): "
         '"Use the stream for every export" (14 Dec).'
     )
+
+
+async def test_a_node_shows_the_mined_row_its_link_sentence_quotes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a node whose key holds more live rows than an answer shows leaves out the
+    mined decision that holds a lineage link, so the link's sentence quotes a row no node
+    serves: the walk's node and the leg's end alike."""
+    decided = DecisionChain(
+        [_end(COMPANY, "", 1, "Use the stream", 9)],
+        [ChainLink((TEAM, KEY, ""), (COMPANY, KEY, ""), "revises", _AT)],
+        False,
+    )
+    _Chain(
+        [
+            _head(TEAM, KEY, "Use the table"),
+            _head(COMPANY, KEY, "Use the stream"),
+            *(_newer(ns, n) for ns in (TEAM, COMPANY) for n in range(1, chain.ROWS_SHOWN + 1)),
+        ],
+        [],
+        decided,
+    ).install(monkeypatch)
+
+    out, _ = await _answer()
+
+    # The mined row takes the place of the oldest of the newer rows.
+    shown = [f"Note {n}" for n in range(chain.ROWS_SHOWN, 1, -1)]
+    assert [[r.excerpt for r in n.rows] for n in out.nodes] == [
+        [*shown, "Use the table"],
+        [*shown, "Use the stream"],
+    ]
+    (edge,) = out.edges
+    assert edge.sentence == (
+        f"{KEY} (decision, decided) revises {KEY} in {COMPANY} (decision, decided): "
+        '"Use the table" (14 Dec).'
+    )
+
+
+async def test_a_seed_whose_mined_decision_sits_behind_newer_notes_serves_its_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the seed's decision record is not read and served because its key holds
+    as many newer rows of other writers, none a decision, as an answer shows: the seed's
+    node shows its mined decision, so the seed is a decision."""
+    _Chain(
+        [
+            _head(TEAM, KEY, "Use the table"),
+            *(replace(_newer(TEAM, n), memory_type="note") for n in range(1, chain.ROWS_SHOWN + 1)),
+        ],
+        [],
+        decision_history.NO_CHAIN,
+    ).install(monkeypatch)
+    record = DecisionRow(memory_key=KEY, namespace=TEAM, outcome="Use the table")
+    asked: list[tuple[str, str, str]] = []
+
+    async def seed_decision(org: str, namespace: str, key: str) -> DecisionRow:
+        asked.append((org, namespace, key))
+        return record
+
+    monkeypatch.setattr(chain, "seed_decision", seed_decision)
+
+    out, _ = await _answer()
+
+    (seed,) = out.nodes
+    assert [r.memory_type for r in seed.rows] == [*["note"] * (chain.ROWS_SHOWN - 1), "decision"]
+    assert asked == [(ORG, TEAM, KEY)]
+    assert out.seed_decision == record
 
 
 async def test_an_end_with_no_row_adds_no_node_no_edge_and_no_count(

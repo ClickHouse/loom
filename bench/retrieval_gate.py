@@ -528,6 +528,19 @@ def gate(
     return out
 
 
+def print_verdicts(
+    verdicts: list[ClassVerdict], arm: str, metric: str = METRIC, margin_pp: float = MARGIN_PP
+) -> bool:
+    """Print the arm, each class's verdict and whether the default may change, which it may
+    only when every class passes; returns that."""
+    print(f"arm: {arm}, {metric} at a {margin_pp:g}-point margin")
+    for verdict in verdicts:
+        print(verdict.line())
+    allowed = bool(verdicts) and all(v.verdict == "pass" for v in verdicts)
+    print(f"default change: {'allowed' if allowed else 'not allowed'}")
+    return allowed
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("baseline", type=Path, help="the baseline arm's report")
@@ -562,11 +575,7 @@ def main(argv: list[str] | None = None) -> int:
     values = arm_values(*reports, arm_field=args.arm_field, arm_setting=args.arm_setting)
     arm_name = f"field {args.arm_field}" if args.arm_field else f"setting {args.arm_setting}"
     shown = " -> ".join(json.dumps(v) for v in values)
-    print(f"arm: {arm_name} {shown}, {args.metric} at a {args.margin_pp:g}-point margin")
-    for verdict in verdicts:
-        print(verdict.line())
-    allowed = bool(verdicts) and all(v.verdict == "pass" for v in verdicts)
-    print(f"default change: {'allowed' if allowed else 'not allowed'}")
+    allowed = print_verdicts(verdicts, f"{arm_name} {shown}", args.metric, args.margin_pp)
     if args.json:
         record = {
             "arm_field": args.arm_field,

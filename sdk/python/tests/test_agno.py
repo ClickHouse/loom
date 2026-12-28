@@ -386,14 +386,15 @@ def test_every_read_is_an_automatic_read_and_a_kept_save_warns() -> None:
     ]
 
 
-@pytest.mark.parametrize(("setting", "warned"), [("own", 1), (False, 1), (True, 0)])
-def test_a_memory_kept_under_the_persons_user_warns_below_true_alone(
-    setting: AutomaticPerItem, warned: int
+@pytest.mark.parametrize("user", ["alice", "alice@example.com"])
+@pytest.mark.parametrize(("setting", "warned"), [("own", 0), (False, 1), (True, 0)])
+def test_a_memory_kept_in_the_namespace_warns_at_false_alone(
+    setting: AutomaticPerItem, warned: int, user: str
 ) -> None:
-    """Below `True` the database's reads take no row filed under another user than its
-    own; at `True`, made on the client's own, they read the token's own kept rows of the
-    namespace back whatever user they name."""
-    kept = {"withheld": {"kept_in": {"namespace": "support", "user_id": "alice@example.com"}}}
+    """At `False` the database's reads serve no kept row, under any user; at `"own"` and
+    `True`, made on the client's own, they read the token's own kept rows of the namespace
+    back whatever user they name."""
+    kept = {"withheld": {"kept_in": {"namespace": "support", "user_id": user}}}
 
     def reply(op: str, body: dict[str, Any]) -> dict[str, Any]:
         return kept if op == "memory.set" else _protection_reply(op, body)

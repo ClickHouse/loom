@@ -957,3 +957,97 @@ async def test_the_reconcile_makes_each_writers_head_the_active_record_of_its_ke
         replaced: "superseded",
     }
     assert await records_boot.reconcile_after_restore(after, apply=False, ch=client) == (0, 0)
+
+
+async def test_the_relabel_sends_a_head_again_at_its_version_with_its_writers_label(
+    stores: str, ch_client: Any
+) -> None:
+    """A head published with the defaults whose writer's row took a removal since is sent
+    again at its own version with that row's label, its field rows too, and every other
+    column of each as it was; a head its projection row already labels as its writer's row
+    is not sent, and once the walk's pages have read every head of the org a page sends
+    nothing. A head that stores no published label, as a build before that column left it,
+    takes the label its projection row carries without being sent. The pages read this
+    org's heads alone (`only`), as a round of one org does, for a walk started before the
+    org's first job."""
+    org = unique_org("recrelabel")
+    since = await records_copy.clock()
+    await _schema(org)
+    drifted = await h.handle_memory_record_write(_write(org, name="Acme", rating="5"))
+    equal = await h.handle_memory_record_write(_write(org, name="Beta", rating="4"))
+    key = await pg.fetchval(
+        "SELECT memory_key FROM loom.records WHERE org = $1 AND record_id = $2::uuid",
+        org,
+        drifted.record_id,
+    )
+    removal = ["hr#3:default_label"]
+    await _live_row(org, key, "agent-1", "vendor", reach_removed=removal)
+    of_record = "WHERE org = {org:String} AND record_id = {rid:UUID}"
+    by_id = f"SELECT * FROM loom.memory_records FINAL {of_record}"
+    fields_by_id = f"SELECT * FROM loom.memory_record_fields FINAL {of_record} ORDER BY field_name"
+    params = {"org": org, "rid": drifted.record_id}
+    (before,) = ch_client.query(by_id, parameters=params).named_results()
+    fields_before = list(ch_client.query(fields_by_id, parameters=params).named_results())
+    client = ch.get_client()
+    start = records_copy.HEADS_START
+    page = await records_boot.relabel_page(start, [], since=since, ch=client, only=org)
+    assert (page.read, page.sent, page.skipped, page.held) == (2, 1, 0, False)
+    assert (await _publish()).completed == 1
+    (after,) = ch_client.query(by_id, parameters=params).named_results()
+    assert after == before | {"reach_removed": removal}
+    fields_after = list(ch_client.query(fields_by_id, parameters=params).named_results())
+    assert fields_before and all(r["version"] == before["version"] for r in fields_before)
+    assert fields_after == [r | {"reach_removed": removal} for r in fields_before]
+    rest = await records_boot.relabel_page(page.last or [], [], since=since, ch=client, only=org)
+    assert rest == records_boot.RelabelPage(0, 0, 0, None)
+    await pg.execute("UPDATE loom.records SET published_label = NULL WHERE org = $1", org)
+    again = await records_boot.relabel_page(start, [], since=since, ch=client, only=org)
+    assert (again.read, again.sent, again.stored) == (2, 0, 2)
+    stored = await pg.fetch(
+        "SELECT record_id::text AS rid, published_label FROM loom.records WHERE org = $1", org
+    )
+    assert {r["rid"]: r["published_label"] for r in stored} == {
+        drifted.record_id: pg_records._label_value({"reach_removed": removal}),
+        equal.record_id: {},
+    }
+    assert (await _publish()).claimed == 0
+
+
+async def test_the_relabel_stores_a_published_label_only_on_a_head_still_at_the_version_read(
+    stores: str,
+) -> None:
+    """The relabel's store of a head's published label lands only while the head is still
+    the version read and stores none: on a head that stores a label, and with a head read
+    before a later version of it (a restamp keeps the record id and raises the version), it
+    stores nothing, counts nothing and leaves the stored value as it is; the head read
+    again at its version takes the label. Fails when the statement drops either guard."""
+    org = unique_org("recstore")
+    await _schema(org)
+    out = await h.handle_memory_record_write(_write(org, name="Acme", rating="5"))
+    of_head = "FROM loom.records WHERE org = $1 AND record_id = $2::uuid"
+    key = await pg.fetchval(f"SELECT memory_key {of_head}", org, out.record_id)
+    label = {"reach_removed": ["hr#3:default_label"]}
+
+    async def head() -> pg_records.Prior:
+        (prior,) = (await records_copy.heads_of_keys(org, NS, [("vendor", key)])).values()
+        return prior
+
+    async def published() -> Any:
+        return await pg.fetchval(f"SELECT published_label {of_head}", org, out.record_id)
+
+    read = await head()
+    assert await published() == {}
+    assert await records_copy.store_published(org, NS, [(read, label)]) == 0
+    assert await published() == {}
+    await pg.execute(
+        "UPDATE loom.records SET version = version + 1, published_label = NULL "
+        "WHERE org = $1 AND record_id = $2::uuid",
+        org,
+        out.record_id,
+    )
+    assert await records_copy.store_published(org, NS, [(read, label)]) == 0
+    assert await published() is None
+    again = await head()
+    assert again.record["version"] == read.record["version"] + 1
+    assert await records_copy.store_published(org, NS, [(again, label)]) == 1
+    assert await published() == pg_records._label_value(label)

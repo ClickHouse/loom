@@ -7,15 +7,7 @@ import { AnswerSetChecklist } from "../../components/AnswerSetChecklist";
 import { CHIP_OUTLINE_CLASS } from "../../components/ui/Chip";
 import { PopoverTrigger } from "../../components/ui/Menu";
 import { Tip } from "../../components/ui/Tooltip";
-import {
-  chipLabel,
-  chosenFor,
-  onSettingsSaved,
-  pickerGroups,
-  preselected,
-  readNames,
-  titlesOf,
-} from "../../lib/answerSet";
+import { chipLabel, chosenFor, pickerGroups, preselected, readNames, titlesOf } from "../../lib/answerSet";
 import {
   ANSWER_SET_HOME,
   ANSWER_SET_HOME_ONLY,
@@ -29,6 +21,7 @@ import {
 import { useDock } from "../../lib/assistantDock";
 import { type EveryCollection, sharedEveryCollection } from "../../lib/collectionPlaces";
 import { COLLECTIONS_LISTED } from "../../lib/collections";
+import { onSettingsSaved } from "../../lib/settingsSaved";
 import { sharedMine } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { sendsChosen, setChosen, useChat } from "./chatStore";

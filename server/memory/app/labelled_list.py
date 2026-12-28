@@ -49,7 +49,7 @@ from server.memory.api.models_declassify import (
     LapsedEntry,
 )
 from server.memory.api.models_labels import DISCLOSE_ITEMS_MAX
-from server.memory.app import disclosure, read_receipts
+from server.memory.app import disclosure, publish_requests, read_receipts
 from server.memory.app.declassify import (
     Reader,
     answers_for_target,
@@ -188,6 +188,8 @@ async def handle_governance_labelled_list(
             raise _refused_label(input.namespace)
         rows, cursor = await (_rows if view == "rows" else _removal_lapsed)(input, reader)
         out.rows, out.next_cursor = rows, cursor
+    elif view == "requests":
+        out.requests = await publish_requests.requests_view(input.org)
     elif view == "target_counts":
         verdict = await authz.row_reach(input.org, input.namespace, Role.ADMIN)
         if verdict is not True:

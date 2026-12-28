@@ -31,6 +31,10 @@ chunks and postings (`delete_version_chunks`), their vector copies (`version_cop
 rows of the revisions only they hold (`taken_revisions`), and last their rows of
 `loom.documents` (`delete_version_documents`), with the originals only they name
 (`taken_originals`).
+
+A publication request (`loom.publication_requests`) names the shadow of the row it asks
+about, its person and the people it asks: it goes with the shadow's namespace, and with any
+of the people it names, through the same steps.
 """
 
 from __future__ import annotations
@@ -56,6 +60,14 @@ LABEL_SETS: Final = "loom.label_sets"
 LABEL_REMOVALS: Final = "loom.label_removals"
 LABEL_ITEM_SETS: Final = "loom.label_item_sets"
 LABEL_SETTINGS: Final = "loom.namespace_label_settings"
+PUBLICATION_REQUESTS: Final = "loom.publication_requests"
+# A publication request naming one of the user's lower-cased spellings as a holder, or as
+# its person: one statement per column, each through its own index (`holders_bloom`, the
+# org's rows for the requester), since a skip index prunes no OR across columns.
+REQUEST_HOLDER: Final = "hasAny(holders, {spellings:Array(String)})"
+REQUEST_REQUESTER: Final = "requester IN {spellings:Array(String)}"
+REQUEST_USER_BRANCHES: Final = (REQUEST_HOLDER, REQUEST_REQUESTER)
+REQUEST_USER: Final = f"({REQUEST_HOLDER} OR {REQUEST_REQUESTER})"
 # A label set that holds a person entry, plain, kept or in a bot's form, whose person
 # (`label_scope.person_of`: `<P>` of `user:<P>`, `user:<P>#kept` and `user:<P>/<bot>`,
 # lower-cased, without the `#0` an older build's write appends) is one of the user's
@@ -73,12 +85,13 @@ LABEL_SET_USER: Final = (
 async def delete_label_state_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """The namespaces' removal entries, their label sets, then the items of their
-    mirrors. The rows deleted."""
+    """The namespaces' removal entries, their label sets, the publication requests of
+    their shadows' rows, then the items of their mirrors. The rows deleted."""
     n = 0
     for table, where in (
         (LABEL_REMOVALS, NS_EQ),
         (LABEL_SETS, NS_EQ),
+        (PUBLICATION_REQUESTS, NS_EQ),
         (LABEL_ITEM_SETS, MIRROR_NS_EQ),
     ):
         n += await delete_scoped(table, org=org, scope_where=where, params={"ns": namespace}, ch=ch)
@@ -89,11 +102,15 @@ async def delete_label_sets_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """The label sets that hold a person entry of any of `spellings` (the user's), in every
-    shadow of the org. The rows deleted."""
+    shadow of the org, then the publication requests naming any of them. The rows
+    deleted."""
     params = {"spellings": sorted({s.lower() for s in spellings})}
-    return await delete_scoped(
-        LABEL_SETS, org=org, scope_where=LABEL_SET_USER, params=params, ch=ch
-    )
+    n = await delete_scoped(LABEL_SETS, org=org, scope_where=LABEL_SET_USER, params=params, ch=ch)
+    for where in REQUEST_USER_BRANCHES:
+        n += await delete_scoped(
+            PUBLICATION_REQUESTS, org=org, scope_where=where, params=params, ch=ch
+        )
+    return n
 
 
 async def delete_label_settings_by_namespace(

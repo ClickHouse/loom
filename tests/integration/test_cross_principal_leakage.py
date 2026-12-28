@@ -13841,7 +13841,9 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
     model = wait_until(lambda: finds_its_own("u-b"), max_wait=30, interval=0.5)["embedding_model"]
     wait_until(lambda: finds_its_own("u-a"), max_wait=30, interval=0.5)
     _in_process.run(lambda: _vector_index.set_method(org, ns, spec=MEMORY_INDEX))
-    _in_process.run(lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY))
+    _in_process.run(
+        lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY, scope="private")
+    )
 
     def found_through_the_graph() -> bool:
         answer = search("u-b")
@@ -28026,3 +28028,67 @@ async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
             conn, b, [("private", cs.DIRECT, 1), ("team", cs.DIRECT, 1)]
         )
     assert theirs == {("team", cs.DIRECT, 1): made[b][("team", cs.DIRECT)][1]}
+
+
+async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
+    content_shards: _content_shards.Shards | None,
+) -> None:
+    """A term that only another org's documents on the same pooled shard, documents under
+    an access list, labelled documents or hidden passages of the namespace hold changes no
+    statistic of the namespace, so no score of its readers; and the lexical leg returns no
+    posting outside the reader's groups."""
+    if content_shards is None:
+        return
+    from server.core import content_directory
+    from server.knowledge.app import content_bm25
+    from server.knowledge.domain import content_postings as postings
+    from server.knowledge.domain.content_postings import Chunk
+    from server.knowledge.domain.hidden_text import ChunkMark
+    from server.knowledge.store import content_postings as store
+    from tests.integration import _content_documents as documents
+
+    shard = content_shards.pooled[0]
+    c = await content_directory.client(shard)
+    spaces = []
+    for label in ("leak-terms-a", "leak-terms-b"):
+        org = unique_org(label)
+        entry = await _content_place(org, "team", shard)
+        ns = documents.Ns(org, "team", entry.org_id, entry.ns_id)
+        await documents.group(c, ns, "", 0, wide=True)
+        await documents.write(c, ns, "shared", ["alpha beta", "beta gamma"])
+        spaces.append(ns)
+    a, b = spaces
+    terms = content_bm25.query_terms("alpha unseenword")
+
+    async def summed() -> postings.Summed:
+        content_bm25.reset_cache()
+        found = await content_bm25.namespace_stats(
+            c, shard=shard, org_id=a.org_id, ns_ids=[a.ns_id], terms=terms
+        )
+        return postings.summed(found.values(), terms)
+
+    before = await summed()
+    await documents.write(c, b, "theirs", ["unseenword alpha", "unseenword"])
+    await documents.group(c, a, "list", 1, wide=False)
+    await documents.write(
+        c, a, "listed", ["unseenword alpha"], group_name="list", group_index=1, counted=False
+    )
+    await documents.write(c, a, "labelled", ["unseenword alpha"], label_set_id=5, counted=False)
+    hidden = ChunkMark("screen", "cd" * 32, 1)
+    await documents.write(c, a, "hidden", [Chunk(0, "unseenword alpha", "", hidden)])
+    after = await summed()
+    assert after == before
+    found = await content_bm25.namespace_stats(
+        c, shard=shard, org_id=a.org_id, ns_ids=[a.ns_id], terms=terms
+    )
+    ranges = content_bm25.leg_ranges(found, terms, {a.ns_id: 1.0})
+    sql, params = content_bm25.leg_statement(
+        a.org_id, ranges, after, store.readable_groups({a.ns_id: [0]})
+    )
+    hits = await store.leg(c, sql, params)
+    assert {h.group_index for h in hits} == {0}
+    keys = {h.doc_key: h for h in hits}
+    assert documents.doc_key("listed") not in keys
+    # A hidden chunk's hit says so, for the page to withhold.
+    assert keys[documents.doc_key("hidden")].hidden == 1
+    content_bm25.reset_cache()

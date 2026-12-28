@@ -350,12 +350,14 @@ export interface NamespaceInfo {
   preferred_namespaces?: string[] | null;
   /** The factor a down-ranked search multiplies its archived hits by; null for the server's. */
   archived_down_rank_factor?: number | null;
-  /** The namespaces an answer here reads when its request names none: whole to an admin,
-   *  else only those the caller reaches; absent from a server a release behind. */
+  /** The namespaces an answer here reads when its request names none: whole to an admin
+   *  outside an audience that narrows the request, else only those the caller reaches;
+   *  absent from a server a release behind. */
   assistant_default_namespaces?: string[] | null;
   /** The most namespaces one answer reads, this one included (the server's setting). */
   assistant_max_namespaces?: number | null;
-  /** The attribution opt-out list, oldest first; null unless the caller administers it. */
+  /** The attribution opt-out list, oldest first; null unless the caller administers it, and
+   *  under an audience that narrows the request, so it comes only with the whole default set. */
   attribution_opt_out?: OptOutEntry[] | null;
   /** "deny" when facet counts and group-by on person facets are refused here; absent from a
    *  server that does not keep the setting. */
@@ -366,6 +368,8 @@ export interface NamespaceInfo {
   /** The categories its mined decisions take; [] while it holds none, so the defaults
    *  apply. Absent from a server a release behind. */
   decision_categories?: string[] | null;
+  /** Whether decisions are mined from its uploads. Absent from a server a release behind. */
+  mine_uploads?: boolean | null;
   /** Its label settings; null while each holds its default, or when they could not be read,
    *  which `degraded` names (`namespace.get: label_settings_unread`); absent from a server a
    *  release behind. */
@@ -468,6 +472,7 @@ export interface SharedSettingsFields {
   facet_person_grouping?: PersonGrouping;
   /** The whole list; [] clears it, so the defaults apply. */
   decision_categories?: string[];
+  mine_uploads?: boolean;
   /** The whole list; [] clears it. An org admin's, previewed. */
   default_label?: string[];
   /** The whole list; [] clears it. An org admin's, previewed. */
@@ -488,6 +493,7 @@ const SHARED_SETTINGS = Object.keys({
   attribution_opt_out_remove: 1,
   facet_person_grouping: 1,
   decision_categories: 1,
+  mine_uploads: 1,
   default_label: 1,
   working_for: 1,
   declassify_role: 1,

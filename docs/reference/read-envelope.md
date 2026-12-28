@@ -16,7 +16,7 @@ reply budget, and how `render_next` renders a continuation for each transport.
 | Field                     | Type                    | Meaning                                                                                                                                                                                                                                                                    |
 | ------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).                                                                                                                                                                                                   |
-| `applied`                 | list of objects         | Request options served differently from how they were asked.                                                                                                                                                                                                               |
+| `applied`                 | list of objects         | Request options served differently from how they were asked, and on a write the options whose default it took.                                                                                                                                                             |
 | `truncated`               | boolean                 | The answer was shortened.                                                                                                                                                                                                                                                  |
 | `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.                                                                                                                                                                                                |
 | `ignored_args`            | list of strings or null | Request fields this server does not read.                                                                                                                                                                                                                                  |
@@ -26,14 +26,14 @@ reply budget, and how `render_next` renders a continuation for each transport.
 
 An `applied` entry:
 
-| Field       | Meaning                                                                                                               |
-| ----------- | --------------------------------------------------------------------------------------------------------------------- |
-| `field`     | The input field, or the read parameter derived from the request, that was limited, such as `probes`.                  |
-| `requested` | The value the request sent, or the value derived for the read parameter.                                              |
-| `served`    | The value the read used.                                                                                              |
-| `setting`   | The setting that bounded it, when one did, by its settings field name, such as `knowledge_live_search_timeout_max_s`. |
-| `reason`    | Why it was served differently, as a code, such as `no_query`.                                                         |
-| `left_out`  | The `include_per_item` entry's count: the per-item items the caller may read that the read left out, 0 when none.     |
+| Field       | Meaning                                                                                                                                                                          |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `field`     | The input field, or the read parameter derived from the request, that was limited, such as `probes`.                                                                             |
+| `requested` | The value the request sent, or the value derived for the read parameter.                                                                                                         |
+| `served`    | The value the read used.                                                                                                                                                         |
+| `setting`   | The setting that bounded it, when one did, by its settings field name, such as `knowledge_live_search_timeout_max_s`.                                                            |
+| `reason`    | Why it was served differently, as a code, such as `no_query`; `default` for a default a write took, where `requested` equals `served` when the request sent the default's value. |
+| `left_out`  | The `include_per_item` entry's count: the per-item items the caller may read that the read left out, 0 when none.                                                                |
 
 The `include_per_item` entry's `served` is `{items, rows}`: which per-item documents the
 read served (`none`, `admitted`) and which rows carrying per-item entries (`none`, `own`,

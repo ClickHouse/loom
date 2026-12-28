@@ -2,7 +2,9 @@
 a stable key, parity with the stored record, and no repair of missing identity. A kind's
 record is its writer's own, restated whole, and an experiment record keeps its assessment
 id while its result and evidence do. A record carries the removals of its writer's memory
-row, so a reader that row's removal leaves out reads no version of it."""
+row, so a reader that row's removal leaves out reads no version of it, and while it is its
+key's active record it is judged by that row too, so a removal the row takes after the
+record was written hides it as well."""
 
 from __future__ import annotations
 
@@ -419,25 +421,35 @@ def test_a_record_write_carries_the_removals_of_its_writers_memory_row() -> None
 
 # A removal a writer's memory row carries, which a reader may not hold.
 _REMOVAL = "hr#3:default_label"
+# A reader who does not hold `_REMOVAL`.
+_LACKING = LabelScope(targets=("n",), unheld={"n": (_REMOVAL,)})
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("deleted", [False, True], ids=["live row", "deleted row"])
-async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_written_over(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleted: bool
-) -> None:
-    """Two memory.record.write calls of one key on ClickHouse, over the writer's memory
-    row there, which carries a removal and is live or deleted. Each write reads that row's
-    removals and stores them on its record and field rows, and memory.record.query and
-    memory.record.history judge each version by its own label columns. Fails when a
-    version is stored without the removal, the deleted row's included: a reader who does
-    not hold it would read the record."""
-    from server.memory.api.models_records import (
-        MemoryRecordHistoryInput,
-        MemoryRecordQueryInput,
-        MemoryRecordWriteInput,
-        RecordFieldInput,
-    )
+def _writer_row(
+    version: int, removals: tuple[str, ...] = (), *, deleted: bool = False
+) -> dict[str, Any]:
+    """A version of agent-a's memory row at the vendor key, carrying `removals`."""
+    return {
+        "org": "o",
+        "namespace": "n",
+        "agent": "agent-a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "vendor:x",
+        "value": '"x is a vendor"',
+        "version": version,
+        "reach_removed": list(removals),
+        "tombstoned_at": WRITTEN if deleted else None,
+    }
+
+
+def _vendor_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[KeptCH, list[LabelScope]]:
+    """`loom.memory` and the record tables, conflicts included, on clickhouse-local under
+    the ClickHouse authority, a vendor schema of an identity `name` and a `rating`, and the
+    label scope every read takes, `reader[0]`: the plain filter until a test narrows it."""
+    from server.memory.app import past_time, past_time_records
     from server.memory.app import records as h
 
     kept = KeptCH(
@@ -447,20 +459,8 @@ async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_writte
         ddl("memory_record_versions"),
         view("memory_record_versions_mv"),
         ddl("memory_record_fields"),
+        ddl("memory_record_conflicts"),
     )
-    row = {
-        "org": "o",
-        "namespace": "n",
-        "agent": "agent-a",
-        "user_id": "-",
-        "session_id": "-",
-        "memory_key": "vendor:x",
-        "value": '"x is a vendor"',
-        "version": 1,
-        "reach_removed": [_REMOVAL],
-        "tombstoned_at": WRITTEN if deleted else None,
-    }
-    await kept.insert("loom.memory", [row])
     reader = [LabelScope(targets=("n",))]
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -476,51 +476,164 @@ async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_writte
             {**field, "field_name": "rating", "identity": False},
         ]
 
+    async def no_erasure(*_: Any) -> past_time.Fence:
+        return past_time.Fence()
+
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(h, "_schema_by_name", schema_by_name)
     monkeypatch.setattr(h, "_schema_fields", schema_fields)
-    monkeypatch.setattr(h, "get_client", lambda: kept)
+    monkeypatch.setattr(past_time, "_fence", no_erasure)
+    # Each module that names the client, and the one the stores take by default.
+    for module in (h, past_time_records):
+        monkeypatch.setattr(module, "get_client", lambda: kept)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: kept)
+    return kept, reader
 
-    async def rated(rating: str) -> Any:
-        fields = {"name": RecordFieldInput(value="x"), "rating": RecordFieldInput(value=rating)}
-        return await h.handle_memory_record_write(
-            MemoryRecordWriteInput(
-                org="o",
-                namespace="n",
-                schema_name="vendor",
-                memory_key="vendor:x",
-                agent="agent-a",
-                fields=fields,
-            )
+
+async def _rated(rating: str) -> Any:
+    """memory.record.write of the vendor key by agent-a, rated `rating`."""
+    from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
+    from server.memory.app import records as h
+
+    fields = {"name": RecordFieldInput(value="x"), "rating": RecordFieldInput(value=rating)}
+    return await h.handle_memory_record_write(
+        MemoryRecordWriteInput(
+            org="o",
+            namespace="n",
+            schema_name="vendor",
+            memory_key="vendor:x",
+            agent="agent-a",
+            fields=fields,
         )
+    )
 
-    first, second = await rated("4"), await rated("5")
-    assert second.superseded_record_id == first.record_id
-    query = MemoryRecordQueryInput(org="o", namespace="n", schema_name="vendor")
-    ids = [first.record_id, second.record_id]
 
-    async def history() -> list[tuple[str, str]]:
-        return [
+async def _served(*, as_of: datetime | None = None) -> list[str]:
+    """The ids memory.record.query serves of the vendor schema, at the world time `as_of`
+    when one is given."""
+    from server.memory.api.models_records import MemoryRecordQueryInput
+    from server.memory.app import records as h
+
+    query = MemoryRecordQueryInput(org="o", namespace="n", schema_name="vendor", as_of=as_of)
+    return [r.record_id for r in (await h.handle_memory_record_query(query)).rows]
+
+
+async def _history(record_ids: list[str]) -> list[tuple[str, str]]:
+    """The versions memory.record.history serves of each of `record_ids`: (id, status)
+    each, sorted."""
+    from server.memory.api.models_records import MemoryRecordHistoryInput
+    from server.memory.app import records as h
+
+    return sorted(
+        [
             (r.record_id, r.status)
-            for rid in ids
+            for rid in record_ids
             for r in (
                 await h.handle_memory_record_history(
                     MemoryRecordHistoryInput(org="o", namespace="n", record_id=rid)
                 )
             ).rows
         ]
+    )
 
-    assert [r.record_id for r in (await h.handle_memory_record_query(query)).rows] == [
-        second.record_id
-    ]
-    assert sorted(await history()) == sorted(
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("deleted", [False, True], ids=["live row", "deleted row"])
+async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_written_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleted: bool
+) -> None:
+    """Two memory.record.write calls of one key on ClickHouse, over the writer's memory
+    row there, which carries a removal and is live or deleted. Each write reads that row's
+    removals and stores them on its record and field rows, and memory.record.query and
+    memory.record.history judge each version by its own label columns. Fails when a
+    version is stored without the removal, the deleted row's included: a reader who does
+    not hold it would read the record."""
+    kept, reader = _vendor_records(tmp_path, monkeypatch)
+    await kept.insert("loom.memory", [_writer_row(1, (_REMOVAL,), deleted=deleted)])
+    first, second = await _rated("4"), await _rated("5")
+    assert second.superseded_record_id == first.record_id
+    ids = [first.record_id, second.record_id]
+    assert await _served() == [second.record_id]
+    assert await _history(ids) == sorted(
         [(first.record_id, "active"), (first.record_id, "superseded")]
         + [(second.record_id, "active")]
     )
-    reader[0] = LabelScope(targets=("n",), unheld={"n": (_REMOVAL,)})
-    assert (await h.handle_memory_record_query(query)).rows == []
-    assert await history() == []
+    reader[0] = _LACKING
+    assert await _served() == []
+    assert await _history(ids) == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("deleted", [False, True], ids=["live row", "deleted row"])
+async def test_a_removal_the_writers_row_takes_after_its_record_hides_the_active_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleted: bool
+) -> None:
+    """Two memory.record.write calls of one key on ClickHouse over the writer's memory row
+    there, which carries no removal, then a newer version of that row, live or deleted,
+    that carries one. Neither record stores the removal, yet memory.record.query, at
+    present and at a world time, and memory.record.history serve a reader who does not
+    hold it nothing of the key's active record: they judge it by its writer's row too. The
+    record the second write superseded is judged by the label it was written with, as a
+    closed version is under Postgres, so its history is still served. Fails when the
+    active record is judged by its own label alone, which serves it to a reader its
+    writer's row now hides until the key's next record write."""
+    kept, reader = _vendor_records(tmp_path, monkeypatch)
+    await kept.insert("loom.memory", [_writer_row(1)])
+    first, second = await _rated("4"), await _rated("5")
+    await kept.insert("loom.memory", [_writer_row(2, (_REMOVAL,), deleted=deleted)])
+    ids, later = [first.record_id, second.record_id], datetime(2100, 1, 1)
+    superseded = [(first.record_id, "active"), (first.record_id, "superseded")]
+    assert await _served() == await _served(as_of=later) == [second.record_id]
+    assert await _history(ids) == sorted([*superseded, (second.record_id, "active")])
+    reader[0] = _LACKING
+    assert await _served() == await _served(as_of=later) == []
+    assert await _history(ids) == sorted(superseded)
+
+
+async def test_the_writer_row_check_reads_only_for_a_narrowing_scope_and_answers_each_spelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`record_query.hidden_records` on ClickHouse. Under a scope that leaves out no row of
+    the namespace it sends no statement. Under one that does it reads the active records'
+    writers, then those writers' rows, and answers the records whose writer's row the scope
+    leaves out, as the caller spelled their ids; a record whose writer's row carries no
+    such removal, or whose writer has no row, is not answered. Fails when a request that
+    leaves out nothing pays for the check, or when an id spelled otherwise than ClickHouse
+    spells it keeps a hidden record in the read."""
+    from server.memory.store import record_query
+
+    hidden, kept, rowless = (f"{n}{n}{n}{n}{n}{n}{n}{n}-1111-4111-8111-111111111111" for n in "abc")
+    writers = {hidden: "agent-a", kept: "agent-b", rowless: "agent-c"}
+    removals = {"agent-a": [_REMOVAL], "agent-b": []}
+    sent: list[str] = []
+
+    class _WriterCH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            sent.append(sql)
+            if "FROM loom.memory_records" in sql:
+                return [_writer_row(1) | {"rid": r, "agent": a} for r, a in writers.items()]
+            return [
+                _writer_row(1, tuple(removals[k[2]])) | {"agent": k[2]}
+                for k in params["keys"]
+                if k[2] in removals
+            ]
+
+    reader = [LabelScope(targets=("n",))]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(reader[0], targets=targets)
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    spelled = [hidden.upper(), hidden.replace("-", "")]
+    asked = [*spelled, kept, rowless]
+    client: Any = _WriterCH()
+    assert await record_query.hidden_records("o", "n", asked, ch=client) == set()
+    assert sent == []
+    reader[0] = _LACKING
+    assert await record_query.hidden_records("o", "n", asked, ch=client) == set(spelled)
+    assert len(sent) == 2
 
 
 def test_a_stated_status_is_kept_only_from_the_writers_own_record() -> None:

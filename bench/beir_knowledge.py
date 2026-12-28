@@ -57,6 +57,16 @@ ArguAna ≈ 8.7K, SCIDOCS ≈ 25K, FiQA ≈ 57K, each embedded by its own call);
 search arm embeds only its queries, plus one model call per query when it
 reranks. Two arms pair by query id (`bench.bootstrap.paired_bootstrap`, each
 query its own cluster).
+
+`--prefix-dims DIMS` asks no server: it ranks the corpus's windows for each test query by
+an exact scan at the configured embedder's full width and at its renormalised DIMS-prefix,
+writes the two reports beside `--out` and prints the prefix's verdict against the full
+width (`bench/prefix_dims.py`). It embeds the corpus and the queries once, and not at all
+when `--vectors` holds them already:
+
+    PYTHONPATH=$PWD LOOM_EMBEDDING_MODEL=text-embedding-3-large .venv/bin/python \\
+        bench/beir_knowledge.py --data bench/datasets/beir/scifact --prefix-dims 1024 \\
+        --out /tmp/scifact.json
 """
 
 from __future__ import annotations
@@ -76,6 +86,7 @@ from typing import Any
 
 import httpx
 
+from bench import prefix_dims
 from bench._http import post_json
 from bench.bench_namespaces import (
     SyncPost,
@@ -101,6 +112,7 @@ from bench.knowledge_retrieval import (
 )
 from bench.quality import run_metadata
 from bench.retrieval_gate import QUERY_RERANK_SETTING
+from server.embedding.embedder import Embedder, get_embedder
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.domain.discussion import discussion_kind
 
@@ -265,6 +277,12 @@ def score(ranked: list[str], qrels: dict[str, int]) -> dict[str, float]:
     }
 
 
+def means(rows: list[dict]) -> dict[str, float]:
+    """Each metric's mean over the query rows, to 4 places."""
+    keys = rows[0]["metrics"]
+    return {k: round(sum(r["metrics"][k] for r in rows) / len(rows), 4) for k in keys}
+
+
 def search(
     post: SyncPost,
     org: str,
@@ -308,16 +326,55 @@ def search(
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
     check_arm_reranked(sent, in_force, reranked, rerank_default)
-    keys = rows[0]["metrics"]
-    means = {k: round(sum(r["metrics"][k] for r in rows) / len(rows), 4) for k in keys}
     return {
         "params": sent,  # as sent
-        "metrics": means,
+        "metrics": means(rows),
         "reranked": reranked,
         "lexical_fired": lexical_fired,
         "literal_ran": literal_ran,
         "queries": rows,
     }
+
+
+def prefix_reports(
+    embedder: Embedder,
+    docs: list[dict],
+    queries: dict[str, str],
+    qrels: dict[str, dict[str, int]],
+    dataset: str,
+    dims: int,
+    store: Path | None,
+) -> tuple[dict, dict]:
+    """The reports of an exact scan at `embedder`'s full width and at its `dims`-prefix
+    (`prefix_dims.rank_both`), scored as `search` scores a search's hits."""
+    ids = list(queries)
+    ranked = prefix_dims.rank_both(embedder, docs, [queries[q] for q in ids], dims, DEPTH, store)
+    instrument = {
+        "embedding_model": ranked.model,
+        "embedding_dim": ranked.full_dims,
+        "dataset": dataset,
+        "corpus": digest(docs),
+        "queries": digest(queries),
+        "qrels": digest(qrels),
+        "chunks": ranked.chunks,
+        "op": "exact",  # the scan, no op
+    }
+
+    def report(width: int, hits: list[list[dict[str, str]]]) -> dict:
+        rows = []
+        for qid, found in zip(ids, hits, strict=True):
+            in_order = ranked_docs(found, qid)
+            metrics = {**score(in_order, qrels[qid]), "depth": float(len(in_order))}
+            rows.append({"id": qid, "cluster": qid, "metrics": metrics})
+        return {
+            "instrument": instrument,
+            "params": {prefix_dims.ARM: width},
+            "settings": {},
+            "metrics": means(rows),
+            "queries": rows,
+        }
+
+    return report(ranked.full_dims, ranked.full_hits), report(dims, ranked.prefix_hits)
 
 
 def arm_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
@@ -359,12 +416,31 @@ def main() -> int:
         "admin token), the arm `retrieval_gate.py --arm-setting` compares",
     )
     ap.add_argument("--out", type=Path, help="write the full report (per query) as JSON")
+    ap.add_argument(
+        "--prefix-dims",
+        type=int,
+        metavar="DIMS",
+        help="no Loom server: rank by an exact scan at the embedder's full width and at its "
+        "DIMS-prefix, write both reports beside --out and print the prefix's verdict",
+    )
+    ap.add_argument(
+        "--vectors",
+        type=Path,
+        help=f"where --prefix-dims keeps the vectors it embedded (default {prefix_dims.VECTORS})",
+    )
     args = ap.parse_args()
     if args.fetch:
         fetch(args.fetch, args.data_dir)
         return 0
     if not args.data:
         ap.error("--data (a dataset directory) or --fetch is required")
+    if args.prefix_dims is not None:
+        prefix_dims.refuse_server_flags(ap, args)
+        docs, queries, qrels = load(args.data)
+        full, prefix = prefix_reports(
+            get_embedder(), docs, queries, qrels, args.data.name, args.prefix_dims, args.vectors
+        )
+        return prefix_dims.finish(full, prefix, args.out)
     if args.phase != "both" and not args.namespace:
         ap.error(f"--phase {args.phase} needs a --namespace (one ingest, many searches)")
 

@@ -21,12 +21,16 @@ import pytest
 from server.core import leases
 from server.core.ch import sequential_reads_active
 from server.core.errors import ModelCallRefused
+from server.core.hashing import sha256_document_text
 from server.knowledge.app import decision_mining as dm
 from server.knowledge.domain import failures, mining
 from server.knowledge.domain import source_controls as controls_domain
+from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.sources import (
+    LIVE_CARDS_ACTOR,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    REPO_DOCUMENTS_ACTOR,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     copy_tag,
@@ -257,6 +261,11 @@ class _World:
         # How far the clock the pass reads is past NOW: the pass's clock moves only by it,
         # so a run that crosses a UTC midnight reads the same days.
         self.shift = timedelta(0)
+        # org -> the namespaces whose uploads are mined (`mine_uploads`).
+        self.uploads: dict[str, list[str]] = {}
+        # The orgs a pass's picks leave out (`org_registry.work_refused`); None while this
+        # process may pick nothing.
+        self.refused: list[str] | None = []
 
     def write(
         self,
@@ -286,6 +295,30 @@ class _World:
             "source_revision": revision,
             "source_item_type": item_type,
             "source_modified_at": (said or NOW - timedelta(days=1)).isoformat(),
+            **kw,
+        }
+
+    def upload(
+        self, uri: str, *, tags: tuple[str, ...] = (), text: str = "standup", **kw: Any
+    ) -> None:
+        """A person's upload of a meeting transcript at `uri` with `text`: no `source:` tag
+        and no source revision; a new write of it, its text the same or not, takes the next
+        revision."""
+        self.clock = max(self.clock + 1, time.time_ns())
+        before = self.docs.get((NS, uri))
+        self.docs[(NS, uri)] = {
+            "source_uri": uri,
+            "version": self.clock,
+            "revision": (before["revision"] + 1) if before else 1,
+            "content_sha256": sha256_document_text(f"{uri}\n{text}"),
+            "tags": list(tags),
+            "actor": "human:ana@acme.com",
+            "author_kind": kw.pop("author_kind", ""),
+            "ingested_at": NOW,
+            "gone": False,
+            "live": True,
+            "source_item_type": "meeting_transcript",
+            "ingested_format": "transcript",
             **kw,
         }
 
@@ -346,8 +379,8 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert migration == mining.DECISION_MINING_MIGRATION
         return w.fleet
 
-    async def refused() -> list[str]:
-        return []
+    async def refused() -> list[str] | None:
+        return w.refused
 
     async def removals_ready() -> bool:
         return w.removals_ready
@@ -438,6 +471,20 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
             if n == ns and tag in d["tags"] and uri > after and not d["gone"]
         )[:page]
 
+    async def upload_addresses(org: str, ns: str, after: str, page: int) -> list[str]:
+        w.pages.append(("uploads", after))
+        return sorted(
+            uri
+            for (n, uri), d in w.docs.items()
+            if n == ns and mining.is_upload(d["tags"], d["actor"]) and uri > after and not d["gone"]
+        )[:page]
+
+    async def upload_homes() -> dict[str, list[str]]:
+        return {org: list(nss) for org, nss in w.uploads.items() if nss}
+
+    async def uploads_mined(org: str, ns: str) -> bool:
+        return ns in w.uploads.get(org, [])
+
     async def read_states(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
         return {n: dict(w.states[n]) for n in names if n in w.states}
 
@@ -527,6 +574,9 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         (store, "all_active_sources", active),
         (store, "get_source", get_source),
         (store, "page_addresses", page_addresses),
+        (store, "upload_addresses", upload_addresses),
+        (dm.upload_mining, "homes", upload_homes),
+        (dm.upload_mining, "mines", uploads_mined),
         (store, "read_states", read_states),
         (store, "write_state", write_state),
         (controls_store, "read_controls_across", controls_across),
@@ -750,6 +800,28 @@ def test_a_later_pass_carrying_a_native_source_s_backfill_on_mines_no_imported_d
     world.run()
     assert world.mined == [] and world.cursor[f"discovery/{ORG}"]["backfill"] == []
     assert {world.table.of(u).state for u in ("u1", "u2")} == {"mined"}
+
+
+def test_a_source_in_backfill_or_new_to_the_last_scan_waits_while_another_scans(
+    world: _World,
+) -> None:
+    """Fails when `backfilling`, which the source card's `discovering` reads, names a
+    source the last scan found whole or leaves out one in backfill or one that starts, or
+    when a pass that finds the org's scan busy mines another source than the rest."""
+    slides = "00000000-0000-4000-8000-0000000000d3"
+    world.sources = [_drive(), _drive("notes", NOTES), _drive("slides", slides)]
+    # Decks still pages its backfill, notes was found whole, slides starts.
+    world.cursor[f"discovery/{ORG}"] = {
+        "version": 1,
+        "mining": [DECKS, NOTES],
+        "backfill": [DECKS],
+    }
+    assert asyncio.run(dm.backfilling(ORG, [DECKS, NOTES, slides])) == {DECKS, slides}
+    world.busy.add(dm._discovery_lease(ORG))
+    sources = asyncio.run(dm.mining_sources(ORG, world.sources))
+    clock = dm.PassClock.starting(600.0)
+    ready = asyncio.run(dm.discover(ORG, sources, clock, dm.MiningPassResult()))
+    assert [m.sid for m in ready] == [NOTES] and world.scans == []
 
 
 # --- Mining ---
@@ -1677,3 +1749,200 @@ def test_a_chat_document_waits_for_its_channel_s_notice(world: _World) -> None:
     reasons = sorted(r.reason for r in world.table.rows.values() if r.state == "waiting")
     assert reasons == ["no_entry", "pending_notice"]
     assert world.gauge[-1] == (1, 1)
+
+
+# --- Uploads ---
+
+UPLOADS = mining.uploads_source_id(ORG, NS)
+
+
+def test_a_namespace_s_uploads_mine_as_one_source_of_their_own(world: _World) -> None:
+    """Fails when a namespace with `mine_uploads` on does not mine its uploads with no
+    source registered, mines a source's copy as an upload, or books the work, the spend or
+    the row anywhere but the namespace's uploads id."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    world.upload("standup.vtt", tags=("meeting",))
+    world.write("copy", src=_drive())  # a copy whose source does not mine
+    world.doc_usd = 0.25
+    result = world.run()
+    # Backfilled over the namespace's uploads, then mined in the same pass.
+    assert world.pages == [("uploads", "")]
+    [(uri, actor, attribution)] = world.mined
+    assert (uri, actor) == ("standup.vtt", SYNC_WORKER_ACTOR)
+    assert (attribution.org, attribution.namespace) == (ORG, NS)
+    row = world.table.of("standup.vtt", UPLOADS)
+    # Ripe at once: a meeting is no thread. Mined at the upload's stored text.
+    assert (row.namespace, row.origin, row.state, row.mined_revision) == (
+        NS,
+        "meeting",
+        "mined",
+        world.docs[(NS, "standup.vtt")]["content_sha256"],
+    )
+    assert [k[1] for k in world.table.rows] == [UPLOADS]
+    assert {(ns, sid) for _o, ns, sid, *_rest in world.spend} == {(NS, UPLOADS)}
+    assert [(r["namespace"], r["operation"]) for r in world.cost_rows] == [
+        (NS, "worker.decision_mining")
+    ]
+    assert result.mined == 1
+    # Where the backfill stands is kept in the namespace, which its erasure reaches, and no
+    # counts are kept for the uploads: no source row lists them.
+    assert world.state[(ORG, NS, f"decision_mining/backfill/{UPLOADS}")] == ""
+    assert asyncio.run(dm.kept_counts(ORG, [mining.uploads_source(ORG, NS)])) == {}
+
+
+def test_an_org_whose_only_mining_is_its_uploads_is_backfilled_again_once_on_again(
+    world: _World,
+) -> None:
+    """Fails when the discovery state of an org whose only mining is a namespace's uploads
+    is cleared while they mine, so each pass backfills them again, or outlives the switch
+    going off, so uploads turned on again mine before their backlog is known again."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    world.upload("a.vtt")
+    world.run()
+    world.run()
+    assert world.pages == [("uploads", "")]
+    world.uploads = {}
+    world.run()
+    assert world.cursor[f"discovery/{ORG}"] == ""
+    world.upload("b.vtt")
+    world.uploads = {ORG: [NS]}
+    world.pages.clear()
+    world.run()
+    assert world.pages == [("uploads", "")]
+    assert world.uris_mined() == ["a.vtt", "b.vtt"]
+
+
+@pytest.mark.parametrize("refused", [[ORG], None], ids=["org_refused", "nothing_picked"])
+def test_an_org_whose_only_mining_is_its_uploads_keeps_its_state_while_refused(
+    world: _World, refused: list[str] | None
+) -> None:
+    """Fails when a pass that may not act on an org whose only mining is its uploads (the
+    org suspended or deleting, or this process picking nothing) clears its discovery state,
+    so the uploads are backfilled again from their first address once it takes work."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    world.upload("a.vtt")
+    world.run()
+    known = world.cursor[f"discovery/{ORG}"]
+    world.refused = refused
+    world.run()
+    assert world.cursor[f"discovery/{ORG}"] == known
+    world.refused = []
+    world.upload("b.vtt")
+    world.run()
+    assert world.pages == [("uploads", "")]
+    assert world.uris_mined() == ["a.vtt", "b.vtt"]
+
+
+def test_a_machine_authored_upload_takes_no_row(world: _World) -> None:
+    """Fails when an agent's, a bot's or a summary's write with no `source:` tag, found by
+    the backfill or by the scan, becomes a row of the uploads, which would take a person's
+    upload's place in the batch a pass chooses."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    world.upload("agent.md", author_kind="agent")
+    world.upload("standup.vtt")
+    world.run()
+    world.upload("bot.md", author_kind="bot")
+    world.upload("summary.md", ingested_format=SUMMARY_FORMAT)
+    result = world.run()
+    assert world.uris_mined() == ["standup.vtt"]
+    assert [k[3] for k in world.table.rows] == ["standup.vtt"]
+    assert (result.discovered, result.skipped) == (0, 0)
+
+
+def test_an_upload_written_again_with_new_text_is_mined_again(world: _World) -> None:
+    """Fails when an upload, which records no source revision, is never mined again after a
+    new text, or is mined again by a rewrite of its tags alone or by its same text stored at
+    a new revision (a rechunk, a reindex or the file sent again)."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    _known(world)
+    world.upload("standup.vtt")
+    world.run()
+    d = world.docs[(NS, "standup.vtt")]
+    world.clock = max(world.clock + 1, time.time_ns())
+    world.docs[(NS, "standup.vtt")] = {**d, "version": world.clock, "tags": ["reviewed"]}
+    world.run()
+    world.upload("standup.vtt")
+    world.run()
+    assert world.uris_mined() == ["standup.vtt"]
+    world.upload("standup.vtt", text="standup, corrected")
+    world.run()
+    assert world.uris_mined() == ["standup.vtt", "standup.vtt"]
+    assert world.table.of("standup.vtt", UPLOADS).mined_revision == sha256_document_text(
+        "standup.vtt\nstandup, corrected"
+    )
+
+
+def test_uploads_mine_beside_a_source_of_the_same_namespace(world: _World) -> None:
+    """Fails when the scan gives a source's copy to the uploads or an upload to the
+    source, or one lease covers both."""
+    world.uploads = {ORG: [NS]}
+    _known(world)
+    world.write("u1")
+    world.upload("standup.vtt")
+    world.run()
+    assert sorted(world.uris_mined()) == ["standup.vtt", "u1"]
+    assert world.table.of("u1").state == "mined"
+    assert world.table.of("standup.vtt", UPLOADS).state == "mined"
+    world.busy.add(dm.lease_name(ORG, UPLOADS))
+    world.upload("standup.vtt", text="standup, corrected")
+    world.write("u1", revision="r2")
+    world.run()
+    assert world.uris_mined()[2:] == ["u1"]
+    assert world.table.of("standup.vtt", UPLOADS).state == "pending"
+
+
+def test_a_repository_file_or_a_schema_card_is_no_upload(world: _World) -> None:
+    """Fails when the backfill or the scan takes a document the code index wrote from a
+    repository's Markdown file, or a live source's schema card, for an upload: neither
+    carries a `source:` tag."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    repo_file = ("source-kind:repo_file", "repo:r1")
+    world.upload("repo/r1/README.md", tags=repo_file, actor=REPO_DOCUMENTS_ACTOR)
+    world.upload("live-card:sales:db.orders", actor=LIVE_CARDS_ACTOR)
+    world.upload("standup.vtt")
+    world.run()
+    world.upload("repo/r1/README.md", tags=repo_file, actor=REPO_DOCUMENTS_ACTOR)
+    world.upload("live-card:sales:db.orders", actor=LIVE_CARDS_ACTOR)
+    world.run()
+    assert world.uris_mined() == ["standup.vtt"]
+    assert [k[3] for k in world.table.rows] == ["standup.vtt"]
+
+
+def test_a_namespace_without_the_switch_mines_no_upload(world: _World) -> None:
+    _known(world)
+    world.upload("standup.vtt")
+    world.run()
+    assert world.mined == [] and world.table.rows == {}
+
+
+def test_turning_the_switch_off_stops_the_uploads_and_on_again_backfills_them(
+    world: _World,
+) -> None:
+    """Fails when a namespace whose switch went off mid-pass mines its next upload, or one
+    turned on again is not backfilled again."""
+    world.uploads = {ORG: [NS]}
+    _known(world)
+    world.upload("a.vtt", source_modified_at=(NOW - timedelta(hours=1)).isoformat())
+    world.upload("b.vtt", source_modified_at=(NOW - timedelta(hours=2)).isoformat())
+
+    def flip(uri: str) -> None:
+        world.uploads = {}
+
+    world.answer = flip
+    world.run()
+    assert world.uris_mined() == ["a.vtt"]
+    assert world.table.of("b.vtt", UPLOADS).state == "pending"
+    world.answer = None
+    world.run()
+    assert world.uris_mined() == ["a.vtt"]
+    world.uploads = {ORG: [NS]}
+    world.pages.clear()
+    world.run()
+    assert world.pages == [("uploads", "")]
+    assert world.uris_mined() == ["a.vtt", "b.vtt"]

@@ -2959,6 +2959,70 @@ class KnowledgeSourceMailbox(BaseModel):
     owner: str = ""
 
 
+class KnowledgeSourceMiningValue(BaseModel):
+    """One container a source's mining selection names."""
+
+    # The container as the selection stores it: a channel's id, a project's or a label's
+    # name.
+    id: str
+    # The name the source's items show the caller for it; '' when none does.
+    name: str = ""
+
+
+class KnowledgeSourceMiningSelected(BaseModel):
+    """The containers of one field a source mines."""
+
+    # channels, projects or labels.
+    field: str
+    values: list[KnowledgeSourceMiningValue]
+
+
+class KnowledgeSourceMiningExcluded(BaseModel):
+    """A facet rule that keeps a source's documents from being mined."""
+
+    facet: str
+    values: list[str]
+
+
+class KnowledgeSourceMiningView(BaseModel):
+    """A source's decision mining: its switch and why it holds, what it mines, its budget
+    and how far its documents are; the one view the source card and `loom knowledge source
+    inspect` print."""
+
+    # The source's switch.
+    mine_decisions: bool = False
+    # What its documents are mined as (meeting, chat, email, issue or document); '' when unknown.
+    origin: str = ""
+    # Why the switch holds: origin_listed (on by default for its origin), origin_not_listed
+    # (off by default), set_by_admin, or '' for a source added before the reason was kept.
+    default_reason: str = ""
+    # The containers mined, by field; [] mines every one.
+    select: list[KnowledgeSourceMiningSelected] = Field(default_factory=list)
+    # The facet rules that keep documents out; [] keeps none out.
+    exclude: list[KnowledgeSourceMiningExcluded] = Field(default_factory=list)
+    # USD the source may spend mining in a UTC day; 0 pauses it.
+    daily_budget_usd: float = 0.0
+    # Whether the budget is the deployment's (knowledge_source_mining_daily_budget_usd).
+    daily_budget_default: bool = True
+    # USD its mining spent in the current UTC day; 0 while its switch is off.
+    spent_today_usd: float = 0.0
+    # Documents waiting for the next UTC day's budget.
+    queued: int = 0
+    # Documents waiting to be mined, a thread's quiet period included.
+    pending: int = 0
+    # Whether mining is on and the source's stored documents are still being found.
+    discovering: bool = False
+    # Seconds a thread waits after its last message before it is mined.
+    quiet_period_s: int = 0
+    # Whether the quiet period is the deployment's (knowledge_mining_quiet_period_seconds).
+    quiet_period_default: bool = True
+    not_mined: str = Field(
+        default="",
+        exclude_if=lambda value: not value,
+        description="Why the source's documents are never mined; left out when they may be.",
+    )
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -3036,6 +3100,11 @@ class KnowledgeSourceEntry(BaseModel):
     # sources included), with mining turned on. A connected or crawl source is mirrored
     # and never mined, nor is a rolling Drive source.
     mine_decisions: bool = False
+    mining: KnowledgeSourceMiningView | None = Field(
+        default=None,
+        description="The source's decision mining state, as its card shows it, to a caller "
+        "shown its sync block; null otherwise.",
+    )
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
     # them only to a reader the list names.
@@ -3572,13 +3641,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         'other scope, bare or as {"bot_token": "xoxb-…"}); stored encrypted, never returned.',
         json_schema_extra=CREDENTIAL,
     )
-    mine_decisions: bool = Field(
-        True,
+    mine_decisions: bool | None = Field(
+        None,
         description="Shared credential only: whether decisions are mined from the source's "
-        "documents; false writes the documents and mines none. Default true, and false for a "
-        "gdrive source, whose copies are derived again within its rolling_days window: true "
-        "is refused (BAD_CONFIG) for one. A connected or crawl source is mirrored and never "
-        "mined.",
+        "documents; null takes the default for the source's origin, reported in `applied`.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
@@ -3728,6 +3794,16 @@ class KnowledgeSourceAddOutput(AudienceEcho):
         default=None,
         description="The source's tier against this deployment's: unchecked, inherited, "
         "match or override.",
+    )
+    applied: list[Applied] = Field(
+        default_factory=list,
+        description="The defaults the add took: a `mine_decisions` entry with the switch "
+        "stored (`served`) and the setting that chose it.",
+    )
+    mining_origin: str = Field(
+        default="",
+        description="What the source's documents are mined as (meeting, chat, email, issue or "
+        "document); '' for a source whose documents are never mined.",
     )
 
 
@@ -4704,6 +4780,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # sources included), with mining turned on. A connected or crawl source is mirrored
     # and never mined, nor is a rolling Drive source.
     mine_decisions: bool = False
+    mining: KnowledgeSourceMiningView | None = Field(
+        default=None,
+        description="The source's decision mining state, as its card shows it, to a caller "
+        "shown its sync block; null otherwise.",
+    )
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
     # them only to a reader the list names.
@@ -5378,6 +5459,12 @@ class WorkerAssignFields(BaseModel):
         None, max_length=MAILBOXES_MAX, description=_ATTESTATIONS, fail_fast=True
     )
     mailbox_credential_ack: bool | None = Field(None, description=_CREDENTIAL_ACK)
+    mine_decisions: bool | None = Field(
+        None,
+        description="Whether decisions are mined from the copies; null on the first "
+        "assignment takes the default for the source's origin, reported in `applied`, and on "
+        "a later change keeps the stored value.",
+    )
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
@@ -5442,8 +5529,8 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     source_id: str
     # Whether this call made the source.
     created: bool = False
-    # Whether this call wrote the source's registry row or its card, false when the
-    # assignment was already as sent; a contract change shows in `contract`.
+    # Whether this call wrote the source's registry row, its card or its mining switch,
+    # false when the assignment was already as sent; a contract change shows in `contract`.
     changed: bool = False
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,
@@ -5462,6 +5549,16 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
         default=None,
         description="The source's contract after the call; null when the call set no "
         "contract field and approved no revision of the source's spec.",
+    )
+    applied: list[Applied] = Field(
+        default_factory=list,
+        description="The defaults the call that made the source took: a `mine_decisions` "
+        "entry with the switch stored (`served`) and the setting that chose it.",
+    )
+    mining_origin: str = Field(
+        default="",
+        description="What the documents of the source this call made are mined as (email or "
+        "document); '' on a later call and for a source whose documents are never mined.",
     )
 
 
