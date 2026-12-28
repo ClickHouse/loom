@@ -12,6 +12,7 @@ import {
   exportOntology,
   ORG_LAYER,
   type OntologyEntry,
+  type OntologyPlan,
   type PlanRow,
   planOntology,
 } from "../../api/structure";
@@ -51,6 +52,7 @@ const ENTRIES = [
 function show(applyReason: string | null = null, entries: OntologyEntry[] = ENTRIES, at = scope) {
   const onAccepted = vi.fn();
   const onFailed = vi.fn();
+  const onChecking = vi.fn();
   const view = render(
     <BulkAcceptNotice
       scope={at}
@@ -58,9 +60,10 @@ function show(applyReason: string | null = null, entries: OntologyEntry[] = ENTR
       applyReason={applyReason}
       onAccepted={onAccepted}
       onFailed={onFailed}
+      onChecking={onChecking}
     />,
   );
-  return { onAccepted, onFailed, view };
+  return { onAccepted, onFailed, onChecking, view };
 }
 
 /** The export holds `exported`; the plan changes each term and the apply writes `written`. */
@@ -246,6 +249,40 @@ describe("BulkAcceptNotice", () => {
         vi.mocked(confirmAction).mock.invocationCallOrder[0],
       );
       expect(vi.mocked(applyOntology).mock.calls[0][0]).toEqual(org);
+    });
+
+    // Fails if Accept all is disabled while the export and plan of its reach run, which drops
+    // the keyboard focus, or if the page is not told to say "Checking reach…" for exactly
+    // that span: from the press to the plan's answer, before the confirm, and in a namespace
+    // never.
+    it("stays focused and tells the page while the reach is read", async () => {
+      const plan = serves([{ kind: "entity_type", name: "team", status: "pending" }], 1);
+      let planned: (p: OntologyPlan) => void = () => {};
+      vi.mocked(planOntology).mockReturnValueOnce(new Promise((resolve) => (planned = resolve)));
+      vi.mocked(confirmAction).mockResolvedValueOnce(false);
+      const { onChecking } = show(null, ORG_ENTRIES, org);
+      const accept = screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" });
+      await userEvent.click(accept);
+      await waitFor(() => expect(planOntology).toHaveBeenCalled());
+      expect(onChecking.mock.calls).toEqual([[true]]);
+      expect(accept).toHaveAttribute("aria-busy", "true");
+      expect(accept).toBeEnabled();
+      expect(accept).toHaveFocus();
+      planned({ ...plan, reach });
+      await waitFor(() => expect(accept).not.toHaveAttribute("aria-busy"));
+      const off = onChecking.mock.calls.findIndex(([on]) => on === false);
+      expect(onChecking.mock.invocationCallOrder[off]).toBeLessThan(
+        vi.mocked(confirmAction).mock.invocationCallOrder[0],
+      );
+      expect(onChecking).toHaveBeenLastCalledWith(false);
+      expect(accept).toHaveFocus();
+      cleanup();
+      vi.clearAllMocks();
+      serves([{ kind: "entity_type", name: "team", status: "pending" }], 1);
+      const inNamespace = show();
+      await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+      await waitFor(() => expect(inNamespace.onAccepted).toHaveBeenCalled());
+      expect(inNamespace.onChecking).not.toHaveBeenCalled();
     });
 
     it("applies nothing when the admin declines the reach", async () => {

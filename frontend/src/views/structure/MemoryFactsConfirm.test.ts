@@ -6,13 +6,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type InheritedAnswer, ORG_LAYER, type OntologyEntry, type Reach, setInherited } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { toastError, toastErrorLine } from "../../components/Toast";
 import { memoryFactsConfirmed } from "./MemoryFactsConfirm";
+import { ReachUnread } from "./ReachConfirm";
 
 vi.mock("../../api/structure", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/structure")>()),
   setInherited: vi.fn(),
 }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
+vi.mock("../../components/Toast", () => ({ toastError: vi.fn(), toastErrorLine: vi.fn() }));
 
 const CAUSED_BY = { kind: "relation_verb", name: "caused_by", origin: "seed", sha256: "absent" } as OntologyEntry;
 const consequence = "caused_by is used for memory facts; 8 stored facts written as causes read as caused_by.";
@@ -71,5 +74,35 @@ describe("memoryFactsConfirmed", () => {
     said.length = 0;
     await memoryFactsConfirmed({ org: "acme", namespace: "billing" }, CAUSED_BY, checking);
     expect(said).toEqual(["dry run", "confirm"]);
+  });
+
+  // Fails if a namespace's dry run that failed short of a refusal says the change may have
+  // been saved after "Nothing was saved.", the two sentences run together by a colon.
+  it("says a namespace's failed dry run as a read: nothing was saved", async () => {
+    const lost = new TypeError("Failed to fetch");
+    vi.mocked(setInherited).mockRejectedValueOnce(lost);
+    expect(await memoryFactsConfirmed({ org: "acme", namespace: "billing" }, CAUSED_BY)).toBe(false);
+    expect(toastErrorLine).toHaveBeenCalledWith(
+      "Could not check what using caused_by changes. Nothing was saved. Lost connection to Loom.",
+      lost,
+    );
+    expect(toastError).not.toHaveBeenCalled();
+    expect(confirmAction).not.toHaveBeenCalled();
+  });
+
+  // Fails if the org's dry run that failed short of a refusal is said here, in words that
+  // are not R19's, rather than thrown for the row to say as every org row action says it.
+  it("throws the org's failed dry run as a reach it could not read", async () => {
+    const lost = new TypeError("Failed to fetch");
+    vi.mocked(setInherited).mockRejectedValueOnce(lost);
+    const checked = memoryFactsConfirmed({ org: "acme", namespace: ORG_LAYER }, CAUSED_BY);
+    await expect(checked).rejects.toThrow(ReachUnread);
+    await expect(checked).rejects.toMatchObject({
+      message: "Could not check where caused_by reaches. Nothing was saved.",
+      cause: lost,
+    });
+    expect(toastErrorLine).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(confirmAction).not.toHaveBeenCalled();
   });
 });

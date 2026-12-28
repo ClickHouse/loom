@@ -1210,6 +1210,9 @@ export const DOCS_TEXT = {
   // A row whose org-scope dry run runs, on its menu button and in the status line: the
   // confirm opens once the reach is in.
   "ui.structure.reach_checking": "Checking reach…",
+  // That dry run failed short of a refusal: only it was sent. The failure's words follow,
+  // worded as a read; the control that asked is the retry.
+  "ui.structure.reach_failed_named": "Could not check where {name} reaches. Nothing was saved.",
   // The status line after a switch of scope: the vocabulary listed now, and its terms.
   "ui.structure.scope_listed": "{scope}: {n} terms",
   "ui.structure.scope_listed_one": "{scope}: 1 term",

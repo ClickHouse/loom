@@ -57,10 +57,15 @@ import { openAssistantSoon, useDock } from "../lib/assistantDock";
 import { useChat } from "./assistant/chatStore";
 import type { Turn } from "./assistant/conversations";
 import { confirmAction } from "../components/ConfirmDialog";
-import { toast, toastError } from "../components/Toast";
+import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { saveText } from "../lib/download";
-vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("../components/Toast", () => ({
+  toast: vi.fn(),
+  toastError: vi.fn(),
+  toastErrorLine: vi.fn(),
+  ToastViewport: () => null,
+}));
 vi.mock("../lib/download", () => ({ saveText: vi.fn() }));
 vi.mock("../api/structure", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/structure")>();
@@ -2948,6 +2953,72 @@ describe("StructureTab team vocabulary", () => {
         );
         expect(confirmAction).not.toHaveBeenCalled();
         expect(dryRuns(api.setInherited)).toEqual([true]);
+      });
+
+      // Fails if a row action whose dry run failed short of a refusal says the change may
+      // have been saved, though only the dry run was sent, or asks or writes after it.
+      it.each([
+        ["Retire customer", customer, api.registerOntologyTerm],
+        ["Hide in org acme", causedBy, api.setInherited],
+        ["Use for memory facts", causedBy, api.setInherited],
+      ])("says nothing was saved when the dry run of %s cannot be read", async (control, row, send) => {
+        const e = row();
+        listed(e);
+        const lost = new TypeError("Failed to fetch");
+        vi.mocked(send).mockRejectedValueOnce(lost);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        if (control.startsWith("Retire"))
+          await userEvent.click(within(await rowOf(e.name)).getByRole("button", { name: control }));
+        else await userEvent.click(within(await menuOf(e.name)).getByRole("menuitem", { name: control }));
+        await waitFor(() =>
+          expect(toastErrorLine).toHaveBeenCalledWith(
+            `Could not check where ${e.name} reaches. Nothing was saved. Lost connection to Loom.`,
+            lost,
+          ),
+        );
+        expect(toastError).not.toHaveBeenCalled();
+        expect(confirmAction).not.toHaveBeenCalled();
+        expect(dryRuns(send)).toEqual([true]);
+      });
+
+      // Fails if Accept all on the org's pending starter terms drops the focus while the
+      // export and plan of its reach run (Click UI's `loading` disables the button), or says
+      // nothing meanwhile.
+      it("keeps the focus on Accept all and says Checking reach… while its reach is read", async () => {
+        const pending = (name: string) => customer({ name, status: "pending", source: "starter:engineering@1" });
+        listed(pending("team"), pending("incident"));
+        vi.mocked(api.exportOntology).mockResolvedValue({
+          document: JSON.stringify({
+            format: "loom-ontology/1",
+            terms: ["team", "incident"].map((name) => ({ kind: "entity_type", name, status: "pending" })),
+          }),
+          format: "json",
+          terms: 2,
+          partial: { code_refs_hidden: 0, unreadable: [] },
+        });
+        const plan = held<api.OntologyPlan>();
+        vi.mocked(api.planOntology).mockReturnValueOnce(plan.promise);
+        const planned = { rows: [], totals: {}, plan_sha256: "x", expect: [], reach };
+        vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
+        signInOrgAdmin();
+        render(<StructureTab />);
+        const accept = await screen.findByRole("button", { name: "Accept all 2 terms from engineering@1" });
+        await userEvent.click(accept);
+        // In the page's status line: no dialog is open to hide it from a screen reader.
+        await waitFor(() => expect(screen.getByText("Checking reach…").closest("p")).toHaveAttribute("role", "status"));
+        expect(accept).toHaveAttribute("aria-busy", "true");
+        expect(accept).toHaveFocus();
+        plan.answer(planned);
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted 2 terms from engineering@1.", "ok"));
+        expect(screen.queryByText("Checking reach…")).toBeNull();
+        expect(asked()).toEqual([
+          {
+            title: "Accept 2 terms from engineering@1 for 14 namespaces?",
+            message: "Copied in payments.",
+            confirmLabel: "Accept all 2 terms from engineering@1",
+          },
+        ]);
       });
 
       /** The org's `service` over its live subtypes, exported and planned with `reach`. */
