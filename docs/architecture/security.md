@@ -1614,8 +1614,12 @@ session reach (`server/knowledge/app/session_reach.py`):
   caller reads every session.
 - Elsewhere the caller reads only turns whose `writer` is in its writer list, and never a turn
   with no writer.
+- A namespace's derived shadow is reached with it: it holds the namespace's turns drawn from
+  per-item reads, which the label condition every such read takes admits to their readers
+  alone ([labels](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
 - A turn older than its namespace's retention window (the namespace's days, else the org's,
-  else the deployment's) is left out of search before the sweep removes it.
+  else the deployment's) is left out of search before the sweep removes it. A shadow turn
+  takes no such window there: the sweep holds it to its org's default.
 - A thread is listed, counted and opened only from its turns in reach. Its thread row records
   no writer, and the titler writes its title from the opening turns, so where the caller reads
   only their own sessions `conversation.get` answers a thread with none of their turns as

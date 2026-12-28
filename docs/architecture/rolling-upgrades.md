@@ -24886,7 +24886,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       next walk writes them again. `tests/unit/test_label_item_upkeep.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1001. **The report phase of an accepted correction resolves a report on a procedure only
+1001. **A conversation turn carries an item only once every live build holds such a
+      turn** (`499_turn_per_item_gate.sql`, a migration with no statement;
+      `label_scope.TURN_PER_ITEM_MIGRATION`). N stores a turn whose per-item reads
+      attribute it in its thread's derived shadow, kept for its person or labelled with
+      its items. N-1 would read such a turn as a row of another name: it numbers it
+      apart from its thread, misses it when a re-sent append, a save or an unsave names
+      its msg_id, folds it into a compaction summary that every reader of the thread
+      reads, and leaves it behind when its session is deleted. N stores such a turn only
+      once `machines.fleet_at` says every live process runs migration 499, as well as
+      the four marks `labels.per_item_ready` reads (rules 928 and 956); before that the
+      write is refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing is
+      stored, so no such turn exists while N-1 serves. N-1 ignores `per_item_outcome` on
+      `conversation.append`, `conversation.import` and `conversation.save_message` and
+      names it in `ignored_args`, and stores the turn in its thread's namespace for
+      every reader of the thread. A rollback below migration 499 is refused by
+      `loom doctor --rollback-to` while a turn carries a label set
+      (`rollback_conversation_turns`). `tests/unit/test_conversation_turn_labels.py` and
+      `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1002. **The report phase of an accepted correction resolves a report on a procedure only
       over a row a procedure write goes over** (no migration; no field and no reason
       code added). For a report its `procedure` item fixes,
       `knowledge.corrections.apply` reads the procedure and compares the digest of the
@@ -25363,9 +25383,16 @@ publication lane between them, so either build's lane publishes what both commit
 - an erasure through each build, of a user and of a namespace whose memories both builds
   wrote and revised, completes, and the residue census of each build finds no row left in
   scope, so neither build's `memory.set` writes a table the other's eraser misses; a memory
-  outside the scope stays, in Postgres and in ClickHouse.
+  outside the scope stays, in Postgres and in ClickHouse;
+- a redaction through each build of a version each build wrote, below a head the other build
+  wrote, records its `loom.memory_redactions` row and leaves no row of `loom.memory` or
+  `loom.memory_versions` holding the text. Then the namespace's rows of those two tables go
+  back to a copy taken before the redactions, as a restore of ClickHouse to that point
+  leaves them, and the redaction step of `loom reconcile --restored clickhouse` runs in each
+  build's tree: each build's replay reads what both builds redacted and scrubs those rows
+  again, so neither build's redaction leaves unwritten a table the other's replay reads.
 
-It does not check redactions, a restore's replay, or the rules whose text says the
+It does not run the rest of `loom reconcile`, or check the rules whose text says the
 mixed-version gate does not check them.
 
 ### Analyst event storage cutover

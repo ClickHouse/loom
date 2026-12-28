@@ -420,6 +420,39 @@ async def test_a_label_reads_one_statement_for_each_level_of_the_chain(store: _C
     assert all("kind = 'begin'" not in sql and "DISTINCT" not in sql for sql, _ in store.reads)
 
 
+@pytest.mark.parametrize("chain", [False, True])
+async def test_a_marked_read_with_no_chain_sends_its_two_statements_at_once(
+    monkeypatch: pytest.MonkeyPatch, chain: bool
+) -> None:
+    """Fails when a marked read that follows no chain waits for its rows before it sends
+    its marker read: every conversation turn of a person waits two round trips where one
+    does. With a chain the markers wait for the keys the chain read finds. Both read the
+    same keys, and a marker marks the read either way."""
+    started: list[str] = []
+    both = asyncio.Event()
+
+    async def sent(name: str) -> None:
+        started.append(name)
+        if len(started) == 2:
+            both.set()
+        if not chain:
+            await asyncio.wait_for(both.wait(), timeout=5)
+
+    async def read_level(org: str, keys: Any, limit: int, since: Any) -> list[Any]:
+        await sent("rows")
+        return []
+
+    async def incomplete_of(org: str, keys: Any, limit: int, since: Any) -> set[Any]:
+        await sent("markers")
+        assert list(keys) == ["run:r1", "wid:tok:t1"]
+        return {("run:r1", "incomplete")}
+
+    reads = SimpleNamespace(read_level=read_level, incomplete_of=incomplete_of)
+    monkeypatch.setattr(run_reads, "_reads", lambda: reads)
+    got = await run_reads.marked_reads(ORG, "run:r1", chain=chain, extra_keys=("wid:tok:t1",))
+    assert got.incomplete and started == ["rows", "markers"]
+
+
 async def test_a_marker_written_before_a_restart_reads_back_incomplete(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

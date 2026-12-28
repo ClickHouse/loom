@@ -4123,13 +4123,13 @@ crawl source's copies, and the `mirrored_sources` answer of `ops.capabilities`. 
 shared-credential mirror's copies are read through their lists, and its sync turns run,
 whatever readiness says. Readiness is green while every prerequisite holds:
 
-| Prerequisite        | Holds while                                                                                                                                                                               |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `census_complete`   | every op that answers content has a per-item census class                                                                                                                                 |
-| `sinks_checked`     | each cache, receipt and record in this build's sink census checks the mirror mark before it writes (`per_item_sinks.SINKS`)                                                               |
-| `sessions_checked`  | each assistant store in this build's session census checks the mirror mark (`per_item_sinks.SESSIONS`), and each op that stores a conversation's turns is session content (`SESSION_OPS`) |
-| `write_attribution` | every live replica records per-item reads and attributes the writes drawn from them (`labels.per_item_ready`)                                                                             |
-| `fleet_mark`        | every live replica runs the per-item migration (`label_scope.PER_ITEM_MIGRATION`), so no replica of the release before it serves                                                          |
+| Prerequisite        | Holds while                                                                                                                                                                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `census_complete`   | every op that answers content has a per-item census class                                                                                                                                                                                        |
+| `sinks_checked`     | each cache, receipt and record in this build's sink census checks the mirror mark before it writes (`per_item_sinks.SINKS`)                                                                                                                      |
+| `sessions_checked`  | each store in this build's session census checks the mirror mark (`per_item_sinks.SESSIONS`): an assistant's, and a conversation's turns (`labels.turn_label`); each other op that stores a session's content is session content (`SESSION_OPS`) |
+| `write_attribution` | every live replica records per-item reads and attributes the writes drawn from them (`labels.per_item_ready`)                                                                                                                                    |
+| `fleet_mark`        | every live replica runs the per-item migration (`label_scope.PER_ITEM_MIGRATION`), so no replica of the release before it serves                                                                                                                 |
 
 The two censuses are build facts: `tests/unit/test_per_item_sinks.py` fails a build in
 which a listed store does not check the mark or a listed op is not session content, and at
@@ -4177,10 +4177,12 @@ mirror is private to its session, keeps no proven query and is never recorded. T
 of a session arrive in later calls, each session content, which a client stops sending
 once it saw `mirrored: true` ([the session rule](#the-session-rule)); a later write drawn
 from per-item reads, such as a run's outputs, takes them through its label
-([labels](labels.md)). A conversation turn carries no write label yet, so a turn drawn
-from a per-item read is kept from the conversation's other readers by the session rule
-alone: no server check stores it under its reader's kept entry, and `sessions_checked`
-checks only that each op that stores a turn is session content. No export op reads a
+([labels](labels.md)). A conversation turn takes the per-item outcome of the reads that
+attribute it (`labels.turn_label`, [labels](labels.md#a-conversation-turn-drawn-from-per-item-reads)):
+`conversation.append`, `conversation.import` and `conversation.save_message` store a turn
+drawn from a per-item read under its reader's kept entry, or for the readers every item
+admits, in the thread's derived shadow, and a shared conversation serves it to them alone.
+A marked request whose reads attribute its turn to no item is refused. No export op reads a
 mirror, and none stores what it reads inside its own request (`per_item_sinks.EXPORTS`).
 `tests/unit/test_per_item_sinks.py` reads each store's function and fails on one that does
 not consult the mark, and on an export op whose handler module marks a request or reads

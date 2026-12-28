@@ -30,7 +30,7 @@ from typing import Any, Literal, cast
 
 from server.auth.context import current_auth
 from server.auth.own_namespace import creator_owns
-from server.core import bm25, pg, scan_slots
+from server.core import bm25, label_scope, pg, scan_slots
 from server.core.ch import get_client
 from server.embedding import get_embedder
 from server.embedding.bound import fit_search_query
@@ -334,7 +334,9 @@ async def _ranked(
             )
     hits = [
         SessionHit(
-            namespace=str(r["namespace"]),
+            # A turn its namespace's derived shadow holds is that namespace's, as the
+            # meaning leg and the numbering (`conversation_turn_numbers`) name it.
+            namespace=label_scope.present(str(r["namespace"])),
             session_id=str(r["session_id"]),
             msg_id=str(r.get("msg_id") or ""),
             content_hash=int(r["h"]) if source == "conversation" else None,
