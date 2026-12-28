@@ -26129,6 +26129,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_change_requests.py` check N's side, and the mixed-version gate
       does not check this rule.
 
+NNNN. **Rejects of one change request sent together record one decision** (no migration,
+      no wire change). On N a reject of a change that waits takes a claim on the change
+      (`server.core.leases`, named by the org, the namespace, the memory and the
+      change's fingerprint), reads the change again and then writes its decision row. A
+      second reject of the change, sent with an `Idempotency-Key` or without one, reads
+      after the first one's row landed: it answers `decided: false` with `rejected` and
+      writes no decision row and no `memory.change_request` audit row, or answers 503
+      `OVERLOADED` when the claim stays held past its five seconds of wait. N-1 takes no
+      claim and reads none, so while both serve a reject that reaches N-1 beside another
+      reject of the change, on either build, can write a second decision row and a
+      second audit row. Both decision rows carry the state `rejected` under one sorting
+      key, so the table keeps the later one, and a reject writes nothing to the memory.
+      An accept takes no claim on either build: the revision it writes is serialised by
+      the key's write lock. A rollback needs no step: N-1 reads no claim, and one left
+      held expires within 30 seconds. `tests/unit/test_change_requests.py` checks N's
+      side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

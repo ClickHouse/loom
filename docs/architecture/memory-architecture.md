@@ -4305,6 +4305,11 @@ person's own call, writes the memory from it.
 - **The accept** writes through the revision of the row it read, inside the person's own
   call, so the pin guard, a lock and the refusal list judge it as that person's edit. The
   decision row follows it: when that insert fails, the memory's own text settles the change.
+- **The reject** writes the decision row alone. A reject of a change that waits takes a
+  claim on the change (`server.core.leases`) and reads the change again before it records,
+  so of two rejects in flight together the second reads the first one's decision and answers
+  its state: they leave one decision row and one `memory.change_request` audit row. An
+  accept takes no claim, since the key's write lock serialises the revision it writes.
 - **The fleet.** No row is written until every live replica runs the table's migration
   ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
