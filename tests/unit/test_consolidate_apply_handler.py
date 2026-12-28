@@ -519,6 +519,35 @@ async def test_a_replay_after_an_interrupted_retirement_retires_the_rest_and_wri
     assert run["output_memory_id"] == world.summaries()[0]["memory_id"]
 
 
+@pytest.mark.parametrize("advance", [0, 1], ids=["same-version", "newer"])
+@pytest.mark.asyncio
+async def test_a_dispute_at_the_summary_insert_fence_skips_the_cluster(
+    monkeypatch: pytest.MonkeyPatch, advance: int
+) -> None:
+    """A change after finding the heads, before admission, still refuses the write."""
+    from server.memory.store import lifecycle
+
+    world = _World(monkeypatch, _two_row_cluster())
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+    insert = lifecycle.insert_memory_versions
+    moved = False
+
+    async def dispute(*args: Any, **kwargs: Any) -> int:
+        nonlocal moved
+        member = world.start[_FOOD_ID]
+        world.start[_FOOD_ID] = member.model_copy(
+            update={"status": "conflicted", "version": member.version + advance}
+        )
+        moved = True
+        return await insert(*args, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "insert_memory_versions", dispute)
+    (answer,) = (await _apply([cluster])).clusters
+    assert moved
+    assert (answer.status, answer.reason) == ("skipped", "changed")
+    assert not world.summaries() and not world.tombstoned() and not world.runs()
+
+
 @pytest.mark.parametrize("resume", [False, True], ids=["write", "resume"])
 @pytest.mark.parametrize("member_moved", [False, True], ids=["summary", "summary-and-source"])
 @pytest.mark.asyncio
@@ -810,6 +839,49 @@ async def test_a_held_claim_answers_503_with_a_retry_time(
     assert world.ch.inserts == [] and len(world.ch.reads) == reads
 
 
+@pytest.mark.parametrize("phase", ["summary", "retirement"])
+@pytest.mark.parametrize("elapsed", [0.0, 29.75, 31.0])
+@pytest.mark.asyncio
+async def test_a_busy_review_cannot_take_the_rest_of_the_apply_claim(
+    monkeypatch: pytest.MonkeyPatch, phase: str, elapsed: float
+) -> None:
+    from server.memory.store import write_fence
+
+    world = _World(monkeypatch, _dog_and_cat_rows())
+    dog, cat = await _previewed(world, _PerCluster())
+    clock = ManualClock(t=100.0)
+    source = SimpleNamespace(monotonic=clock.monotonic)
+    monkeypatch.setattr(consolidate_apply, "time", source)
+    monkeypatch.setattr(write_fence, "time", source)
+    monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 60.0)
+    vector = consolidate.document_vector
+    waited: list[float] = []
+
+    async def embed(*a: Any, **kw: Any) -> Any:
+        if not waited:
+            clock.advance(elapsed)
+        return await vector(*a, **kw)
+
+    @asynccontextmanager
+    async def busy(names: list[str], *, wait_s: float, **kw: Any) -> AsyncIterator[bool]:
+        if not waited and (phase == "summary" or world.summaries()):
+            waited.append(wait_s)
+            clock.advance(wait_s)
+            yield False
+        else:
+            yield True
+
+    monkeypatch.setattr(consolidate, "document_vector", embed)
+    monkeypatch.setattr(write_fence.leases, "holding_all", busy)
+    out = await _apply([dog, cat])
+    assert waited == [min(2.0, max(0.0, 30.0 - elapsed))]
+    assert _outcomes(out) == [
+        ("skipped", "changed") if phase == "summary" else ("applied", "members_left_live"),
+        ("applied", "") if elapsed == 0 else ("skipped", "not_reached"),
+    ]
+    assert not out.clusters[0].retired_keys
+
+
 @pytest.mark.asyncio
 async def test_clusters_past_the_time_bound_are_not_reached(
     monkeypatch: pytest.MonkeyPatch,
@@ -916,6 +988,8 @@ async def test_a_member_rescoped_at_retirement_is_left_live(
                 await _apply([cluster])
 
     async def _heads(*_a: Any, **_k: Any) -> dict[str, MemoryRow]:
+        if not world.summaries():
+            return world.start
         # Only the retirement read sees the new scope. Both text hashes still match.
         assert len(world.summaries()) == 1
         return {

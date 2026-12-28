@@ -39,6 +39,7 @@ from server.memory.app.drops import record_drop
 from server.memory.domain import merge_guard, prompt_fence
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.delete_marks import trace_body
+from server.memory.store import write_fence
 
 log = logging.getLogger(__name__)
 
@@ -480,6 +481,9 @@ async def handle_memory_consolidate_apply(
             if time.monotonic() - asked >= _APPLY_SECONDS:
                 out.clusters.append(_answer(sent, SKIPPED, NOT_REACHED))  # the caller resends it
                 continue
-            with governance_journal.not_journalled("memory.consolidate"):
+            with (
+                write_fence.merge_wait_until(asked + _APPLY_SECONDS),
+                governance_journal.not_journalled("memory.consolidate"),
+            ):
                 out.clusters.append(await _apply(ch, embedder, input, sent, cover, out))
     return out

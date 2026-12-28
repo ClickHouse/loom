@@ -189,6 +189,68 @@ async def test_choosing_one_of_two_clusters_stores_its_text_and_leaves_the_other
     assert sorted(run["source_memory_ids"]) == sorted(m["memory_id"] for m in cat["members"])
 
 
+async def _weekend_pair(
+    call: Call, org: str, namespace: str, weekend_key: str
+) -> tuple[dict[str, Any], str, str]:
+    await _seed(call, namespace)
+    base = (await _preview(call, org, namespace, rows=6))["cat_food"]
+    first = next(m["memory_id"] for m in base["members"] if m["memory_key"] == "cat_food")
+    second = (
+        await _ok(
+            call,
+            "memory.set",
+            namespace,
+            {
+                "memory_key": weekend_key,
+                "session_id": "weekends",
+                "value": "The office cat Mog eats 90 g of kibble at 08:00 on weekends.",
+                "entities": ["mog"],
+                "classify": False,
+                "memory_type": "semantic",
+                "labels": [],
+                "wait_for_verdict": True,
+            },
+        )
+    )["memory_id"]
+    assert first != second
+    before = await _preview(call, org, namespace, rows=7)
+    assert {first, second} <= {m["memory_id"] for c in before.values() for m in c["members"]}
+    return base, first, second
+
+
+async def _check_preview(call: Call, namespace: str, first: str, second: str) -> None:
+    after = await _ok(
+        call,
+        "memory.consolidate",
+        namespace,
+        {
+            "dry_run": True,
+            "min_age_seconds": 0,
+            "similarity_threshold": _THRESHOLD,
+            "limit": 1000,
+        },
+    )
+    proposed = {m["memory_id"] for c in after["consolidated"] for m in c["members"]}
+    assert proposed and proposed.isdisjoint({first, second})
+
+
+async def _other_ration(call: Call, namespace: str) -> str:
+    other = await _ok(
+        call,
+        "memory.set",
+        namespace,
+        {
+            "memory_key": "daily_ration",
+            "memory_type": "semantic",
+            "value": "The office cat Mog eats 90 g of kibble on weekdays.",
+            "classify": False,
+            "labels": [],
+            "wait_for_verdict": True,
+        },
+    )
+    return str(other["memory_id"])
+
+
 @pytest.mark.parametrize("weekend_key", ["cat_food", ""])
 async def test_a_pair_allowed_without_an_exception_stays_out_of_a_merge(
     call: Call,
@@ -212,29 +274,7 @@ async def test_a_pair_allowed_without_an_exception_stays_out_of_a_merge(
         org=org, namespace=namespace, agent=AGENT, base_url=control_plane_url, api_key=token
     ) as admin:
         await admin.namespaces.register(owner_email="test-suite")
-        await _seed(call, namespace)
-        base = (await _preview(call, org, namespace, rows=6))["cat_food"]
-        first = next(m["memory_id"] for m in base["members"] if m["memory_key"] == "cat_food")
-        second = (
-            await _ok(
-                call,
-                "memory.set",
-                namespace,
-                {
-                    "memory_key": weekend_key,
-                    "session_id": "weekends",
-                    "value": "The office cat Mog eats 90 g of kibble at 08:00 on weekends.",
-                    "entities": ["mog"],
-                    "classify": False,
-                    "memory_type": "semantic",
-                    "labels": [],
-                    "wait_for_verdict": True,
-                },
-            )
-        )["memory_id"]
-        assert first != second
-        before = await _preview(call, org, namespace, rows=7)
-        assert {first, second} <= {m["memory_id"] for c in before.values() for m in c["members"]}
+        base, first, second = await _weekend_pair(call, org, namespace, weekend_key)
         assert (
             await mark_peers_conflicted(
                 org=org, namespace=namespace, new_memory_id=second, peer_ids=[first]
@@ -261,19 +301,7 @@ async def test_a_pair_allowed_without_an_exception_stays_out_of_a_merge(
         if pg.enabled():
             await deliver_namespace(org, namespace)
         assert not (await admin.call("conflicts.list", {"fresh": True}))["rows"]
-        after = await _ok(
-            call,
-            "memory.consolidate",
-            namespace,
-            {
-                "dry_run": True,
-                "min_age_seconds": 0,
-                "similarity_threshold": _THRESHOLD,
-                "limit": 1000,
-            },
-        )
-        proposed = {m["memory_id"] for c in after["consolidated"] for m in c["members"]}
-        assert proposed and proposed.isdisjoint({first, second})
+        await _check_preview(call, namespace, first, second)
         assert await conflict_resolver.kept_session_ids(
             org, namespace, {first: rows[first]["content_sha256"]}, ch=stores
         ) == {first}
@@ -281,6 +309,131 @@ async def test_a_pair_allowed_without_an_exception_stays_out_of_a_merge(
         assert (answer["status"], answer["reason"]) == ("skipped", "changed")
 
 
+async def test_an_accepted_pair_stays_out_while_its_flags_await_delivery(
+    call: Call, org: str, namespace: str, stores: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both current versions arrived in ClickHouse before their previous dispute."""
+    from server.core import pg, pg_lease
+    from server.memory.api.models_conflicts import ConflictsResolveInput
+    from server.memory.app import conflicts_ops
+    from server.memory.app.conflicts import mark_peers_conflicted
+    from server.memory.app.pg_delivery import deliver_namespace
+    from server.memory.store import pg_memory, pg_publish
+    from server.settings import settings
+
+    if not pg.enabled():
+        pytest.skip("Postgres publishes memory history separately")
+    base, first, second = await _weekend_pair(call, org, namespace, "cat_food")
+    flagged: list[tuple[str, str, int]] = []
+    commit = pg_publish.commit
+
+    async def delay(rows: Any, **kw: Any) -> Any:
+        kw["follow_ups"] = True
+        return await commit(rows, **kw)
+
+    async def pending(c: Any, **kw: Any) -> None:
+        flagged.extend(c.seqs)
+        raise pg_lease.PublicationPending()
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(settings, "pg_publish_lease_seconds", 60)
+            patch.setattr(pg_publish, "commit", delay)
+            patch.setattr(pg_publish, "publish", pending)
+            assert (
+                await mark_peers_conflicted(
+                    org=org, namespace=namespace, new_memory_id=second, peer_ids=[first]
+                )
+                == "conflict"
+            )
+        assert len(flagged) == 2
+        assert await pg_memory.owing(flagged, pg_memory.MEMORY_ROW)
+        active: list[tuple[str, str, int]] = []
+
+        async def newest(c: Any, **kw: Any) -> None:
+            active.extend(c.seqs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(pg_publish, "publish", newest)
+            decision = ConflictsResolveInput(
+                org=org,
+                namespace=namespace,
+                memory_id=first,
+                peer_id=second,
+                decision="allow",
+                reason="Different weekend serving.",
+            )
+            assert (await conflicts_ops.handle_conflicts_resolve(decision)).resolved
+        assert len(active) == 2
+
+        async def sent() -> bool:
+            await deliver_namespace(org, namespace, [t[2] for t in active])
+            return not await pg_memory.owing(active, pg_memory.MEMORY_ROW)
+
+        await eventually(sent, max_wait=12, description="active heads published before flags")
+        assert await pg_memory.owing(flagged, pg_memory.MEMORY_ROW)
+        await _check_preview(call, namespace, first, second)
+        # A missing half of a comparison protects its peer as well.
+        await pg_memory.hand_over(flagged[:1], returned=True)
+
+        async def one_side_sent() -> bool:
+            await deliver_namespace(org, namespace, [flagged[0][2]])
+            return not await pg_memory.owing(flagged[:1], pg_memory.MEMORY_ROW)
+
+        await eventually(one_side_sent, max_wait=12, description="one of two flags delivered")
+        assert await pg_memory.unpublished_comparisons(org, namespace, [first, second]) == {
+            first,
+            second,
+        }
+        await _check_preview(call, namespace, first, second)
+        [answer] = await _apply(call, namespace, [base])
+        assert (answer["status"], answer["reason"]) == ("skipped", "changed")
+        assert await pg_memory.owing(flagged[1:], pg_memory.MEMORY_ROW)
+    finally:
+        await pg_memory.hand_over(flagged, returned=True)
+        await deliver_namespace(org, namespace)
+
+
+async def test_a_dispute_during_embedding_skips_the_whole_cluster(
+    call: Call, stores: Any, org: str, namespace: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The disputed memory is not the key where the summary would be written."""
+    from server.memory.api.models_admin import MemoryConsolidateApplyInput
+    from server.memory.app import consolidate, consolidate_apply
+    from server.memory.app.conflicts import mark_peers_conflicted
+
+    await _seed(call, namespace)
+    cat = (await _preview(call, org, namespace, rows=6))["cat_food"]
+    assert cat["canonical_key"] not in _CAT
+    food = next(m["memory_id"] for m in cat["members"] if m["memory_key"] == "cat_food")
+    other = await _other_ration(call, namespace)
+    embed = consolidate.document_vector
+    disputed = False
+
+    async def dispute(*args: Any, **kwargs: Any) -> Any:
+        nonlocal disputed
+        assert (
+            await mark_peers_conflicted(
+                org=org, namespace=namespace, new_memory_id=other, peer_ids=[food]
+            )
+            == "conflict"
+        )
+        disputed = True
+        return await embed(*args, **kwargs)
+
+    monkeypatch.setattr(consolidate, "document_vector", dispute)
+    apply = MemoryConsolidateApplyInput.model_validate(
+        {"org": org, "namespace": namespace, "agent": AGENT, "clusters": [cat]}
+    )
+    [answer] = (await consolidate_apply.handle_memory_consolidate_apply(apply)).clusters
+    assert disputed
+    assert (answer.status, answer.reason) == ("skipped", "changed")
+    live = await _live(call, namespace)
+    assert cat["canonical_key"] not in live
+    assert {k: live[k]["value"] for k in _CAT} == _CAT
+
+
+@pytest.mark.parametrize("wait", [False, True], ids=["timeout", "settled"])
 @pytest.mark.parametrize("resume", [False, True], ids=["new", "resume"])
 async def test_allow_in_progress_protects_the_peer_from_a_saved_merge(
     call: Call,
@@ -289,6 +442,7 @@ async def test_allow_in_progress_protects_the_peer_from_a_saved_merge(
     namespace: str,
     monkeypatch: pytest.MonkeyPatch,
     resume: bool,
+    wait: bool,
 ) -> None:
     """Apply a preview after settlement activates the source but before the exception lands."""
     from server.core import pg
@@ -324,20 +478,8 @@ async def test_allow_in_progress_protects_the_peer_from_a_saved_merge(
             assert first.reason == "members_left_live"
 
     # Start Allow both at the other key, outside the cluster.
-    other = await _ok(
-        call,
-        "memory.set",
-        namespace,
-        {
-            "memory_key": "daily_ration",
-            "memory_type": "semantic",
-            "value": "The office cat Mog eats 90 g of kibble on weekdays.",
-            "classify": False,
-            "labels": [],
-            "wait_for_verdict": True,
-        },
-    )
-    target, peer = other["memory_id"], ids["cat_food"]
+    other = await _other_ration(call, namespace)
+    target, peer = other, ids["cat_food"]
     assert (
         await mark_peers_conflicted(
             org=org, namespace=namespace, new_memory_id=target, peer_ids=[peer]
@@ -346,17 +488,34 @@ async def test_allow_in_progress_protects_the_peer_from_a_saved_merge(
     )
     publish = conflicts_ops._allow_pairs
     answers = []
+    waiting = asyncio.Event()
+    merge_keys = write_fence.merge_keys
+
+    def signal(*args: Any, **kwargs: Any) -> Any:
+        assert "cat_food" in args[2]
+        waiting.set()
+        return merge_keys(*args, **kwargs)
 
     async def apply_before_publish(*args: Any, **kwargs: Any) -> None:
         if pg.enabled():
             await deliver_namespace(org, namespace)
+        if wait:
+            # The merge has read the active rows. Finish the review before
+            # the merge takes their keys and checks the exception.
+            with monkeypatch.context() as patch:
+                patch.setattr(write_fence, "merge_keys", signal)
+                tasks.create_task(merge())
+                await asyncio.wait_for(waiting.wait(), timeout=10)
+            await publish(*args, **kwargs)
+            return
         # Use the store without waiting for the decision that this call has paused.
         with monkeypatch.context() as patch:
             patch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
-            answers.extend(
-                (await consolidate_apply.handle_memory_consolidate_apply(apply)).clusters
-            )
+            await merge()
         await publish(*args, **kwargs)
+
+    async def merge() -> None:
+        answers.extend((await consolidate_apply.handle_memory_consolidate_apply(apply)).clusters)
 
     monkeypatch.setattr(conflicts_ops, "_allow_pairs", apply_before_publish)
     decision = ConflictsResolveInput(
@@ -367,7 +526,8 @@ async def test_allow_in_progress_protects_the_peer_from_a_saved_merge(
         peer_id=peer,
         reason="The weekday portion is larger.",
     )
-    assert (await conflicts_ops.handle_conflicts_resolve(decision)).resolved
+    async with asyncio.TaskGroup() as tasks:
+        assert (await conflicts_ops.handle_conflicts_resolve(decision)).resolved
     [answer, unrelated] = answers
     assert unrelated.status == "applied" and sorted(unrelated.retired_keys) == sorted(_DEPLOY)
     assert answer.retired_keys == []

@@ -64,6 +64,7 @@ from server.memory.store.rows import (
     created_month,
     identity_key,
     key_in_namespace,
+    memory_head_state,
     next_version,
     row_field,
     version_over,
@@ -530,6 +531,38 @@ async def finish_followups[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
             note_budget_shape(shape)
 
 
+async def _live_source_guards(
+    rows: list[dict[str, Any]],
+    read: Sequence[MemoryRow | None],
+    sources: Sequence[tuple[str, int]],
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
+    ch: _CHClient | None,
+) -> dict[IdentityKey, MemoryRow | None]:
+    """Fence the summary's source heads on ClickHouse as Admission does on Postgres.
+
+    A change since the model read a member refuses the summary. Once we
+    locate the exact heads, checked_write holds them through the insert.
+    """
+    org, namespace = rows[0]["org"], rows[0]["namespace"]
+    expected = {identity_key(r): h for r, h in zip(rows, read, strict=True)}
+    guards = dict(guard_heads or {})
+    expected.update(guards)
+    wanted = dict(sources)
+    for name in key_names(namespace):
+        found = await heads_by_ids_for_write(org, name, list(wanted), ch=ch, strong=True)
+        for mid, head in found.items():
+            key = identity_key(head)
+            if head.version != wanted.pop(mid) or (
+                key in expected and memory_head_state(expected[key]) != memory_head_state(head)
+            ):
+                raise pg_memory.AdmissionContendedError("a source changed while it was read")
+            if key not in expected:
+                guards[key] = head
+        if not wanted:
+            return guards
+    raise pg_memory.AdmissionContendedError("a source is no longer live")
+
+
 async def _insert_clickhouse_copies(
     rows: list[dict[str, Any]],
     read: Sequence[MemoryRow | None],
@@ -640,6 +673,8 @@ async def insert_versions_over_heads(
     if not pg.enabled() or not rows:
         if caused:
             raise ValueError("only a Postgres commit enqueues the jobs it causes")
+        if live_sources and sources and rows:
+            guard_heads = await _live_source_guards(rows, read, sources, guard_heads, ch)
         return await _insert_clickhouse_copies(
             rows,
             read,

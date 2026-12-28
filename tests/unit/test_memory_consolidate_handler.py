@@ -1239,6 +1239,10 @@ def _canonical_writes(monkeypatch: pytest.MonkeyPatch, *heads: Any) -> list[dict
     async def _exceptions(*_a: Any, **_k: Any) -> list[Any]:
         return []
 
+    async def _comparisons(*_a: Any, **_k: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(consolidate.pg_memory, "unpublished_comparisons", _comparisons)
     monkeypatch.setattr("server.memory.store.pg_conflict_allowlist.peers", _exceptions)
     by_key = {h.memory_key: h for h in heads}
 
@@ -2590,9 +2594,9 @@ async def test_one_accepted_value_keeps_its_own_key(
     retired = await consolidate._retire_merged(
         _CH([]), _input(), cluster, summary=_existing("summary", "dog"), now_naive=_T0
     )
-    assert retired.left_live == (["dog_food"] if kept else [])
+    assert retired.left_live == (["dog_food", "dog_name"] if kept else [])
     assert (["chunks", "dog_food"] in batches) is not kept
-    assert ["chunks", "dog_name"] in batches
+    assert (["chunks", "dog_name"] in batches) is not kept
     assert checked[:-1] == [["dog_food", "dog_name"]] * (2 if kept else 1)
     assert checked[-1] == ["dog", "dog_food", "dog_name"]
 
@@ -2627,12 +2631,8 @@ async def test_a_retirement_retry_checks_for_a_review_since_its_first_attempt(
     retired = await consolidate._retire_merged(
         _CH([]), _input(), _two_row_cluster(), summary=_existing("summary", "dog"), now_naive=_T0
     )
-    if key == "dog":
-        assert retired.left_live == ["dog_food", "dog_name"] and not retired.ids
-        assert batches == [[_FOOD_ID, _NAME_ID]]
-    else:
-        assert retired.left_live == ["dog_food"] and retired.ids == [_NAME_ID]
-        assert ["chunks", "dog_food"] not in batches
+    assert retired.left_live == ["dog_food", "dog_name"] and not retired.ids
+    assert batches == [[_FOOD_ID, _NAME_ID]]
 
 
 def test_a_row_scoped_since_the_read_is_held() -> None:

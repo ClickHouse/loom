@@ -1341,13 +1341,19 @@ Resolve a conflict before you merge similar memories. The preview and the merge 
 out memories with an open conflict. **Allow both** also keeps each approved value at
 its own key, even when only one side would be in the cluster. If the keys match or one is
 empty, Loom checks that the pair was settled and both values still stand.
+If the decision arrived before its comparison, Loom waits for the missing
+history before it offers either memory.
 An exception by key protects later text too, until an admin removes it under
 **Conflicts**.
 If a member comes under review or receives an exception after the preview,
 `memory.consolidate_apply` skips its cluster as `changed`. Other clusters can still
 merge. If a reviewer is saving **Allow both**, Loom waits for that decision on
-either key. If the wait ends first, Loom leaves the sources in place. A summary
-already saved stays visible. Review the result and preview again.
+either key. When applying a preview it waits up to two seconds at a time and
+stops waiting after the first 30 seconds of the request.
+If the wait ends first or the reviewer allows both values, Loom
+leaves the group's remaining sources in place. A change to a source while Loom
+prepares the summary also stops the write. A summary already saved stays visible.
+Review the result and preview again.
 
 `memory.consolidate` leaves alone a cluster one of whose keys a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers:

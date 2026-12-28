@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+import time
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from server.core import lease_writes, leases
@@ -40,6 +42,19 @@ def _deletion_wait_s() -> float:
     return write_limit_s()
 
 
+_merge_deadline: ContextVar[float | None] = ContextVar("merge_deadline", default=None)
+
+
+@contextmanager
+def merge_wait_until(deadline: float) -> Iterator[None]:
+    """Keep waits for a reviewer inside the apply's time for starting clusters."""
+    token = _merge_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _merge_deadline.reset(token)
+
+
 def merge_keys(
     org: str, namespace: str, keys: Iterable[str], *, ch: _CHClient
 ) -> AbstractAsyncContextManager[bool]:
@@ -54,9 +69,12 @@ def merge_keys(
     for key in set(keys):
         encoded = json.dumps([org, scope, key], separators=(",", ":")).encode()
         names.append("memory_merge/" + hashlib.sha256(encoded).hexdigest())
-    # Match the 48-second work limit of the outer apply claim.
+    wait = _admission_wait_s()
+    if (deadline := _merge_deadline.get()) is not None:
+        # Leave time for other clusters and the last statement of the claim.
+        wait = min(wait, 2.0, max(0.0, deadline - time.monotonic()))
     return leases.holding_all(
-        names, ttl_s=120, wait_s=_admission_wait_s(), ch=_lease_client(ch), settle_writes=True
+        names, ttl_s=120, wait_s=wait, ch=_lease_client(ch), settle_writes=True
     )
 
 

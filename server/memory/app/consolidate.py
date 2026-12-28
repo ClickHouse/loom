@@ -74,6 +74,7 @@ from server.memory.store import (
     conflict_resolver,
     conflicts,
     consolidation_runs,
+    pg_memory,
     protection_gate,
     write_fence,
 )
@@ -596,11 +597,15 @@ async def _allowed_members(ch: Any, identity: _Identity, rows: list[dict[str, An
     )
     # The conflict check hashes the stored text. A prior summary may store another hash.
     keys = {k for k, _ in allowed}
-    kept = await conflict_resolver.kept_session_ids(
-        identity.org,
-        identity.namespace,
-        {str(r["memory_id"]): hash_text(r["content_sha256"]) for r in rows},
-        ch=ch,
+    hashes = {str(r["memory_id"]): hash_text(r["content_sha256"]) for r in rows}
+    # Read what is still owed before consulting the history it feeds.
+    kept = (
+        await pg_memory.unpublished_comparisons(identity.org, identity.namespace, list(hashes))
+        if pg.enabled()
+        else set()
+    )
+    kept.update(
+        await conflict_resolver.kept_session_ids(identity.org, identity.namespace, hashes, ch=ch)
     )
     for row in rows:
         key = str(row["memory_key"])
@@ -1060,11 +1065,10 @@ async def _write_canonical(
     key `_summary_target` picks; the vector under the commit's lease. A text that cannot be
     embedded raises `_EmbedFailed`, a label wider than the write limit `_LabelTooWide`,
     and a label whose state cannot be stored `_LabelPending`, before any key is claimed or
-    anything written. A merged row at the key changed since the read raises `_HeldSince`;
-    under Postgres, a merged row deleted, rewritten, redacted or erased before the commit
-    raises it too. A summary that repeats a value a forget or an erasure refused raises
-    `_Forgotten`, though an erased merged row at the summary's key still raises
-    `_HeldSince`."""
+    anything written. A change to any merged row before the commit raises
+    `_HeldSince`, even when the summary uses a different key. A summary that repeats
+    a value a forget or an erasure refused raises `_Forgotten`, though an erased
+    merged row at the summary's key still raises `_HeldSince`."""
     policy = await _summary_policy(input, canonical_value)
     sensitivity = _summary_sensitivity(cluster, canonical_value)
     high = sensitivity == "high"
@@ -1249,6 +1253,7 @@ async def _retire_batch(
     namespace: str,
     members: list[dict[str, Any]],
     *,
+    checked: list[dict[str, Any]],
     summary: memory_repo.MemoryRow,
     now_naive: datetime,
 ) -> _RetiredBatch | None:
@@ -1261,12 +1266,7 @@ async def _retire_batch(
     def _skip_held(row: memory_repo.MemoryRow) -> bool:
         mid = str(row.memory_id)
         member = merged[mid]
-        if (
-            mid in allowed
-            or int(row.version) != int(member["version"])
-            or _held_since(row, member)
-            or leaves(row)
-        ):
+        if int(row.version) != int(member["version"]) or _held_since(row, member) or leaves(row):
             held_ids.add(str(row.memory_id))
             return True
         return False
@@ -1275,21 +1275,16 @@ async def _retire_batch(
         versions[str(existing.memory_id)] = version = memory_repo.version_over(existing)
         return {"tombstoned_at": _ts, "expires_at": None, "version": version}
 
-    saved = summary.model_dump(include={"memory_id", "memory_key", "content_sha256"})
-    saved["value"] = memory_repo.stored_value_text(summary)
     summary_id = str(summary.memory_id)
-
-    # A review can activate a member without changing its text, then record
-    # an exception before we retry. Check the summary as well as each source.
-    checked = [saved, *members]
+    # A decision can land while a retry waits. Check the whole group,
+    # even when its members are stored under different names.
     keys = [str(row["memory_key"]) for row in checked]
     for _ in range(settings.pg_admission_rounds):
         try:
             async with write_fence.merge_keys(input.org, input.namespace, keys, ch=ch) as held:
                 if not held:
                     return None
-                allowed = await _allowed_members(ch, input, checked)
-                if summary_id in allowed:
+                if await _allowed_members(ch, input, checked):
                     return _RetiredBatch({}, set(ids))
                 leaves = await protection_gate.skipper(input.org, namespace, "delete", ch=ch)
                 await memory_repo.write_versions_by_ids(
@@ -1348,6 +1343,9 @@ async def _retire_merged(
             ch=ch,
         )
     merged_rows = [r for r in cluster if r is not kept]
+    saved = summary.model_dump(include={"memory_id", "memory_key", "content_sha256"})
+    saved["value"] = memory_repo.stored_value_text(summary)
+    checked = [saved, *merged_rows]
     by_name: dict[str, list[dict[str, Any]]] = {}
     for r in merged_rows:
         by_name.setdefault(str(r["namespace"]), []).append(r)
@@ -1356,7 +1354,9 @@ async def _retire_merged(
     held_ids: set[str] = set()
     contended: set[str] = set()
     for name, members in sorted(by_name.items()):
-        batch = await _retire_batch(ch, input, name, members, summary=summary, now_naive=now_naive)
+        batch = await _retire_batch(
+            ch, input, name, members, checked=checked, summary=summary, now_naive=now_naive
+        )
         if batch is None:
             contended.update(str(r["memory_id"]) for r in members)
         else:
