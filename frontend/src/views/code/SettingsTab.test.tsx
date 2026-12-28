@@ -79,6 +79,30 @@ describe("a branch's settings", () => {
     );
   });
 
+  it("shows the entry's fetch preference without claiming a fetch took place", async () => {
+    show();
+    await screen.findByRole("table", { name: "Repository settings" });
+    const heads = row("Repository settings", "Pull request heads");
+    expect(heads).toHaveTextContent("Enabled for this entry");
+    expect(heads).toHaveTextContent("The deployment must also allow fetching");
+  });
+
+  it("offers no local mirror settings for a shipped index", async () => {
+    answer({
+      ...SETTINGS,
+      indexer: "external",
+      applies: { ...SETTINGS.applies, git_extra_branches: "never", git_fetch_pr_heads: "never" },
+      at_default: ["git_extra_branches", "git_fetch_pr_heads"],
+    });
+    show();
+    await screen.findByRole("table", { name: "Repository settings" });
+    for (const label of ["Extra mirrored branches", "Pull request heads"]) {
+      const setting = row("Repository settings", label);
+      expect(setting).toHaveTextContent(/No local mirror.*Not configurable here/);
+      expect(setting).not.toHaveTextContent("(default)");
+    }
+  });
+
   it("says None for a list of namespaces and that only readable ones are listed", async () => {
     answer({ ...SETTINGS, depends_on: [] });
     show();

@@ -95,6 +95,20 @@ async def test_a_registry_entry_says_when_each_change_applies(status: Any) -> No
 
 
 @pytest.mark.asyncio
+async def test_a_shipped_index_has_no_local_fetch_settings(status: Any) -> None:
+    out = await status(_entry(source="registry", indexer="external", git_dir=""))
+    for field in ("access_token_stored", "git_extra_branches", "git_fetch_pr_heads"):
+        assert out.settings.applies[field] == "never"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["github.com", "altssh.gitlab.com", "bitbucket.org"])
+async def test_a_public_host_decides_the_forge(status: Any, host: str) -> None:
+    cfg = _entry(source="registry", git_remote=f"https://{host}/acme/app.git")
+    assert (await status(cfg)).settings.applies["forge"] == "never"
+
+
+@pytest.mark.asyncio
 async def test_no_secret_and_no_server_path_is_answered(status: Any) -> None:
     cfg = _entry(
         github_token=_SECRET,

@@ -504,8 +504,12 @@ The full answer of `code.index_status` holds the entry's settings in `settings`,
 repository added here and for an operator's entry: the remote, the branch, where the
 entry is defined (`config` or `registry`), the settings an add takes, and whether an
 access token is stored. `applies` says for each when a change takes effect: `at_once`,
-`next_pass`, `remove_add`, `configuration` for an operator's entry, or `never` for the
-access token of an entry that takes none; `at_default` names the ones at the value an
+`next_pass`, `remove_add`, `configuration` for an operator's entry, or `never` for a setting
+that does not apply. An external index has no local mirror, and a public host decides
+the forge for a registry entry. The entry's `git_fetch_pr_heads` is a preference.
+Fetching also requires the deployment to allow it.
+
+`at_default` names the ones at the value an
 entry that says nothing has: what `code.repo.add` stores when the call leaves the setting out,
 or for an operator's entry what this deployment gives an entry that leaves the key out. It answers no token, no git proxy identity and no path on
 the server (a remote that is one reads ''), and the remote without user info, query or

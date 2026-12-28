@@ -24,7 +24,7 @@ const APPLIES: Record<CodeSettingApplies, string> = {
   next_pass: "At the next indexing pass",
   remove_add: "By removing it and adding it again",
   configuration: "In the deployment's configuration",
-  never: "This entry takes none",
+  never: "Not configurable here",
 };
 
 const code = (text: string) => <span className="font-mono wrap-anywhere">{text}</span>;
@@ -96,13 +96,19 @@ const REPOSITORY: Row[] = [
     field: "git_extra_branches",
     name: "Extra mirrored branches",
     about: "Further branches the mirror fetches. This index does not include them.",
-    value: (s) => (s.git_extra_branches ? code(s.git_extra_branches) : "None"),
+    value: (s) =>
+      s.indexer === "external" ? "No local mirror" : s.git_extra_branches ? code(s.git_extra_branches) : "None",
   },
   {
     field: "git_fetch_pr_heads",
     name: "Pull request heads",
-    about: "Whether the mirror fetches the heads of open pull requests.",
-    value: (s) => (s.git_fetch_pr_heads ? "Fetched" : "Not fetched"),
+    about: "This entry can request the heads of open pull requests. The deployment must also allow fetching them.",
+    value: (s) =>
+      s.indexer === "external"
+        ? "No local mirror"
+        : s.git_fetch_pr_heads
+          ? "Enabled for this entry"
+          : "Disabled for this entry",
   },
 ];
 
@@ -177,7 +183,9 @@ function rows(of: Row[], s: CodeRepoSettings): TableRowType[] {
         label: (
           <span>
             {r.value(s)}
-            {s.at_default.includes(r.field) && <span className="text-text-muted"> (default)</span>}
+            {s.applies[r.field] !== "never" && s.at_default.includes(r.field) && (
+              <span className="text-text-muted"> (default)</span>
+            )}
           </span>
         ),
         overflowMode: "wrap",
