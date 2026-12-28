@@ -37,6 +37,7 @@ from server.memory.domain.search_types import (
 from server.memory.domain.sensitivity import reads_high
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.store import pg_memory
+from server.memory.store.lookups import held_by_copied_turns
 from server.observability import degradations
 from server.settings import settings
 
@@ -291,7 +292,8 @@ def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str) -> str:
     statement returns: the newest dates of each parent key's live rows, the classes they
     store (`provenance.chunk_class`), and whether one of them is an `external` row no
     attestation covers (`verified`), which probation reads for the chunk; a chunk whose
-    parent the read finds no row of joins 0."""
+    parent the read finds no row of joins 0, and is read by the turns it copies while
+    memory.ask's pool holds such rows out (`_judged`)."""
     return f"""
         LEFT JOIN (
             SELECT memory_key AS pd_memory_key,
@@ -662,7 +664,9 @@ class _ParentHeads:
     and one whose parent has none (session-only evidence, a memory.set chunk) stays. A
     chunk takes the classes of its parent key's live heads under any identity, whether one
     of them is an `external` head no attestation covers, and, when its session has no
-    digest, their newest dates, as ClickHouse's parent-date join gives them."""
+    digest, their newest dates, as ClickHouse's parent-date join gives them. A chunk whose
+    parent key has no live head takes no class and repeats no such head, as one the join
+    finds no row for."""
 
     def __init__(self, q: SearchQuery) -> None:
         self._q = q
@@ -795,18 +799,31 @@ async def _graph_stage_one(
     return rows[:want]
 
 
-async def _kept_by_heads(
-    heads: _ParentHeads | None, rows: list[dict[str, Any]], dropped: str
+async def _judged(
+    ch: _CHClient,
+    q: SearchQuery,
+    heads: _ParentHeads | None,
+    rows: list[dict[str, Any]],
+    dropped: str,
 ) -> list[dict[str, Any]]:
-    """Under Postgres (`heads`), `rows` less those of an unserved parent, dated and with
-    their parent's classes; on ClickHouse their statement did all three. A failed read
-    drops every row, noted as `dropped` in the search's `degraded`."""
-    if heads is None:
-        return rows
+    """`rows` as the leg serves them. Under Postgres (`heads`), less those of an unserved
+    parent, dated and with their parent's classes; on ClickHouse their statement did all
+    three. Then, while memory.ask's pool holds `external` rows out, a chunk with no live
+    parent is read by the turns it copies (`held_by_copied_turns`): one keyed read over
+    the parentless chunks of `rows`, which the statement cannot name before its parent
+    join ran. A failed read drops every row, noted as `dropped` in the search's
+    `degraded`: the class of a chunk it did not read is not known."""
+    if heads is not None:
+        try:
+            rows = heads.fill(await heads.keep(rows))
+        except Exception as e:  # noqa: BLE001 — the fact leg answers without the chunk rows
+            _heads_read_failed(dropped, e)
+            return []
     try:
-        return heads.fill(await heads.keep(rows))
+        return await held_by_copied_turns(rows, org=q.org, namespace=q.namespace, ch=ch)
     except Exception as e:  # noqa: BLE001 — the fact leg answers without the chunk rows
-        _heads_read_failed(dropped, e)
+        degradations.partial("memory.search", dropped, e)
+        log.warning("chunk leg: read of the turns its chunks copy failed, %s: %s", dropped, e)
         return []
 
 
@@ -971,7 +988,7 @@ async def _chunk_anchor_windows(
         except Exception as e:  # noqa: BLE001 — neighbour chunks are optional context around the hits
             degradations.partial("memory.search", "chunk_windows_dropped", e)
             log.warning("chunk leg: neighbour window read failed (served without): %s", e)
-    return await _kept_by_heads(heads, neighbor_rows, "chunk_windows_dropped")
+    return await _judged(ch, q, heads, neighbor_rows, "chunk_windows_dropped")
 
 
 def _chunk_neighbor_hit(r: dict[str, Any], q: SearchQuery, q_tokens: set[str]) -> SearchHit:
@@ -1195,7 +1212,7 @@ async def _search_memory_chunks(
     rows = sorted((r for r in rows if not int(r.get("is_neighbor") or 0)), key=_chunk_stage2_order)
     # Under Postgres the candidates' parents were read after stage 1; the window rows are
     # judged after the windows are read.
-    rows = await _kept_by_heads(heads, rows, "chunk_leg_dropped")
+    rows = await _judged(ch, q, heads, rows, "chunk_leg_dropped")
     if not rows:
         return []
 

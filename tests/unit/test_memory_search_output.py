@@ -3147,7 +3147,7 @@ async def test_a_weak_path_match_cannot_recover_its_text_through_a_later_read(
         sources.extend(hit.memory_key for hit in hits)
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                h.memory_key, f"passage {h.memory_key}", (0, 0), "external"
+                h.memory_key, f"passage {h.memory_key}", (0, 0), "external", False
             )
             for h in hits
         }
@@ -3842,7 +3842,7 @@ async def test_a_verified_phrase_never_lends_its_place_to_another_body(
         sources.extend(hit.memory_key for hit in hits)
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                h.memory_key, "The source passage.", (0, 0), "external"
+                h.memory_key, "The source passage.", (0, 0), "external", False
             )
             for h in hits
         }

@@ -531,11 +531,16 @@ async def test_pending_evidence_reads_the_identity_s_open_jobs(
     monkeypatch.setattr(pg_jobs, "pending_requests", _pending)
     reach = everyone("n")
     got = await pending_evidence.pending_batches(
-        org="o", namespace="n", scope=WHOLE_NAMESPACE, reach=reach, agent="*", user_id="-"
+        org="o",
+        namespace="n",
+        scope=WHOLE_NAMESPACE,
+        reach=reach,
+        held_out=True,
+        agent="*",
+        user_id="-",
     )
-    assert asked == [
-        {"agent": None, "user_id": None, "scope": WHOLE_NAMESPACE, "reach": reach, "limit": 20}
-    ]
+    scoped = {"agent": None, "user_id": None, "scope": WHOLE_NAMESPACE, "reach": reach}
+    assert asked == [{**scoped, "held_out": True, "limit": 20}]
     assert got == [
         {
             "queue_id": JOB_ID.hex,
@@ -544,9 +549,7 @@ async def test_pending_evidence_reads_the_identity_s_open_jobs(
             "enqueued_at": "2026-09-12 10:00:00",
         }
     ]
-    turns = pending_evidence.rank_pending_turns(
-        "Which week was Lisbon", got, held_out=True, max_turns=1
-    )
+    turns = pending_evidence.rank_pending_turns("Which week was Lisbon", got, max_turns=1)
     assert turns and "Lisbon" in turns[0].content
 
 
@@ -595,6 +598,41 @@ async def test_the_pending_read_chooses_jobs_inside_the_read_scope_and_the_sessi
     assert f"{owner} <> ''" in chosen
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["hold_on", "hold_off"])
+async def test_the_pending_read_chooses_no_job_that_declared_external_under_the_hold(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """The statement that chooses an ask's waiting jobs compares the class a job's
+    request declared inside the limited select, as the ClickHouse authority's does,
+    while the ask holds `external` rows out of its pool: a held job is none of the jobs
+    the read is limited to. With the hold off the statement names no class. Fails when
+    the hold is read after the limit, where held jobs fill it."""
+    sent: list[str] = []
+
+    async def _fetch(statement: str, *args: Any) -> list[Any]:
+        sent.append(statement)
+        return []
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    with reader_of(monkeypatch, "o", "n", recording=True):
+        read = await pending_evidence.pending_evidence_for(
+            "Which week was Lisbon",
+            org="o",
+            namespace="n",
+            agent=None,
+            user_id="u1",
+            held_out=held,
+        )
+    assert read == []
+    (statement,) = sent
+    chosen = statement.split("(SELECT j.org, j.id FROM loom.jobs j WHERE ", 1)[1]
+    chosen = chosen.split(" ORDER BY ", 1)[0]
+    declared = "(j.payload #>> ARRAY['users', j.user_id, 'source_class'])"
+    assert (f" AND {declared} IS DISTINCT FROM 'external'" in chosen) is held
+    assert statement.count("'external'") == int(held)
+    assert statement.count("source_class") == int(held)
+
+
 @pytest.mark.parametrize(
     ("floor_s", "bound"),
     [(1_750_000_000, [["n"], [1_750_000_000]]), (0, [])],
@@ -621,6 +659,7 @@ async def test_the_pending_read_chooses_no_job_enqueued_before_the_retention_win
         user_id=None,
         scope=WHOLE_NAMESPACE,
         reach=kept_since(everyone("n"), floor_s),
+        held_out=False,
         limit=20,
     )
     ((statement, args),) = sent
@@ -661,7 +700,14 @@ async def test_a_writer_postgres_cannot_store_owns_no_waiting_job(
     monkeypatch.setattr(pg, "fetch", _fetch)
     reach = dataclasses.replace(mine_only("n"), mine=mine)
     await pg_jobs.pending_requests(
-        "o", "n", agent=None, user_id=None, scope=WHOLE_NAMESPACE, reach=reach, limit=20
+        "o",
+        "n",
+        agent=None,
+        user_id=None,
+        scope=WHOLE_NAMESPACE,
+        reach=reach,
+        held_out=False,
+        limit=20,
     )
     ((*_, every, own, writers, _limit),) = sent
     assert (every, own, writers) == bound
@@ -722,7 +768,12 @@ async def test_a_filter_postgres_cannot_store_reads_nothing(
         named = {k: v for k, v in asked.items() if k != "session_id"}
         assert await q.pending_count(org="o", namespace="n", **named) == 0
         waiting = await pending_evidence.pending_batches(
-            org="o", namespace="n", scope=WHOLE_NAMESPACE, reach=everyone("n"), **named
+            org="o",
+            namespace="n",
+            scope=WHOLE_NAMESPACE,
+            reach=everyone("n"),
+            held_out=True,
+            **named,
         )
         assert waiting == []
     own = await q.list_own_status(

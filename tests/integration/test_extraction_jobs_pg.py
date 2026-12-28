@@ -146,7 +146,7 @@ async def test_a_request_is_stored_as_a_job_and_reads_back_at_each_state(dsn: st
     assert await q.pending_count(org=ORG, namespace=NS, agent="a", user_id="u1") == 1
     assert await q.pending_count(org=ORG, namespace=NS, user_id="u2") == 0
     (batch,) = await pending_evidence.pending_batches(
-        org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, reach=everyone(NS)
+        org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, reach=everyone(NS), held_out=True
     )
     assert json.loads(batch["payload"])["messages"][0]["content"] == "I moved to Lisbon last week"
 
@@ -180,7 +180,11 @@ async def test_a_name_postgres_cannot_store_reads_no_job(dsn: str) -> None:
     assert await q.list_status(org=ORG, namespace=NS, agent="\ud800", scope=WHOLE_NAMESPACE) == []
     assert await q.pending_count(org=ORG, namespace=NS, user_id="u\x00") == 0
     waiting = await pending_evidence.pending_batches(
-        org=ORG, namespace="n\x00", scope=WHOLE_NAMESPACE, reach=everyone("n\x00")
+        org=ORG,
+        namespace="n\x00",
+        scope=WHOLE_NAMESPACE,
+        reach=everyone("n\x00"),
+        held_out=True,
     )
     assert waiting == []
     with pytest.raises(ValidationError):
@@ -201,7 +205,7 @@ async def test_an_ask_s_waiting_read_chooses_jobs_in_the_read_scope_and_the_sess
 
     async def read(scope: ReadFilters, reach: Reach) -> set[str]:
         waiting = await pending_evidence.pending_batches(
-            org=ORG, namespace=NS, scope=scope, reach=reach
+            org=ORG, namespace=NS, scope=scope, reach=reach, held_out=True
         )
         return {batch["queue_id"] for batch in waiting}
 
@@ -238,13 +242,40 @@ async def test_an_ask_s_waiting_read_chooses_no_job_enqueued_before_the_retentio
     async def read(days: int) -> set[str]:
         start = int((datetime.now(UTC) - timedelta(days=days)).timestamp()) if days else 0
         waiting = await pending_evidence.pending_batches(
-            org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, reach=kept_since(everyone(NS), start)
+            org=ORG,
+            namespace=NS,
+            scope=WHOLE_NAMESPACE,
+            reach=kept_since(everyone(NS), start),
+            held_out=True,
         )
         return {batch["queue_id"] for batch in waiting}
 
     assert await read(7) == {new}
     assert await read(30) == {old, new}
     assert await read(0) == {old, new}
+
+
+async def test_an_ask_s_waiting_read_chooses_no_job_that_declared_external_under_the_hold(
+    dsn: str,
+) -> None:
+    """While an ask holds `external` rows out, a job whose request declared `external` is
+    none of the jobs its waiting read is limited to, as a batch that declared it is none
+    under the ClickHouse authority: twenty such jobs enqueued after a job that declared no
+    class leave that job among the twenty read, with one that declared `imported`. With
+    the hold off the read is of the newest twenty, whatever they declared."""
+    kept = await _enqueue()
+    copied = await _enqueue(session_id="s2", source_class="imported")
+    await _age([kept, copied], "1 hour")
+    held = {await _enqueue(session_id=f"x{n}", source_class="external") for n in range(20)}
+
+    async def read(held_out: bool) -> set[str]:
+        waiting = await pending_evidence.pending_batches(
+            org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, reach=everyone(NS), held_out=held_out
+        )
+        return {batch["queue_id"] for batch in waiting}
+
+    assert await read(True) == {kept, copied}
+    assert await read(False) == held
 
 
 async def test_the_claim_serves_each_org_in_turn(dsn: str) -> None:

@@ -8,7 +8,9 @@ import re
 from typing import Any
 
 from server.core import label_scope, pg
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, _Reads
+from server.memory.domain import probation
+from server.memory.domain.search_types import split_chunk_key
 
 # --- The cosine-ordered fact read reaches the vector through a keyed re-read ---
 #
@@ -185,10 +187,12 @@ async def with_parent_classes(
     (`provenance.chunk_class`), `[]` for a chunk with no parent key or none the read finds,
     and `parent_unattested_external`: whether one of those rows is an `external` row no
     attestation covers (`verified`), which memory.ask's probation reads for the chunk, as
-    the chunk leg names it; false for a chunk whose parent the read finds no row of. One
-    keyed read over the parent keys `rows` name, after the chunk reads: the parent keys
-    bound as constants let the `memory_key` skip index prune, where a join keyed by a chunk
-    read's subquery would run its scan of the chunks' text a second time.
+    the chunk leg names it. For a chunk whose parent the read finds no row of it is false,
+    unless the ask's pool holds such rows out and the chunk copies an `external` turn
+    (`held_by_copied_turns`). One keyed read over the parent keys `rows` name, after the
+    chunk reads: the parent keys bound as constants let the `memory_key` skip index prune,
+    where a join keyed by a chunk read's subquery would run its scan of the chunks' text a
+    second time.
 
     Under the Postgres authority the read is of the heads (`pg_memory.parent_heads`), as
     the chunk leg's is: a long `memory.set` value's chunks reach ClickHouse once the write
@@ -230,7 +234,87 @@ async def with_parent_classes(
     for r in rows:
         classes, unattested = parents.get(str(r.get("parent_memory_key") or ""), ([], False))
         out.append({**r, "parent_classes": classes, "parent_unattested_external": unattested})
-    return out
+    return await held_by_copied_turns(out, org=org, namespace=namespace, ch=ch)
+
+
+# The chunks among `{chunks}` that copy a turn whose evidence row stores the class
+# memory.ask's probation holds. A link names its chunk by the lead of its table's sorting
+# key and is read under FINAL, where a retired link's tombstone wins. The turns are read
+# by id in the chunks' namespaces with no FINAL, each by the class of its latest version,
+# and no text column is read: the statement serves no row.
+_COPIED_HELD_SQL = f"""
+    SELECT namespace, session_id, chunk_index
+    FROM loom.memory_chunk_sources FINAL
+    WHERE org = {{org:String}}
+      AND namespace IN {{nss:Array(String)}}
+      AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
+      AND tombstoned_at IS NULL
+      AND evidence_id IN (
+          SELECT evidence_id
+          FROM loom.memory_evidence
+          WHERE org = {{org:String}}
+            AND namespace IN {{nss:Array(String)}}
+            AND evidence_id IN (
+                SELECT evidence_id
+                FROM loom.memory_chunk_sources
+                WHERE org = {{org:String}}
+                  AND namespace IN {{nss:Array(String)}}
+                  AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
+                  AND evidence_id IS NOT NULL
+            )
+          GROUP BY evidence_id
+          HAVING argMax(source_class, created_at) = '{probation.HELD_TURN_CLASS}'
+      )
+    GROUP BY namespace, session_id, chunk_index
+"""
+
+
+async def held_by_copied_turns(
+    rows: list[dict[str, Any]], *, org: str, namespace: str, ch: _Reads | None = None
+) -> list[dict[str, Any]]:
+    """`rows`, chunk rows that carry `parent_classes`, as memory.ask's probation reads them
+    while its pool holds `external` rows out (`probation.held_out`). A chunk the parent
+    read found no live row for stands behind no memory, so it is read by the turns it
+    copies: its `parent_unattested_external` is set when the evidence row of one of them
+    stores `external`, as that turn is held on every other path. A chunk with a live
+    parent stays as its parent read it. One keyed read over the parentless chunks of
+    `rows`, in ClickHouse under both authorities, where the chunks, their links and the
+    turns are stored; none when `rows` hold no such chunk or the hold is off. A row that
+    names no `namespace` is one of `namespace`.
+
+    The turns a chunk copies are known only from its links (`loom.memory_chunk_sources`),
+    so a chunk is kept while no live link of it names an `external` turn's evidence row:
+    one served before its links are readable (they are written after the chunk and their
+    insert is not waited for), and one whose links name no turn, as when the request's
+    evidence rows were not written or the chunk was imported. A link names its chunk by
+    session and index, which repeat across writers, so a chunk is held by the turns any
+    chunk of its session and index copies in its namespace, as a chunk takes the classes
+    of its parent key's rows under any identity. A key whose last field is no `UInt32`,
+    the type of a chunk's index, names no chunk and is left out of the read."""
+    if not probation.held_out():
+        return rows
+    parentless: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
+    for r in rows:
+        session, index = split_chunk_key(str(r.get("memory_key") or ""))
+        if index is not None and 0 <= index < 2**32 and not r.get("parent_classes"):
+            stored = str(r.get("namespace") or namespace)
+            parentless.setdefault((stored, session, index), []).append(r)
+    if not parentless:
+        return rows
+    ch = ch or _default_client()
+    copies = await ch.query_all(
+        _COPIED_HELD_SQL,
+        params={
+            "org": org,
+            "nss": sorted({stored for stored, _session, _index in parentless}),
+            "chunks": sorted({(session, index) for _stored, session, index in parentless}),
+        },
+    )
+    for c in copies:
+        held = (str(c["namespace"]), str(c["session_id"]), int(c["chunk_index"]))
+        for r in parentless.get(held, ()):
+            r["parent_unattested_external"] = True
+    return rows
 
 
 async def find_chunks_by_identifier(

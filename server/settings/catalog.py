@@ -5980,7 +5980,8 @@ class MemoryAskSettings(BaseModel):
     # memory.ask keeps declared-external, unattested rows out of the synthesis pool and the
     # derived aggregate its searches compute (they still surface as hits), the chunks,
     # session digests, observations and shared-scope lifted facts that repeat one out of the
-    # pool, and the raw conversation turns stored or queued as external out of synthesis.
+    # pool, and the raw conversation turns stored or queued as external, with the chunks of
+    # no live memory row that copy one, out of synthesis.
     # Off = they are synthesized and counted like any other row.
     memory_ask_exclude_unverified_external: Annotated[bool, LIVE] = True
 

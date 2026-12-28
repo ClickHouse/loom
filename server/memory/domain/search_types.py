@@ -489,6 +489,21 @@ def row_namespace(row: Mapping[str, Any]) -> str:
     return str(row.get("namespace") or "")
 
 
+def split_chunk_key(memory_key: str) -> tuple[str, int | None]:
+    """`chunk:<session_id>:<chunk_index>` → (session_id, chunk_index); ("", None)
+    when the key is not a chunk id. The session id keeps its own colons."""
+    if not memory_key.startswith("chunk:"):
+        return "", None
+    body = memory_key[len("chunk:") :]
+    session_id, sep, idx_s = body.rpartition(":")
+    if not sep or not session_id:
+        return "", None
+    try:
+        return session_id, int(idx_s)
+    except ValueError:
+        return "", None
+
+
 @dataclass(frozen=True)
 class ParkedLabelRow:
     """What a later page's label test (`guidance.label_withheld`) reads of a parked row,

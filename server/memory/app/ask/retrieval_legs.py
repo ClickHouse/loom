@@ -109,7 +109,7 @@ async def _pending_evidence_stage(search_input: Any, question: str, *, held_out:
     scope has extraction batches in flight, the turns they hold are read as raw
     rows for the pool, so the answer knows what was just said. LLM-free, bounded,
     fail-open. Returns those rows ([] when nothing was pending), less the turns
-    of the batches probation holds when `held_out` (`rank_pending_turns`)."""
+    of the batches probation holds when `held_out` (`pending_batches`)."""
     from server.settings import settings as _settings
 
     try:

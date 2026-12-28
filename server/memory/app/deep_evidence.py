@@ -200,14 +200,18 @@ async def select_candidates(
 # whose newest version the request's label condition admits, since a record can cite a memory
 # its reader may not read, and inside a narrowed read's predicates (`in_scope`). A record that
 # cites a memory need not share its key: `own_key` says whether a hit names the memory by it.
+# `memory_held` says whether the newest version of the link's memory is an `external` row
+# no attestation covers, read from the rows the terms already name: a record's class is its
+# own, not that of the memory it cites or of the writer's row it stands for.
 def _links_sql(by_key: Sequence[MemoryTerm], by_id: Sequence[MemoryTerm], in_scope: str) -> str:
     return f"""
-        SELECT memory_key, toString(memory_id) AS memory_id, own_key, support_type,
+        SELECT memory_key, toString(memory_id) AS memory_id, own_key, memory_held, support_type,
                char_start, char_end, toString(evidence_id) AS evidence_id
         FROM (
             SELECT memory_key, memory_id, support_type, char_start, char_end, evidence_id,
                    tombstoned_at,
-                   {links_of(by_key, in_scope)} AS own_key
+                   {links_of(by_key, in_scope)} AS own_key,
+                   {links_of([*by_key, *by_id], in_scope, held=True)} AS memory_held
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
@@ -267,6 +271,7 @@ def join_links_to_evidence(
                 "memory_key": str(link.get("memory_key") or ""),
                 "memory_id": str(link.get("memory_id") or ""),
                 "own_key": bool(link.get("own_key")),
+                "memory_held": bool(link.get("memory_held")),
                 "support_type": str(link.get("support_type") or ""),
                 "scoped_span": char_end > char_start + 1,
                 "role": str(ev.get("role") or ""),
@@ -300,9 +305,10 @@ def _unheld_rows(
 ) -> list[dict[str, Any]]:
     """The joined `rows` less those whose turn probation holds
     (`probation.turn_is_probationary`): one whose evidence row stores `external`, and one
-    whose row stores no class Loom knows when a hit the turn is shown under names
-    `external`. A key repeats across writers, so such a turn of any row of that key is
-    left out."""
+    whose row stores no class Loom knows when the memory it is linked to is an `external`
+    row no attestation covers (`memory_held`) or a hit the turn is shown under names
+    `external`. A key repeats across writers, so such a turn of any row of a key a hit
+    names `external` is left out."""
     external = {
         str(getattr(h, "memory_key", "") or "")
         for h in hits
@@ -313,7 +319,8 @@ def _unheld_rows(
         for row in rows
         if not turn_is_probationary(
             row["source_class"],
-            behind_external=any(key in external for key in _shown_keys(row, cited)),
+            behind_external=row["memory_held"]
+            or any(key in external for key in _shown_keys(row, cited)),
         )
     ]
 

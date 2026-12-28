@@ -857,7 +857,7 @@ async def test_the_when_evidence_pass_recalls_no_turn_that_reads_as_a_credential
     import server.memory.app.recall as recall
     from server.memory.app import ask_when_evidence as awe
 
-    async def fake_recall(_: Any) -> SimpleNamespace:
+    async def fake_recall(_: Any, **_named: Any) -> SimpleNamespace:
         return SimpleNamespace(
             turns=[
                 SimpleNamespace(role="user", observed_at="2026-01-02", content=_PLAIN),

@@ -1361,7 +1361,7 @@ async def _retry_memory_chunks(
 ) -> None:
     rows = await ch.query_all(
         """
-        SELECT role, content, user_id
+        SELECT role, content, user_id, toString(evidence_id) AS evidence_id
         FROM (
             SELECT role, content, user_id, observed_at, evidence_id, tombstoned_at
             FROM loom.memory_evidence
@@ -1382,13 +1382,13 @@ async def _retry_memory_chunks(
             "source": failure.source_resource_id,
         },
     )
+    turns = [row for row in rows if str(row.get("content") or "").strip()]
+    if not turns:
+        raise ValueError("memory_chunks retry requires source evidence rows")
     msgs = [
         {"role": str(row.get("role") or "user"), "content": str(row.get("content") or "")}
-        for row in rows
-        if str(row.get("content") or "").strip()
+        for row in turns
     ]
-    if not msgs:
-        raise ValueError("memory_chunks retry requires source evidence rows")
     # The chunks belong to the end user the source turns were written under;
     # turns of one source under several users leave the sentinel (a
     # user-bounded read then excludes the chunks rather than guess).
@@ -1409,10 +1409,13 @@ async def _retry_memory_chunks(
         },
     )()
     with customer.attributed(replace(customer.attribution(), user_id=user_id)):
+        # Each message's evidence row, so the links name the turns a chunk copies, as the
+        # first write's do.
         await write_memory_chunks(
             retry_input,
             msgs,
             parent_memory_keys=failure.memory_keys,
+            evidence_ids=[str(row.get("evidence_id") or "") for row in turns],
         )
 
 
