@@ -1503,8 +1503,8 @@ async def test_an_edge_is_masked_by_the_item_a_namespace_asserting_its_link_stor
     a search hit, with one values read that names `team`'s five items. The one page of
     links reads each namespace's heads once: `pub`'s of the four other ends, and `team`'s
     of the four and of `Q`, and the alias read is made once for the page, not once a
-    link. Fails when an edge records, at the address its link is read from, the item
-    read alone, or when the item there is looked up once for each link."""
+    link. Fails when an edge records, at the address its link is read from, the item read
+    alone, or when the item there is looked up once for each link."""
     classed = _held_in_both(world, monkeypatch)
     others = [P, R, S, T]
     for uri in others:
