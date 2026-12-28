@@ -225,6 +225,27 @@ async def test_a_read_after_the_quiesce_waits_out_a_rate_limit(
     assert len(answers) == 1
 
 
+async def test_the_readback_asks_for_a_document_of_each_namespace_in_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The preload names its documents in blocks of one namespace, whose read rate has a
+    limit."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    asked: list[str] = []
+
+    async def call(_url: str, _op: str, body: dict[str, Any], **_: Any) -> Answer:
+        asked.append(body["namespace"])
+        return Answer(200, {"version": 1})
+
+    monkeypatch.setattr(load.client, "call", call)
+    writes = [
+        Write(n, "knowledge.upsert", "fg-a", f"ns-{n // 3}", f"loom://doc-{n}") for n in range(6)
+    ]
+    _, docs = await load.readback(set(), writes)
+    await load.client.close()
+    assert asked == ["ns-0", "ns-1"] * 3 and len(docs) == 6
+
+
 @pytest.mark.parametrize(
     ("answer", "reason"),
     [

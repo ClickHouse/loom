@@ -155,7 +155,7 @@ class Runner:
         end = time.monotonic() + 180
         while True:
             sent = self.wl.ledger.erasures[self.erasures_from :]
-            states = [str((await self.wl.listed(e)).get("status") or "") for e in sent]
+            states = [str((await self.wl.listed(e) or {}).get("status") or "") for e in sent]
             if sent and all(states):
                 break
             if time.monotonic() > end:

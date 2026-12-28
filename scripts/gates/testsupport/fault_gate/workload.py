@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import itertools
 import json
 import math
 import random
@@ -679,10 +680,11 @@ class Workload:
                 )
                 if a.status not in (429, 503) or a.unknown:
                     return
+            # A row the refused request still wrote is there by the time it is sent again.
+            await asyncio.sleep(2.0)
             row = await self.listed(e, server)
             if row or time.monotonic() > end:
                 return
-            await asyncio.sleep(2.0)
 
     async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
         from loom.erasure import speaker_request_from_preview
@@ -1129,9 +1131,12 @@ class Workload:
             for s, keys in by_scope.items()
             for i in range(0, len(keys), 1000)
         ]
-        # By document, so the calls spread over the orgs and namespaces, whose read rates each
-        # have a limit.
-        jobs += [doc(*d) for d in sorted(docs, key=lambda d: (d[2].rsplit("/", 1)[-1], d))]
+        # One document of each namespace in turn: each namespace's read rate has a limit.
+        by_namespace: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for org, ns, uri in sorted(docs):
+            by_namespace[(org, ns)].append(uri)
+        turns = itertools.zip_longest(*([(*n, u) for u in us] for n, us in by_namespace.items()))
+        jobs += [doc(*d) for turn in turns for d in turn if d is not None]
         await asyncio.gather(*jobs)
         return memory, documents
 

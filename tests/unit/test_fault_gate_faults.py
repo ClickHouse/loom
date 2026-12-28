@@ -6,6 +6,7 @@ the only entry of a table's log has not caught up."""
 from __future__ import annotations
 
 import threading
+from types import SimpleNamespace
 from typing import Any, cast
 
 from scripts.gates.testsupport.fault_gate.deployment import (
@@ -130,3 +131,17 @@ def test_a_replica_is_judged_on_its_own_rows_while_the_other_does_not_answer() -
     assert replicas.caught_up(1) and not replicas.caught_up(2)
     replicas.rows = {1: [("memory", 1, 8, 7)]}
     assert not replicas.caught_up(1)
+
+
+async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:
+    erasure = Erasure(1, "user_id", "fg-a", "u-1", 1.0)
+    answers: list[dict[str, Any] | None] = [None, {}, {"status": "in_progress"}]
+
+    async def listed(e: Erasure) -> dict[str, Any] | None:
+        return answers.pop(0)
+
+    workload = SimpleNamespace(ledger=SimpleNamespace(erasures=[erasure]), listed=listed)
+    runner = Runner(_Replicas({}), cast(Workload, workload), 0)
+    runner.phase = "F5"
+    await runner.until_sagas_registered()
+    assert runner.report["faults"]["F5"]["sagas_at_kill"] == {"user_id": "in_progress"}
