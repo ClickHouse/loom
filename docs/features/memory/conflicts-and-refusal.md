@@ -1337,6 +1337,16 @@ A `dry_run` call makes the same LLM call per cluster, writes no memory, and reco
 consolidation run and no `loom.memory_drops` row. A merging call asks the model again, so
 its merges can differ from the preview.
 
+Resolve a conflict before you merge similar memories. The preview and the merge leave
+out memories with an open conflict. **Allow both** also keeps each approved value at
+its own key, even when only one side would be in the cluster. If the keys match or one is
+empty, Loom checks that the pair was settled and both values still stand.
+An exception by key protects later text too, until an admin removes it under
+**Conflicts**.
+If a member comes under review or receives an exception after the preview,
+`memory.consolidate_apply` skips its cluster as `changed`. Other clusters can still
+merge. Preview again after the review.
+
 `memory.consolidate` leaves alone a cluster one of whose keys a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers:
 it asks the model nothing for it, in a `dry_run` too, counts it in

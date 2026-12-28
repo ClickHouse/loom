@@ -325,9 +325,28 @@ async def _finish(
         return _answer(sent, SKIPPED, CHANGED)
     if not left:
         return _answer(sent, ALREADY_APPLIED, canonical_key=canonical_key)
+    # The earlier write may have stopped after saving its summary. Do
+    # not retire sources behind a summary that has since entered review.
+    if summary.status != "active" or summary.requires_review or summary.redacted_at is not None:
+        return _answer(sent, SKIPPED, CHANGED)
     # A different repository can produce the same summary key and text.
-    stored = summary.model_dump(include={"memory_type", "files", "tags"})
+    stored = summary.model_dump(
+        include={"memory_type", "files", "tags", "memory_id", "memory_key", "content_sha256"}
+    )
     if not consolidate._compatible_cluster(left, stored=stored):
+        return _answer(sent, SKIPPED, CHANGED)
+    # An earlier summary can be a member with exactly the proposed key and
+    # value. If review now excludes it, this is not a retirement to resume.
+    if holder not in previewed and any(
+        m.memory_id == holder
+        and m.memory_key == canonical_key
+        and m.content_sha256 == hash_text(summary.content_sha256)
+        for m in sent.members
+    ):
+        return _answer(sent, SKIPPED, CHANGED)
+    # _summary_there matched this exact text to the current summary.
+    stored["value"] = sent.canonical_value
+    if await consolidate._allowed_members(ch, input, [stored]):
         return _answer(sent, SKIPPED, CHANGED)
     if any(cover.covers(str(r["memory_key"])) for r in left):
         return _answer(sent, SKIPPED, CHECKS_REQUIRED)

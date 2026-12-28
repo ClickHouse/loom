@@ -76,7 +76,7 @@ async def _ok(call: Call, op: str, namespace: str, body: dict[str, Any]) -> dict
 
 async def _set(call: Call, namespace: str, key: str, value: str, entity: str) -> None:
     body = {"memory_key": key, "value": value, "memory_type": "semantic", "entities": [entity]}
-    sent = {"namespace": namespace, "agent": AGENT, **body, "classify": False}
+    sent = {"namespace": namespace, "agent": AGENT, **body, "classify": False, "labels": []}
     for _ in range(20):
         r = await call("memory.set", sent)
         # Under Postgres, writes sent at once to one namespace are told to retry: one
@@ -189,6 +189,183 @@ async def test_choosing_one_of_two_clusters_stores_its_text_and_leaves_the_other
     assert sorted(run["source_memory_ids"]) == sorted(m["memory_id"] for m in cat["members"])
 
 
+@pytest.mark.parametrize("weekend_key", ["cat_food", ""])
+async def test_a_pair_allowed_without_an_exception_stays_out_of_a_merge(
+    call: Call,
+    stores: Any,
+    org: str,
+    namespace: str,
+    control_plane_url: str,
+    mint_test_token: Any,
+    weekend_key: str,
+) -> None:
+    """The pair has no key exception. Even a preview with only one member must leave it alone."""
+    from loom import Agent
+
+    from server.core import pg
+    from server.memory.app.conflicts import mark_peers_conflicted
+    from server.memory.app.pg_delivery import deliver_namespace
+    from server.memory.store import conflict_resolver
+
+    token = mint_test_token(org=org, namespaces=[namespace], roles=["writer", "admin"])
+    async with Agent(
+        org=org, namespace=namespace, agent=AGENT, base_url=control_plane_url, api_key=token
+    ) as admin:
+        await admin.namespaces.register(owner_email="test-suite")
+        await _seed(call, namespace)
+        base = (await _preview(call, org, namespace, rows=6))["cat_food"]
+        first = next(m["memory_id"] for m in base["members"] if m["memory_key"] == "cat_food")
+        second = (
+            await _ok(
+                call,
+                "memory.set",
+                namespace,
+                {
+                    "memory_key": weekend_key,
+                    "session_id": "weekends",
+                    "value": "The office cat Mog eats 90 g of kibble at 08:00 on weekends.",
+                    "entities": ["mog"],
+                    "classify": False,
+                    "memory_type": "semantic",
+                    "labels": [],
+                    "wait_for_verdict": True,
+                },
+            )
+        )["memory_id"]
+        assert first != second
+        before = await _preview(call, org, namespace, rows=7)
+        assert {first, second} <= {m["memory_id"] for c in before.values() for m in c["members"]}
+        assert (
+            await mark_peers_conflicted(
+                org=org, namespace=namespace, new_memory_id=second, peer_ids=[first]
+            )
+            == "conflict"
+        )
+        if pg.enabled():
+            await deliver_namespace(org, namespace)
+        flags = (await admin.call("conflicts.list", {"fresh": True}))["rows"]
+        rows = {r["memory_id"]: r for r in flags}
+        assert set(rows) == {first, second}
+        resolved = await admin.call(
+            "conflicts.resolve",
+            {
+                "decision": "allow",
+                "memory_id": first,
+                "peer_id": second,
+                "approved_sha256": rows[first]["content_sha256"],
+                "peer_approved_sha256": rows[second]["content_sha256"],
+                "reason": "The weekend portion is larger.",
+            },
+        )
+        assert resolved["resolved"]
+        if pg.enabled():
+            await deliver_namespace(org, namespace)
+        assert not (await admin.call("conflicts.list", {"fresh": True}))["rows"]
+        after = await _ok(
+            call,
+            "memory.consolidate",
+            namespace,
+            {
+                "dry_run": True,
+                "min_age_seconds": 0,
+                "similarity_threshold": _THRESHOLD,
+                "limit": 1000,
+            },
+        )
+        proposed = {m["memory_id"] for c in after["consolidated"] for m in c["members"]}
+        assert proposed and proposed.isdisjoint({first, second})
+        assert await conflict_resolver.kept_session_ids(
+            org, namespace, {first: rows[first]["content_sha256"]}, ch=stores
+        ) == {first}
+        [answer] = await _apply(call, namespace, [base])
+        assert (answer["status"], answer["reason"]) == ("skipped", "changed")
+
+
+@pytest.mark.parametrize("allow", [False, True], ids=["pending", "allowed"])
+async def test_an_open_or_accepted_pair_stays_out_of_a_merge(
+    call: Call,
+    stores: Any,
+    org: str,
+    namespace: str,
+    control_plane_url: str,
+    mint_test_token: Any,
+    allow: bool,
+) -> None:
+    """Review changes one cluster after preview. A writer may still apply the other."""
+    from loom import Agent
+
+    from server.core import pg
+    from server.memory.app.pg_delivery import deliver_namespace
+
+    token = mint_test_token(org=org, namespaces=[namespace], roles=["writer", "admin"])
+    async with Agent(
+        org=org, namespace=namespace, agent=AGENT, base_url=control_plane_url, api_key=token
+    ) as admin:
+        await admin.namespaces.register(owner_email="test-suite")
+        await _seed(call, namespace)
+        clusters = await _preview(call, org, namespace, rows=6)
+        await admin.namespaces.register(owner_email="test-suite", conflict_threshold=0.60)
+        await admin.memory.set(
+            "daily_ration",
+            "The office cat Mog eats 90 g of kibble at 08:00 on weekdays.",
+            memory_type="semantic",
+            labels=[],
+            wait_for_verdict=True,
+        )
+
+        async def pending() -> dict[str, dict[str, Any]]:
+            current = await admin.call("conflicts.list", {"fresh": True})
+            return {row["memory_key"]: row for row in current["rows"]}
+
+        flagged = await pending()
+        pair = {"cat_food", "daily_ration"}
+        assert set(flagged) == pair
+        if allow:
+            first, second = flagged["cat_food"], flagged["daily_ration"]
+            answer = await admin.call(
+                "conflicts.resolve",
+                {
+                    "decision": "allow",
+                    "reason": "The weekday portion is larger.",
+                    "memory_id": first["memory_id"],
+                    "peer_id": second["memory_id"],
+                    "approved_sha256": first["content_sha256"],
+                    "peer_approved_sha256": second["content_sha256"],
+                },
+            )
+            assert answer["resolved"]
+        if pg.enabled():
+            await deliver_namespace(org, namespace)
+        before = await _live(call, namespace)
+        newer = await _ok(
+            call,
+            "memory.consolidate",
+            namespace,
+            {"dry_run": True, "min_age_seconds": 0, "similarity_threshold": _THRESHOLD},
+        )
+        proposed = {m["memory_key"] for c in newer["consolidated"] for m in c["members"]}
+        skipped, applied = await _apply(
+            call, namespace, [clusters["cat_food"], clusters["deploy_day"]]
+        )
+        assert (skipped["status"], skipped["reason"], skipped["retired_keys"]) == (
+            "skipped",
+            "changed",
+            [],
+        )
+        assert applied["status"] == "applied" and sorted(applied["retired_keys"]) == sorted(_DEPLOY)
+        assert pair.isdisjoint(proposed) and set(_DEPLOY) <= proposed
+        after = await _live(call, namespace)
+        kept = pair | set(_CAT)
+        assert set(after) == kept | {applied["canonical_key"]}
+        assert _as_read(after, kept) == _as_read(before, kept)
+        if allow:
+            assert not await pending()
+            [exception] = await admin.conflicts.allowlist_list()
+            assert {exception["memory_key_a"], exception["memory_key_b"]} == pair
+        else:
+            assert set(await pending()) == pair
+
+
 async def test_a_member_edited_after_the_preview_skips_the_cluster_as_changed(
     call: Call, stores: Any, org: str, namespace: str
 ) -> None:
@@ -237,13 +414,15 @@ async def test_a_member_pinned_after_the_preview_skips_the_cluster_and_writes_no
 
 
 async def test_a_hash_from_another_namespace_or_agent_applies_nothing(
-    call: Call, stores: Any, org: str, namespace: str
+    call: Call, stores: Any, org: str, namespace: str, control_plane_url: str, mint_test_token: Any
 ) -> None:
     """Fails when a cluster previewed under one namespace or agent is written under
     another: the answer is the one an edited member gets."""
     other = f"{namespace}-b"
     await _seed(call, namespace)
-    await _seed(call, other)
+    # The other namespace has an independent writer. Its sources are external too.
+    token = mint_test_token(org=org, namespaces=[other], subject="other-writer")
+    await _seed(caller(control_plane_url, token, org), other)
     cat = (await _preview(call, org, namespace, rows=6))["cat_food"]
     theirs = (await _preview(call, org, other, rows=6))["cat_food"]
     assert theirs["cluster_hash"] != cat["cluster_hash"]
@@ -320,14 +499,16 @@ async def test_fifty_clusters_of_three_members_apply_inside_the_bound(
     gate = asyncio.Semaphore(8)
 
     async def _one(cluster: int, member: int) -> None:
-        # Text of one cluster shares a long run no other cluster has.
-        shared = uuid.uuid5(uuid.NAMESPACE_OID, f"{namespace}:{cluster}").hex * 3
+        # The records share an entity but differ enough to stay below the
+        # threshold for a conflict. A disputed row is no candidate.
+        shared = uuid.uuid5(uuid.NAMESPACE_OID, f"{namespace}:{cluster}").hex
+        detail = ("has a blue cover", "is kept in the lobby", "belongs to the library")
         async with gate:
             await _set(
                 call,
                 namespace,
                 f"c{cluster:02d}_m{member}",
-                f"record {shared} holds part {member} of 3",
+                f"record {shared} {detail[member]}",
                 f"cluster-{cluster:02d}",
             )
 

@@ -19,6 +19,7 @@ from tests.integration._consolidation import (
     caller,
     consolidated,
     merge_answer,
+    merge_namespace,
     process_stores,
     run_rows,
     written,
@@ -35,8 +36,11 @@ def org() -> str:
 
 
 @pytest.fixture
-def namespace() -> str:
-    return f"merge-{uuid.uuid4().hex[:8]}"
+async def namespace(call: Call) -> str:
+    name = f"merge-{uuid.uuid4().hex[:8]}"
+    await merge_namespace(call, name)
+    return name
+    return name
 
 
 @pytest.fixture

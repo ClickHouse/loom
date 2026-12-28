@@ -298,6 +298,7 @@ from server.memory.store import (
     Identity,
     MemoryRow,
     WriterKey,
+    conflict_resolver,
     conflicts,
     decision_sources,
     entity_records,
@@ -3287,6 +3288,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The statements a purge or a hold release picks its rows by, each a decision
     # statement in the store function that sends it, and the head tags a document purge's
     # hold check reads.
+    "kept memory sessions": _sequential(
+        lambda c: conflict_resolver.kept_session_ids(
+            "org-a",
+            "a",
+            {"00000000-0000-0000-0000-000000000001": "a" * 64},
+            ch=c,  # type: ignore[arg-type]
+        ),
+    ),
     "allowed memory pairs": _sequential(
         lambda c: conflicts.allowlisted_peers("org-a", "a", "limit", ch=c),  # type: ignore[arg-type]
     ),

@@ -176,22 +176,28 @@ def test_canonical_row_overwriting_a_merged_key_keeps_its_identity() -> None:
 class _CH:
     def __init__(self, rows: list[dict[str, Any]], *, fail_runs_insert: bool = False) -> None:
         self.rows = rows
+        self.start: dict[str, MemoryRow] = {}
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
         self.executes: list[str] = []
         self.fail_runs_insert = fail_runs_insert
         self.reads: list[tuple[str, dict[str, Any]]] = []
 
+    def initial(self, r: dict[str, Any]) -> MemoryRow:
+        mid = str(r["memory_id"])
+        return self.start.get(mid) or _existing(mid, str(r["memory_key"])).model_copy(
+            update={"files": r["files"], "tags": r["tags"]}
+        )
+
     async def query_all(self, sql, params=None):
         self.reads.append((sql, dict(params or {})))
+        if "FROM loom.conflict_allowlist" in sql or "AS peer_hash" in sql:
+            return []
         if "FROM loom.memory FINAL" in sql and "PREWHERE (org, namespace" in sql:
             from server.memory.store import build_memory_version_row, identity_key
 
             heads = {
                 identity_key(r): r
-                for r in [
-                    build_memory_version_row(_existing(str(r["memory_id"]), str(r["memory_key"])))
-                    for r in self.rows
-                ]
+                for r in [build_memory_version_row(self.initial(r)) for r in self.rows]
             }
             for table, rows in self.inserts:
                 if table == "loom.memory":
@@ -363,13 +369,11 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, llm: _LLM, *, guard: bool = 
             lambda sources, merged: merge_guard.MergeVerdict(ok=True),
         )
 
-    async def _get_by_id(mid, *, org=None, ch=None, **kw):
+    async def _get_by_id(mid, **kw):
         row = next((r for r in ch_rows_by_id if r["memory_id"] == mid), None)
         if row is None:
             return _existing(mid, "k")
-        return _existing(mid, row["memory_key"]).model_copy(
-            update={"files": row["files"], "tags": row["tags"]}
-        )
+        return ch.initial(row)
 
     async def _get_by_key(identity, *, memory_key, **kw):
         # the canonical key's head: the merged row there, if the cluster read one
@@ -1146,13 +1150,24 @@ async def test_an_unlabelled_credential_row_never_reaches_the_merge_model(
     "since",
     [
         {"pinned": True},
+        {"status": "conflicted"},
+        {"version": 6},
         {"lock_mode": "no_delete"},
         {"content_sha256": "b" * 64},
         {"redacted_at": _T0},
         {"files": ["billing.py"]},
         {"tags": ["repo:two"]},
     ],
-    ids=["pinned", "locked", "rewritten", "redacted", "files", "repository"],
+    ids=[
+        "pinned",
+        "conflicted",
+        "later version",
+        "locked",
+        "rewritten",
+        "redacted",
+        "files",
+        "repository",
+    ],
 )
 @pytest.mark.asyncio
 async def test_a_canonical_is_not_written_over_a_head_held_since_the_read(
@@ -1176,7 +1191,7 @@ async def test_a_canonical_is_not_written_over_a_head_held_since_the_read(
     monkeypatch.setattr("server.memory.store.insert_versions_over_heads", _insert)
     with pytest.raises(consolidate._HeldSince):
         await consolidate._write_canonical(
-            object(),
+            _CH([]),
             _input(),
             _Emb(),
             cluster,
@@ -1193,6 +1208,11 @@ def _canonical_writes(monkeypatch: pytest.MonkeyPatch, *heads: Any) -> list[dict
     makes, each running its `landed` and `then` as the commit does, and the lineage each
     `landed` links."""
     commits: list[dict[str, Any]] = []
+
+    async def _exceptions(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr("server.memory.store.pg_conflict_allowlist.peers", _exceptions)
     by_key = {h.memory_key: h for h in heads}
 
     async def _head(identity, *, memory_key, **_):
@@ -2508,6 +2528,85 @@ async def test_the_summary_write_retires_the_two_members_it_replaces(
     assert summary["memory_key"] == "dog"
     assert len([r for r in _memory_rows(ch) if r["tombstoned_at"] is not None]) == 2
     assert seen == [2] and org_quota.retiring_heads() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sha,kept", [("current", True), ("", True), ("a" * 64, False)])
+async def test_one_accepted_value_keeps_its_own_key(
+    monkeypatch: pytest.MonkeyPatch, sha: str, kept: bool
+) -> None:
+    """A decision during a merge can keep one member, even with the other side outside the cluster."""
+    cluster = _two_row_cluster()
+    from server.core.hashing import sha256_value_json
+
+    food = next(r for r in cluster if r["memory_key"] == "dog_food")
+    # The summary's stored hash differs from the hash used by Allow both.
+    if sha == "current":
+        sha = sha256_value_json(food["value"])
+        assert sha != food["content_sha256"]
+
+    async def _allowed(
+        org: str, namespace: str, keys: list[str], **_k: Any
+    ) -> set[tuple[str, str]]:
+        assert keys == ["dog_food", "dog_name"]
+        return {("dog_food", sha), ("other", "a" * 64)}
+
+    monkeypatch.setattr(consolidate.conflicts, "allowlisted_values", _allowed)
+    assert await consolidate._allowed_members(_CH([]), _input(), cluster) == (
+        {food["memory_id"]} if kept else set()
+    )
+    if kept:
+        with pytest.raises(consolidate._HeldSince):
+            await consolidate._write_canonical(
+                _CH([]),
+                _input(),
+                _Emb(),
+                cluster,
+                canonical_key="dog_food",
+                canonical_value="merged",
+                now_naive=_T0,
+                claimed=set(),
+            )
+    batches = _patch_retire(monkeypatch)
+    retired = await consolidate._retire_merged(
+        _CH([]), _input(), cluster, canonical_key="dog", now_naive=_T0, namespace="n"
+    )
+    assert retired.left_live == (["dog_food"] if kept else [])
+    assert (["chunks", "dog_food"] in batches) is not kept
+    assert ["chunks", "dog_name"] in batches
+
+
+@pytest.mark.asyncio
+async def test_a_reviewed_session_member_is_matched_by_its_stored_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _two_row_cluster()
+    rows[0]["content_sha256"] = b"c" * 64
+
+    async def _kept(org: str, namespace: str, hashes: dict[str, str], **_k: Any) -> set[str]:
+        assert hashes == {_FOOD_ID: "c" * 64, _NAME_ID: "a" * 64}
+        return {_FOOD_ID}
+
+    monkeypatch.setattr(consolidate.conflict_resolver, "kept_session_ids", _kept)
+    assert await consolidate._allowed_members(_CH(rows), _input(), rows) == {_FOOD_ID}
+
+
+@pytest.mark.asyncio
+async def test_a_retirement_retry_checks_for_a_review_since_its_first_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replies = iter([set(), {("dog_food", "")}])
+
+    async def _allowed(*a: Any, **k: Any) -> set[tuple[str, str]]:
+        return next(replies)
+
+    monkeypatch.setattr(consolidate.conflicts, "allowlisted_values", _allowed)
+    batches = _patch_retire(monkeypatch, contended=1)
+    retired = await consolidate._retire_merged(
+        _CH([]), _input(), _two_row_cluster(), canonical_key="dog", now_naive=_T0, namespace="n"
+    )
+    assert retired.left_live == ["dog_food"] and retired.ids == [_NAME_ID]
+    assert ["chunks", "dog_food"] not in batches
 
 
 def test_a_row_scoped_since_the_read_is_held() -> None:

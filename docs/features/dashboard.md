@@ -4044,8 +4044,9 @@ The To decide tabs, in order:
   for one agent, its near-duplicates. **Review all duplicate memories** previews which
   memory to keep in each complete group. Keep the canonical memory or the newest
   by first write time. Uncheck any group to leave it alone. This needs no model.
-  **Preview merges** asks the model for the merged
-  text of each cluster and writes nothing; under `LOOM_LLM_PROVIDER=none` it is
+  **Preview merges** skips memories in open conflicts and values kept with
+  **Allow both**. It asks the model for the text of each group and writes nothing.
+  Under `LOOM_LLM_PROVIDER=none` it is
   unavailable and says why. **Merge selected** then merges the ticked clusters as
   previewed, with no model call, and a cluster whose memories changed since
   the preview is skipped until it is previewed again. The preview of one agent's

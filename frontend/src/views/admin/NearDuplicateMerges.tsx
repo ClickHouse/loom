@@ -18,7 +18,7 @@ import {
 } from "../../api";
 import { useAbortableEffect } from "../../lib/hooks";
 import { humanizeError } from "../../lib/errorWords";
-import { NO_USER, USER, previewNote } from "../../lib/maintenanceWords";
+import { NO_USER, USER, emptyMergePreview, previewNote } from "../../lib/maintenanceWords";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { mergeAdds } from "../../lib/upstream";
 import { useRestingOn } from "../../lib/useRestingOn";
@@ -26,6 +26,8 @@ import { sharedHealth } from "../../lib/sharedReads";
 import { toast } from "../../components/Toast";
 import { ListState } from "../../components/ui/ListState";
 import { Alert, Loading, Panel, SectionHeading, Unavailable } from "../../components/ui";
+
+import { MemoryKey } from "./ReviewMemoryKey";
 
 /** Why a preview is unavailable while the server runs no LLM job. */
 const PREVIEW_NEEDS_LLM = "A preview needs the server's LLM, and LOOM_LLM_PROVIDER=none runs no server-side LLM job.";
@@ -66,7 +68,15 @@ export function mergeResultWords(r: ConsolidationApplyResult): string {
  * no user, previewed with a model call per cluster and nothing written, then merged
  * cluster by cluster: only the ticked ones are sent, each written as it was previewed.
  */
-export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: () => void }) {
+export function NearDuplicateMerges({
+  scope,
+  onDone,
+  beginLookup,
+}: {
+  scope: Scope;
+  onDone: () => void;
+  beginLookup: () => AbortSignal;
+}) {
   const [agents, setAgents] = useState<string[]>([]);
   const [agentsFailed, setAgentsFailed] = useState(false);
   const [agent, setAgent] = useState("");
@@ -293,9 +303,7 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
       {preview && (
         <div className="mt-3 space-y-3">
           {preview.clusters_found === 0 && (
-            <p className="text-sm text-text-muted">
-              Read {preview.examined} of {agent}'s memories: no near-duplicates.
-            </p>
+            <p className="text-sm text-text-muted">{emptyMergePreview(preview.examined, agent)}</p>
           )}
           {left > 0 && (
             <p className="text-sm text-text-muted">
@@ -346,6 +354,7 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
                   // A preview with no hashes has only the list's order to tell clusters apart.
                   key={hash || i}
                   cluster={c}
+                  beginLookup={beginLookup}
                   result={result}
                   selectable={!hashless && (!result || notReached(result))}
                   ticked={ticked.has(hash)}
@@ -371,6 +380,7 @@ function mergeErrorWords(e: unknown): string {
 
 function ClusterCard({
   cluster,
+  beginLookup,
   result,
   selectable,
   ticked,
@@ -379,6 +389,7 @@ function ClusterCard({
   onPreviewAgain,
 }: {
   cluster: ConsolidationCluster;
+  beginLookup: () => AbortSignal;
   result: ConsolidationApplyResult | undefined;
   /** No final answer yet, in a preview that carries hashes. */
   selectable: boolean;
@@ -388,6 +399,7 @@ function ClusterCard({
   onPreviewAgain: () => void;
 }) {
   const members = cluster.members ?? [];
+  const merged = result?.status === "applied" || result?.status === "already_applied";
   return (
     <li>
       <Panel>
@@ -407,7 +419,11 @@ function ClusterCard({
         <ul className="mt-1 space-y-2">
           {members.map((m) => (
             <li key={m.memory_id}>
-              <span className="font-mono text-xs">{m.memory_key}</span>
+              {merged ? (
+                <span className="font-mono text-xs">{m.memory_key || m.memory_id}</span>
+              ) : (
+                <MemoryKey beginLookup={beginLookup} memoryId={m.memory_id} memKey={m.memory_key} />
+              )}
               <p className="text-sm whitespace-pre-wrap break-words">
                 {m.value}
                 {m.value_truncated && "…"}

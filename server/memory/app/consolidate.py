@@ -33,7 +33,7 @@ from server.core.errors import (
     ValidationError,
     stored_caller_text,
 )
-from server.core.hashing import hash_text, sha256_value
+from server.core.hashing import hash_text, sha256_value, sha256_value_json
 from server.core.naming import named
 from server.core.per_item_scope import Rows
 from server.embedding.documents import document_vector
@@ -70,7 +70,7 @@ from server.memory.domain.sensitivity import (
     sensitivity_tags,
     value_reads_high,
 )
-from server.memory.store import consolidation_runs, protection_gate
+from server.memory.store import conflict_resolver, conflicts, consolidation_runs, protection_gate
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
@@ -425,7 +425,8 @@ WHERE m.org = {org:String}
   AND m.user_id = {uid:String}
   AND m.tombstoned_at IS NULL
   AND m.redacted_at IS NULL
-  AND m.status IN ('active', 'duplicate', 'conflicted')
+  -- A summary cannot settle a dispute for the reviewer.
+  AND m.status IN ('active', 'duplicate')
   AND m.requires_review = 0
   AND m.created_at <= {age_cutoff:DateTime}
   -- an apply reads its cluster's members only; a preview names none and reads them all
@@ -574,7 +575,30 @@ async def candidates(
     # Under Postgres, only the rows the authority still serves: a delete, a rewrite or a
     # redaction ClickHouse has not published is never merged back in.
     served: list[dict[str, Any]] = await memory_repo.served_rows(rows)
-    return served, left
+    kept = await _allowed_members(ch, identity, served)
+    return [r for r in served if str(r["memory_id"]) not in kept], left
+
+
+async def _allowed_members(ch: Any, identity: _Identity, rows: list[dict[str, Any]]) -> set[str]:
+    """Leave each accepted value at its own key. An exception does not cover a new summary."""
+    allowed = await conflicts.allowlisted_values(
+        identity.org, identity.namespace, sorted({str(r["memory_key"]) for r in rows}), ch=ch
+    )
+    # The conflict check hashes the stored text. A prior summary may store another hash.
+    keys = {k for k, _ in allowed}
+    kept = await conflict_resolver.kept_session_ids(
+        identity.org,
+        identity.namespace,
+        {str(r["memory_id"]): hash_text(r["content_sha256"]) for r in rows},
+        ch=ch,
+    )
+    for row in rows:
+        key = str(row["memory_key"])
+        if key in keys and (
+            (key, "") in allowed or (key, sha256_value_json(str(row["value"]))) in allowed
+        ):
+            kept.add(str(row["memory_id"]))
+    return kept
 
 
 async def _left_out(ch: Any, sql: str, params: dict[str, Any]) -> int:
@@ -916,10 +940,12 @@ def _merged_label(cluster: list[dict[str, Any]]) -> LabelSet | None:
 
 def _held_since(row: memory_repo.MemoryRow, member: Mapping[str, Any]) -> bool:
     """A member can change files or repository tags without changing its text hash.
-    Neither overwriting its key nor retiring it may discard that change."""
+    A review can change its status and keep the same text too. Keep such changes
+    when choosing a key and when retiring a member."""
     return (
         hash_text(row.content_sha256) != hash_text(member.get("content_sha256"))
         or _merge_scope({"files": row.files, "tags": row.tags}) != _merge_scope(member)
+        or row.status == "conflicted"
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
@@ -979,6 +1005,7 @@ async def _summary_target(
             head is None
             or head.tombstoned_at is not None
             or str(head.memory_id) != str(over["memory_id"])
+            or int(head.version) != int(over["version"])
             or _held_since(head, over)
         ):
             raise _HeldSince(key)
@@ -1038,6 +1065,8 @@ async def _write_canonical(
     except Exception as e:  # re-raised: the cluster is recorded as failed
         log.warning("consolidate: the summary's embed failed: %s", error_summary(e))
         raise _EmbedFailed() from e
+    if await _allowed_members(ch, input, cluster):
+        raise _HeldSince(canonical_key)
     label = _merged_label(cluster)
     canonical_key, head = await _summary_target(
         input,
@@ -1098,6 +1127,7 @@ async def _write_canonical(
                 then=_vector,
                 landed=_landed,
                 documented=[embedding is not None],
+                exact=True,
                 sources=[(str(r["memory_id"]), int(r["version"])) for r in cluster],
                 live_sources=True,  # a merged row deleted or rewritten since refuses it too
                 policy=policy,
@@ -1236,7 +1266,14 @@ async def _retire_merged(
     held_ids: set[str] = set()  # a row deleted since is not held: it is gone
 
     def _skip_held(row: memory_repo.MemoryRow) -> bool:
-        if _held_since(row, merged[str(row.memory_id)]) or leaves(row):
+        mid = str(row.memory_id)
+        member = merged[mid]
+        if (
+            mid in allowed
+            or int(row.version) != int(member["version"])
+            or _held_since(row, member)
+            or leaves(row)
+        ):
             held_ids.add(str(row.memory_id))
             return True
         return False
@@ -1247,9 +1284,10 @@ async def _retire_merged(
 
     contended: set[str] = set()
     for name, ids in sorted(by_name.items()):
-        # Under Postgres one moved head refuses the batch: read again, it is skipped as
-        # held. On ClickHouse only a row protected since refuses it.
+        # A moved head refuses the batch. A review may activate a member without
+        # changing the value, then record an exception before the next attempt.
         for _ in range(settings.pg_admission_rounds):
+            allowed = await _allowed_members(ch, input, [merged[mid] for mid in ids])
             leaves = await protection_gate.skipper(input.org, name, "delete", ch=ch)
             try:
                 await memory_repo.write_versions_by_ids(
@@ -1260,6 +1298,7 @@ async def _retire_merged(
                     ch=ch,
                     skip=_skip_held,
                     strong=True,
+                    exact=True,
                 )
                 break
             except (AdmissionContendedError, MemoryErased, MemoryProtectedError) as e:

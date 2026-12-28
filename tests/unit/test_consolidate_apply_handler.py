@@ -88,11 +88,16 @@ class _World:
             str(r["memory_id"]): _existing(str(r["memory_id"]), str(r["memory_key"])).model_copy(
                 update={
                     "content_sha256": r["content_sha256"],
+                    "tags": r["tags"],
+                    "files": r["files"],
                     "source_trace": "memory.consolidate" if r["memory_id"] in summaries else "",
                 }
             )
             for r in rows
         }
+        # The write fence reads the same initial rows as the preview, including
+        # the hash and source of a summary saved by an earlier merge.
+        self.ch.start = self.start
         self.held = True
         self.claims: list[tuple[str, float]] = []
         # The name and ids of each read of members by id.
@@ -147,6 +152,8 @@ class _World:
             update={
                 "content_sha256": row["content_sha256"],
                 "source_trace": row["source_trace"],
+                "status": row["status"],
+                "requires_review": bool(row["requires_review"]),
                 "tags": row["tags"],
                 "files": row["files"],
                 "tombstoned_at": row["tombstoned_at"],
@@ -523,6 +530,43 @@ async def test_a_replay_after_an_interrupted_retirement_retires_the_rest_and_wri
     assert run["output_memory_id"] == world.summaries()[0]["memory_id"]
 
 
+@pytest.mark.parametrize("review", ["conflicted", "allowed", "pending"])
+@pytest.mark.parametrize("over", [False, True], ids=["new", "member"])
+@pytest.mark.asyncio
+async def test_a_replay_cannot_retire_members_while_the_summary_is_under_review(
+    monkeypatch: pytest.MonkeyPatch, over: bool, review: str
+) -> None:
+    world = _World(monkeypatch, _two_row_cluster())
+    answer = json.dumps(
+        {"canonical_key": "dog_food" if over else "dog", "canonical_value": _SUMMARY}
+    )
+    (cluster,) = await _previewed(world, _LLM(answer))
+
+    async def _cut_off(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the process ended after writing the summary")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(consolidate, "_retire_merged", _cut_off)
+        with pytest.raises(RuntimeError, match="after writing the summary"):
+            await _apply([cluster])
+    (summary,) = world.summaries()
+    if review == "allowed":
+        from server.core.hashing import sha256_value_json
+
+        async def _allowed(*_a: Any, **_k: Any) -> set[tuple[str, str]]:
+            return {(summary["memory_key"], sha256_value_json(_SUMMARY))}
+
+        monkeypatch.setattr(consolidate.conflicts, "allowlisted_values", _allowed)
+    elif review == "pending":
+        summary["requires_review"] = 1
+    else:
+        summary["status"] = "conflicted"
+    world.settle()
+    before = len(world.ch.inserts)
+    assert _outcomes(await _apply([cluster])) == [("skipped", "changed")]
+    assert not world.tombstoned() and len(world.ch.inserts) == before
+
+
 @pytest.mark.parametrize(
     "change", ["text", "disjoint repos", "different file", "added file", "added repo"]
 )
@@ -624,6 +668,31 @@ async def test_a_summary_written_over_a_members_key_replays_as_already_applied(
     assert _outcomes(out) == [("already_applied", "")]
     assert out.clusters[0].canonical_key == "dog_food"
     assert len(world.ch.inserts) == sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow", [True, False])
+async def test_reviewing_a_previous_summary_cannot_apply_a_new_preview(
+    monkeypatch: pytest.MonkeyPatch, allow: bool
+) -> None:
+    rows = _two_row_cluster()
+    rows[0].update(value=_SUMMARY, content_sha256=sha256_value(_SUMMARY))
+    world = _World(monkeypatch, rows, summaries=frozenset({_FOOD_ID}))
+    answer = json.dumps({"canonical_key": "dog_food", "canonical_value": _SUMMARY})
+    (cluster,) = await _previewed(world, _LLM(answer))
+    if allow:
+        from server.core.hashing import sha256_value_json
+
+        async def _allowed(*a: Any, **k: Any) -> set[tuple[str, str]]:
+            return {("dog_food", sha256_value_json(_SUMMARY))}
+
+        monkeypatch.setattr("server.memory.store.conflicts.allowlisted_values", _allowed)
+    else:
+        world.ch.rows[:] = world.ch.rows[1:]  # The candidate read skips the flagged summary.
+        world.start[_FOOD_ID] = world.start[_FOOD_ID].model_copy(update={"status": "conflicted"})
+    out = await _apply([cluster])
+    assert _outcomes(out) == [("skipped", "changed")]
+    assert world.ch.inserts == []
 
 
 @pytest.mark.asyncio
