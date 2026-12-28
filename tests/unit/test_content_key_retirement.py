@@ -406,14 +406,15 @@ def wraps_read_once(sql: str, gen: str, sources: str) -> None:
     assert sql.startswith(start)
     wraps, rest = sql[len(start) :].split(")", 1)
     assert wraps == (
-        "SELECT o.key AS old_key, n.key AS new_key, n.generation "
+        "SELECT o.key AS old_key, n.key AS new_key, n.generation AS new_generation "
         "FROM loom.content_key_wraps o, loom.content_key_wraps n "
         f"WHERE o.org = $1 AND o.generation = {gen} AND n.org = $1 AND n.generation = {gen} + 1"
     )
     assert "content_key_wraps" not in rest
-    update = rest[rest.index(" UPDATE ") :]
+    # The UPDATE starts after its last CTE, past a page's FOR UPDATE.
+    update = sql[sql.index(") UPDATE ") + 2 :]
     assert f" FROM {sources} WHERE " in update
-    for column in ("w.old_key", "w.new_key", "w.generation"):
+    for column in ("w.old_key", "w.new_key", "w.new_generation"):
         assert column in update
 
 

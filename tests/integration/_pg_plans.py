@@ -1,7 +1,8 @@
 """How Postgres plans a statement the server sent, for tests that pin how a read reaches
 its rows: the statement is recorded as sent, then prepared again from its arguments and
 run under EXPLAIN ANALYZE, with the custom plan or the generic one a cached statement may
-move to."""
+move to. A test that runs a write under EXPLAIN ANALYZE itself reads the nodes of the
+answer and rolls the write back."""
 
 from __future__ import annotations
 
@@ -79,10 +80,11 @@ async def plan_nodes(conn: Any, statement: Statement, plan: str) -> list[dict[st
     return explained_nodes([plan_json])
 
 
-def explained_nodes(plan: str | list[Any]) -> list[dict[str, Any]]:
-    """Every node of `plan`, the answer of an `EXPLAIN (FORMAT JSON)` as text or decoded,
-    the root first."""
-    nodes, stack = [], [(json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"]]
+def explained_nodes(explained: str | list[Any]) -> list[dict[str, Any]]:
+    """Every node of `explained`, the answer of an `EXPLAIN (FORMAT JSON)` as text or
+    decoded, the root first."""
+    answer = json.loads(explained) if isinstance(explained, str) else explained
+    nodes, stack = [], [answer[0]["Plan"]]
     while stack:
         node = stack.pop()
         nodes.append(node)

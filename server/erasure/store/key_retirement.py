@@ -201,20 +201,19 @@ _END_BLOCK = "UPDATE loom.content_key_retirements SET end_block = $2, walk_file 
 # read from `w` (`_wraps`).
 _REWRAP = (
     f"key = encrypt(decrypt(k.key, w.old_key, '{WRAP_MODE}'), w.new_key, '{WRAP_MODE}'), "
-    "wrap = w.generation"
+    "wrap = w.new_generation"
 )
 
 
-def _wraps(org: str, gen: str) -> str:
-    """The body of a re-wrap's `w` CTE: org `org`'s wraps of generation `gen` and the next,
-    as one row, or none when either is gone, so nothing is re-wrapped. The CTE is
-    MATERIALIZED, so Postgres reads the two wraps once a statement, where a join of the
-    page's rows to the wraps could probe them once a row."""
+def _wraps(gen: str) -> str:
+    """The body of a re-wrap's `w` CTE: org $1's wraps of generation `gen` and the next, as
+    one row, or none when either is gone, so nothing is re-wrapped. The CTE is MATERIALIZED,
+    so Postgres reads the two wraps once a statement, where a join of the page's rows to the
+    wraps could probe them once a row."""
     return (
-        "SELECT o.key AS old_key, n.key AS new_key, n.generation "
+        "SELECT o.key AS old_key, n.key AS new_key, n.generation AS new_generation "
         "FROM loom.content_key_wraps o, loom.content_key_wraps n "
-        f"WHERE o.org = {org} AND o.generation = {gen} AND n.org = {org} "
-        f"AND n.generation = {gen} + 1"
+        f"WHERE o.org = $1 AND o.generation = {gen} AND n.org = $1 AND n.generation = {gen} + 1"
     )
 
 
@@ -226,7 +225,7 @@ def _heap_page(part: str) -> str:
     """Re-wrap the rows of org $1 under generation $4 in the blocks from $2 to $3 that no
     other transaction holds."""
     return (
-        f"WITH w AS MATERIALIZED ({_wraps('$1', '$4')}), "
+        f"WITH w AS MATERIALIZED ({_wraps('$4')}), "
         f"page AS (SELECT ctid FROM {part} WHERE {_IN_BLOCKS} FOR UPDATE SKIP LOCKED) "
         f"UPDATE {part} k SET {_REWRAP} FROM page, w "
         "WHERE k.ctid = page.ctid AND k.ctid >= $2::tid AND k.ctid < $3::tid"
@@ -266,7 +265,7 @@ def _in_page(cursor: tuple[str, UUID] | None) -> str:
 def _key_page(part: str, cursor: tuple[str, UUID] | None) -> str:
     """Re-wrap the page's rows that no other transaction holds."""
     return (
-        f"WITH w AS MATERIALIZED ({_wraps('$1', '$2')}), "
+        f"WITH w AS MATERIALIZED ({_wraps('$2')}), "
         f"page AS (SELECT namespace, key_id FROM {part} WHERE {_in_page(cursor)} "
         "FOR UPDATE SKIP LOCKED) "
         f"UPDATE {part} k SET {_REWRAP} FROM page, w "
@@ -312,7 +311,7 @@ def _lock_row(part: str) -> str:
 def _rewrap_row(part: str) -> str:
     """One row of org $1 re-wrapped from generation $4, which this transaction holds."""
     return (
-        f"WITH w AS MATERIALIZED ({_wraps('$1', '$4')}) "
+        f"WITH w AS MATERIALIZED ({_wraps('$4')}) "
         f"UPDATE {part} k SET {_REWRAP} FROM w "
         "WHERE k.org = $1 AND k.namespace = $2 AND k.key_id = $3 AND k.wrap = $4"
     )
@@ -322,7 +321,7 @@ def _rewrap_row(part: str) -> str:
 # generation's key to the next's, both read from `w` (`_wraps`).
 _TABLE_REWRAP = (
     f"wrapped = encrypt(decrypt(k.wrapped, w.old_key, '{WRAP_MODE}'), w.new_key, "
-    f"'{WRAP_MODE}'), generation = w.generation"
+    f"'{WRAP_MODE}'), generation = w.new_generation"
 )
 
 
@@ -378,7 +377,7 @@ def _table_rewrap(t: RetiredKeyTable, after: list[Any] | None, lock: str) -> str
     of a partitioned table."""
     same = " AND ".join(f"k.{c} = page.{c}" for c in ("org", *t.ids))
     return (
-        f"WITH w AS MATERIALIZED ({_wraps('$1', '$2')}), "
+        f"WITH w AS MATERIALIZED ({_wraps('$2')}), "
         f"page AS (SELECT {_key_of(t)} FROM {t.table} "
         f"WHERE {_in_table_page(t, after)} {lock}) "
         f"UPDATE {t.table} k SET {_TABLE_REWRAP} FROM page, w "
