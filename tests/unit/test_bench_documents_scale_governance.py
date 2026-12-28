@@ -1476,10 +1476,10 @@ def test_the_run_read_cost_misses_past_its_added_p95() -> None:
     cheap = _pairs([100.0 + i % 10 for i in range(500)], [95.0] * 500)
     # The figures the leg kept before its pairs moved to the shared loop.
     assert (cheap.p95_a_ms, cheap.p95_b_ms, cheap.delta_ms) == (109.0, 95.0, 14.0)
-    assert gov.paired_miss(cheap) == ""
+    assert arms.run_read_miss(cheap) == ""
     dear = _pairs([150.0] * 500, [100.0] * 500)
-    assert "adds 50.0 ms" in gov.paired_miss(dear)
-    assert gov.paired_miss(arms.Paired.of([])) == "the paired reads answered nothing"
+    assert "adds 50.0 ms" in arms.run_read_miss(dear)
+    assert arms.run_read_miss(arms.Paired.of([])) == "the paired reads answered nothing"
 
 
 async def test_the_paired_reads_run_through_the_shared_paired_loop(

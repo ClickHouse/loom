@@ -94,7 +94,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import accumulate
@@ -415,8 +415,8 @@ def insert_rows(
     rows: str,
     *,
     source_class: str = "asserted",
-    chunk_columns: dict[str, str] | None = None,
-    document_columns: dict[str, str] | None = None,
+    chunk_columns: Mapping[str, str] | None = None,
+    document_columns: Mapping[str, str] | None = None,
 ) -> None:
     """The chunk of each row `rows` selects (the columns of `_rows_sql`), its copy row
     first, and the document of each live first chunk, into `namespace`, as a write
@@ -474,25 +474,43 @@ def load_documents(
     batch: int = 5_000,
     corpus: CorpusSpec | None = None,
     narrow: Sequence[int] = (),
+    first: int = 0,
+    uri_prefix: str = "",
+    chunk_columns: Mapping[str, str] | None = None,
+    document_columns: Mapping[str, str] | None = None,
 ) -> None:
-    """`docs` documents of `CHUNKS_PER_DOC` chunks into `namespace`: each live chunk and
-    document row and, with `versions` above 1, the retired versions' chunks and their
-    supersession rows. `largest`: the documents of `src00/` (every one when None);
-    `narrow`: those of each next source (`_rows_sql`). `corpus`: chunk `n` takes corpus
-    row `n`'s text and vector."""
+    """Documents `first` to `first + docs - 1` of `CHUNKS_PER_DOC` chunks into
+    `namespace`: each live chunk and document row and, with `versions` above 1, the
+    retired versions' chunks and their supersession rows. `largest`: the documents of
+    `src00/` (every one when None); `narrow`: those of each next source (`_rows_sql`).
+    `corpus`: chunk `n` takes corpus row `n`'s text and vector. `uri_prefix`: document
+    `d` is at `<uri_prefix>doc<d>` instead. `chunk_columns` and `document_columns` set or
+    replace columns as `insert_rows` takes them, as SQL over the loader's row: its
+    document `d`, chunk `c`, chunk number `n` and `text`."""
     big = docs if largest is None else largest
-    over = corpus_chunk_columns(corpus) if corpus else None
-    for first in range(0, docs, batch):
+    chunks = {**(corpus_chunk_columns(corpus) if corpus else {}), **(chunk_columns or {})}
+    prefix = uri_prefix.replace("\\", "\\\\").replace("'", "\\'")
+    last = first + docs
+    for start in range(first, last, batch):
         rows = _rows_sql(
-            first,
-            min(batch, docs - first),
+            start,
+            min(batch, last - start),
             big,
             versions,
             corpus.numbered if corpus else "",
             narrow,
         )
-        insert_rows(ch, namespace, rows, source_class=source_class, chunk_columns=over)
-        print(f"  {namespace}: {min(docs, first + batch):,}/{docs:,} documents", flush=True)
+        if uri_prefix:
+            rows = f"SELECT * REPLACE (concat('{prefix}doc', toString(d)) AS uri) FROM ({rows})"
+        insert_rows(
+            ch,
+            namespace,
+            rows,
+            source_class=source_class,
+            chunk_columns=chunks,
+            document_columns=document_columns,
+        )
+        print(f"  {namespace}: {min(last, start + batch):,}/{last:,} documents", flush=True)
     if versions > 1:
         load_supersessions(ch, namespace, docs, versions - 1)
 

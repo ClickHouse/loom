@@ -3032,18 +3032,22 @@ lists name five of the arm's six signed-in people:
 A phase brings the per-item rows to 10% of each namespace (a ninth of its base rows) and
 then 50% (as many as its base rows), each writer writing a third with
 `per_item_outcome: labelled`, so they land in the namespace's derived shadow with their
-entries. A writer's documents past its own 100 a phase are copies of them, label columns
-included. Every per-item row carries a canary. The keeper's rows are kept for it as too
-wide, since 4,096 items is past `write_label_max_items`; the arm raises
-`kept_label_max_items` to 4,096 for its length when it is lower, and puts it back.
+entries. Each writer writes 100 documents through the server in the first phase, and
+every later per-item document of its share is a copy of them, label columns included.
+Every per-item row carries a canary. The keeper's rows are kept for it as too wide, since
+4,096 items is past `write_label_max_items`, and are stored as its rows in each
+namespace's derived shadow; the arm raises `kept_label_max_items` to 4,096 for its length
+when it is lower, and puts it back.
 
 **Reads.** In a window after each phase, `admitted` and `outsider` each send two calls a
 second for 300 s of `memory.search`, `memory.list` and `memory.get_by_id` on `pi-mem`
 and `search.query`, `knowledge.list` and `knowledge.get` on `pi-docs`, every one with
 `include_per_item: true`, half the searches for a canary and half the lists of the
-per-item rows. Then 500 pairs of `admitted`'s searches, one inside a run of its own and
-one outside, at one call a second. After the last phase `keeper` reads its kept rows the
-same way.
+per-item rows. Then 500 pairs of `admitted`'s searches at one call a second, 250 of
+`memory.search` and then 250 of `search.query`, each pair one search inside a run of its
+own and the same search outside one. After the last phase `keeper` reads its kept rows
+the same way; when a namespace holds none of them, its window does not run and the arm
+fails.
 
 | Check           | Bar                                                                                                                                                                      |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

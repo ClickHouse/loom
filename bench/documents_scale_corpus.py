@@ -39,7 +39,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -400,44 +400,6 @@ def load_scope(
         settings={"max_insert_threads": 2},
     )
     return scope_rows(ch, cls, org, namespace, spec.model)
-
-
-def load_rows(
-    ch: Any,
-    spec: CorpusSpec | None,
-    namespace: str,
-    docs: int,
-    *,
-    first: int = 0,
-    uri_prefix: str = "",
-    extra: Mapping[str, Mapping[str, str]] | None = None,
-    batch: int = 5_000,
-) -> None:
-    """Documents `first` to `first + docs - 1` into `namespace`, each of the documents
-    harness's chunks per document, through its loader (`documents_scale.insert_rows`):
-    their copy rows, chunks and document rows. Chunk `n` takes corpus row `n`'s text and
-    vector, or drawn words and a random vector of the harness's model without `spec`.
-    Document `d` is at `<uri_prefix>doc<d>`. `extra` sets or replaces columns of the
-    `chunks`, which their copy rows take too, and of the `documents`, as SQL over the
-    loader's row: its document `d`, chunk `c`, chunk number `n` and `text`."""
-    # Imported here: the documents harness imports this module.
-    from bench import documents_scale as ds
-
-    if spec is not None:
-        require_rows(ch, spec, (first + docs) * ds.CHUNKS_PER_DOC, f"{namespace}'s documents")
-    extra = extra or {}
-    chunks = {**(ds.corpus_chunk_columns(spec) if spec else {}), **extra.get("chunks", {})}
-    prefix = uri_prefix.replace("\\", "\\\\").replace("'", "\\'")
-    for start in range(first, first + docs, batch):
-        count = min(batch, first + docs - start)
-        rows = ds._rows_sql(start, count, start + count, 1, spec.numbered if spec else "")
-        ds.insert_rows(
-            ch,
-            namespace,
-            f"SELECT * REPLACE (concat('{prefix}doc', toString(d)) AS uri) FROM ({rows})",
-            chunk_columns=chunks,
-            document_columns=dict(extra.get("documents", {})),
-        )
 
 
 # --- access models ------------------------------------------------------------------------

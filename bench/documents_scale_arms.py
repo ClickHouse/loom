@@ -351,6 +351,17 @@ async def paired_delta(
     )
 
 
+def run_read_miss(paired: Paired) -> str:
+    """Why paired reads inside a run (side a) and outside one (side b) miss the run-read
+    bound: none answered, or the run adds more than `RUN_READ_ADDED_P95_MS` at p95; ''
+    when they hold."""
+    if not paired.judged:
+        return "the paired reads answered nothing"
+    if paired.delta_ms > RUN_READ_ADDED_P95_MS:
+        return f"a read inside a run adds {paired.delta_ms} ms at p95, over {RUN_READ_ADDED_P95_MS}"
+    return ""
+
+
 # --- people -------------------------------------------------------------------------------
 
 
@@ -573,6 +584,7 @@ __all__ = [
     "people_preflight",
     "probe_built",
     "run_arm",
+    "run_read_miss",
     "serving_idp",
     "session_for",
     "wall",

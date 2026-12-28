@@ -56,7 +56,6 @@ from bench import documents_scale as ds
 from bench import documents_scale_corpus as cf
 from bench.documents_scale_arms import (
     RUN_HEADER,
-    RUN_READ_ADDED_P95_MS,
     Arm,
     ArmResult,
     ArmRun,
@@ -67,6 +66,7 @@ from bench.documents_scale_arms import (
     client,
     not_built,
     paired_delta,
+    run_read_miss,
 )
 from bench.scale_load import _free_gb, _pct, call_outcome
 
@@ -84,11 +84,12 @@ PAIRS: Final = 500
 PAIR_RATE: Final = 1.0  # calls a second of the paired stream, both sides together
 KNOWLEDGE_P95_MS: Final = 1_500  # the knowledge read bars, on every read kind
 KNOWLEDGE_P99_MS: Final = 3_000
-WRITER_DOCS: Final = 100  # documents each writer writes through the server, per phase
+WRITER_DOCS: Final = 100  # documents each writer writes through the server: the rest are copies
 BATCH: Final = 100  # entries a bulk call sends
 FETCH_ITEMS: Final = 20  # items a `knowledge.get` reads: `knowledge_fetch_max_items`' default
 CONCURRENCY: Final = 8  # seeding calls in flight at once
 ATTEMPTS: Final = 5  # a call answered 429 or 503 is sent again after its Retry-After
+RETRY_S: Final = 2.0  # the wait before a call is sent again, when no Retry-After names one
 DISK_SLACK: Final = 1.2  # free disk the run needs, over its projected growth
 SEEDED_SAMPLE: Final = 200  # stored per-item ids a by-id read draws from
 PAGE: Final = 50
@@ -222,10 +223,10 @@ def sql_literal(value: Any) -> str:
 def label_values(
     head: Mapping[str, Any], dependent: Mapping[str, Any]
 ) -> dict[str, dict[str, str]]:
-    """The columns `load_rows` sets on a copy of a server-written shadow row, as literals of
-    the sample rows' values: every label-bearing column `label_scope` declares for a
-    document (`head`, a row of `loom.documents`) and for a chunk (`dependent`, a row of
-    `loom.chunks`), so a copy carries the sample's entries and no other."""
+    """The columns `load_documents` sets on a copy of a server-written shadow row, as
+    literals of the sample rows' values: every label-bearing column `label_scope` declares
+    for a document (`head`, a row of `loom.documents`) and for a chunk (`dependent`, a row
+    of `loom.chunks`), so a copy carries the sample's entries and no other."""
     from server.core import label_scope
 
     return {
@@ -295,6 +296,11 @@ def kept_misses(answer: Mapping[str, Any], sent: int) -> int:
         held = row.get("withheld") or {}
         kept += held.get("reason") == TOO_WIDE and bool(held.get("kept_in"))
     return sent - kept
+
+
+def answered(r: httpx.Response) -> bool:
+    """Any answer: what `post_ok` takes for a call whose caller reads its status."""
+    return True
 
 
 def over_limit(r: httpx.Response) -> bool:
@@ -381,18 +387,8 @@ def latency_misses(figures: Mapping[str, Mapping[str, Any]], who: str) -> list[s
     return out
 
 
-def paired_misses(paired: Paired, who: str) -> list[str]:
-    if not paired.judged:
-        return [f"{who}: the paired reads answered nothing"]
-    if paired.delta_ms > RUN_READ_ADDED_P95_MS:
-        return [
-            f"{who}: a read inside a run adds {paired.delta_ms} ms at p95, over "
-            f"{RUN_READ_ADDED_P95_MS}"
-        ]
-    return []
-
-
-def paired_figures(paired: Paired) -> dict[str, Any]:
+def paired_figures(paired: Paired, by_op: Mapping[str, Paired]) -> dict[str, Any]:
+    """The paired reads' figures (`paired`, every pair), with each search's (`by_op`)."""
     figures: dict[str, Any] = {
         "pairs": paired.calls,
         "judged": paired.judged,
@@ -402,9 +398,7 @@ def paired_figures(paired: Paired) -> dict[str, Any]:
         "errors_inside": paired.errors_a,
         "errors_outside": paired.errors_b,
     }
-    # The pairs alternate the two searches (`SEARCHES`): each one's figures apart.
-    for k, op in enumerate(SEARCHES):
-        part = Paired.of([p for i, p in enumerate(paired.sent) if i % len(SEARCHES) == k])
+    for op, part in by_op.items():
         figures[op] = {"judged": part.judged, "delta_ms": part.delta_ms}
     return figures
 
@@ -508,14 +502,21 @@ class PerItem:
         *,
         allow: Callable[[httpx.Response], bool] = lambda r: False,
     ) -> httpx.Response:
-        """`op` until it is answered with anything but 429 or 503, up to `ATTEMPTS` times; a
-        refusal `allow` does not take withholds the arm with it."""
-        r = await self.post(who, op, body, step, run_id)
-        for _ in range(ATTEMPTS - 1):
-            if r.status_code not in (429, 503):
-                break
-            await asyncio.sleep(float(r.headers.get("retry-after") or 2))
-            r = await self.post(who, op, body, step, run_id)
+        """`op` until it is answered with anything but 429 or 503, up to `ATTEMPTS` times,
+        sent again after a transport error too; a refusal `allow` does not take, or a
+        transport error on the last attempt, withholds the arm with it."""
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                r = await self.post(who, op, body, step, run_id)
+            except httpx.TransportError as e:
+                if attempt == ATTEMPTS:
+                    raise Withhold(f"{op} as {who or 'admin'} failed: {type(e).__name__}") from e
+                wait = RETRY_S
+            else:
+                if r.status_code not in (429, 503) or attempt == ATTEMPTS:
+                    break
+                wait = float(r.headers.get("retry-after") or RETRY_S)
+            await asyncio.sleep(wait)
         if not r.is_success and not allow(r):
             raise Withhold(f"{op} as {who or 'admin'} answered {refusal(r)}")
         return r
@@ -611,11 +612,11 @@ class PerItem:
         held = await self.stored_docs(DOCS_NS, BASE)
         if held < want:
             await asyncio.to_thread(
-                cf.load_rows,
+                ds.load_documents,
                 self.run.ch,
-                self._corpus(),
                 DOCS_NS,
                 want - held,
+                corpus=self._corpus(),
                 first=held,
                 uri_prefix=BASE,
             )
@@ -641,7 +642,8 @@ class PerItem:
         """Memories `numbers` at `<prefix><n>` through `memory.bulk_set` as `who` (None: the
         admin token, whose base rows carry no canary), `BATCH` a call, `CONCURRENCY` calls at
         once, with `per_item_outcome` at the top level of each call when `outcome` names one.
-        `check` reads each answer, a refusal `allow` takes included."""
+        `check` reads each answer, a refusal `allow` takes included. The first call that
+        fails cancels the rest, and its error is raised."""
         gate = asyncio.Semaphore(CONCURRENCY)
 
         async def one(batch: tuple[int, ...]) -> None:
@@ -664,7 +666,12 @@ class PerItem:
             if check is not None:
                 check(r, len(batch))
 
-        await asyncio.gather(*(one(b) for b in itertools.batched(numbers, BATCH)))
+        try:
+            async with asyncio.TaskGroup() as calls:
+                for batch in itertools.batched(numbers, BATCH):
+                    calls.create_task(one(batch))
+        except ExceptionGroup as e:
+            raise e.exceptions[0] from None
 
     async def documents(
         self,
@@ -760,7 +767,7 @@ class PerItem:
     async def counts(self, step: str) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for name, op, body in self.count_reads():
-            r = await self.post(OUTSIDER, op, body, step)
+            r = await self.post_ok(OUTSIDER, op, body, step, allow=answered)
             out[name] = {"status": r.status_code, **count_figures(answer_of(r))}
         return out
 
@@ -813,9 +820,7 @@ class PerItem:
             ],
             OUTCOME: "labelled",
         }
-        r = await self.post_ok(
-            "writer1", "memory.bulk_set", body, "probe", run_id, allow=lambda r: True
-        )
+        r = await self.post_ok("writer1", "memory.bulk_set", body, "probe", run_id, allow=answered)
         if why := probe_refusal(r):
             raise Withhold(why)
         self.first_rows["writer1"] = first_row(answer_of(r))
@@ -823,9 +828,13 @@ class PerItem:
     async def kept_rows(self) -> None:
         """The keeper's kept rows, once: it reads exactly `KEPT_ITEMS` items in one run, then
         writes `KEPT_ROWS` memories and documents with no `per_item_outcome`, each of which
-        must come back kept for it as too wide."""
-        mem = await self.stored_memories(MEM_NS, KEPT)
-        docs = await self.stored_docs(DOCS_NS, KEPT)
+        must come back kept for it as too wide. A kept row carries items, so it is stored as
+        the keeper's row in each target's derived shadow."""
+        from server.core.naming import shadow_of
+
+        mem_ns, docs_ns = shadow_of(MEM_NS), shadow_of(DOCS_NS)
+        mem = await self.stored_memories(mem_ns, KEPT)
+        docs = await self.stored_docs(docs_ns, KEPT)
         if mem < KEPT_ROWS or docs < KEPT_ROWS:
             run_id = await self.begin(KEEPER, "kept rows")
             await self.read_items(KEEPER, run_id, range(KEPT_ITEMS))
@@ -867,16 +876,16 @@ class PerItem:
             rows = await self.query(
                 "SELECT any(user_id) FROM loom.memory WHERE org = {org:String} "
                 "AND namespace = {ns:String} AND startsWith(memory_key, {p:String})",
-                {"ns": MEM_NS, "p": KEPT},
+                {"ns": mem_ns, "p": KEPT},
                 "kept",
             )
             self.kept_user = str(rows[0][0]) if rows else ""
-        self.kept_memories = await self.stored_ids("memory", "memory_id", MEM_NS, KEPT)
-        self.kept_docs = await self.stored_ids("documents", "source_uri", DOCS_NS, KEPT)
+        self.kept_memories = await self.stored_ids("memory", "memory_id", mem_ns, KEPT)
+        self.kept_docs = await self.stored_ids("documents", "source_uri", docs_ns, KEPT)
         self.result.measured["kept"] = {
             "items": KEPT_ITEMS,
-            "memories": await self.stored_memories(MEM_NS, KEPT),
-            "documents": await self.stored_docs(DOCS_NS, KEPT),
+            "memories": await self.stored_memories(mem_ns, KEPT),
+            "documents": await self.stored_docs(docs_ns, KEPT),
             "user": bool(self.kept_user),
         }
 
@@ -940,14 +949,15 @@ class PerItem:
         mark = sql_literal(f" {CANARY}{who}-copy-")
         extra["chunks"]["content"] = f"concat(text, {mark}, toString(d))"
         await asyncio.to_thread(
-            cf.load_rows,
+            ds.load_documents,
             self.run.ch,
-            self._corpus(),
             shadow_of(DOCS_NS),
             docs,
+            corpus=self._corpus(),
             first=first,
             uri_prefix=prefix,
-            extra=extra,
+            chunk_columns=extra["chunks"],
+            document_columns=extra["documents"],
         )
 
     async def seeded(self) -> None:
@@ -1018,7 +1028,8 @@ class PerItem:
                 {"org": self.run.org, "namespace": DOCS_NS, "source_uri": missing_uri},
             ),
         ):
-            r = await self.post(OUTSIDER, kind, {**body, "include_per_item": True}, "never")
+            sent = {**body, "include_per_item": True}
+            r = await self.post_ok(OUTSIDER, kind, sent, "never", allow=answered)
             self.never[kind] = normalized(r.status_code, answer_of(r), asked)
 
     def judge(
@@ -1058,39 +1069,45 @@ class PerItem:
 
         await open_loop_at([n / rate for n in range(len(sends))], 64, one, span_s=READ_S)
 
-    async def paired(self, who: str) -> Paired:
+    async def paired(self, who: str) -> dict[str, Paired]:
         """`who`'s searches inside a run of its own paired with the same searches outside
-        one: the pairs alternate `search.query` and `memory.search`."""
+        one: `PAIRS` pairs, a loop of an equal share of them for each of `SEARCHES` in
+        turn."""
         run_id = await self.begin(who, "paired reads")
 
-        def sender(inside: bool) -> Callable[[int], Awaitable[httpx.Response]]:
+        def sender(op: str, inside: bool) -> Callable[[int], Awaitable[httpx.Response]]:
             async def send(i: int) -> httpx.Response:
-                op, body = self.body(who, SEARCHES[i % len(SEARCHES)], i // len(SEARCHES))
                 step = f"paired-{'in' if inside else 'out'}"
+                body = self.body(who, op, i)[1]
                 return await self.post(who, op, body, step, run_id if inside else "")
 
             return send
 
-        return await paired_delta(sender(True), sender(False), pairs=PAIRS, rate=PAIR_RATE)
+        pairs = PAIRS // len(SEARCHES)
+        return {
+            op: await paired_delta(sender(op, True), sender(op, False), pairs=pairs, rate=PAIR_RATE)
+            for op in SEARCHES
+        }
 
     async def phase(self, step: str, readers: Sequence[str], paired_by: str) -> dict[str, Any]:
         """One reading window beside the load mix, its figures and its misses."""
         window = Window()
 
-        async def both() -> Paired:
+        async def both() -> dict[str, Paired]:
             await self.reads(window, readers)
             return await self.paired(paired_by)
 
-        mix, paired = await self.run.mix_window(step, READ_S + 2 * PAIRS / PAIR_RATE, both)
+        mix, by_op = await self.run.mix_window(step, READ_S + 2 * PAIRS / PAIR_RATE, both)
         if why := mix.invalid:
             self.result.unresolved.append(why)
         figures: dict[str, Any] = {who: window.figures(who) for who in readers}
         for who in readers:
             for m in latency_misses(figures[who], f"{step} {who}"):
                 self.result.miss(m)
-        figures["paired"] = paired_figures(paired)
-        for m in paired_misses(paired, f"{step} {paired_by}"):
-            self.result.miss(m)
+        paired = Paired.of([p for part in by_op.values() for p in part.sent])
+        figures["paired"] = paired_figures(paired, by_op)
+        if why := run_read_miss(paired):
+            self.result.miss(f"{step} {paired_by}: {why}")
         return {"figures": figures, "window": window}
 
     def judge_readers(self, step: str, window: Window) -> dict[str, Any]:
@@ -1227,8 +1244,8 @@ async def kept_limit(pi: PerItem) -> AsyncIterator[None]:
     r = await pi.http.post("/v1/admin/settings.set", json=body, headers=pi.run.admin)
     if not r.is_success:
         raise Withhold(f"settings.set {KEPT_MAX}={KEPT_ITEMS} answered {refusal(r)}")
-    await asyncio.sleep(pi.held.refresh_s)
     try:
+        await asyncio.sleep(pi.held.refresh_s)  # one overrides refresh: the raised limit is served
         yield
     finally:
         back: dict[str, Any] = {"name": KEPT_MAX, "expected": KEPT_ITEMS}
@@ -1305,10 +1322,14 @@ async def _measure(pi: PerItem) -> None:
                 **pi.judge_readers(step, got["window"]),
                 "outsider_counts_changed": await pi.judge_counts(step),
             }
-        got = await pi.phase("per-item-kept", (KEEPER,), KEEPER)
-        if not any(got["window"].served[(KEEPER, k)] for k in (*LISTS, *BY_ID)):
-            pi.result.miss("per-item-kept: kept rows not served to their person")
-        measured["keeper"] = got["figures"]
+        if not (pi.kept_memories and pi.kept_docs):
+            # A refused write stores nothing: `measured.kept` holds what each plane stored.
+            pi.result.miss("per-item-kept: a namespace holds no kept row to read")
+        else:
+            got = await pi.phase("per-item-kept", (KEEPER,), KEEPER)
+            if not any(got["window"].served[(KEEPER, k)] for k in (*LISTS, *BY_ID)):
+                pi.result.miss("per-item-kept: kept rows not served to their person")
+            measured["keeper"] = got["figures"]
     measured["first_rows"] = pi.first_rows
 
 

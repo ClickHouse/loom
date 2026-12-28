@@ -81,7 +81,7 @@ from bench import documents_scale_load as dsl
 from bench import erasure_compliance
 from bench._gate import Verdict
 from bench.agent_arms import McpSession
-from bench.documents_scale_arms import RUN_HEADER, RUN_READ_ADDED_P95_MS, Paired, paired_delta
+from bench.documents_scale_arms import RUN_HEADER, Paired, paired_delta, run_read_miss
 from bench.documents_scale_class import Authority
 from bench.scale_load import (
     _free_gb,
@@ -2383,14 +2383,6 @@ def seed_shadows(
     return held_shadow_rows(run, targets, prefix) if written else have
 
 
-def paired_miss(paired: Paired) -> str:
-    if not paired.judged:
-        return "the paired reads answered nothing"
-    if paired.delta_ms > RUN_READ_ADDED_P95_MS:
-        return f"a read inside a run adds {paired.delta_ms} ms at p95, over {RUN_READ_ADDED_P95_MS}"
-    return ""
-
-
 def paired_call(i: int, step: str, query: str, run_id: str, *, inside: str, outside: str) -> Call:
     """Paired read `i`: an even one inside the run under `inside`, a bot that can write
     and so records its reads, an odd one under `outside`, the load test's read-only bot,
@@ -2411,11 +2403,11 @@ async def paired_reads(run: dsc.ClassRun, run_id: str, step: str, inside: str) -
     async with httpx.AsyncClient(base_url=run.base_url, timeout=dsl.REQUEST_TIMEOUT_S) as http:
 
         def side(n: int) -> Callable[[int], Awaitable[httpx.Response]]:
-            async def send(i: int) -> httpx.Response:
+            async def send_pair(i: int) -> httpx.Response:
                 c = paired_call(2 * i + n, step, queries[i], run_id, inside=inside, outside=outside)
                 return await http.post(c.path, json=c.body, headers=c.headers)
 
-            return send
+            return send_pair
 
         return await paired_delta(side(0), side(1), pairs=PAIRED_CALLS, rate=1.0)
 
@@ -2556,7 +2548,7 @@ def labelled_phase(
 
         window, paired = mix_window(run, step, float(PAIRED_CALLS * 2), reads, label_readers(run))
         judge_window(leg, window)
-        if why := paired_miss(paired):
+        if why := run_read_miss(paired):
             leg.miss(f"{step}: {why}")
         scopes = {
             ns: derived_scope(

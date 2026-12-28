@@ -2171,12 +2171,13 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
 
 **Wall time and spend.** The arm reads in three windows beside the mix at the design
 rate, one after each phase and one for the kept rows, each of 1,300 s: 300 s of reads
-and 500 paired searches at one call a second. That is about 1.1 hours of mix, at the
-base schedule's spend an hour. Before the windows it writes its rows through the server:
-`--per-item-memory-rows` base memories, then as many again by the second phase, plus 300
-documents a phase and the keeper's 1,000 rows. Each memory and document it writes is
-embedded once, which spends little next to the mix; every row is kept in the bench org,
-and a rerun writes only what is missing. `--spend-cap-usd` covers the arm too.
+and 500 pairs of searches, 250 of each kind, at one call a second. That is about 1.1
+hours of mix, at the base schedule's spend an hour. Before the windows it writes its rows
+through the server: `--per-item-memory-rows` base memories, then as many again by the
+second phase, 300 documents in the first phase (100 for each writer), whose copies make
+every later per-item document, and the keeper's 1,000 rows. Each memory and document it
+writes is embedded once, which spends little next to the mix; every row is kept in the
+bench org, and a rerun writes only what is missing. `--spend-cap-usd` covers the arm too.
 
 | Flag                     | Default   | What it sets                                                         |
 | ------------------------ | --------- | -------------------------------------------------------------------- |

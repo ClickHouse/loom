@@ -259,7 +259,7 @@ import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from functools import partial
@@ -5987,11 +5987,10 @@ def run_class(args: argparse.Namespace) -> int:
     run.cluster = server_cluster(ch, run.settings)
     if MIXED & set(legs):
         attach_mix(run, tokens, run.shape)
-    # Served for the run's length: the identity provider the per-item leg signs in through.
-    serving = ExitStack()
-    run.idp = serving.enter_context(arms.serving_idp(args, wanted=dpi.NAME in legs))
     try:
-        verdicts = [run_legs(run, legs, admitted=not refusal)]
+        # Served while the legs run: the identity provider the per-item leg signs in through.
+        with arms.serving_idp(args, wanted=dpi.NAME in legs) as run.idp:
+            verdicts = [run_legs(run, legs, admitted=not refusal)]
         legs_run = run.result.get("legs", {})
         authorities = proved_authorities(
             legs_run,
@@ -6016,7 +6015,6 @@ def run_class(args: argparse.Namespace) -> int:
             print(plan_table(planned), flush=True)
     finally:
         run.scratch.drop_all()
-        serving.close()
     verdict = run_verdict(run, verdicts)
     run.keep("verdict", verdict)
     refused = False
