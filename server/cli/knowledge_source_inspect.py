@@ -436,21 +436,19 @@ def _history_fields(out: dict[str, Any]) -> list[str]:
 def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     """A Slack source's channels a confirmation takes: the follow item's waiting for their
     notice, the propose item's offers and the read channels waiting for a notice that
-    names mining (counted first), a line each for the first CONFIRM_CHANNELS (one confirm
-    run's ids) and how many more, then the command that confirms those once the notice is
-    posted in each, with the SHA-256 of the notice the answer holds, and how to settle a
-    followed channel and an offered one without reading it, and a mining one without
-    mining it, each when one waits (by the channel's origin, not its state); then each
-    confirmed offer that waits for the app, with the step left. A source with more such
-    channels is confirmed over several runs, each printed by the next inspect."""
+    names mining (counted in the mining block, `mining_lines`), a line each for the first
+    CONFIRM_CHANNELS (one confirm run's ids) and how many more, then the command that
+    confirms those once the notice is posted in each, with the SHA-256 of the notice the
+    answer holds, and how to settle a followed channel and an offered one without reading
+    it, and a mining one without mining it, each when one waits (by the channel's origin,
+    not its state); then each confirmed offer that waits for the app, with the step left.
+    A source with more such channels is confirmed over several runs, each printed by the
+    next inspect."""
     channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
     unmined = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
     waiting = [c for c in channels if c.get("follow") in _CONFIRMABLE] + unmined
     awaiting = [c for c in channels if c.get("follow") == "awaiting_member"]
     lines = []
-    if unmined:
-        n = len(unmined)
-        lines.append(f"Waiting for the mining notice: {n} channel{'' if n == 1 else 's'}")
     if waiting:
         shown = waiting[:CONFIRM_CHANNELS]
         lines += [_waiting_line(c) for c in shown]
@@ -581,8 +579,9 @@ MINING_PAUSED = "Paused: the daily budget is $0."
 def mining_lines(view: Any) -> list[str]:
     """A source's decision mining in the lines its source card prints too
     (sdk/testdata/mining_view_lines.json): whether it is mined and why, how far its
-    documents are, what it mines, its budget and its quiet period. Nothing for an answer
-    without the view: a caller not shown the source's sync block, or an older server."""
+    documents are, how many of its channels wait for the notice that names mining, what it
+    mines, its budget and its quiet period. Nothing for an answer without the view: a
+    caller not shown the source's sync block, or an older server."""
     if not isinstance(view, dict):
         return []
     if not_mined := view.get("not_mined"):
@@ -599,6 +598,11 @@ def mining_lines(view: Any) -> list[str]:
         lines.append(
             f"{_documents(pending)} {'waits' if pending == 1 else 'wait'} to be mined; a "
             "thread waits for the quiet period after its last message."
+        )
+    held = view.get("pending_notice")
+    if waiting := _whole(held.get("count") if isinstance(held, dict) else None):
+        lines.append(
+            f"Waiting for the mining notice: {waiting} channel{'' if waiting == 1 else 's'}"
         )
     lines.append(_mining_selection(view))
     budget = view.get("daily_budget_usd")

@@ -4626,18 +4626,25 @@ follow limit, archived, or the app removed from it) keeps them unmined, and is n
 listed nor confirmed: once read again it is listed, or `named` at once by a read again
 that attested the notice that names mining.
 
-The decision mining worker holds back a Slack document whose channel the source records
-no entry for (`no_entry`), or whose entry holds no walk or is not `named` (`notice`;
-`slack.mining_hold_of`): its row waits with reason `no_entry` or `pending_notice`, and it
-is mined once confirmed. After each pass, the process that runs the deployment-wide part
-of the sharded workers counts the rows that wait so (`mining_held_notice`,
-`mining_held_no_entry` in its outcome) and sets the gauge
+One predicate, `mining.notice_hold`, says whether a model may read a Slack document: not
+when the source records no entry for its channel or its address names no channel
+(`no_entry`), nor when its channel's entry holds no walk or is not `named` (`notice`). It
+reads the source's channel entries as `mining.notice_entries` (`slack.mining_entries`)
+builds them from the sync state's follow members alone: as stored, an untaken
+confirmation counting at once, and an entry an older build wrote read by the source's own
+mining, so on a source that does not mine such an entry holds its copies. The decision
+mining worker builds the entries once per source per pass, and a held row waits with
+reason `no_entry` or `pending_notice`; once its channel is confirmed, the row is mined
+when it is due again and a pass picks it. After each pass, the process that runs the
+deployment-wide part of the sharded workers counts the rows that wait so
+(`mining_held_notice`, `mining_held_no_entry` in its outcome) and sets the gauge
 `loom.knowledge.source.mining_held` from them; every other process sets it to 0, so the
 counts are exported once. The source's `pending_extract` counts only what it may mine.
 `loom decisions extract` refuses such a copy, a dry run too
-(`slack_sources.copy_mining_hold`). It reads the source's follow members alone, and an
-entry an older build wrote by the source's own mining, so on a source that does not mine
-such an entry holds its copies.
+(`mining_notice.copy_mining_hold`): it finds the copy's source by its `source_name` and
+asks `mining_notice.notice_hold`, which reads the source's sync state without a lease and
+applies the same predicate. `mining_notice.told_of_model_reading` is the answer a later
+model read of a source's words takes: true when nothing holds the document.
 
 ### The follow item
 

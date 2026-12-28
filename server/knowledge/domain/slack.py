@@ -501,11 +501,11 @@ def mining_hold(entries: Mapping[str, Any], channel: str, *, source_mines: bool)
     return ""
 
 
-def mining_hold_of(detail: Mapping[str, Any], *, source_mines: bool) -> Callable[[str], MiningHold]:
-    """`mining_hold` of each channel of a Slack source, from its sync state's `detail`:
-    its stored channel entries, a mining confirmation no sync turn has taken yet
-    (MINING_CONFIRMED) counting at once (`settled_mining_notice`), an entry an older build
-    wrote read as the source mines (`source_mines`)."""
+def mining_entries(detail: Mapping[str, Any], *, source_mines: bool) -> Mapping[str, Any]:
+    """A Slack source's channel entries as `mining_hold` reads them, from its sync state's
+    `detail`: as stored, with a mining confirmation no sync turn has taken yet
+    (MINING_CONFIRMED) counting at once (`settled_mining_notice`, an entry an older build
+    wrote read as the source mines: `source_mines`)."""
     from server.knowledge.domain.slack_follow import confirmations  # it imports this module
 
     raw = detail.get("slack_channels")
@@ -517,8 +517,7 @@ def mining_hold_of(detail: Mapping[str, Any], *, source_mines: bool) -> Callable
         for cid, c in confirmations(detail.get(MINING_CONFIRMED)).items()
         if isinstance(entries.get(cid), dict)
     }
-    entries = {**entries, **taken}
-    return lambda channel: mining_hold(entries, channel, source_mines=source_mines)
+    return {**entries, **taken} if taken else entries
 
 
 def walks_read(entry: Mapping[str, Any]) -> bool:
@@ -1801,8 +1800,8 @@ __all__ = [
     "mentioned",
     "message_meta",
     "message_text",
+    "mining_entries",
     "mining_hold",
-    "mining_hold_of",
     "mining_since",
     "mining_turned_on",
     "normalize_mining_notice",

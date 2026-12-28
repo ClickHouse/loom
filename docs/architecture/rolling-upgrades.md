@@ -24619,7 +24619,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_proposals_listing.py` check N's side; the mixed-version gate does not
      check this rule.
 
-991. **`procedure.add` and `procedure.revise` answer 422 for a graph the graph's model
+991. **`loom.citation_credits` refuses every reserved name**
+     (`494_citation_credits_reserved_names.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.citation_credits` with one that refuses every
+     reserved name of `naming.not_reserved_sql`, a derived shadow's and the org layer's
+     `_org` as well as a mirror's and a code store's, so an insert that carries one is
+     refused (code 469) with every row it holds. The table's one writer
+     (`citation_credits.record`) drops an item under any reserved name before it queues
+     the credit, on N and on N-1 alike, so no insert of either build meets the check, and
+     no gate holds the rollout. ClickHouse checks a constraint on an insert only, so the
+     rows already stored, merges, and the erasure and retention deletes of both builds run
+     as before. A rollback keeps the constraint. `tests/unit/test_citation_credits.py`
+     checks the writer and `tests/unit/test_mirror_names_refused.py` the constraint; the
+     mixed-version gate does not check this rule.
+
+992. **`procedure.add` and `procedure.revise` answer 422 for a graph the graph's model
      refuses** (no migration; no field added). For a caller's `graph` that holds a node
      or an edge in another shape than the model reads (a node with no `id`, an edge
      whose `src` or `dst` is no string, a `kind` outside the enum, a field of another

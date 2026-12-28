@@ -5167,18 +5167,22 @@ exclusions, its daily budget and whether that is the deployment's, its quiet per
 while its switch is on, what it spent in the current UTC day, the documents queued for
 the next day's budget and pending, and whether its stored documents are still being
 found (`discovering`); a source whose switch is off answers 0 and false for them, and
-costs no read. Of those sources, one whose documents are never mined answers
-`not_mined`, the sentence that says why: a client reads it first, since the view's other
-fields are left at their zero values. A failed read of the spend or of the discovery
-state leaves its figures at 0 and names `mining_unread` in `degraded`. A failed read of
-the mail sources' cards leaves the `origin` and `default_reason` of a source assigned to
-a worker subject empty, since its card's shape decides its origin, and names
-`mining_unread`, or `mailboxes_unread` to a namespace administrator. A switch sent to
-a source assigned to a worker subject, by `knowledge.source.update` or a later
-`knowledge.source.worker_assign`, stores `set_by_admin` with it, and one the source
-holds already writes nothing and keeps its reason. A native source's switch lives apart
-from its mining options, so an update of it stores no reason: a default whose value the
-switch no longer has reads `set_by_admin`.
+costs no read. A Slack source that mines also answers `pending_notice` while some of its
+read channels wait for a notice that says a language model reads them: how many
+(`count`), their ids (`channels`, each listed in the source's `channels` with status
+`mining_pending_notice`) and the SHA-256 of the source's `notice`, the one to post in
+each, which a confirmation sends as `expected_notice_sha256`; it is left out when none
+waits. Of those sources, one whose documents are never mined answers `not_mined`, the
+sentence that says why: a client reads it first, since the view's other fields are left
+at their zero values. A failed read of the spend or of the discovery state leaves its
+figures at 0 and names `mining_unread` in `degraded`. A failed read of the mail sources'
+cards leaves the `origin` and `default_reason` of a source assigned to a worker subject
+empty, since its card's shape decides its origin, and names `mining_unread`, or
+`mailboxes_unread` to a namespace administrator. A switch sent to a source assigned to a
+worker subject, by `knowledge.source.update` or a later `knowledge.source.worker_assign`,
+stores `set_by_admin` with it, and one the source holds already writes nothing and keeps
+its reason. A native source's switch lives apart from its mining options, so an update of
+it stores no reason: a default whose value the switch no longer has reads `set_by_admin`.
 
 `loom knowledge source inspect` prints the view in the lines the source card shows,
 from one set of cases both read (`sdk/testdata/mining_view_lines.json`):
@@ -5197,7 +5201,15 @@ administrator also turns the switch there, sets the budget and the quiet period 
 either back to the deployment's default with **Use the deployment default**, and reaches
 the budget's field from a queued line's **Raise the budget**. A switch that rewrites a
 Slack source's notice shows the new notice and, when mining was turned on, a link to the
-channels that wait for it.
+channels that wait for it. Otherwise the line "Waiting for the mining notice: N channels"
+counts them, for the place's administrator as a link to the source's **Channels waiting
+for their notice**, where they are confirmed.
+
+The mining worker and `loom decisions extract` read one answer, from the source's stored
+channels, to whether a model may read a Slack document's words: not for a document of a
+channel whose members were told a notice without mining, of a channel the source records
+no entry for, or whose address names no channel. A document of any other kind needs no
+notice.
 
 #### A conversation's decisions
 

@@ -80471,6 +80471,17 @@ pub struct KnowledgeSourceMiningExcluded {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceMiningNotice {
+    #[serde(default = "default_knowledge_source_mining_notice_count")]
+    pub count: Integer,
+    #[serde(default = "default_knowledge_source_mining_notice_channels")]
+    pub channels: Vec<String>,
+    #[serde(default = "default_knowledge_source_mining_notice_notice_sha256")]
+    pub notice_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceMiningView {
     #[serde(default = "default_knowledge_source_mining_view_mine_decisions")]
     pub mine_decisions: bool,
@@ -80498,6 +80509,8 @@ pub struct KnowledgeSourceMiningView {
     pub quiet_period_s: Integer,
     #[serde(default = "default_knowledge_source_mining_view_quiet_period_default")]
     pub quiet_period_default: bool,
+    #[serde(default = "default_knowledge_source_mining_view_pending_notice")]
+    pub pending_notice: Option<KnowledgeSourceMiningNotice>,
     #[serde(default = "default_knowledge_source_mining_view_not_mined")]
     pub not_mined: String,
 }
@@ -184015,6 +184028,18 @@ fn default_knowledge_source_mining_view_quiet_period_s() -> Integer {
 }
 fn default_knowledge_source_mining_view_quiet_period_default() -> bool {
     serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_mining_notice_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_notice_channels() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_mining_notice_notice_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_view_pending_notice() -> Option<KnowledgeSourceMiningNotice> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_mining_view_not_mined() -> String {
     serde_json::from_str("\"\"").expect("schema default")

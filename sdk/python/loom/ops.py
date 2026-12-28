@@ -30756,6 +30756,7 @@ class KnowledgeSourceMiningView(TypedDict, total=False):
     discovering: NotRequired[bool]
     quiet_period_s: NotRequired[int]
     quiet_period_default: NotRequired[bool]
+    pending_notice: NotRequired[Optional["KnowledgeSourceMiningNotice"]]
     not_mined: NotRequired[str]
 
 
@@ -30778,6 +30779,14 @@ class KnowledgeSourceMiningExcluded(TypedDict, total=False):
 
     facet: Required[str]
     values: Required[list[str]]
+
+
+class KnowledgeSourceMiningNotice(TypedDict, total=False):
+    "A chat source's read channels whose members were not told that a language model"
+
+    count: NotRequired[int]
+    channels: NotRequired[list[str]]
+    notice_sha256: NotRequired[str]
 
 
 class KnowledgeSourceGroupEvidenceShown(TypedDict, total=False):
