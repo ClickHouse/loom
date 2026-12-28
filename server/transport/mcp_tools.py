@@ -1709,16 +1709,23 @@ _COUNTED = (
 )
 
 
-def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str, str, int]]:
+def _counted(
+    payload: dict[str, Any], counts: tuple[int, ...], *, page: bool, left_out: Mapping[str, int]
+) -> list[tuple[str, str, int]]:
     """The section, word and hits (`counts`, in `_COUNTED`'s order) of each section the
     count line counts: those whose coverage leg served a search, at another time as
     now. A section the request left out, or one skipped, cut off or failed, gets no
     count, since a zero would read as "searched, nothing found": the coverage summary
-    the text starts with names it."""
-    cov = payload.get("coverage") or {}
-    served = {leg.get("leg") for leg in cov.get("legs") or () if leg.get("state") in SERVED_STATES}
+    the text starts with names it. Nor does a section read partly that a `page` serves
+    no hit of and whose hits no reply budget cut (`left_out`): a page lists such a leg
+    as the answer it continues read it, and searches nothing itself."""
+    legs = (payload.get("coverage") or {}).get("legs") or ()
+    served = {leg.get("leg") for leg in legs if leg.get("state") in SERVED_STATES}
+    restated = {leg.get("leg") for leg in legs if page and leg.get("state") == "partial"}
     return [
-        (name, word, n) for (name, word), n in zip(_COUNTED, counts, strict=True) if name in served
+        (name, word, n)
+        for (name, word), n in zip(_COUNTED, counts, strict=True)
+        if name in served and (n or left_out.get(name) or name not in restated)
     ]
 
 
@@ -1841,7 +1848,7 @@ def _count_lines(
     `type_check` adds its lines (`_type_check_lines`)."""
     query = arguments.get("query", "")
     lines = tracker_text_lines(payload.get("tracker"), top_k)
-    if counted := _counted(payload, counts):
+    if counted := _counted(payload, counts, page=bool(arguments.get("page")), left_out=left_out):
         hits = sum(n for _, _, n in counted)
         each = ", ".join(
             f"{n} {word}" + (f" ({gone} more cut)" if (gone := left_out.get(name)) else "")
