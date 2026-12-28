@@ -1237,7 +1237,9 @@ async def test_a_training_stamps_its_start_before_it_writes_its_generation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The write of a trained generation follows a stamp of its start on the build row,
-    which the row written after it keeps, so an erasure waits the write out."""
+    which the row written after it keeps, so an erasure waits the write out. The row
+    records the rows of the sets the generation clusters, the base of the rewrite's
+    progress, and not those of set 0, which no rewrite moves."""
     monkeypatch.setattr(thresholds, "scan_rows", lambda cls: 4)
     monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", 2)
     world = _World(
@@ -1247,7 +1249,7 @@ async def test_a_training_stamps_its_start_before_it_writes_its_generation(
             methods.SHADOW_GENERATION_SLOT: _named(0, age_ms=UNREAD_MS),
         },
     )
-    world.sizes = {1: {0: 8}}
+    world.sizes = {0: {0: 5}, 1: {0: 8}}
     vectors = _unit(*([1.0, i / 10] for i in range(4)), *([i / 10, 1.0] for i in range(4)))
 
     async def sample_set(org: str, shadow: str, **_: Any) -> np.ndarray:
@@ -1263,7 +1265,7 @@ async def test_a_training_stamps_its_start_before_it_writes_its_generation(
 
     assert world.events == ["stamp", "centroids"] and len(world.generations) == 1
     value, detail = world.written(methods.SHADOW_BUILD_SLOT)[-1]
-    assert (value, detail["phase"]) == (vi.CLUSTERING, vi.PHASE_REWRITE)
+    assert (value, detail["phase"], detail["rows"]) == (vi.CLUSTERING, vi.PHASE_REWRITE, 8)
     assert vi.FILL_STARTED_AT in world.rows[methods.SHADOW_BUILD_SLOT]["detail"]
 
 

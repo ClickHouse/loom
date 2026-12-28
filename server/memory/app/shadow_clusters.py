@@ -45,12 +45,13 @@ and `ready` under the target's current reset (`state.SlotValues.clustered`); the
 the shadow's memories serves until then. A purge request since the build began empties
 the `generation` row, deletes the scope's centroids and begins the build again, whose
 fill deletes the dead rows. A ready build looks again hourly: it copies the heads a
-write left out, deletes dead rows past their share, and begins again once a set not
-clustered reaches the threshold, a clustered set's fresh tier outgrows its clusters or
-costs a read probes the clamp kept for the set's recall check (no assignment drains a
-shadow's fresh tier), or the store lost its serving generation; else it counts each
-set's fresh tier again (`domain.fresh_rows`). The generations below the serving one
-are deleted once no read can route by them. A target whose method is not `ivf` any more
+write left out, going on in the next pass from where the pass's budget cut the walk,
+deletes dead rows past their share, and begins again once a set not clustered reaches
+the threshold, a clustered set's fresh tier outgrows its clusters or costs a read probes
+the clamp kept for the set's recall check (no assignment drains a shadow's fresh tier),
+or the store lost its serving generation; else it counts each set's fresh tier again
+(`domain.fresh_rows`). The generations below the serving one are deleted once no read
+can route by them. A target whose method is not `ivf` any more
 has its shadow's generation named in no row, then, once no write and no read takes the
 row it replaced, the shadow's copy rows and the scope's centroids deleted and its build
 row emptied (`_retire`).
@@ -59,16 +60,16 @@ Each batch that writes copy rows, and each write of centroids or of the rows tha
 them, first stamps its start on the build row (`vi.FILL_STARTED_AT`) and reads the state
 again, and stops at a reset of the target newer than its build's: an erasure resets a
 shadow's target and waits out every start inside the fill limit before it deletes the
-shadow's copy rows and the scope's centroids. A stamp writes neither the fill's cursor
-nor a check's recall reference, keys of the shadow's memories (`_MEMORY_KEYS`): a turn
+shadow's copy rows and the scope's centroids. A stamp writes neither a walk's cursor nor
+a check's recall reference, keys of the shadow's memories (`_MEMORY_KEYS`): a turn
 writes them back only once it read that the reset is still its build's, so a turn an
-erasure outlived does not write them into the row the erasure deleted; the fill writes
-its cursor after each stamp of a batch it copies (`_keep_cursor`), so a pass that ends
-early goes on from the last batch it copied. Nothing runs while a process below
-`vector_copy.MEMORY_SHADOW_MIGRATION` is live, which writes a shadow's memories with no
-copy row, or with every index turned off for the deployment. Outcomes are named
-`shadow_ivf.<outcome>`; the deletes run on the journal path `vector_index.ivf_build`,
-which records none.
+erasure outlived does not write them into the row the erasure deleted; the fill and the
+hourly look write their cursor after each stamp of a batch they copy (`_keep_cursor`),
+so a pass that ends early usually goes on from the last batch it copied. Nothing runs
+while a process below `vector_copy.MEMORY_SHADOW_MIGRATION` is live, which writes a
+shadow's memories with no copy row, or with every index turned off for the deployment.
+Outcomes are named `shadow_ivf.<outcome>`; the deletes run on the journal path
+`vector_index.ivf_build`, which records none.
 
 A search routes a reader's label sets in a shadow by the generation its target's
 `generation` row names (`routed`): within each clustered set the reader holds, the set's
@@ -87,10 +88,10 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from server.core import governance_journal, instances, naming, org_registry
-from server.core.background import bounded_gather
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import get_client, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -205,27 +206,36 @@ class _Turn:
         )
         return value
 
+    def drop_memory_keys(self) -> None:
+        """Drop the keys of the shadow's memories from the detail (`_MEMORY_KEYS`), for
+        a write of the build row that reads no reset first."""
+        for key in _MEMORY_KEYS:
+            self.detail.pop(key, None)
+
     async def stamp_start(self, value: str = vi.CLUSTERING) -> bool:
         """Stamp a start on the build row, left as `value`, where an erasure waits it
         out, then whether the state asks for more of this build now (`still_asked`).
-        The detail drops the keys of the shadow's memories first (`_MEMORY_KEYS`)."""
-        for key in _MEMORY_KEYS:
-            self.detail.pop(key, None)
+        The detail drops the keys of the shadow's memories first."""
+        self.drop_memory_keys()
         await self.write(value, vi.FILL_STARTED_AT)
         return await self.still_asked()
 
     async def still_asked(self) -> bool:
-        """Read the state now: False when a newer reset of the target, another method,
-        or an erasure's drop to come asks for no more of this build."""
-        now = await index_state.fresh_build_state(UNIT, self.org, self.target)
-        rows = await index_state.read_slots(
-            MEMORY_INDEX,
-            [methods.MEMORY_SHADOW_METHOD_SLOT],
-            org=self.org,
-            namespace=self.target,
+        """Read the state now, the build's and the derived `method` row together: False
+        when a newer reset of the target, another method, or an erasure's drop to come
+        asks for no more of this build."""
+        now, rows = await gather_or_cancel(
+            index_state.fresh_build_state(UNIT, self.org, self.target),
+            index_state.read_slots(
+                MEMORY_INDEX,
+                [methods.MEMORY_SHADOW_METHOD_SLOT],
+                org=self.org,
+                namespace=self.target,
+            ),
         )
-        asked = bool(rows) and rows[0]["value"] == vi.IVF
-        return asked and now.reset == self.detail.get("reset") and not now.reset_pending
+        state, held = cast(IndexState, now), cast(list[dict[str, Any]], rows)
+        asked = bool(held) and held[0]["value"] == vi.IVF
+        return asked and state.reset == self.detail.get("reset") and not state.reset_pending
 
     async def unserve(self) -> None:
         """Name no generation in the `generation` row: reads take the shadow's sets
@@ -408,54 +418,73 @@ def _plan(t: _Turn, rows: Mapping[int, int], *, first: int) -> list[domain.SetRu
     )
 
 
-async def _fill(t: _Turn) -> str | None:
-    """Fill the shadow's copy and delete its dead rows; then train, or serve it as one
-    cluster when no label set is large enough to cluster. None once the build went on.
-    The cursor, a key of the shadow's memories, is written only once a read found the
-    reset still the build's: after each stamp of a batch the walk copies
-    (`_keep_cursor`), and when the pass's budget cut the fill. A pass that ends
-    otherwise leaves the next one the start of the last batch it copied."""
-    d = t.detail
+async def _walk(t: _Turn, value: str) -> tuple[str, bool] | None:
+    """Copy the heads the shadow's copy lacks from the cursor the build row keeps
+    (`vector_ivf_build.back_fill`), each batch that copies stamped with the build row
+    left as `value`: the cursor reached and whether the walk ended, or None when a reset
+    stopped it. The cursor, a key of the shadow's memories, is written only once a read
+    found the reset still the build's: after each stamp of a batch the walk copies
+    (`_keep_cursor`), and by the caller when the pass's budget cut the walk. A pass that
+    ends otherwise usually leaves the next one the start of the last batch it copied; one
+    that ends between a batch's stamp and that write leaves none, and the walk starts
+    over."""
     try:
-        cursor, ended = await vector_ivf_build.back_fill(
+        walked = await vector_ivf_build.back_fill(
             t,
-            str(d.pop(_CURSOR, None) or ""),
-            value=vi.CLUSTERING,
-            reached=functools.partial(_keep_cursor, t),
+            str(t.detail.pop(_CURSOR, None) or ""),
+            value=value,
+            reached=functools.partial(_keep_cursor, t, value=value),
         )
     except Stopped:
+        return None
+    t.detail.pop(_CURSOR, None)
+    return walked
+
+
+async def _keep_cursor(t: _Turn, cursor: str, *, value: str) -> None:
+    """Write the walk's `cursor` into the build row, left as `value`, right after a stamp
+    read that the state still asks for the build: an erasure since waits that stamp out
+    for the fill limit before it deletes the row, so this write lands before the delete,
+    as the batch's copy rows do."""
+    t.detail[_CURSOR] = cursor
+    await t.write(value)
+
+
+async def _cut(t: _Turn, cursor: str, value: str) -> str:
+    """Keep the `cursor` of a walk the pass's budget cut in the build row, left as
+    `value`, for the next pass to go on from. The walk stamps a start only where it
+    copies rows, so an erasure may have deleted the build row since: a walk a reset
+    outlived writes back nothing (`waiting`)."""
+    if not await t.still_asked():
         return "waiting"
-    d.pop(_CURSOR, None)
+    t.detail[_CURSOR] = cursor
+    return await t.write(value)
+
+
+async def _fill(t: _Turn) -> str | None:
+    """Fill the shadow's copy (`_walk`) and delete its dead rows; then train, or serve it
+    as one cluster when no label set is large enough to cluster. None once the build went
+    on."""
+    walked = await _walk(t, vi.CLUSTERING)
+    if walked is None:
+        return "waiting"
+    cursor, ended = walked
     if ended:
         await vector_ivf_build.delete_dead(t, fill=True)
     if not ended or t.env.spent():
-        # The walk stamps a start only where it copies rows, so an erasure may have
-        # deleted the build row since: a fill a reset outlived writes back nothing.
-        if not await t.still_asked():
-            return "waiting"
-        d[_CURSOR] = cursor
-        return await t.write(vi.CLUSTERING)
+        return await _cut(t, cursor, vi.CLUSTERING)
     _sizes, rows = await t.set_sizes()
-    d["rows"] = sum(rows.values())
     if not _plan(t, rows, first=1):
-        return await _one_cluster(t)
-    d["phase"] = vi.PHASE_TRAIN
+        return await _one_cluster(t, sum(rows.values()))
+    t.detail["phase"] = vi.PHASE_TRAIN
     await t.write(vi.CLUSTERING)
     return None
 
 
-async def _keep_cursor(t: _Turn, cursor: str) -> None:
-    """Write the fill's `cursor` into the build row right after a stamp read that the
-    state still asks for the build: an erasure since waits that stamp out for the fill
-    limit before it deletes the row, so this write lands before the delete, as the
-    batch's copy rows do."""
-    t.detail[_CURSOR] = cursor
-    await t.write(vi.CLUSTERING)
-
-
-async def _one_cluster(t: _Turn) -> str:
-    """Serve the shadow as one cluster: its reads take each set the reader holds whole.
-    A generation it served is named in no row, and deleted once no read routes by it."""
+async def _one_cluster(t: _Turn, rows: int) -> str:
+    """Serve the shadow, of `rows` copy rows, as one cluster: its reads take each set the
+    reader holds whole. A generation it served is named in no row, and deleted once no
+    read routes by it."""
     d = t.detail
     if not await t.stamp_start():
         return "waiting"
@@ -466,7 +495,7 @@ async def _one_cluster(t: _Turn) -> str:
         d.pop(key, None)
     d["reason"] = ONE_CLUSTER
     d[_PRUNE] = max(int(d.get(_NUMBERED) or 0), int(d.get("generation") or 0), served) + 1
-    t.log("ready as one cluster", rows=d.get("rows"))
+    t.log("ready as one cluster", rows=rows)
     return await t.write(vi.READY, vi.READY_AT, vi.AUDITED_AT)
 
 
@@ -480,7 +509,9 @@ async def _next_generation(t: _Turn) -> int:
 async def _train(t: _Turn) -> str | None:
     """Write a generation of each clustered set's centroids, numbered above every cluster
     id the shadow's copy holds, and go on to `rewrite`; `waiting` when a reset stopped
-    it. A shadow none of whose sets gives two clusters is served as one cluster."""
+    it. A shadow none of whose sets gives two clusters is served as one cluster. The
+    build row records the rows of the sets it clusters (`domain.clustered_rows`), which
+    the scope's status reports the rewrite's progress as a share of."""
     env, d = t.env, t.detail
     if not await t.stamp_start():
         return "waiting"
@@ -501,7 +532,7 @@ async def _train(t: _Turn) -> str | None:
         sample=copy_repo.sample_set,
     )
     if trained is None:
-        return await _one_cluster(t)
+        return await _one_cluster(t, sum(rows.values()))
     if not await t.stamp_start():
         return "waiting"
     await vector_centroids.write_generation(
@@ -520,6 +551,7 @@ async def _train(t: _Turn) -> str | None:
         phase=vi.PHASE_REWRITE,
         generation=g,
         clusters=len(trained.ids) - len(ivf.empty_ids(trained.ids, trained.matrix)),
+        rows=domain.clustered_rows(trained.runs, rows),
         sample_rows=trained.sample_rows,
         **{domain.SETS: domain.detail_of(trained.runs)},
     )
@@ -877,6 +909,8 @@ async def _settled(t: _Turn) -> str:
                 generation=int(d.pop(_PRUNE)),
                 keep=t.serving,
             )
+        # The write reads no reset: it keeps no cursor of a look the budget cut.
+        t.drop_memory_keys()
         return await t.write(state.build)
     if state.build == vi.FAILED:
         if state.build_age_ms < vector_ivf_build.FAILED_RETRY_SECONDS * 1000:
@@ -892,20 +926,23 @@ async def _settled(t: _Turn) -> str:
 
 
 async def _audit(t: _Turn) -> str:
-    """The hourly look at a ready shadow: copy the heads a write left out and delete the
-    dead rows past their share; begin again once a set no cluster takes reaches the
-    threshold, a clustered set's fresh tier holds more rows than its clusters or costs a
-    read probes the clamp kept for the set's recall check, whose fresh tier the
-    `generation` row records from the serve (`domain.probes_cut`: no assignment drains a
-    shadow's fresh tier), or the store lost the serving generation; else write each
-    clustered set's fresh tier counted now, so the next look is an hour on."""
-    try:
-        _cursor, ended = await vector_ivf_build.back_fill(t, "", value=vi.READY)
-    except Stopped:
+    """The hourly look at a ready shadow: copy the heads a write left out, a range at a
+    time from the cursor the passes before reached (`_walk`), then once the walk ended
+    delete the dead rows past their share; begin again once a set no cluster takes
+    reaches the threshold, a clustered set's fresh tier holds more rows than its clusters
+    or costs a read probes the clamp kept for the set's recall check, whose fresh tier
+    the `generation` row records from the serve (`domain.probes_cut`: no assignment
+    drains a shadow's fresh tier), or the store lost the serving generation; else write
+    each clustered set's fresh tier counted now and stamp the look, so the next is an
+    hour on. A walk the pass's budget cut keeps its cursor (`_cut`) and stamps no look,
+    so the next pass still finds the look due and walks on from there."""
+    walked = await _walk(t, vi.READY)
+    if walked is None:
         return "waiting"
+    cursor, ended = walked
+    if not ended or t.env.spent():
+        return await _cut(t, cursor, vi.READY)
     await vector_ivf_build.delete_dead(t, fill=False)
-    if not ended:
-        return vi.READY
     sizes, rows = await t.set_sizes()
     named = t.row(methods.MEMORY_SHADOW_GENERATION_SLOT)
     checked = domain.fresh_rows(dict(named.get("detail") or {}), {}, t.serving)

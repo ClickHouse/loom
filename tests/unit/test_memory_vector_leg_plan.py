@@ -11,7 +11,7 @@ graph read ended, sent beside a plan that scans on what the process holds, kept 
 on beside a plan that scans, or a failed read of them served; a reader of a shadow
 whose clusters do not serve named one a graph would serve on a scope a scan serves; a
 count of the shadow's heads whose filter reads the shadow's categories rather than the
-request's;
+request's; a read of the copy of a shadow the reader may read no head of;
 filters or label removals that keep a small share of the scope's index rows read through
 the graph, removals named as filters, a count that found no row or failed read as a
 share, one past its time limit that turns the graph off rather than serve it with the
@@ -604,7 +604,8 @@ async def test_a_readable_shadow_s_read_weighs_its_own_share(
     """The shadow's read asks for the candidates the share of its heads the reader may
     read that the filters keep calls for, counted under the request's label condition:
     below the cut the scan serves, below all of them its read asks for the filtered
-    count. A reader of none of its heads weighs no share."""
+    count. A reader of none of its heads is proposed no key, with no read of the copy,
+    and the graph's keys serve alone."""
     monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
     ch = _ShadowCH(shadow=heads, kept=100, n=100)
     q = _q(user_id="u1", label=SHADOW_READER)
@@ -618,6 +619,9 @@ async def test_a_readable_shadow_s_read_weighs_its_own_share(
     assert all(label in sql for sql, _params, _settings in counted)
     if skipped:
         assert shadow["reads"] == []
+        return
+    if not heads[0]:
+        assert shadow["reads"] == [] and plan.fact_keys == (*KEYS,)
         return
     wanted = _asked(q)
     filtered, _ = vi.postfilter_count(

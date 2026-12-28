@@ -493,7 +493,9 @@ async def _train(t: _Turn) -> str | None:
     """Train and write the build's generation and go on to `rewrite`, under the shadow's
     clusters lease; `clustering`, with nothing written, while another holder keeps it.
     A shadow with no set to cluster is `ready` as one cluster. The write of the
-    generation stamps its start first (`_Turn.stamp_start`)."""
+    generation stamps its start first (`_Turn.stamp_start`). The build row records the
+    rows of the sets it clusters (`domain.clustered_rows`), which its status reports the
+    rewrite's progress as a share of."""
     async with vector_ivf_maintenance.clusters_lease(t.org, t.shadow) as mine:
         if not mine:
             return vi.CLUSTERING
@@ -522,13 +524,13 @@ async def _train(t: _Turn) -> str | None:
             deadline=min(env.deadline, began + copy_repo.FILL_SECONDS),
             sample=copy_repo.sample_set,
         )
-        d.update(rows=sum(rows.values()), **{NUMBERED: g})
+        d[NUMBERED] = g
         if trained is None:
             d.pop("phase", None)
             # `g` is above every generation stored: those a shadow served before its
             # rebuild are deleted once no read can route by them.
             d.update(reason=vector_ivf_build.ONE_CLUSTER, **{PRUNE: g})
-            t.log("ready as one cluster", rows=d["rows"])
+            t.log("ready as one cluster", rows=sum(rows.values()))
             return await t.write(vi.READY, vi.READY_AT)
         if not await t.stamp_start():
             return "waiting"
@@ -548,6 +550,7 @@ async def _train(t: _Turn) -> str | None:
             phase=vi.PHASE_REWRITE,
             generation=g,
             clusters=len(trained.ids),
+            rows=domain.clustered_rows(trained.runs, rows),
             sample_rows=trained.sample_rows,
             **{domain.SETS: domain.detail_of(trained.runs)},
         )

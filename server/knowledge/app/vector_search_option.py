@@ -149,7 +149,6 @@ the name both ops take for it (`server/transport/namespace_resolve.py`).
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import logging
@@ -158,7 +157,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from server.auth import authz, machines
 from server.auth.context import current_auth
@@ -871,12 +870,12 @@ def _ivf_build(
 async def _document_set_rows(org: str, namespace: str) -> tuple[int, dict[int, int]]:
     """The live chunks of the namespace's derived shadow at the serving model, which a
     scan of it ranks (`_shadow_rows`), and its copy rows of each label set, set 0 among
-    them."""
-    rows, set_rows = await asyncio.gather(
+    them: read together, neither outliving the other's failure."""
+    rows, set_rows = await gather_or_cancel(
         _shadow_rows(org, namespace, "documents"),
         copy_repo.set_rows(org, shadow_of(namespace), model=get_embedder().model_name),
     )
-    return rows, set_rows
+    return cast(int, rows), cast(dict[int, int], set_rows)
 
 
 async def _memory_set_rows(org: str, namespace: str) -> tuple[int, dict[int, int]]:
@@ -926,8 +925,10 @@ async def _derived_ivf_fields(org: str, namespace: str, cls: VectorClass) -> dic
     clusters, probes and recall its check settled on and its label sets' fresh tiers as
     last counted (`shadow_domain.fresh_rows`), whether a delete outside the lease left
     documents clusters to re-centre, and its build's reason (why it failed or what it
-    waits for), recall and progress while it clusters, the share of the copy's rows its
-    rewrite moved. A build row of another method's build is no state of it."""
+    waits for), recall and progress while it clusters: the share of the rows of the
+    label sets it clusters that its rewrite moved, over the rows its build row records
+    (`shadow_domain.clustered_rows`), since no row of set 0 or of a set read whole moves.
+    A build row of another method's build is no state of it."""
     derived = _DERIVED_IVF[cls]
     rows = {
         str(r["slot"]): r

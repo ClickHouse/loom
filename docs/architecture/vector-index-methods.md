@@ -849,15 +849,18 @@ exact neighbours read so far are kept in the build row, so a check the pass's bu
 goes on in the next pass. Below the floor the build fails, counted for
 `LoomVectorBuildFailed` under the copy, and begins again a day later. A shadow with no
 set to cluster is ready as one cluster, each label set read whole. A ready build looks
-again hourly: it copies the heads a write left out, deletes the dead rows past their
-share, and begins again once a set not clustered reaches the threshold, a clustered set's
+again hourly: it copies the heads a write left out, a range at a time from where the
+last pass's walk stopped, so a look the pass's budget cuts goes on in the next pass and
+is done only once its walk ends; it then deletes the dead rows past their share, and
+begins again once a set not clustered reaches the threshold, a clustered set's
 fresh tier outgrows its clusters or costs a read probes the clamp kept for the set's
 recall check (no assignment drains a shadow's fresh tier), or the store lost the serving
 generation. A target whose
 derived method moves off `ivf` names no generation, then, once no write and no read takes
 the row it replaced, has the shadow's copy rows and every centroid of the scope deleted
 and its build row emptied. The admin status of the scope shows its clusters, probes,
-recall and fresh tier, its progress while it clusters, the reason a build failed or
+recall and fresh tier, its progress while it clusters (the share of the rows of the
+sets it clusters that its rewrite moved), the reason a build failed or
 waits, and, with no set to cluster, that each label set is read whole (`one_cluster`),
 from one read of the target's `build/memory/derived` and `generation/memory/derived`
 rows. The threshold watch prices it as a documents shadow's, by the rows each label set
@@ -877,7 +880,8 @@ statement, so they add no round trip, and stop when that plan turns to the scan:
 that scans on the state the process holds sends none of them. Each side's filter share
 is its own: the namespace's counts read its own heads, and the shadow's read asks for
 the candidates the share of its readable heads the request's filters keep calls for,
-below `vector_filter_postfilter_min_share` the scan.
+below `vector_filter_postfilter_min_share` the scan; a reader of none of those heads
+reads none of the shadow's copy.
 Otherwise the statement's scan serves (`filtered`): beside a namespace scanned, a shadow
 on a scan or building, a reader whose label sets of the shadow the loader could not
 read whole or who holds more than 1,024 of them, a reader of its own rows of a set it
@@ -889,12 +893,12 @@ either (`LegPlan.would_skip`), which the threshold watch counts in the scope's f
 share. A failed read of the shadow is answered by the scan (`failed`). An erasure that
 reaches a shadow's memories resets its target, waits out the target's builds, the
 shadow's among them, and deletes the copy rows of the target and its shadow with every
-memory centroid of the target and the target's `build/memory/derived` row, whose fill
+memory centroid of the target and the target's `build/memory/derived` row, whose walk
 cursor and recall reference hold keys of the shadow's memories. A turn of the build writes those keys back
 only once it read that the target's reset is still its build's, and a stamp of its start
 writes neither, so a turn the erasure outlived does not write them into the deleted row.
-The fill writes its cursor after each stamp of a batch it copies, so a pass that ends
-early goes on from the last batch it copied.
+The fill and the hourly look write their cursor after each stamp of a batch they copy,
+so a pass that ends early usually goes on from the last batch it copied.
 Nothing of it runs, and no set of `ivf` on the scope is accepted, while a process below
 migration 515 is live ([rolling upgrades](rolling-upgrades.md), rule 1049).
 

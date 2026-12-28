@@ -458,11 +458,14 @@ async def _shadow_keys(
     many as the shadow's own share asks for (`_shadow_count`), routed by the clusters its
     `generation` row names, codes first at the multiplier its check settled on, and
     whether the read gave every candidate asked for; or why the scan serves instead. A
-    read that fails is answered by the scan (`failed`), and the shadow is read so for
-    `INDEX_SKIP_SECONDS`."""
+    reader of none of the shadow's heads of the scope is proposed no key, with no read
+    of the copy. A read that fails is answered by the scan (`failed`), and the shadow is
+    read so for `INDEX_SKIP_SECONDS`."""
     count = await _shadow_count(q, read.shadow, where, params, ch)
     if isinstance(count, str):
         return count
+    if not count:
+        return (), False
     try:
         clusters = await shadow_clusters.clusters_of(
             q.org, read.shadow, model=q.embedding_model, value=read.generation
@@ -510,9 +513,10 @@ async def _shadow_count(
     """The candidates a read of the shadow asks for: the statement's
     (`_candidate_count`), raised as a filtered read of the namespace's is
     (`_share_count`) while the request's filters keep less than all of the shadow's heads
-    of the scope the reader may read (`_shadow_share`); or why the scan serves instead:
-    `page_size` for a statement past half the ceiling, `filtered` when the filters keep
-    less than `vector_filter_postfilter_min_share` of those heads or a count failed."""
+    of the scope the reader may read (`_shadow_heads`), and none when the reader may read
+    none of them; or why the scan serves instead: `page_size` for a statement past half
+    the ceiling, `filtered` when the filters keep less than
+    `vector_filter_postfilter_min_share` of those heads or a count failed."""
     wanted = _candidate_count(fact_limit(q.top_k))
     if wanted is None:
         return vi.SKIP_PAGE_SIZE
@@ -520,31 +524,33 @@ async def _shadow_count(
     if not filters:
         return wanted
     try:
-        share = await _spanned(
-            "ch.query.memory_vector_counts", _shadow_share(q, shadow, filters, params, ch)
+        readable, kept = await _spanned(
+            "ch.query.memory_vector_counts", _shadow_heads(q, shadow, filters, params, ch)
         )
     except CountFailed:
         return vi.SKIP_FILTERED
+    if readable == 0:
+        return 0
+    share = None if readable is None else _share(kept, readable)
     asked = _share_count(share, wanted)
     return vi.SKIP_FILTERED if asked is None else asked
 
 
-async def _shadow_share(
+async def _shadow_heads(
     q: SearchQuery,
     shadow: str,
     filters: Sequence[str],
     params: Mapping[str, Any],
     ch: _CHClient,
-) -> float | None:
-    """The share of the shadow's heads of the scope that the request's label condition
-    admits which its `filters` keep too, with the values of `params` they name: two
-    counts of the shadow's heads (`vector_index.kept_count`), sent together and kept as
-    the namespace's are (`_counted`), under the scope `shadows:<scope>`. The read covers
-    set 0 and the label sets the reader holds alone (`_shadow_ranges` scans a shadow it
-    would read whole), so its rows are about those the label condition admits, and the
-    share is of them, not of every head of the shadow. 1.0 when the reader may read none
-    of them; None when a count passed its time limit. Raises `CountFailed` when one
-    failed."""
+) -> tuple[int | None, int | None]:
+    """The shadow's heads of the scope that the request's label condition admits, then
+    those its `filters` keep too, with the values of `params` they name: two counts of
+    the shadow's heads (`vector_index.kept_count`), sent together and kept as the
+    namespace's are (`_counted`), under the scope `shadows:<scope>`. The read covers set
+    0 and the label sets the reader holds alone (`_shadow_ranges` scans a shadow it would
+    read whole), so its rows are about those the label condition admits, and a share of
+    the filters is of them, not of every head of the shadow. None for a count that passed
+    its time limit. Raises `CountFailed` when one failed."""
     label = names_sql(q, {}, table=fact_table(q))
     terms = [label, *filters]
     of = (q.org, q.namespace, f"{SHADOW_SCOPE}:{q.scope}", q.embedding_model)
@@ -552,9 +558,7 @@ async def _shadow_share(
         _counted(_kept, of, [label], params, _heads(q, shadow, [label], ch)),
         _counted(_kept, of, terms, params, _heads(q, shadow, terms, ch)),
     )
-    if readable == 0:
-        return 1.0
-    return None if readable is None or kept is None else kept / readable
+    return readable, kept
 
 
 def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
@@ -1109,7 +1113,7 @@ async def _kept_shares(
     the request's agent, user or session, and which is not read without filters or under
     removals that already keep less than the cut (`vector_index.kept_count`). Both count
     the namespace's own heads alone, as the base holds its own rows alone, whatever
-    shadow the request reads beside it (`_shadow_share` weighs that one), so their keys
+    shadow the request reads beside it (`_shadow_heads` counts that one), so their keys
     need not name the shadow. A share whose count passed its time limit is None. The
     graph proposes from the index rows, dead versions among them until the audit, so the
     share is that of its candidates the terms keep."""

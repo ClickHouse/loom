@@ -27,7 +27,9 @@ leaves either; a purge since the build began, or a closed window, that keeps the
 scope's centroids, or an open window or an earlier request that drops them; a prune
 before no read routes by what it deletes; a failed build begun again before its retry
 period, or a ready one that names no generation left as it is; an hourly look that
-misses a set grown, a fresh tier outgrown or a generation lost; a failure not counted;
+misses a set grown, a fresh tier outgrown or a generation lost, or whose walk the budget
+cut starts again from the first key in the next pass or stamps the look done; a progress
+base that counts rows no rewrite moves; a failure not counted;
 and a stamp that writes a fill's cursor or a check's recall reference, at a batch the
 fill copies, a check's end or a purge, or a cut check or fill whose reset moved that
 writes the row at all; a fill that ends past a batch it copied and leaves the next pass
@@ -220,6 +222,57 @@ async def test_training_samples_each_set_alone_and_lays_the_runs_end_to_end(
     assert sum(trained.rows[:2]) == 400 and sum(trained.rows[2:]) == 600
     # No set's sample gives two clusters: none is trained.
     assert await train(planned[1:2], 0.0) is None
+
+
+async def test_a_trained_build_counts_only_the_rows_of_the_sets_it_clusters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The build row records the rows of the sets the generation clusters, which the
+    scope's status reports the rewrite's progress as a share of: set 0 and a set read
+    whole hold rows no rewrite moves, so with them the progress would stop short."""
+    monkeypatch.setattr(thresholds, "scan_rows", lambda cls: 100)
+    monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", 50)
+    t = _turn({"phase": vi.PHASE_TRAIN})
+    written: list[dict[str, Any]] = []
+
+    async def set_sizes(org: str, shadow: str, **_: Any) -> dict[int, dict[int, int]]:
+        return {0: {0: 500}, 1: {0: 300}, 2: {0: 20}}
+
+    async def latest_generation(*a: Any, **kw: Any) -> int:
+        return 0
+
+    async def train_sets(
+        org: str, shadow: str, planned: list[domain.SetRun], rows: Any, **_: Any
+    ) -> domain.Trained:
+        assert [run.set_id for run in planned] == [1]
+        matrix = _unit([1, 0], [0, 1])
+        return domain.Trained([domain.SetRun(1, 1, 2)], np.array([1, 2]), matrix, [150, 150], 64)
+
+    async def write_generation(*a: Any, **kw: Any) -> None:
+        return None
+
+    async def stamp_start(self: Any, value: str = vi.CLUSTERING) -> bool:
+        return True
+
+    async def write(self: Any, value: str, *stamp: str) -> str:
+        written.append(dict(self.detail))
+        return value
+
+    monkeypatch.setattr(store, "set_sizes", set_sizes)
+    monkeypatch.setattr(vector_centroids, "latest_generation", latest_generation)
+    monkeypatch.setattr(vector_centroids, "write_generation", write_generation)
+    monkeypatch.setattr(shadow_training, "train_sets", train_sets)
+    monkeypatch.setattr(app._Turn, "stamp_start", stamp_start)
+    monkeypatch.setattr(app._Turn, "write", write)
+
+    assert await app._train(t) is None
+
+    (detail,) = written
+    assert (detail["phase"], detail["rows"], detail[domain.SETS]) == (
+        vi.PHASE_REWRITE,
+        300,
+        [[1, 1, 2]],
+    )
 
 
 def _memory(set_id: int, key: str, vector: list[float], *, cid: int = 0) -> dict[str, Any]:
@@ -1103,7 +1156,7 @@ async def test_the_hourly_look_begins_again_once_a_set_grows_outgrows_or_is_lost
     world.stored = stored
     walked: list[str] = []
 
-    async def back_fill(t: Any, after: str, *, value: str) -> tuple[str, bool]:
+    async def back_fill(t: Any, after: str, *, value: str, reached: Any) -> tuple[str, bool]:
         walked.append("fill")
         return "", True
 
@@ -1137,6 +1190,64 @@ async def test_the_hourly_look_begins_again_once_a_set_grows_outgrows_or_is_lost
     ((value, written, stamp),) = world.writes
     assert (value, stamp) == (vi.READY, (vi.AUDITED_AT,))
     assert written[domain.FRESH] == [[1, 10]]
+
+
+@pytest.mark.parametrize("asked", [True, False])
+async def test_an_hourly_look_the_budget_cut_walks_on_from_its_cursor_in_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch, asked: bool
+) -> None:
+    """A look whose walk the pass's budget cut keeps its cursor in the build row, stamps
+    no look and deletes nothing yet, so the next pass still finds the look due and walks
+    on from that cursor rather than from the first key; once its walk ends it deletes
+    the dead rows and runs the checks, here a set grown into clusters. The cursor is a
+    key of the shadow's memories: a look that a reset outlived writes nothing back."""
+    monkeypatch.setattr(thresholds, "scan_rows", lambda cls: 100)
+    monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", 50)
+    world = _Build(monkeypatch)
+    world.asked = asked
+    walked: list[str] = []
+    deletes: list[bool] = []
+    ends = iter([("bot/u-1/-/deploy_window", False), ("bot/u-3/-/runbook", True)])
+
+    async def back_fill(t: Any, after: str, *, value: str, reached: Any) -> tuple[str, bool]:
+        assert value == vi.READY
+        walked.append(after)
+        return next(ends)
+
+    async def delete_dead(t: Any, *, fill: bool) -> int:
+        deletes.append(fill)
+        return 0
+
+    async def set_sizes(org: str, shadow: str, **_: Any) -> dict[int, dict[int, int]]:
+        return {1: {10: 60, 11: 60, 0: 10}, 2: {0: 150}}
+
+    monkeypatch.setattr(vector_ivf_build, "back_fill", back_fill)
+    monkeypatch.setattr(vector_ivf_build, "delete_dead", delete_dead)
+    monkeypatch.setattr(store, "set_sizes", set_sizes)
+
+    def due(detail: dict[str, Any]) -> Any:
+        return _turn(
+            {"reset": RESET, "generation": 7, domain.SETS: [[1, 10, 11]], **detail},
+            build_value=vi.READY,
+            slots=_slots(),
+            reset=RESET,
+            build_age_ms=10**9,
+            audited_at_age_ms=vi.AUDIT_SECONDS * 1000,
+        )
+
+    got = await world.turn(due({}))
+
+    assert walked == [""] and deletes == []
+    if not asked:
+        assert (got, world.writes) == ("waiting", [])
+        return
+    ((value, written, stamp),) = world.writes
+    assert got == value == vi.READY and stamp == ()
+    assert written[app._CURSOR] == "bot/u-1/-/deploy_window"
+
+    assert await world.turn(due({app._CURSOR: written[app._CURSOR]})) == "begun"
+    assert walked == ["", "bot/u-1/-/deploy_window"] and deletes == [False]
+    assert world.begun == 1
 
 
 _KEPT = {"keys": [[1, "shared", "bot", "u-1", "-", "deploy_window", 1, "value"]], "exact": []}

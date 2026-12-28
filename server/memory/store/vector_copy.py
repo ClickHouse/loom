@@ -41,12 +41,13 @@ from typing import Any, Final, NamedTuple
 
 import numpy as np
 
-from server.core import ch_params, ch_stream
+from server.core import ch_stream
 from server.core.ch import CHClient, get_client, statement_timeout
 from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
+from server.core.vectors.index import access_sets
 from server.core.vectors.index.copy_fill import FILL_SET_ID
 from server.core.vectors.index.domain import FILL_SECONDS, SOURCE_SETTINGS
 from server.core.vectors.search_settings import vector_search_settings
@@ -973,35 +974,6 @@ def _shadow_candidates(ranges: str) -> str:
     )
 
 
-def shadow_ranges_sql(
-    pairs: Sequence[tuple[str, int]],
-    clusters: Sequence[tuple[str, int, int]],
-    params: dict[str, Any],
-) -> str:
-    """The term that keeps a read of shadows' copy rows to the (shadow, set id) key ranges
-    `pairs` and the (shadow, set id, cluster) ranges `clusters` a query routes to within
-    the clustered sets, bound in `params`; '' for none. A copy row carries no label
-    column, so a shadow is never read whole: the ranges keep the read to the reader's
-    label sets, and the fact statement's label condition on the base rows decides."""
-    terms = []
-    if pairs:
-        held, bound = ch_params.one_of(
-            "(namespace, set_id)", list(pairs), "shadow_sets", of="Tuple(String, UInt64)"
-        )
-        params.update(bound)
-        terms.append(held)
-    if clusters:
-        routed, bound_ids = ch_params.one_of(
-            "(namespace, set_id, cid)",
-            [(ns, int(s), int(c)) for ns, s, c in clusters],
-            "shadow_clusters",
-            of="Tuple(String, UInt64, UInt32)",
-        )
-        params.update(bound_ids)
-        terms.append(routed)
-    return f"({' OR '.join(terms)})" if terms else ""
-
-
 async def shadow_candidates(
     org: str,
     *,
@@ -1017,12 +989,15 @@ async def shadow_candidates(
     ch: _Reads | None = None,
 ) -> list[dict[str, Any]]:
     """The keys of the `count` copy rows of shadows of `scope` nearest to `vector` within
-    the key ranges (`shadow_ranges_sql`), one per key, nearest first, each with its
-    distance and its rows among them (`n`): codes first with a shortlist of `count` x
+    the (shadow, set id) key ranges `pairs` and the (shadow, set id, cluster) ranges
+    `clusters` (`access_sets.shadow_ranges_sql`), one per key, nearest first, each with
+    its distance and its rows among them (`n`): codes first with a shortlist of `count` x
     `multiplier`, or at full precision for `exact`, as `candidates` reads. None with no
-    range."""
+    range. A copy row carries no label column, so a shadow is never read whole: the
+    ranges keep the read to the reader's label sets, and the fact statement's label
+    condition on the base rows decides."""
     params: dict[str, Any] = {"org": org, "model": model, "scope": scope, "q": list(vector)}
-    ranges = shadow_ranges_sql(pairs, clusters, params)
+    ranges = access_sets.shadow_ranges_sql(pairs, clusters, params)
     if not ranges:
         return []
     params["c"] = count

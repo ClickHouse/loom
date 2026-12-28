@@ -96,6 +96,13 @@ def rows_by_set(sizes: Mapping[int, Mapping[int, int]]) -> dict[int, int]:
     return {set_id: sum(by.values()) for set_id, by in sizes.items()}
 
 
+def clustered_rows(runs: Iterable[SetRun], rows: Mapping[int, int]) -> int:
+    """The rows of the label sets `runs` cluster, of each set's `rows`: what a build's
+    rewrite moves, and so what its progress is a share of. Set 0 and every set read
+    whole hold rows no rewrite moves."""
+    return sum(rows.get(run.set_id, 0) for run in runs)
+
+
 def runs_of(held: object) -> list[SetRun]:
     """The runs a row's detail holds under `SETS`; none for a detail that holds none, or
     holds what is not one."""
