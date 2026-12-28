@@ -1161,8 +1161,11 @@ endpoint the content settings name, through the content embedder's client
 - ingest: a BEIR dataset's windows, cut as a write cuts them, each sent once in batch calls
   and nothing else, `--concurrency` of them in flight, enough that the server's queue never
   empties;
-- queries: `--queries` of the dataset's test queries, one single-text embed every 1 /
-  `--queries-a-second` seconds with no batch call in flight, each timed to its vector.
+- queries: `--queries` of the dataset's test queries, single-text embeds at random gaps,
+  `--queries-a-second` of them a second on average, as searches arrive, with no batch call
+  in flight, each timed to its vector. The rate is required: the content searches a second
+  the replica that serves queries takes at its region's peak, since a lighter load measures
+  its best case.
 
 The phases run apart because the chart's server keeps one first-in, first-out queue. A query
 sent while batch calls keep the GPU busy waits for the batch it is running and every input
@@ -1171,9 +1174,18 @@ GPU busy enough to meet the cost line cannot also answer queries within 30 ms, a
 phase measures the server with nothing else queued, as a replica that serves only queries
 answers them.
 
+The harness sends from one event loop, which caps the rate it can drive, so the report
+records the share of each phase's time it spent on its own CPU (`ingest_cpu_share`,
+`query_cpu_share`). Above 0.8 the harness, not the server, may have set that phase's figure:
+its rate is a floor of the server's and its p99 a ceiling, so the phase can pass the run but
+not fail it.
+
 Tokens are Loom's count of the windows sent, the unit the provider bills, with the
-endpoint's own count beside it. The ingest phase's tokens a second over `--gpus` prices a
-GPU hour at `--gpu-hour-usd`. The verdict, in this order:
+endpoint's own count beside it. The ingest phase's tokens a second price a million tokens at
+`--gpu-hour-usd`, for one server on one GPU (`--gpus 1`), as the chart runs each replica.
+The price counts the GPU that embeds: a replica that serves only queries is a fixed cost for
+its region rather than a cost a token, so the price leaves it out. The verdict, in this
+order:
 
 - `provider`: above the provider's small model's price a million tokens in Loom's table
   (`--provider-model`), so content's default embedder stays the provider;
@@ -1182,17 +1194,22 @@ GPU hour at `--gpu-hour-usd`. The verdict, in this order:
   at the measured figure;
 - `pass`: at or below the line, with a query p99 at or below 30 ms.
 
-The price and the line come from the cost model, so the command names both, with the model's
-parameter count and the server's `--max-batch-tokens`, which the report records.
+A miss on the figure of a phase the harness bound is `harness` instead, no verdict: run it
+again from a faster core. The price, the line and the query rate come from the cost model,
+so the command names them, with the model's parameter count and the server's
+`--max-batch-tokens`, which the report records.
 
 Run the server the chart's `contentEmbedder` runs, its image by digest with the chart's
 model, port and batch arguments, on a GPU host, and the harness from a checkout on the same
-host. The chart's Service admits only the release's web and workers pods, Loom's image
+host. The chart's NetworkPolicy admits only the release's web and workers pods, Loom's image
 carries none of `bench/`'s harnesses, and a port-forward would add its tunnel to every timed
-query.
+query. A GPU run needs `LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS` at the chart's
+`maxInputTokens`, the model's context, as the Loom pods get it ([content
+embedder](../operations/kubernetes.md#content-embedder)): windows are cut within it, and
+without it the server would cut a longer window that Loom still counts in full.
 
 ```bash
-docker run -d --gpus all -p 127.0.0.1:8080:8080 -e API_KEY=<key> \
+docker run -d --gpus device=0 -p 127.0.0.1:8080:8080 -e API_KEY=<key> \
   <contentEmbedder.image.repository>@<contentEmbedder.image.digest> \
   --model-id <model> --revision <revision> --served-model-name <model>@<revision> \
   --port 8080 --max-batch-tokens 16384
@@ -1200,10 +1217,11 @@ export LOOM_CONTENT_EMBEDDING_PROVIDER=compatible
 export LOOM_CONTENT_EMBEDDING_BASE_URL=http://127.0.0.1:8080/v1
 export LOOM_CONTENT_EMBEDDING_MODEL=<model>@<revision>
 export LOOM_CONTENT_EMBEDDING_API_KEY=<key>
+export LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS=<contentEmbedder.maxInputTokens>
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch fiqa
 PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/fiqa \
   --parameters <count> --batch-tokens 16384 --gpus 1 --gpu-hour-usd <price> \
-  --line-usd <line> --out /tmp/embedder_cost.json
+  --line-usd <line> --queries-a-second <peak rate> --out /tmp/embedder_cost.json
 ```
 
 It exits 0 only when the run passes. `--gpus 0` is a CPU run: it checks that the endpoint

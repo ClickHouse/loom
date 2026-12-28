@@ -706,9 +706,10 @@ Latency, throughput and storage at scale.
 - **`embedder_cost.py`** — what a self-hosted content embedder costs a million tokens on its
   GPU, from a phase of batch calls alone, and its query embed's p50 and p99, from a phase of
   single queries with no batch call in flight, sent through the content embedder's client
-  (`content_embedder`). It prices the GPU hour and judges the line the command names;
-  `--gpus 0` is a CPU run, which checks correctness only. No Loom server; it spends only the
-  endpoint's time ([running](../docs/benchmarks/running.md#self-hosted-embedder-cost)).
+  (`content_embedder`). It prices a million tokens at the GPU hour the command names and
+  judges them against its line; `--gpus 0` is a CPU run, which checks correctness only. No
+  Loom server; it spends only the endpoint's time
+  ([running](../docs/benchmarks/running.md#self-hosted-embedder-cost)).
 - **`web_cpu_per_op.py`** — the release check of the web tier's CPU: starts this
   checkout's web tier at one process and times each call's main-thread CPU for
   `memory.get`, `memory.set` of a new key and of a revision, and `memory.search`, one

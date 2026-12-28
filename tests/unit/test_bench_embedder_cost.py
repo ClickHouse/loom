@@ -39,6 +39,7 @@ def self_hosted(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setattr(settings, "content_embedding_provider", "compatible")
     monkeypatch.setattr(settings, "content_embedding_base_url", ROOT)
     monkeypatch.setattr(settings, "content_embedding_model", MODEL)
+    monkeypatch.setattr(settings, "content_embedding_max_input_tokens", 512)
     monkeypatch.setattr(settings, "embedding_retry_total_s", 1.0)
     monkeypatch.setenv("LOOM_CONTENT_EMBEDDING_API_KEY", "content-test-key")
     return monkeypatch
@@ -46,9 +47,9 @@ def self_hosted(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
 
 class Endpoint:
     """An OpenAI-compatible endpoint that records each request's inputs, the batch calls in
-    flight, and those in flight when each query arrives, and answers with a usage count of
-    one token an input. A batch call takes `batch_s`, so calls sent together overlap, and
-    the first query `first_query_s`."""
+    flight, and those in flight when each query arrives, and answers as the model it was
+    sent with a usage count of one token an input. A batch call takes `batch_s`, so calls
+    sent together overlap, and the first query `first_query_s`."""
 
     def __init__(self, status: int = 200, batch_s: float = 0.01, first_query_s: float = 0) -> None:
         self.status = status
@@ -61,7 +62,8 @@ class Endpoint:
         self.in_flight_at_queries: list[int] = []
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
-        texts = json.loads(request.content)["input"]
+        body = json.loads(request.content)
+        texts = body["input"]
         if self.status != 200:
             return httpx.Response(self.status)
         if len(texts) == 1 and texts[0].startswith("what is"):
@@ -76,7 +78,8 @@ class Endpoint:
             await asyncio.sleep(self.batch_s)
             self.in_flight -= 1
         data = [{"index": i, "embedding": [1.0] + [0.0] * 1023} for i in range(len(texts))]
-        return httpx.Response(200, json={"data": data, "usage": {"total_tokens": len(texts)}})
+        usage = {"total_tokens": len(texts)}
+        return httpx.Response(200, json={"model": body["model"], "data": data, "usage": usage})
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, endpoint: Endpoint) -> httpx.AsyncClient:
@@ -122,6 +125,35 @@ def test_the_verdict_at_each_line(dollars: float, p99: float, outcome: str) -> N
     assert ec.verdict(dollars, p99, line=0.0028, provider=0.02) == outcome
 
 
+@pytest.mark.parametrize(
+    ("dollars", "p99", "ingest_bound", "query_bound", "outcome"),
+    [
+        # A bound phase's rate is a floor and its p99 a ceiling: within both lines, it passes.
+        (0.001, 5.0, True, True, "pass"),
+        # A miss on a bound phase's figure is no verdict.
+        (0.01, 5.0, True, False, "harness"),
+        (0.0201, 5.0, True, False, "harness"),
+        (0.001, 31.0, False, True, "harness"),
+        # A miss on the other phase's figure stands.
+        (0.01, 5.0, False, True, "reprice"),
+        (0.0201, 5.0, False, True, "provider"),
+        (0.001, 31.0, True, False, "slow"),
+    ],
+)
+def test_a_phase_bound_by_the_harness_can_pass_the_run_but_not_fail_it(
+    dollars: float, p99: float, ingest_bound: bool, query_bound: bool, outcome: str
+) -> None:
+    found = ec.verdict(
+        dollars,
+        p99,
+        line=0.0028,
+        provider=0.02,
+        ingest_bound=ingest_bound,
+        query_bound=query_bound,
+    )
+    assert found == outcome
+
+
 def test_the_percentile_is_the_nearest_rank() -> None:
     values = [float(v) for v in range(1, 101)]
     assert ec.percentile(values, 0.5) == 50.0
@@ -145,7 +177,7 @@ async def test_each_window_goes_once_in_batch_calls_then_queries_with_none_in_fl
 ) -> None:
     inputs = [f"window {i} " + "word " * i for i in range(10)]
     queries = ["what is one", "what is two"]
-    endpoint = Endpoint()
+    endpoint = Endpoint(first_query_s=0.5)
     async with _serve(self_hosted, endpoint):
         embedder = content_embedding.content_embedder(settings.content_model())
         assert isinstance(embedder, compatible.CompatibleEmbedder)
@@ -159,7 +191,10 @@ async def test_each_window_goes_once_in_batch_calls_then_queries_with_none_in_fl
     # Tokens and the endpoint's count are the batch calls' alone, which the price reads.
     assert run.tokens == sum(count_tokens(t) for t in inputs)
     assert run.endpoint_tokens == 10
-    assert run.seconds >= 0.01 and all(ms >= 0 for ms in run.query_ms)
+    # The price's seconds are the batch calls' alone: the slow first query is not in them.
+    assert 0.01 <= run.seconds < 0.5
+    assert max(run.query_ms) >= 500
+    assert run.ingest_cpu_share >= 0 and run.query_cpu_share >= 0
 
 
 async def test_an_endpoint_that_is_down_fails_the_run(self_hosted: pytest.MonkeyPatch) -> None:
@@ -173,7 +208,10 @@ async def test_an_endpoint_that_is_down_fails_the_run(self_hosted: pytest.Monkey
 # -- the command -------------------------------------------------------------------------------
 
 
-REQUIRED = ["--data", "d", "--parameters", "3.35e8", "--batch-tokens", "16384"]
+REQUIRED = [
+    *["--data", "d", "--parameters", "3.35e8", "--batch-tokens", "16384"],
+    *["--queries-a-second", "10"],
+]
 
 
 @pytest.mark.parametrize(
@@ -184,7 +222,8 @@ REQUIRED = ["--data", "d", "--parameters", "3.35e8", "--batch-tokens", "16384"]
         (["--gpus", "1"], "needs --gpu-hour-usd and --line-usd"),
         (["--gpus", "1", "--gpu-hour-usd", "4"], "needs --gpu-hour-usd and --line-usd"),
         (["--gpus", "1", "--gpu-hour-usd", "0", "--line-usd", "1"], "each above 0"),
-        (["--gpus", "-1"], "--gpus takes 0 or more"),
+        (["--gpus", "-1"], "--gpus takes 0, a CPU run, or 1"),
+        (["--gpus", "2", "--gpu-hour-usd", "4", "--line-usd", "1"], "--gpus takes 0, a CPU"),
         (["--gpus", "0", "--batch", "33"], "--batch takes 1 to 32"),
         (["--gpus", "0", "--concurrency", "0"], "--concurrency takes a value above 0"),
         (["--gpus", "0", "--windows", "0"], "--windows takes a value above 0"),
@@ -204,6 +243,12 @@ def test_the_command_refuses_what_it_cannot_price_or_send(
     assert refusal in capsys.readouterr().err
 
 
+def test_the_command_needs_the_query_rate(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        ec.parse_args([*REQUIRED[:6], "--gpus", "0"])
+    assert "required: --queries-a-second" in capsys.readouterr().err
+
+
 def test_a_deployment_on_the_prefix_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     served = FakeNGramEmbedder(dim=3072)
     monkeypatch.setattr(settings, "embedding_model", served.model_name)
@@ -215,6 +260,12 @@ def test_a_deployment_on_the_prefix_is_refused(monkeypatch: pytest.MonkeyPatch) 
     assert isinstance(content_embedding.content_embedder(settings.content_model()), PrefixEmbedder)
     with pytest.raises(SystemExit, match="LOOM_CONTENT_EMBEDDING_PROVIDER=compatible"):
         ec.main([*REQUIRED, "--gpus", "0"])
+
+
+def test_a_gpu_run_needs_the_models_context(self_hosted: pytest.MonkeyPatch) -> None:
+    self_hosted.setattr(settings, "content_embedding_max_input_tokens", 0)
+    with pytest.raises(SystemExit, match="needs LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS"):
+        ec.main([*REQUIRED, "--gpus", "1", "--gpu-hour-usd", "4", "--line-usd", "0.0028"])
 
 
 def test_content_settings_that_name_no_url_are_refused(
@@ -234,7 +285,7 @@ def _run(
     argv: list[str], monkeypatch: pytest.MonkeyPatch, out: Path, first_query_s: float = 0
 ) -> tuple[int, dict[str, Any]]:
     # A batch call takes 50 ms, so the toy corpus's few hundred tokens embed far below the
-    # tokens a second that beat the provider's price on 2 GPUs.
+    # tokens a second that beat the provider's price on one GPU.
     client = _serve(monkeypatch, Endpoint(batch_s=0.05, first_query_s=first_query_s))
     try:
         code = ec.main([*argv, *FEW_QUERIES, "--out", str(out)])
@@ -255,6 +306,7 @@ def test_a_cpu_run_reports_its_counts_and_gives_no_verdict(
         "dims": 1024,
         "parameters": 335_000_000,
         "batch_tokens": 16384,
+        "content_embedding_max_input_tokens": 512,
         "gpus": 0,
         "dataset": "toy",
         "corpus": "-",
@@ -269,10 +321,11 @@ def test_a_cpu_run_reports_its_counts_and_gives_no_verdict(
     metrics = found["metrics"]
     assert metrics["inputs"] == 5 and metrics["endpoint_tokens"] == 5
     assert metrics["queries"] == 3
+    assert metrics["ingest_cpu_share"] >= 0 and metrics["query_cpu_share"] >= 0
     assert "dollars_a_million" not in metrics
 
 
-GPU_RUN = ["--parameters", "3.35e8", "--batch-tokens", "16384", "--gpus", "2"]
+GPU_RUN = ["--parameters", "3.35e8", "--batch-tokens", "16384", "--gpus", "1"]
 PRICES = ["--gpu-hour-usd", "4", "--line-usd", "0.0028"]
 
 
@@ -283,9 +336,8 @@ def test_a_gpu_run_prices_its_tokens_and_judges_them(
     argv = ["--data", str(data), *GPU_RUN, *PRICES]
     code, found = _run(argv, self_hosted, tmp_path / "r.json")
     metrics, judged = found["metrics"], found["verdict"]
-    a_gpu = metrics["tokens_a_second_a_gpu"]
-    assert a_gpu == pytest.approx(metrics["tokens_a_second"] / 2, rel=1e-3)
-    assert metrics["dollars_a_million"] == pytest.approx(4 / (a_gpu * 3600) * 1e6, rel=1e-3)
+    rate = metrics["tokens_a_second"]
+    assert metrics["dollars_a_million"] == pytest.approx(4 / (rate * 3600) * 1e6, rel=1e-3)
     assert metrics["dollars_a_million"] > 0.02
     assert judged == {
         "outcome": "provider",
@@ -294,6 +346,7 @@ def test_a_gpu_run_prices_its_tokens_and_judges_them(
         "provider_model": "text-embedding-3-small",
         "provider_usd": pytest.approx(0.02),
         "query_p99_line_ms": 30.0,
+        "harness_cpu_share_line": 0.8,
     }
     assert code == 1
     assert "fails: it costs more a million tokens than text-embedding-3-small" in (
@@ -324,3 +377,27 @@ def test_a_gpu_run_under_the_provider_price_is_judged_on_the_line_and_the_p99(
     exit_code, found = _run(argv, self_hosted, tmp_path / "r.json", first_query_s)
     assert found["metrics"]["dollars_a_million"] == dollars
     assert (found["verdict"]["outcome"], exit_code) == (outcome, code)
+
+
+@pytest.mark.parametrize(
+    ("dollars", "outcome", "code"),
+    [(0.001, "pass", 0), (0.01, "harness", 1), (0.03, "harness", 1)],
+)
+def test_a_gpu_run_bound_by_the_harness_passes_or_gives_no_verdict(
+    dollars: float,
+    outcome: str,
+    code: int,
+    self_hosted: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Below 0, every phase counts as bound by the harness's CPU.
+    self_hosted.setattr(ec, "HARNESS_CPU_SHARE", -1.0)
+    self_hosted.setattr(ec, "dollars_a_million", lambda a_gpu, usd: dollars)
+    data = _dataset(tmp_path / "toy")
+    exit_code, found = _run(
+        ["--data", str(data), *GPU_RUN, *PRICES], self_hosted, tmp_path / "r.json"
+    )
+    assert (found["verdict"]["outcome"], exit_code) == (outcome, code)
+    if outcome == "harness":
+        assert "gives no verdict" in capsys.readouterr().err

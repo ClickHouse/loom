@@ -4,10 +4,10 @@ by default.
 
 It runs two phases against the endpoint the content settings name, through the content
 embedder's client (`content_embedder`): a BEIR corpus's windows in batch calls and nothing
-else, whose tokens a second price a million tokens, then single-text queries with no batch
-call in flight, which give the p50 and p99. Exit 0 when a GPU run passes or a CPU run
-(`--gpus 0`) answers every input, else 1. How to run it and how it judges:
-docs/benchmarks/running.md#self-hosted-embedder-cost.
+else, whose tokens a second on one GPU price a million tokens, then single-text queries at
+random gaps with no batch call in flight, which give the p50 and p99. Exit 0 when a GPU
+run passes or a CPU run (`--gpus 0`) answers every input, else 1. How to run it and how it
+judges: docs/benchmarks/running.md#self-hosted-embedder-cost.
 """
 
 from __future__ import annotations
@@ -17,9 +17,10 @@ import asyncio
 import itertools
 import json
 import math
+import random
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -34,6 +35,9 @@ from server.settings import settings
 
 # The query embed's share of a search's latency budget.
 QUERY_P99_MS = 30.0
+# Above this share of a phase's time on the harness's own CPU, its one event loop, not the
+# server, may have set the phase's figure.
+HARNESS_CPU_SHARE = 0.8
 PROVIDER_SMALL = "text-embedding-3-small"
 PROGRESS = 1000  # batches between two progress lines
 
@@ -51,6 +55,8 @@ class Run(NamedTuple):
     tokens: int  # Loom's count of every window sent
     endpoint_tokens: int  # the endpoint's count, 0 when its answers carry no usage
     query_ms: list[float]  # each query's time to its vector
+    ingest_cpu_share: float  # the harness's CPU seconds over the batch calls' wall time
+    query_cpu_share: float  # the same over the queries' wall time
 
 
 def percentile(values: Sequence[float], q: float) -> float:
@@ -66,19 +72,40 @@ def dollars_a_million(tokens_a_second_a_gpu: float, gpu_hour_usd: float) -> floa
     return gpu_hour_usd / (tokens_a_second_a_gpu * 3600) * 1_000_000
 
 
-def verdict(dollars: float, query_p99_ms: float, *, line: float, provider: float) -> str:
+def verdict(
+    dollars: float,
+    query_p99_ms: float,
+    *,
+    line: float,
+    provider: float,
+    ingest_bound: bool = False,
+    query_bound: bool = False,
+) -> str:
     """`provider` above the provider's price a million tokens, else `slow` with a query p99
-    above `QUERY_P99_MS`, else `reprice` above `line`, else `pass`."""
+    above `QUERY_P99_MS`, else `reprice` above `line`, else `pass`. A phase bound by the
+    harness's CPU measured a floor of the server's rate or a ceiling of its p99, so its
+    figure can pass the run but not fail it: such a miss is `harness`, no verdict."""
     if dollars > provider:
-        return "provider"
+        return "harness" if ingest_bound else "provider"
     if query_p99_ms > QUERY_P99_MS:
-        return "slow"
-    return "reprice" if dollars > line else "pass"
+        return "harness" if query_bound else "slow"
+    if dollars > line:
+        return "harness" if ingest_bound else "reprice"
+    return "pass"
 
 
-async def ingest(embedder: CompatibleEmbedder, inputs: Sequence[str], load: Load) -> float:
+async def phase[T](work: Awaitable[T]) -> tuple[T, float, float]:
+    """`work`'s result, its wall seconds and the share of them this process spent on its
+    CPU."""
+    wall, cpu = time.perf_counter(), time.process_time()
+    result = await work
+    seconds = time.perf_counter() - wall
+    return result, seconds, (time.process_time() - cpu) / seconds
+
+
+async def ingest(embedder: CompatibleEmbedder, inputs: Sequence[str], load: Load) -> None:
     """Send `inputs` once in batch calls, `load.concurrency` in flight and no query beside
-    them, so the server's queue stays full; the seconds they took."""
+    them, so the server's queue stays full."""
     batches = [list(inputs[i : i + load.batch]) for i in range(0, len(inputs), load.batch)]
     pending = iter(enumerate(batches, 1))  # each caller takes the next batch
 
@@ -88,14 +115,14 @@ async def ingest(embedder: CompatibleEmbedder, inputs: Sequence[str], load: Load
             if n % PROGRESS == 0:
                 print(f"embedded {n} of {len(batches)} batches", file=sys.stderr)
 
-    start = time.perf_counter()
     await asyncio.gather(*(call() for _ in range(load.concurrency)))
-    return time.perf_counter() - start
 
 
 async def ask(embedder: CompatibleEmbedder, queries: Sequence[str], load: Load) -> list[float]:
-    """Time `load.queries` single-text embeds, one started every 1 / `load.queries_a_second`
-    seconds with no batch call in flight; each one's milliseconds to its vector."""
+    """Time `load.queries` single-text embeds with no batch call in flight, started at
+    random gaps of 1 / `load.queries_a_second` seconds on average, as searches arrive; each
+    one's milliseconds to its vector."""
+    gaps = random.Random(0)  # the same arrivals every run
     query_ms: list[float] = []
 
     async def one(text: str) -> None:
@@ -106,7 +133,7 @@ async def ask(embedder: CompatibleEmbedder, queries: Sequence[str], load: Load) 
     asked: list[asyncio.Task[None]] = []
     for text in itertools.islice(itertools.cycle(queries), load.queries):
         if asked:
-            await asyncio.sleep(1 / load.queries_a_second)
+            await asyncio.sleep(gaps.expovariate(load.queries_a_second))
         asked.append(asyncio.create_task(one(text)))
     await asyncio.gather(*asked)
     return query_ms
@@ -120,10 +147,10 @@ async def measure(
     the queries go once the queue is empty, as on a replica that serves only queries."""
     with customer.system():
         with cost_accumulator.isolated_op() as spent:
-            seconds = await ingest(embedder, inputs, load)
-        query_ms = await ask(embedder, queries, load)
+            _, seconds, ingest_cpu = await phase(ingest(embedder, inputs, load))
+        query_ms, _, query_cpu = await phase(ask(embedder, queries, load))
     tokens = sum(embedder.count_tokens(text) for text in inputs)
-    return Run(seconds, len(inputs), tokens, spent.embed_tokens, query_ms)
+    return Run(seconds, len(inputs), tokens, spent.embed_tokens, query_ms, ingest_cpu, query_cpu)
 
 
 def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> dict[str, Any]:
@@ -139,6 +166,8 @@ def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> di
         "queries": len(run.query_ms),
         "query_p50_ms": round(percentile(run.query_ms, 0.5), 2),
         "query_p99_ms": round(p99, 2),
+        "ingest_cpu_share": round(run.ingest_cpu_share, 3),
+        "query_cpu_share": round(run.query_cpu_share, 3),
     }
     result = {
         "instrument": instrument,
@@ -153,17 +182,25 @@ def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> di
     }
     if args.gpus == 0:
         return result
-    a_gpu = run.tokens / run.seconds / args.gpus
-    dollars = dollars_a_million(a_gpu, args.gpu_hour_usd)
+    dollars = dollars_a_million(run.tokens / run.seconds, args.gpu_hour_usd)
     provider = cost_accumulator.embed_cost_usd(args.provider_model, 1_000_000)
-    metrics |= {"tokens_a_second_a_gpu": round(a_gpu, 1), "dollars_a_million": dollars}
+    metrics["dollars_a_million"] = dollars
+    outcome = verdict(
+        dollars,
+        p99,
+        line=args.line_usd,
+        provider=provider,
+        ingest_bound=run.ingest_cpu_share > HARNESS_CPU_SHARE,
+        query_bound=run.query_cpu_share > HARNESS_CPU_SHARE,
+    )
     result["verdict"] = {
-        "outcome": verdict(dollars, p99, line=args.line_usd, provider=provider),
+        "outcome": outcome,
         "gpu_hour_usd": args.gpu_hour_usd,
         "line_usd": args.line_usd,
         "provider_model": args.provider_model,
         "provider_usd": provider,
         "query_p99_line_ms": QUERY_P99_MS,
+        "harness_cpu_share_line": HARNESS_CPU_SHARE,
     }
     return result
 
@@ -175,6 +212,9 @@ OUTCOMES = {
     "slow": "fails: the query p99 is above {query_p99_line_ms:g} ms",
     "reprice": "misses the line but costs less than {provider_model}: the self-hosted cost "
     "line is repriced at the measured figure",
+    "harness": "gives no verdict: a phase that missed kept the harness's CPU busy more than "
+    "{harness_cpu_share_line:.0%} of its time, so the harness may have set its figure; run it "
+    "on a faster core",
 }
 
 
@@ -201,7 +241,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--batch-tokens", type=int, required=True, help="the server's --max-batch-tokens"
     )
     ap.add_argument(
-        "--gpus", type=int, required=True, help="GPUs serving the endpoint; 0 is a CPU run"
+        "--gpus", type=int, required=True, help="1, the GPU serving the endpoint, or 0, a CPU run"
     )
     ap.add_argument("--gpu-hour-usd", type=float, help="a GPU hour's price in the cost model")
     ap.add_argument(
@@ -218,11 +258,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="window inputs a batch call, at most the client's inputs a request",
     )
     ap.add_argument("--queries", type=int, default=1000, help="single-text embeds to time")
-    ap.add_argument("--queries-a-second", type=float, default=10.0)
+    ap.add_argument(
+        "--queries-a-second",
+        type=float,
+        required=True,
+        help="the peak searches a second the server that embeds queries takes",
+    )
     ap.add_argument("--out", type=Path, help="write the report as JSON")
     args = ap.parse_args(argv)
-    if args.gpus < 0:
-        ap.error("--gpus takes 0 or more")
+    if args.gpus not in (0, 1):
+        ap.error("--gpus takes 0, a CPU run, or 1: one server on one GPU, as the chart runs it")
     positive = {
         "--parameters": args.parameters,
         "--batch-tokens": args.batch_tokens,
@@ -257,6 +302,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    context = settings.content_embedding_max_input_tokens
+    if args.gpus and not context:
+        raise SystemExit(
+            "a GPU run needs LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS, the model's context, as "
+            "a deployment sets it: without it the server cuts a longer window that Loom "
+            "still counts in full"
+        )
     try:
         embedder = content_embedder(settings.content_model())
     except ValueError as e:
@@ -283,6 +335,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "dims": embedder.dim,
         "parameters": int(args.parameters),
         "batch_tokens": args.batch_tokens,
+        "content_embedding_max_input_tokens": context,
         "gpus": args.gpus,
         "dataset": args.data.name,
         "corpus": digest(docs),
