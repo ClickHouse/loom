@@ -8,7 +8,7 @@ the next."""
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -439,19 +439,30 @@ async def test_shapes_are_counted_by_the_people_whose_answers_kept_their_records
 
 
 ANA, BEN, CY, DEE = (f"human:{name}@example.com" for name in ("ana", "ben", "cy", "dee"))
-# Three more shapes, counted after `SHAPE` at equal runs.
-PINNED, LOST, CASED = "1b2c3d4e5f6a", "2c3d4e5f6a7b", "3d4e5f6a7b8c"
+# Four more shapes, counted after `SHAPE` at equal runs.
+PINNED, LOST, CASED, ERASED = "1b2c3d4e5f6a", "2c3d4e5f6a7b", "3d4e5f6a7b8c", "4e5f6a7b8c9d"
 
 
-def _version(shape12: str, run: int, version: int, actor: str) -> str:
+def _version(
+    shape12: str,
+    run: int,
+    version: int,
+    actor: str,
+    *,
+    trace: str | None = None,
+    source_id: str = "src-events",
+) -> str:
     """One `VALUES` tuple: a version that `actor` wrote of the record the answer `run`
     kept of the shape `shape12`, under the live plane's trace, as the version the answer
-    kept, a pin that restates the record and a revision that keeps its text carry it."""
+    kept, a pin that restates the record and a revision that keeps its text carry it.
+    `trace` is another trace the version carries, and `source_id` another live source
+    its value names."""
     tag = f"{run:012x}"
-    value = json.dumps({"source_id": "src-events"})
+    value = json.dumps({"source_id": source_id})
+    carried = f"live.proven:{tag}" if trace is None else trace
     return (
         f"('acme', 'team', '-', '-', '-', 'proven_query:events:{shape12}:{tag}', "
-        f"'proven_query', '{value}', {version}, '{actor}', 'live.proven:{tag}')"
+        f"'proven_query', '{value}', {version}, '{actor}', '{carried}')"
     )
 
 
@@ -465,20 +476,31 @@ def _stored(table: str, *versions: str) -> str:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() -> None:
-    """The statement run over four shapes of two records each. `SHAPE`: Ana's answers
+    """The statement run over five shapes of two records each. `SHAPE`: Ana's answers
     kept both, and Cy pinned one since. `PINNED`: Ana's and Ben's answers kept one each,
     and Cy pinned both since. `LOST`: Dee's and Ana's answers kept one each, Ben revised
     Ana's since without changing its text, and the history holds no version of Dee's.
-    `CASED`: two answers of Ana's kept one each, under two cases of her name. Fails when
-    a record counts for the writer of its newest version: `SHAPE` would count two people
-    and be proposed at two, and `PINNED` one and not be."""
+    `CASED`: two answers of Ana's kept one each, under two cases of her name. `ERASED`:
+    the answers of an erased person and of an erased service account kept one each, and
+    the two count as one person. Fails when a record counts for the writer of its newest
+    version: `SHAPE` would count two people and be proposed at two, and `PINNED` one and
+    not be. Fails too when a version under another trace names the person, or a record
+    of another live source of the same name is counted: either gives `SHAPE` a second
+    person."""
+    # A record of a removed live source of the same name, which Ben's answer kept.
+    removed = _version(SHAPE, 9, 10, BEN, source_id="src-old")
     kept = [
+        # An earlier version of a record under no trace of the live plane names nobody.
+        _version(SHAPE, 1, 5, DEE, trace="import:batch"),
         _version(SHAPE, 1, 10, ANA),
         _version(SHAPE, 2, 10, ANA),
+        removed,
         _version(PINNED, 3, 10, ANA),
         _version(PINNED, 4, 10, BEN),
         _version(LOST, 6, 10, ANA),
         _version(CASED, 7, 10, ANA),
+        _version(ERASED, 10, 10, "human:<erased>"),
+        _version(ERASED, 11, 10, "process:<erased>"),
     ]
     since = [
         _version(SHAPE, 2, 20, CY),
@@ -489,9 +511,12 @@ async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() 
     heads = [
         _version(SHAPE, 1, 10, ANA),
         *since,
+        removed,
         _version(LOST, 5, 10, DEE),
         _version(CASED, 7, 10, ANA),
         _version(CASED, 8, 10, "human:Ana@Example.com"),
+        _version(ERASED, 10, 10, "human:<erased>"),
+        _version(ERASED, 11, 10, "process:<erased>"),
     ]
     history = [*kept, *since, _version(CASED, 8, 10, "human:Ana@Example.com")]
     local = LocalCH(
@@ -501,7 +526,7 @@ async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() 
         _stored("memory_versions", *history),
     )
 
-    async def past(min_principals: int) -> list[ShapeCount]:
+    async def past(min_principals: int, skip: Sequence[str] = ()) -> list[ShapeCount]:
         return await store.shapes_past(
             "acme",
             "team",
@@ -510,7 +535,7 @@ async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() 
             min_runs=2,
             min_principals=min_principals,
             days=14,
-            skip=[],
+            skip=list(skip),
             ch=local,  # type: ignore[arg-type]
         )
 
@@ -519,8 +544,11 @@ async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() 
         ShapeCount(PINNED, 2, 2),
         ShapeCount(LOST, 2, 2),
         ShapeCount(CASED, 2, 1),
+        ShapeCount(ERASED, 2, 1),
     ]
     assert await past(2) == [ShapeCount(PINNED, 2, 2), ShapeCount(LOST, 2, 2)]
+    # A shape left out is counted on neither side.
+    assert await past(2, skip=[PINNED]) == [ShapeCount(LOST, 2, 2)]
 
 
 async def test_the_newest_keys_of_each_shape_are_read_in_one_statement() -> None:
