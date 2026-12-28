@@ -26203,22 +26203,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       board's entry and a deselected board's entry is dropped; the mixed-version gate does
       not check this rule.
 
-1048. **A promotion pass of N-1 counts a proven query for the writer of its newest version**
-      (no migration). N's `live_promotion` pass counts each record of a statement shape
-      for the person whose answer kept it: the writer of the record's earliest version
-      under the `live.proven:` trace in `loom.memory_versions`, and the writer of its
-      newest version when the history holds no such version. N-1's pass counts the writer
-      of the newest version, which a `memory.pin` that restates the record, or a
-      `memory.update_by_id` that keeps its text, writes under the name of whoever sent it.
-      A code-only release leaves the workers with N-1's leader until it stops (rule 6):
-      until then a shape whose records another person pinned or revised can be proposed
-      with more people than ran it, and a shape whose records one person pinned or revised
-      can go without its draft. A draft N-1 wrote keeps the runs and people N-1 counted,
-      since a shape is proposed once, and an operation approved from it carries them in
-      its description until an admin edits the spec. N's first pass proposes a shape N-1
-      left. No stored row changes, so a rollback needs no step: N-1's pass counts the
-      newest versions' writers. `tests/unit/test_live_promotion_pass.py` checks N's side,
-      and the mixed-version gate does not check this rule.
+1048. **A promotion pass of N-1 counts a proven query for the writer of its newest
+      version** (no migration). N's `live_promotion` pass counts each record of a
+      statement shape for the person whose answer kept it: the writer of the record's
+      earliest version under the `live.proven:` trace in `loom.memory_versions`, and the
+      writer of its newest version when the history holds no such version. N-1's pass
+      counts the writer of the newest version, which a `memory.pin` that restates the
+      record, or a `memory.update_by_id` that keeps its text, writes under the name of
+      whoever sent it. A code-only release leaves the workers with N-1's leader until it
+      stops (rule 6): until then a shape whose records another person pinned or revised
+      can be proposed with more people than ran it, and a shape whose records one person
+      pinned or revised can go without its draft. A draft N-1 wrote keeps the runs and
+      people N-1 counted, since a shape is proposed once, and an operation approved from
+      it carries them in its description until an admin edits the spec. N's first pass
+      over the source proposes a shape N-1 left, among the 20 shapes with the most runs.
+      No stored row changes, so a rollback needs no step: N-1's pass counts the newest
+      versions' writers. `tests/unit/test_live_promotion_pass.py` checks N's side, and the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

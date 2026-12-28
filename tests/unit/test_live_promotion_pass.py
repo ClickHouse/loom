@@ -439,8 +439,15 @@ async def test_shapes_are_counted_by_the_people_whose_answers_kept_their_records
 
 
 ANA, BEN, CY, DEE = (f"human:{name}@example.com" for name in ("ana", "ben", "cy", "dee"))
-# Four more shapes, counted after `SHAPE` at equal runs.
+# Six more shapes, counted after `SHAPE` at equal runs.
 PINNED, LOST, CASED, ERASED = "1b2c3d4e5f6a", "2c3d4e5f6a7b", "3d4e5f6a7b8c", "4e5f6a7b8c9d"
+GRADED, FOLDED = "5f6a7b8c9d0e", "6a7b8c9d0e1f"
+_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version, "
+    "actor, source_trace"
+)
+# The columns of a head that the count leaves out, or whose record no spec may copy.
+_HEAD_COLUMNS = f"{_COLUMNS}, tombstoned_at, status, created_at, sensitivity"
 
 
 def _version(
@@ -451,47 +458,80 @@ def _version(
     *,
     trace: str | None = None,
     source_id: str = "src-events",
+    org: str = "acme",
+    namespace: str = "team",
+    agent: str = "-",
+    memory_type: str = "proven_query",
 ) -> str:
     """One `VALUES` tuple: a version that `actor` wrote of the record the answer `run`
     kept of the shape `shape12`, under the live plane's trace, as the version the answer
     kept, a pin that restates the record and a revision that keeps its text carry it.
     `trace` is another trace the version carries, and `source_id` another live source
-    its value names."""
+    its value names; `org`, `namespace`, `agent` and `memory_type` place a row of the
+    same key outside what the pass counts."""
     tag = f"{run:012x}"
     value = json.dumps({"source_id": source_id})
     carried = f"live.proven:{tag}" if trace is None else trace
     return (
-        f"('acme', 'team', '-', '-', '-', 'proven_query:events:{shape12}:{tag}', "
-        f"'proven_query', '{value}', {version}, '{actor}', '{carried}')"
+        f"('{org}', '{namespace}', '{agent}', '-', '-', "
+        f"'proven_query:events:{shape12}:{tag}', "
+        f"'{memory_type}', '{value}', {version}, '{actor}', '{carried}')"
     )
 
 
-def _stored(table: str, *versions: str) -> str:
-    columns = (
-        "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version, "
-        "actor, source_trace"
+def _head(
+    shape12: str,
+    run: int,
+    actor: str,
+    *,
+    tombstoned: bool = False,
+    status: str = "active",
+    age_days: int = 0,
+    sensitivity: str = "",
+) -> str:
+    """One `VALUES` tuple of `_HEAD_COLUMNS`: the record `_version` writes at version 10,
+    deleted, in another status, created `age_days` ago or classed `sensitivity`."""
+    gone = "now()" if tombstoned else "NULL"
+    created = f"now() - toIntervalDay({age_days})"
+    return (
+        f"{_version(shape12, run, 10, actor)[:-1]}, {gone}, '{status}', {created}, '{sensitivity}')"
     )
+
+
+def _stored(table: str, *versions: str, columns: str = _COLUMNS) -> str:
     return f"INSERT INTO loom.{table} ({columns}) VALUES {', '.join(versions)}"
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() -> None:
-    """The statement run over five shapes of two records each. `SHAPE`: Ana's answers
-    kept both, and Cy pinned one since. `PINNED`: Ana's and Ben's answers kept one each,
-    and Cy pinned both since. `LOST`: Dee's and Ana's answers kept one each, Ben revised
-    Ana's since without changing its text, and the history holds no version of Dee's.
-    `CASED`: two answers of Ana's kept one each, under two cases of her name. `ERASED`:
-    the answers of an erased person and of an erased service account kept one each, and
-    the two count as one person. Fails when a record counts for the writer of its newest
-    version: `SHAPE` would count two people and be proposed at two, and `PINNED` one and
-    not be. Fails too when a version under another trace names the person, or a record
-    of another live source of the same name is counted: either gives `SHAPE` a second
-    person."""
+    """The statement run over seven shapes of two counted records each. `SHAPE`: Ana's
+    answers kept both, and Cy pinned one since. `PINNED`: Ana's and Ben's answers kept
+    one each, and Cy pinned both since. `LOST`: Dee's and Ana's answers kept one each,
+    Ben revised Ana's since without changing its text, and the history holds no version
+    of Dee's. `CASED`: two answers of Ana's kept one each, under two cases of her name.
+    `ERASED`: the answers of an erased person and of an erased service account kept one
+    each, Cy and Ben pinned them since, and the two count as one person. `GRADED`: Ana's
+    and Ben's answers kept one each, both classed `high`, so no spec may copy either and
+    the shape is not answered. `FOLDED`: two answers of Dee's kept one each, and the one
+    with no version in the history names her in another case. Fails when a record counts
+    for the writer of its newest version: `SHAPE` and `ERASED` would count two people and
+    be proposed at two, and `PINNED` one and not be. Fails too when a version under
+    another trace, or a version of the same key in another org, namespace or agent or of
+    another type, names the person, or when a record of Ben's that the heads leave out is
+    counted (of another live source of the same name, deleted, superseded, older than the
+    window, of another type, or of another org, namespace or agent): each gives `SHAPE` a
+    second person."""
     # A record of a removed live source of the same name, which Ben's answer kept.
     removed = _version(SHAPE, 9, 10, BEN, source_id="src-old")
     kept = [
-        # An earlier version of a record under no trace of the live plane names nobody.
+        # An earlier version of a record under no trace of the live plane names nobody,
+        # and neither does one of the same key that another tenant or agent holds, or one
+        # of another type.
         _version(SHAPE, 1, 5, DEE, trace="import:batch"),
+        _version(SHAPE, 1, 4, DEE, org="other"),
+        _version(SHAPE, 1, 4, DEE, namespace="other"),
+        _version(SHAPE, 1, 4, DEE, agent="bot"),
+        _version(SHAPE, 1, 4, DEE, memory_type="fact"),
         _version(SHAPE, 1, 10, ANA),
         _version(SHAPE, 2, 10, ANA),
         removed,
@@ -501,28 +541,45 @@ async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() 
         _version(CASED, 7, 10, ANA),
         _version(ERASED, 10, 10, "human:<erased>"),
         _version(ERASED, 11, 10, "process:<erased>"),
+        _version(GRADED, 12, 10, ANA),
+        _version(GRADED, 13, 10, BEN),
+        _version(FOLDED, 15, 10, DEE),
     ]
     since = [
         _version(SHAPE, 2, 20, CY),
         _version(PINNED, 3, 20, CY),
         _version(PINNED, 4, 20, CY),
         _version(LOST, 6, 20, BEN),
+        _version(ERASED, 10, 20, CY),
+        _version(ERASED, 11, 20, BEN),
     ]
     heads = [
         _version(SHAPE, 1, 10, ANA),
         *since,
         removed,
+        _version(SHAPE, 23, 10, BEN, memory_type="fact"),
+        _version(SHAPE, 24, 10, BEN, org="other"),
+        _version(SHAPE, 25, 10, BEN, namespace="other"),
+        _version(SHAPE, 26, 10, BEN, agent="bot"),
         _version(LOST, 5, 10, DEE),
         _version(CASED, 7, 10, ANA),
         _version(CASED, 8, 10, "human:Ana@Example.com"),
-        _version(ERASED, 10, 10, "human:<erased>"),
-        _version(ERASED, 11, 10, "process:<erased>"),
+        _version(FOLDED, 14, 10, "human:Dee@Example.com"),
+        _version(FOLDED, 15, 10, DEE),
+    ]
+    odd_heads = [
+        _head(SHAPE, 20, BEN, tombstoned=True),
+        _head(SHAPE, 21, BEN, status="superseded"),
+        _head(SHAPE, 22, BEN, age_days=30),
+        _head(GRADED, 12, ANA, sensitivity="high"),
+        _head(GRADED, 13, BEN, sensitivity="high"),
     ]
     history = [*kept, *since, _version(CASED, 8, 10, "human:Ana@Example.com")]
     local = LocalCH(
         ddl("memory"),
         ddl("memory_versions"),
         _stored("memory", *heads),
+        _stored("memory", *odd_heads, columns=_HEAD_COLUMNS),
         _stored("memory_versions", *history),
     )
 
@@ -545,9 +602,10 @@ async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() 
         ShapeCount(LOST, 2, 2),
         ShapeCount(CASED, 2, 1),
         ShapeCount(ERASED, 2, 1),
+        ShapeCount(FOLDED, 2, 1),
     ]
     assert await past(2) == [ShapeCount(PINNED, 2, 2), ShapeCount(LOST, 2, 2)]
-    # A shape left out is counted on neither side.
+    # A shape left out is not answered.
     assert await past(2, skip=[PINNED]) == [ShapeCount(LOST, 2, 2)]
 
 
