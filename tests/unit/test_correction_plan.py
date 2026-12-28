@@ -1156,7 +1156,10 @@ _COUNT_PAST = {"nodes": [{"id": "n0", "stats": {"runs": 10**400}}]}
 _PAST_NODES = {"nodes": [{"id": f"n{i}"} for i in range(MAX_NODES + 1)]}
 # A graph whose model takes it, of one edge more than a stored graph holds: one object
 # listed over again.
-_PAST_EDGES = {"nodes": [{"id": "n0"}], "edges": [{"src": "n0", "dst": "n0"}] * (MAX_STORED_EDGES + 1)}
+_PAST_EDGES = {
+    "nodes": [{"id": "n0"}],
+    "edges": [{"src": "n0", "dst": "n0"}] * (MAX_STORED_EDGES + 1),
+}
 
 
 @pytest.mark.parametrize(
@@ -1434,6 +1437,34 @@ def test_a_proposed_graph_this_build_refuses_is_no_row_s_graph() -> None:
     stored = _stored(_procedure("steps", value=_COUNT_PAST))
     with pytest.raises(ValidationError):
         plans.proposed_graph(stored)
+    assert plans.own_write("c1", stored, _procedure_row()) is False
+
+
+@pytest.mark.parametrize(
+    ("value", "fault"),
+    [
+        ({"nodes": [{"text": "Refund the order"}]}, "nodes.0.id: Field required"),
+        (
+            ["Refund the order"],
+            "graph: Input should be a valid dictionary or instance of ProcedureGraph",
+        ),
+    ],
+    ids=["node_without_id", "no_object"],
+)
+def test_a_proposed_graph_its_model_refuses_is_the_item_s_422_naming_its_first_fault(
+    value: Any, fault: str
+) -> None:
+    """Fails when a `procedure` item whose graph the model refuses (a node with no `id`,
+    a value that is no object) raises the model's own error, or a 422 that does not say
+    where the fault stands: a place in the graph, or `graph` for the whole of it."""
+    stored = _stored(_procedure("steps", value=value))
+    with pytest.raises(ValidationError) as refused:
+        plans.proposed_graph(stored)
+    assert refused.value.to_detail() == {
+        "code": "VALIDATION_FAILED",
+        "message": f"item 'steps': invalid procedure graph: {fault}",
+        "item": "steps",
+    }
     assert plans.own_write("c1", stored, _procedure_row()) is False
 
 

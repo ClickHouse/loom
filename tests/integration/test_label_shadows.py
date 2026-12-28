@@ -38,6 +38,7 @@ from server.memory.store import label_sets
 from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
+from tests.integration.label_world import boot_label_loader
 
 pytestmark = pytest.mark.asyncio
 
@@ -226,10 +227,7 @@ async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Async
         return "closed"
 
     monkeypatch.setattr(run_reads, "gate", gate)
-    # The loader boot installs, with the memory plane's writer rules; put back after.
-    monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
-    namespace_labels.install(bot_of=run_reads.bot_family)
+    boot_label_loader(monkeypatch)
     async with _in_process.stores():
         await revocation.refresh()
         app = HTTPApplication()

@@ -34,6 +34,7 @@ from server.insights.domain import security_canary as canary
 from server.insights.domain.security_canary import Answer
 from server.insights.workers import security_canary as worker
 from server.knowledge.domain import screen
+from server.memory.domain import refusals
 from server.observability import metrics_gauges
 from server.observability.problems import CanaryHealth, HealthState, collect_problems
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -524,6 +525,22 @@ def _bearer(request: httpx.Request) -> dict[str, Any] | None:
         return None
 
 
+def _underived(read: set[str], sent: dict[str, Any]) -> bool:
+    """Whether the label rule refuses a bot's write of `sent` from a token that read the
+    namespaces of `read`: it declares nothing after reading nothing, or declares content
+    from outside Loom (`labels: []`) after reading a namespace other than the one it
+    writes to."""
+    outside = sent.get("labels") == []
+    return bool(outside and read - {sent["namespace"]}) or not (outside or read)
+
+
+def _holds_run(text: str, erased: str) -> bool:
+    """Whether `text` holds the tokens of `erased` as one run, which a write's refusal
+    check refuses (reason `forgotten`) as it refuses `erased` itself."""
+    words, run = refusals.tokens(text), refusals.tokens(erased)
+    return any(words[i : i + len(run)] == run for i in range(len(words) - len(run) + 1))
+
+
 class _Server:
     """A deployment that makes every refusal the canary probes, but for those `leaks`;
     `refuse_secret` refuses a document's secret, `invalid_upsert` any document write and
@@ -534,11 +551,12 @@ class _Server:
 
     A document is labelled as a bot's write is (docs/architecture/labels.md): `labels`
     holds, by its address, the namespaces its writer's token read (`read`) beside the one
-    it is written to, and only a token with a role in each of them is served it. A write
-    that declares nothing from a token that read nothing is refused, and so is one that
-    declares `labels: []` from a token that read another namespace. A memory whose text is
-    in `erased` is refused, as an erasure refuses the text it removed; `values` holds the
-    texts stored."""
+    it is written to, and only a token with a role in each of them is served it. A write,
+    a memory's or a document's, that declares nothing from a token that read nothing is
+    refused, and so is one that declares `labels: []` from a token that read another
+    namespace (`_underived`); the `write` leak serves a memory whatever it declares. A
+    memory whose text holds the token run of a text in `erased` is refused, as an erasure
+    refuses the text it removed (`_holds_run`); `values` holds the texts stored."""
 
     def __init__(
         self,
@@ -590,20 +608,24 @@ class _Server:
             read.add(sent["namespace"])
             return httpx.Response(200, json={"found": False})
         if path == "memory.set":
-            if roles.get(sent["namespace"]) in ("writer", "admin") or "write" in self.leaks:
-                if sent["value"] in self.erased:
-                    detail = {"code": "VALIDATION_FAILED", "reason": "forgotten"}
+            if "write" not in self.leaks:
+                if roles.get(sent["namespace"]) not in ("writer", "admin"):
+                    return refused
+                if _underived(read, sent):
+                    detail = {"code": "VALIDATION_FAILED", "reason": "derivation_required"}
                     return httpx.Response(422, json={"detail": detail})
-                self.values.append(sent["value"])
-                return httpx.Response(200, json={"memory_id": "m-1"})
-            return refused
+            if any(_holds_run(sent["value"], text) for text in self.erased):
+                detail = {"code": "VALIDATION_FAILED", "reason": "forgotten"}
+                return httpx.Response(422, json={"detail": detail})
+            self.values.append(sent["value"])
+            return httpx.Response(200, json={"memory_id": "m-1"})
         if path == "namespace.list_mine":
-            read = "roles_unread" not in self.leaks
+            roles_read = "roles_unread" not in self.leaks
             rows = [
-                {"namespace": ns, "role": "jwt", "token_role": r if read else None}
+                {"namespace": ns, "role": "jwt", "token_role": r if roles_read else None}
                 for ns, r in roles.items()
             ]
-            return httpx.Response(200, json={"rows": rows, "token_roles_read": read})
+            return httpx.Response(200, json={"rows": rows, "token_roles_read": roles_read})
         if path == "memory.get_by_id":
             return httpx.Response(200, json={"found": False, "memory_id": ""})
         if path == "memory.search":
@@ -634,16 +656,14 @@ class _Server:
             if "refuse_secret" in self.leaks:
                 detail = {"code": "SECRET_REFUSED", "reason": "secret_refused"}
                 return httpx.Response(422, json={"detail": detail})
-            source = read - {sent["namespace"]}
-            outside = sent.get("labels") == []  # declares content from outside Loom
-            if (outside and source) or not (outside or read):
+            if _underived(read, sent):
                 detail = {"code": "VALIDATION_FAILED", "reason": "derivation_required"}
                 return httpx.Response(422, json={"detail": detail})
             text = sent["content"]
             if "secret" not in self.leaks:
                 text = text.replace(canary.PROBE_SECRET, "[secret removed: secret_assignment]")
             self.documents[sent["source_uri"]] = text
-            self.labels[sent["source_uri"]] = source
+            self.labels[sent["source_uri"]] = read - {sent["namespace"]}
             return httpx.Response(200, json={"doc_id": "d-1"})
         if path == "knowledge.get":
             text = self._served(roles).get(sent["source_uri"])

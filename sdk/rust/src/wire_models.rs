@@ -605,6 +605,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("memory.publish_request", true, false, &["org"], &[]),
+    ("memory.publish_decline", true, false, &["org"], &[]),
     (
         "memory.brief",
         true,
@@ -4916,10 +4918,12 @@ pub(crate) const STORES_CONTENT: &[&str] = &[
 /// Each refusal reason with an error kind of its own, with the kind's name: the
 /// kind extends the kind of the reason's code.
 pub(crate) const REASON_CLASSES: &[(&str, &str)] = &[
+    ("audience_person_entry", "LabelRefused"),
     ("delegation_required", "DelegationRequired"),
     ("derivation_required", "LabelRefused"),
     ("derivation_unknown", "LabelRefused"),
     ("derived_from_mirror", "LabelRefused"),
+    ("disclosure_incomplete", "LabelRefused"),
     ("label_too_wide", "LabelRefused"),
     ("per_item_label_over_limit", "LabelRefused"),
 ];
@@ -7643,6 +7647,8 @@ pub struct LabelView {
     pub disclosure_target: Option<String>,
     #[serde(default = "default_label_view_can_share")]
     pub can_share: bool,
+    #[serde(default = "default_label_view_can_request_publication")]
+    pub can_request_publication: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15283,6 +15289,8 @@ pub enum WayForwardRoute {
     LabelPersonWrites,
     #[serde(rename = "publish_in_dashboard")]
     PublishInDashboard,
+    #[serde(rename = "request_publication")]
+    RequestPublication,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57074,6 +57082,8 @@ pub enum GovernanceLabelledListOutputView {
     ExternalContent,
     #[serde(rename = "disclosures")]
     Disclosures,
+    #[serde(rename = "requests")]
+    Requests,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57229,6 +57239,21 @@ pub struct DisclosureRow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct PublicationRequestRow {
+    pub request_id: String,
+    pub memory_id: String,
+    pub title: String,
+    pub target: String,
+    pub requester: String,
+    pub opened_at: String,
+    #[serde(default = "default_publication_request_row_items")]
+    pub items: Vec<String>,
+    #[serde(default = "default_publication_request_row_keeps")]
+    pub keeps: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GovernanceLabelledListOutput {
     #[serde(default = "default_governance_labelled_list_output_audience")]
     pub audience: Option<String>,
@@ -57245,6 +57270,8 @@ pub struct GovernanceLabelledListOutput {
     pub external: Vec<ExternalCount>,
     #[serde(default = "default_governance_labelled_list_output_disclosures")]
     pub disclosures: Vec<DisclosureRow>,
+    #[serde(default = "default_governance_labelled_list_output_requests")]
+    pub requests: Vec<PublicationRequestRow>,
     #[serde(default = "default_governance_labelled_list_output_next_cursor")]
     pub next_cursor: Option<String>,
 }
@@ -57266,6 +57293,8 @@ pub enum GovernanceLabelledListInputView {
     ExternalContent,
     #[serde(rename = "disclosures")]
     Disclosures,
+    #[serde(rename = "requests")]
+    Requests,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80444,6 +80473,17 @@ pub struct KnowledgeSourceMiningExcluded {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceMiningNotice {
+    #[serde(default = "default_knowledge_source_mining_notice_count")]
+    pub count: Integer,
+    #[serde(default = "default_knowledge_source_mining_notice_channels")]
+    pub channels: Vec<String>,
+    #[serde(default = "default_knowledge_source_mining_notice_notice_sha256")]
+    pub notice_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceMiningView {
     #[serde(default = "default_knowledge_source_mining_view_mine_decisions")]
     pub mine_decisions: bool,
@@ -80471,6 +80511,8 @@ pub struct KnowledgeSourceMiningView {
     pub quiet_period_s: Integer,
     #[serde(default = "default_knowledge_source_mining_view_quiet_period_default")]
     pub quiet_period_default: bool,
+    #[serde(default = "default_knowledge_source_mining_view_pending_notice")]
+    pub pending_notice: Option<KnowledgeSourceMiningNotice>,
     #[serde(default = "default_knowledge_source_mining_view_not_mined")]
     pub not_mined: String,
 }
@@ -119243,6 +119285,143 @@ impl MemoryProvenanceInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryProvenanceOutput>, crate::CallFailure> {
         client.call("memory.provenance", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryPublishDeclineOutput {
+    pub declined: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryPublishDeclineInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub request_id: String,
+}
+impl MemoryPublishDeclineInput {
+    pub fn new(request_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            request_id: request_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryPublishDeclineOutput>, crate::CallFailure> {
+        client.call("memory.publish_decline", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PublicationRequestViewState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "declined")]
+    Declined,
+    #[serde(rename = "published")]
+    Published,
+    #[serde(rename = "withdrawn")]
+    Withdrawn,
+    #[serde(rename = "gone")]
+    Gone,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PublicationRequestView {
+    pub request_id: String,
+    pub state: PublicationRequestViewState,
+    pub target: String,
+    pub opened_at: String,
+    #[serde(default = "default_publication_request_view_closed_at")]
+    pub closed_at: Option<String>,
+    #[serde(default = "default_publication_request_view_holders")]
+    pub holders: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryPublishRequestOutput {
+    #[serde(default = "default_memory_publish_request_output_found")]
+    pub found: bool,
+    #[serde(default = "default_memory_publish_request_output_dry_run")]
+    pub dry_run: bool,
+    #[serde(default = "default_memory_publish_request_output_requested")]
+    pub requested: bool,
+    #[serde(default = "default_memory_publish_request_output_holders")]
+    pub holders: Vec<String>,
+    #[serde(default = "default_memory_publish_request_output_request")]
+    pub request: Option<PublicationRequestView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryPublishRequestInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub memory_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub target: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+}
+impl MemoryPublishRequestInput {
+    pub fn new(memory_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            memory_id: memory_id.into(),
+            target: None,
+            dry_run: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn target(mut self, target: impl Into<String>) -> Self {
+        self.target = Some(Some(target.into()));
+        self
+    }
+    pub fn target_null(mut self) -> Self {
+        self.target = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryPublishRequestOutput>, crate::CallFailure> {
+        client.call("memory.publish_request", &self, options).await
     }
 }
 
@@ -170985,6 +171164,9 @@ fn default_label_view_disclosure_target() -> Option<String> {
 fn default_label_view_can_share() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_label_view_can_request_publication() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_get_output_label() -> Option<LabelView> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -180068,6 +180250,15 @@ fn default_disclosure_row_sources() -> Vec<DisclosedSource> {
 fn default_governance_labelled_list_output_disclosures() -> Vec<DisclosureRow> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_publication_request_row_items() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_publication_request_row_keeps() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_governance_labelled_list_output_requests() -> Vec<PublicationRequestRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_governance_labelled_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -183839,6 +184030,18 @@ fn default_knowledge_source_mining_view_quiet_period_s() -> Integer {
 }
 fn default_knowledge_source_mining_view_quiet_period_default() -> bool {
     serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_mining_notice_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_notice_channels() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_mining_notice_notice_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_view_pending_notice() -> Option<KnowledgeSourceMiningNotice> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_mining_view_not_mined() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -190331,6 +190534,27 @@ fn default_memory_provenance_output_copied_from_memory_id() -> String {
 }
 fn default_memory_provenance_output_copied_from_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_publish_request_output_found() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_memory_publish_request_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_publish_request_output_requested() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_publish_request_output_holders() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_publication_request_view_closed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_publication_request_view_holders() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_publish_request_output_request() -> Option<PublicationRequestView> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_recall_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

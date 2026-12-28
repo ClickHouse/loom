@@ -478,7 +478,8 @@ async def _derived(
 
 
 def _target(key: str, v: Mapping[str, Any]) -> str:
-    """The namespace a recorded row is served from: a shadow row's target."""
+    """The namespace a recorded row is served from: a shadow row's target, and a
+    decision's own namespace, since a decision is never stored in a shadow."""
     if v.get("kind") == "decision":
         return key_of(key)[0]
     return target_of(str(v.get("namespace") or ""))
@@ -496,7 +497,7 @@ async def _decision_rows(
         if h is None or not await labels.serves(h.namespace, h.label_set_id):
             continue
         row = {
-            "namespace": target_of(k[0]),
+            "namespace": k[0],
             "key": k[4],
             "memory_id": h.memory_id,
             "basis": "quotes",

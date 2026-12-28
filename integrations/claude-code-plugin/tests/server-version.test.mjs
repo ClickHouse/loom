@@ -9,7 +9,14 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { MIN_SERVER_VERSION, isOlder, parseVersion, pluginVersion, serverVersionLine } from "../lib/server-version.mjs";
+import {
+  MIN_SERVER_VERSION,
+  isOlder,
+  parseVersion,
+  pluginBuild,
+  pluginVersion,
+  serverVersionLine,
+} from "../lib/server-version.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url));
 const PLUGIN = { version: "2.0.0", minimum: "1.2.0" };
@@ -175,4 +182,17 @@ test("the Codex copy reads its own manifest", async () => {
     fs.readFileSync(new URL("../../codex-plugin/.codex-plugin/plugin.json", import.meta.url), "utf8"),
   );
   assert.equal(codex.pluginVersion(), manifest.version);
+});
+
+test("each package names its build by its own client name and manifest version", async () => {
+  const read = (rel) => JSON.parse(fs.readFileSync(new URL(rel, import.meta.url), "utf8")).version;
+  assert.equal(pluginBuild(), `loom-claude-code-plugin/${read("../.claude-plugin/plugin.json")}`);
+  const copies = [
+    ["../../codex-plugin/lib/server-version.mjs", "loom-codex-plugin", "../../codex-plugin/.codex-plugin/plugin.json"],
+    ["../../code-hook/lib/server-version.mjs", "loom-code-hook", "../../code-hook/code-hook.json"],
+  ];
+  for (const [module, client, manifest] of copies) {
+    const copy = await import(new URL(module, import.meta.url).href);
+    assert.equal(copy.pluginBuild(), `${client}/${read(manifest)}`);
+  }
 });

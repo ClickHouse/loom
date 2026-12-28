@@ -63,10 +63,12 @@ _NOT_READS = {
         "encode_payload", "decode_payload", "publish_rows", "lock_keys", "purge_records",
         "purge_writer_heads", "close", "closed_now", "write", "write_anonymous", "retire",
     },
-    # What Postgres can store, and the boot's copy and the reconcile's repair, each in its
-    # own transaction, whose reads decide only that transaction's writes.
+    # What Postgres can store, and the boot's copy, the reconcile's repair and the
+    # relabel's store of a head's published label, each in its own transaction, whose
+    # reads decide only that transaction's writes.
     "records_copy": {
         "storable_head", "storable_field", "copy_heads", "copy_fields", "republish",
+        "store_published",
     },
 }  # fmt: skip
 
@@ -94,6 +96,8 @@ _CALLERS = {
     "gauge; sends nothing",
     "server/memory/workers/pg_retention_sweep.py": "reads a sweep's backlog age for a gauge; "
     "sends nothing",
+    "server/memory/workers/record_relabel.py": "Postgres's clock stamps the relabel's start "
+    "and dates a beat it compares; sends nothing",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
     "queue, and the versions knowledge.inspect reads (sends nothing); a job reaches "
     "ClickHouse only from its own save",
@@ -169,9 +173,10 @@ _CALLERS = {
     "server/memory/app/records.py": "the heads `memory.record.query` serves (sends "
     "nothing); a record rewrite's Postgres step only leaves records out of its ClickHouse "
     "insert, whose rows were read from ClickHouse, and commits the head it rewrites first",
-    "server/memory/app/records_boot.py": "the reconcile's heads are sent again, and the "
-    "records no head holds closed, only through its own commit, which reads the keys' heads "
-    "again under their locks",
+    "server/memory/app/records_boot.py": "the reconcile's and the relabel's heads are sent "
+    "again, and the records no head holds closed, only through its own commit, which reads "
+    "the keys' heads again under their locks; the relabel stores a head's published label "
+    "only while the head is still the version read",
     "server/memory/app/restore_reconcile.py": "the redactions a reconcile runs again run "
     "through a commit",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",

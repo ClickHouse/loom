@@ -53,7 +53,8 @@ class _Chunks(_CH):
     def _answer(self, sql: str, p: dict[str, Any]) -> _R:
         if sql == vcr.VECTORS_IN_COPY_RECORDED:
             return _R([(self.ledger,)])
-        if sql.startswith("SELECT DISTINCT _partition_id FROM loom."):
+        if sql == vcr.PARTITIONS_SQL:
+            assert p == {"t": "chunks"}
             return _R([(part,) for part in self.partitions])
         return super()._answer(sql, p)
 

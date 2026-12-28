@@ -341,6 +341,11 @@ def env(monkeypatch):
         calls["resting"].append(list(keys))
         return ch.resting
 
+    async def no_item_reads(ctx):
+        return None
+
+    # The writer read no per-item document; `test_per_item_write` holds the refusal.
+    monkeypatch.setattr(h.labels, "refuse_drawn_from_items", no_item_reads)
     monkeypatch.setattr(h, "tombstone_kind_records", fake_tombstone)
     monkeypatch.setattr(h, "resting_documents", fake_resting)
     monkeypatch.setattr(h, "get_by_key", fake_get_by_key)
@@ -720,6 +725,41 @@ def test_outcome_revises_the_record_and_credits_the_run(env) -> None:
         "runbook:rollback",
     ]
     assert run_call.run_id == "r1"
+
+
+def test_an_outcome_drawn_from_items_is_refused_once_its_decision_is_found(
+    env, monkeypatch
+) -> None:
+    """Fails when decision.outcome writes an outcome per-item reads attribute into a
+    decision, served to every reader of its namespace, or when one sent for a decision
+    that is not there is told to save its text elsewhere instead of answering 404."""
+    from server.core.errors import DerivedFromMirrorError
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import labels
+
+    _ch, calls, h = env
+    asked: list[str] = []
+
+    async def drawn(ctx: Any) -> None:
+        asked.append(ctx.op.name)
+        raise DerivedFromMirrorError(labels.DECISION_FROM_ITEMS_TEXT, namespaces=())
+
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    monkeypatch.setattr(h.labels, "refuse_drawn_from_items", drawn)
+    written = (len(calls["record"]), len(calls["set"]))
+
+    def outcome(key: str) -> Any:
+        body = DecisionOutcomeInput(
+            org="o", namespace="n", memory_key=key, realized_outcome="it held", success=True
+        )
+        return asyncio.run(h.handle_decision_outcome(body))
+
+    with pytest.raises(h.NoActiveDecisionError):
+        outcome("decision:none")
+    with pytest.raises(DerivedFromMirrorError):
+        outcome(d.memory_key)
+    assert asked == ["decision.outcome"]
+    assert (len(calls["record"]), len(calls["set"])) == written and calls["outcome_run"] == []
 
 
 def _resting_one() -> Any:
@@ -2320,8 +2360,9 @@ def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
     env, monkeypatch
 ) -> None:
     """Fails when a sent email an account holds verified, or a person address, is stored
-    with no person keys, its row with no people tags, or served with no address and named
-    unlinked; or when a name, or an email no account holds verified, gains keys."""
+    with no person keys, under another name than the value sent, its row with no people
+    tags, or served with no address and named unlinked; or when a name, or an email no
+    account holds verified, gains keys."""
     from server.memory.app import person_identity
     from server.memory.domain.person_identity import PersonIdentity
 
@@ -2346,6 +2387,11 @@ def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
     fields = calls["record"][-1].fields
     assert json.loads(_value(fields, "owner_ref"))["keys"] == ["k-ana"]
     assert json.loads(_value(fields, "decision_maker_ref"))["keys"] == ["k-bob"]
+    # The name stored is the writer's own text, never a person record's.
+    assert (_value(fields, "owner"), _value(fields, "decision_maker")) == (
+        "ana@example.com",
+        "entity:person/bob",
+    )
     assert {"decision:owner:k-ana", "decision:maker:k-bob"} <= set(calls["set"][-1].tags)
     assert (out.people.owner_address, out.people.decision_maker_address) == (
         "entity:person/ana",

@@ -361,11 +361,10 @@ LIMIT: Final = "limit"
 # The reason of a build held before it was placed in a graph table: every table it could
 # take was at the part budget when it was to begin
 # (`server/core/vectors/index/placement.py`). Its `detail` holds the active parts of each
-# of those tables, and on a managed service whose tables together held it, the service's
-# parts too. Such a row holds no partition, and no write copies a row for it.
+# of those tables; a `service_parts` key the release before this one wrote beside them is
+# not read. Such a row holds no partition, and no write copies a row for it.
 REASON_PARTS: Final = "vector_index_parts"
 PARTS: Final = "parts"
-SERVICE_PARTS: Final = "service_parts"
 # The keys of a `build` row's `detail` that hold its graphs' loaded bytes and how they
 # were counted: `observed` (the cache's growth when the build loaded them) or
 # `block_capacity` (the allocator's block model of their parts).
@@ -641,18 +640,20 @@ SKIP_REASONS: Final = (
 # The reasons an answer names in `degraded`: the others are how the method works.
 NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
 
-# The namespaces whose document vectors the coded copy (`loom.chunk_ivf`) is to hold,
-# each with its rows: every namespace but a derived shadow (which the copy never holds,
-# `vector_copy.holds`) holding chunk rows of the model bound as `{model:String}` whose
-# write carried a vector, though the row may store it empty, that no erasure stamped, a
-# retired version's too. The daily count of the copies reads these namespaces, and the
-# upgrade's fill copies the same ones (`prechecks.copy_backfill_complete`), so the
-# statement is one constant. It reads narrow columns only: no vector.
+# The chunk rows whose vectors the coded copy (`loom.chunk_ivf`) is to hold: the rows
+# whose write carried a vector, though the row may store it empty, that no erasure
+# stamped, a retired version's too, of every namespace but a derived shadow (which the
+# copy never holds, `vector_copy.holds`). The daily count of the copies reads their
+# namespaces (`COPY_NAMESPACES`), and the upgrade's fill copies the same ones
+# (`prechecks.copy_backfill_complete`), so the condition is one constant.
+COPY_ROWS_SQL: Final = (
+    f"embedding_dim > 0 AND doc_superseded_at IS NULL AND NOT {naming.shadow_name_sql()}"
+)
+# The namespaces whose chunk rows of the model bound as `{model:String}` the copy is to
+# hold (`COPY_ROWS_SQL`), each with its rows. It reads narrow columns only: no vector.
 COPY_NAMESPACES: Final = (
     "SELECT org, namespace, count() AS n FROM loom.chunks "
-    "WHERE embedding_model = {model:String} AND embedding_dim > 0 "
-    f"AND doc_superseded_at IS NULL AND NOT {naming.shadow_name_sql()} "
-    "GROUP BY org, namespace"
+    f"WHERE embedding_model = {{model:String}} AND {COPY_ROWS_SQL} GROUP BY org, namespace"
 )
 
 # A pending window that closes this little after a request's `due_by` counts as no
@@ -1070,6 +1071,30 @@ def kept_graph(state: IndexState) -> dict[str, Any]:
     if facts is not d and json_text(d, STARTED_AT):
         kept[STARTED_AT] = json_text(d, STARTED_AT)
     return kept
+
+
+def same_move(read: IndexState, now: IndexState) -> bool:
+    """Whether `now`, the namespace's state read again, still has the `build` row of the
+    move `read` held (`IndexState.move`): the same value, target, method serving
+    meanwhile and start. A set since, or a turn of another process that moved the row
+    on, wrote another row, which a writer of the move leaves."""
+    move = read.move()
+    return (
+        move is not None
+        and (now.build, now.move()) == (read.build, move)
+        and now.detail.get(STARTED_AT) == read.detail.get(STARTED_AT)
+    )
+
+
+def same_row(read: IndexState, now: IndexState) -> bool:
+    """Whether `now`, the build unit's state read again, still has the `build` row `read`
+    held: the same value and detail, written at the same time. A set since, or a turn of
+    another process, wrote another row, which a writer that read `read` leaves."""
+    return (now.build, now.detail, now.build_written_at) == (
+        read.build,
+        read.detail,
+        read.build_written_at,
+    )
 
 
 def _ms(value: Any) -> int | None:

@@ -1451,6 +1451,7 @@ jobs:
           --ignore=tests/integration/test_collection_per_item_limits.py
           --ignore=tests/integration/test_sdk_per_item_recall.py
           --ignore=tests/integration/test_framework_stores_per_item.py
+          --ignore=tests/integration/test_per_item_census.py
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
@@ -1495,9 +1496,9 @@ jobs:
           curl -fsS http://localhost:7780/v1/health >/dev/null || { tail -100 server-bucket.log; exit 1; }
           pytest -q tests/integration/test_governance_outbox.py
       # The tenant-isolation gates against a server that enforces auth. The numbered
-      # parts run them with auth off, where a call without a token is refused nothing and
-      # no write is labelled. The checks of the isolation gates part are independent: a
-      # failure in one does not skip the next (`!cancelled()`).
+      # parts run them with auth off, where no role or grant is asked of a call without a
+      # token and no write is labelled. The checks of the isolation gates part are
+      # independent: a failure in one does not skip the next (`!cancelled()`).
       - name: Boot control plane with auth on
         id: auth_on
         if: >-
@@ -1635,6 +1636,7 @@ jobs:
           tests/integration/test_per_item_reads.py
           tests/integration/test_collection_per_item_limits.py
           tests/integration/test_sdk_per_item_recall.py
+          tests/integration/test_per_item_census.py
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_result_audience_labels.py
           tests/integration/test_read_labels.py
@@ -1670,6 +1672,7 @@ jobs:
           tests/integration/test_compliance_sections.py
           tests/integration/test_compliance_residency.py
           tests/integration/test_compliance_scale.py
+          tests/integration/test_search_namespaces.py
       # A new mirrored assignment needs mirrored sources on, which the server above leaves
       # off as a deployment does by default: the cases that make one run against a second
       # auth-on server on the same database with the setting on.
@@ -2235,6 +2238,7 @@ jobs:
           tests/integration/test_run_read_items_pg.py
           tests/integration/test_label_sets_pg.py
           tests/integration/test_doctor_rollback_pg.py
+          tests/integration/test_publication_holder_recheck.py
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
@@ -2915,6 +2919,7 @@ jobs:
           tests/integration/test_per_item_reads.py
           tests/integration/test_collection_per_item_limits.py
           tests/integration/test_sdk_per_item_recall.py
+          tests/integration/test_per_item_census.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_run_presence_leakage.py

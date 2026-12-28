@@ -642,7 +642,8 @@ async def test_the_sweep_clears_the_namespaces_that_left_ivf_past_one_whose_dele
 
     outcome, cut = await sweep.sweep(sweep.states(), deadline=later)
     assert (dict(outcome), cut) == ({"errors": 1, "swept": 1}, None)
-    assert sweep.deleted == ["unstated"] and sweep.emptied == sweep.cleared("left")[:1]
+    assert sweep.deleted == ["unstated"]
+    assert sweep.emptied == [("left", ivf_build.FACTS.generation_slot)]
 
     sweep = _Sweep(monkeypatch)
     outcome, cut = await sweep.sweep(sweep.states(), deadline=later)

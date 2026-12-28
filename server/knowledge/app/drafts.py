@@ -1577,6 +1577,7 @@ async def _prepared(
     links = await _links(body)
     p = await writes.prepare_text(
         body,
+        embedder=await writes.chunk_embedder(),
         route="knowledge.upsert",
         stamp=_author_stamp(draft),
         links=links,

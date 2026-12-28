@@ -26,6 +26,7 @@ import jwt
 import pytest
 
 from tests.integration._eventually import eventually
+from tests.integration._resources import mirrored_sources_on
 from tests.integration.test_pg_authority import pg_authority as pg_authority
 from tests.integration.test_pg_authority import pg_conn as pg_conn
 from tests.integration.test_pg_authority import process_ch as process_ch
@@ -421,7 +422,7 @@ async def test_stored_copies_are_kept_and_the_source_is_not_retired(
     # snapshot mode, and the sync reads the accounts as a worker process does.
     world = scene.world
     monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
-    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    mirrored_sources_on(monkeypatch)
     world.provision(person_authorization=True, copies=True)
     world.generation = await world.approve(
         expected=world.generation, modes=approvals.LIVE | approvals.SNAPSHOT

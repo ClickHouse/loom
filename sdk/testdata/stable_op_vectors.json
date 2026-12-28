@@ -3238,7 +3238,8 @@
           ],
           "can_disclose": true,
           "disclosure_target": "x",
-          "can_share": true
+          "can_share": true,
+          "can_request_publication": true
         },
         "format": "x",
         "parser": "x",
@@ -4141,7 +4142,8 @@
               ],
               "can_disclose": true,
               "disclosure_target": "x",
-              "can_share": true
+              "can_share": true,
+              "can_request_publication": true
             },
             "format": "x",
             "parser": "x",

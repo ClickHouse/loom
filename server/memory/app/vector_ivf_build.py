@@ -1,21 +1,20 @@
 """The `ivf` build of each namespace one of whose memory scopes reads `ivf`, by its own
 `method` row or the namespace's: its coded copies (`loom.memory_ivf` for its memories,
 both legs and both scopes, and `loom.memory_chunk_ivf` for its chunks, while the chunk
-method is `ivf`) filled, clustered once large, and checked before
-any read routes by their clusters; then kept: rows moved out of the fresh tier, the rows
-of versions a revision replaced deleted, and copies of namespaces that left `ivf`
-deleted. The documents' build (`server/knowledge/app/vector_ivf_build.py`) is the model;
-memory's differs where its copy differs: the copy holds the rows of the namespaces with
-an `ivf` scope alone, so the build fills it, and reads route by it only once its row is
-`ready`
+method is `ivf`) filled, clustered once large, and checked before any read routes by
+their clusters; then kept: rows moved out of the fresh tier, the rows of versions a
+revision replaced deleted, and copies of namespaces that left `ivf` deleted. The
+documents' build (`server/knowledge/app/vector_ivf_build.py`) is the model; memory's
+differs where its copy differs: the copy holds the rows of the namespaces with an `ivf`
+scope alone, so the build fills it, and reads route by it only once its row is `ready`
 (`methods.method_from`).
 
 One turn per namespace and copy each pass, after the `hnsw` turns of the copy's plane
-(`build.Plane.after_pass`): the memory plane's for `loom.memory_ivf`, whose build row is
-the namespace's `build` row, over a read of each namespace's copy state, whose method is
-`ivf` while a scope's is (`index_state.copy_states`: the plane's own states are its
-scopes' graph units), and the chunk plane's for `loom.memory_chunk_ivf`, whose build row
-is `build/memory/chunks`, over that plane's state read. Each row
+(`build.Plane.after_pass`): the memory plane's for `loom.memory_ivf`, whose build row
+is the namespace's `build` row, over a read of each namespace's copy state, whose
+method is `ivf` while a scope's is (`index_state.copy_states`: the plane's own states
+are its scopes' graph units), and the chunk plane's for `loom.memory_chunk_ivf`,
+whose build row is `build/memory/chunks`, over that plane's state read. Each row
 (`detail.method = "ivf"`) holds its build:
 
 - A build begins from any build row, once every writer has read the `method` row
@@ -69,19 +68,19 @@ none writes back a row it deleted.
 The fill, the moves and every write file a row under the band the namespace's `band`
 row names, which a pass reads once for every namespace of the copy (`Pass.bands`).
 
-An hourly sweep deletes the copy rows, centroids and `generation` rows of every
-namespace whose copy no longer reads `ivf` (for `loom.memory_ivf` none of its memory
-scopes reads `ivf`, for `loom.memory_chunk_ivf` a scope reads `hnsw` or none reads
-`ivf`), once no write and no read still takes the row it replaced, and empties its
-`band` row, inside the pass's budget: the next pass goes on with a sweep the budget cut
-from the namespace it stopped at, and one with no budget left reads nothing. The sweep
-finds a namespace by its copy rows and by a band it holds, so it also frees a band whose
-rows went another way. It deletes the copy rows after the centroids and the `generation`
-row, and empties the `band` row last, so a namespace whose clear failed still holds its
-copy rows or its band and the next sweep clears it again. A band no row names is free
-once its partitions hold no active part (`budget.allocate_band`). Nothing runs while a
-process below the copies' migration is live (`vector_copy.MEMORY_COPY_MIGRATION`), or
-with every index turned off for the deployment.
+An hourly sweep deletes the copy rows and centroids, and empties the `generation` and
+`band` rows, of every namespace whose copy no longer reads `ivf` (for `loom.memory_ivf`
+none of its memory scopes reads `ivf`, for `loom.memory_chunk_ivf` a scope reads `hnsw`
+or none reads `ivf`), once no write and no read still takes the row it replaced, inside
+the pass's budget: the next pass goes on with a sweep the budget cut from the namespace
+it stopped at, and one with no budget left reads nothing. The sweep finds a namespace by
+its copy rows and by a band it holds, so it also frees a band whose rows went another
+way. It deletes the copy rows after it deletes the centroids and empties the
+`generation` row, and empties the `band` row last, so a namespace whose clear failed
+still holds its copy rows or its band and the next sweep clears it again. A band no row
+names is free once its partitions hold no active part (`budget.allocate_band`). Nothing
+runs while a process below the copies' migration (`vector_copy.MEMORY_COPY_MIGRATION`)
+is live, or with every index turned off for the deployment.
 """
 
 from __future__ import annotations
@@ -1017,17 +1016,16 @@ async def sweep(
     deadline: float,
     after: tuple[str, str] = copy_repo.FIRST_NAMESPACE,
 ) -> tuple[Counter[str], tuple[str, str] | None]:
-    """Delete the copy rows, the centroids and the `generation` row, and empty the `band`
-    row, of every namespace after `after` holding copy rows or a band (`bands`, each
+    """Delete the copy rows and the centroids, and empty the `generation` and `band` rows,
+    of every namespace after `after` holding copy rows or a band (`bands`, each
     namespace's band as `read_bands` read it) whose copy no longer reads `ivf` (for
     `loom.memory_ivf` none of its memory scopes reads `ivf`, for `loom.memory_chunk_ivf`
     a scope reads `hnsw` or none reads `ivf`), once every write and every read that took
-    the row it replaced has ended, until
-    `deadline` (`time.monotonic()`), the pass's budget. A namespace cleared leaves
-    `bands`. The namespaces cleared (`swept`) and those whose delete failed (`errors`),
-    each left for the next sweep, and where a sweep the deadline cut goes on from: the
-    last namespace it went past, None once it went through every one. Past the deadline
-    already it reads nothing."""
+    the row it replaced has ended, until `deadline` (`time.monotonic()`), the pass's
+    budget. A namespace cleared leaves `bands`. The namespaces cleared (`swept`) and those
+    whose delete failed (`errors`), each left for the next sweep, and where a sweep the
+    deadline cut goes on from: the last namespace it went past, None once it went through
+    every one. Past the deadline already it reads nothing."""
     outcome: Counter[str] = Counter()
     if time.monotonic() > deadline:
         return outcome, after
@@ -1069,20 +1067,21 @@ async def _clear(kind: Kind, org: str, namespace: str, *, stated: bool) -> None:
     (`copy_repo.namespaces`, `read_bands`): a step that fails leaves them, and the next
     sweep clears the namespace again. The band is free once its partitions hold no
     active part."""
+
+    async def empty(slot: str) -> None:
+        if stated:
+            await index_state.write_slot(
+                kind.spec, org, namespace, slot, "", detail="{}", actor=kind.spec.actor
+            )
+
     with governance_journal.not_journalled("vector_index.ivf_build"):
         await vector_centroids.delete_other_generations(
             org, namespace, _CLASS, kind.scope, generation=0
         )
-    if stated:
-        await index_state.write_slot(
-            kind.spec, org, namespace, kind.generation_slot, "", detail="{}", actor=kind.spec.actor
-        )
+    await empty(kind.generation_slot)
     with governance_journal.not_journalled("vector_index.ivf_build"):
         await copy_repo.delete_namespace(kind.copy, org, namespace)
-    if stated:
-        await index_state.write_slot(
-            kind.spec, org, namespace, kind.band_slot, "", detail="{}", actor=kind.spec.actor
-        )
+    await empty(kind.band_slot)
 
 
 async def read_bands(kind: Kind) -> dict[tuple[str, str], int]:

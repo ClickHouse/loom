@@ -145,9 +145,11 @@ def test_the_header_is_sent_exactly_when_the_call_declares(
     monkeypatch: pytest.MonkeyPatch, sent: list[Any]
 ) -> None:
     """Fails when a request of the shared client lacks the header at a terminal, or
-    carries it with standard output piped."""
+    carries it with standard output piped, or when a command that sends no declaration
+    gets it."""
     _streams(monkeypatch, out=True)
     assert _client.json_headers("t")["X-Loom-Session-Protection"] == "v1"
+    assert "X-Loom-Session-Protection" not in _client.json_headers("t", may_declare=False)
     _client.get_json("http://x/v1/health", "t")
     _client.post_json("http://x/v1/a.b", {}, "t")
     _client.post_bytes("http://x/v1/knowledge.upload", b"x", "t")

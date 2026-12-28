@@ -1214,8 +1214,8 @@ _SELECT_ALL = "all"
 _EXCLUDE_NONE = "none"
 # The bounds of the options `knowledge.source.update` takes (`KnowledgeSourceMiningOptions`).
 # A test holds them equal: importing the model here would load it at every start of `loom`.
-MINING_BUDGET_MAX = 100_000
-QUIET_PERIOD_MAX = 604_800
+MINING_BUDGET_MAX = 100_000  # not a setting: a copy of the op's `le` bound
+QUIET_PERIOD_MAX = 604_800  # not a setting: a copy of the op's `le` bound
 # The dests of the mining option flags, each None or [] when not given.
 _MINING_OPTIONS = ("mining_budget", "quiet_period", "mining_select", "mining_exclude")
 

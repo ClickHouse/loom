@@ -23,7 +23,6 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from typing import Any, NamedTuple
 
-import pydantic
 from fastapi import HTTPException
 
 from server.core.background import gather_or_cancel
@@ -253,13 +252,12 @@ def _bad_graph(item: str, why: object) -> ValidationError:
 
 def proposed_graph(item: Mapping[str, Any]) -> ProcedureGraph:
     """The graph a `procedure` item proposes, normalised as `procedure.revise`
-    normalises it; a graph its rules refuse is the item's 422 with the rule's text."""
+    normalises it; a graph its model or its rules refuse is the item's 422 with the
+    refusal's text."""
     try:
         return normalize_graph(item["value"])
     except GraphValidationError as e:
         raise _bad_graph(item["item"], e) from e
-    except pydantic.ValidationError as e:
-        raise _bad_graph(item["item"], "nodes and edges are lists of objects") from e
 
 
 def _rejected_entry(value: Mapping[str, Any], digest: str) -> dict[str, Any] | None:
