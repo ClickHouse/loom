@@ -646,9 +646,13 @@ remove the copy rows with their chunks
 
 A search scores the vectors of every namespace but a readable derived shadow in their
 copy rows, codes first where the copy's column is coded, and reads only the hits' rows
-from `loom.chunks`; a readable shadow's chunks are scored beside, and the two lists merge
-by distance, while an access mirror's per-item read ranks its chunks' own vectors
+from `loom.chunks`; a readable shadow's chunks are scored beside, at the precision of
+the shadow's own method, and the two lists merge by distance, while an access mirror's
+per-item read ranks its chunks' own vectors
 ([reads of a chunk's vector](../architecture/clickhouse.md#reads-of-a-chunks-vector)).
+A shadow's method is the scope `derived` of its target, a scan: by default full
+precision, or codes first on an install whose chunks are still coded, whatever its
+target's method ([derived shadows](../architecture/vector-index-methods.md#derived-shadows)).
 A namespace whose method is `ivf` is read through the copy's clusters
 ([below](#namespaces-read-through-clusters)). One that a search ranks by a scan (its
 method or the documents default is `exact` or `codes_first`, the default is `hnsw` or
@@ -824,9 +828,14 @@ would bring it under the report share, and where the class serves `ivf` (documen
 memory). A memory scope's clusters are those of its namespace's one coded copy, which
 holds the rows of both the `private` and the `shared` scope, so its `ivf` is weighed and
 priced on them. A graph in place does not hold `ivf` back: a move to it keeps the graph
-serving until its recall check passes. The scan an entry recommends is the class's, the
-one `brute_force` reads as: `codes_first`, or `exact` on a table whose vector column
-carries no codec. A graph that is not helping and whose threshold is clear is told that
+serving until its recall check passes. The scan an entry recommends is the scope's, the
+one `brute_force` reads as: the class's, `codes_first`, or `exact` on a table whose vector
+column carries no codec, and for a derived shadow its own, that of the table holding its
+rows. So a documents `derived` entry with no `method` row is measured on `exact` against
+the exact-scan threshold on an install whose `loom.chunks` column carries no codec, and
+is not told the copy's `codes_first`, which a shadow does not read, nor a graph or
+clusters, which the scope refuses. Memory's `derived` scope takes no set, so its entry
+recommends nothing. A graph that is not helping and whose threshold is clear is told that
 scan, since most of its reads scan already. A namespace whose `hnsw` or `ivf` is the
 class default serves the scan until that graph or those clusters are built, so it is
 measured on the scan, and its entry recommends that method while a set of it would

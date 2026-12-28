@@ -15,6 +15,7 @@ from uuid import UUID
 
 from server.core import audit_label, label_scope, pg, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
+from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.ifc import UNTRUSTED_CLASSES
@@ -2047,7 +2048,6 @@ async def session_writers(
     by `version`, which every write stamps (an update keeps `created_at`). A pipeline's
     own actor names no principal and is passed over; a session whose memories record
     none is absent."""
-    from server.core.ch_params import chunks
     from server.memory.domain.provenance import CLI_ACTOR_PREFIX, PIPELINE_ACTORS
 
     if not keys:
@@ -2855,14 +2855,17 @@ def memory_id_where(
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
     private_tag: str | None = None,
+    kept_sets: Sequence[int] = (),
 ) -> None:
     """memory.list's id filters: only memories whose newest instruction-file ref is in one of
     `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, which takes
     the statement's `org` and `ns`), only ids whose text starts with `id_prefix` ('' = no
     filter), only memories kept for the scope `applies` names ('' = any,
     `fact_scope.applies_sql`); `ended` takes the lineages that ended and the merged
-    branches as (repo tag, branch tag, merged at); and the private notes `private_tag` asks
-    for (`record_kinds.private_where`), less the ones the team was given."""
+    branches as (repo tag, branch tag, merged at); the private notes `private_tag` asks
+    for (`record_kinds.private_where`), less the ones the team was given; and only the rows
+    of the statement's `ns`'s derived shadow under a label set `kept_sets` names, the
+    person's kept rows `kept_only` asks for (none = no such filter)."""
     if ref_states is not None:
         where.append(f"memory_id IN ({REF_STATE_IDS_SQL})")
         params["ref_states"] = list(ref_states)
@@ -2877,6 +2880,11 @@ def memory_id_where(
     where.extend(record_kinds.private_where(private_tag, params))
     if private_tag:
         where.append(f"expire_reason != '{MOVED_TO_TEAM}'")
+    if kept_sets:
+        where.append("namespace = {kept_shadow:String}")
+        where.append("label_set_id IN {kept_sets:Array(UInt64)}")
+        params["kept_shadow"] = shadow_of(params["ns"])
+        params["kept_sets"] = list(kept_sets)
 
 
 def _identity_where(
@@ -3043,6 +3051,7 @@ async def list_by_namespace(
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
     private_tag: str | None = None,
+    kept_sets: Sequence[int] = (),
     order_by: str = "created_at_desc",
     limit: int = 200,
     offset: int = 0,
@@ -3064,8 +3073,8 @@ async def list_by_namespace(
     """List active memories under (org, namespace, agent, user, session); with
     `own_kept`, a user it names takes the caller's own kept rows beside it (`user_sql`).
 
-    A key the request reads two live versions of under one identity, a person's kept
-    version and the shared one, lists the one memory.get serves (`_one_version_per_key`).
+    A key read in two live versions under one identity, a person's kept one and the shared
+    one, lists the one memory.get serves (`_one_version_per_key`); `kept_sets` lists each.
 
     Filters:
       - memory_type: exact match (e.g. "preference", "procedural")
@@ -3083,7 +3092,7 @@ async def list_by_namespace(
                      'high' row matches by its key only
       - decision_filter: a decision read's people, origin and said-time filter
                      (`decision_filters.filter_sql`); None = no such filter
-      - ref_states, id_prefix, applies, ended_lineages, merged, private_tag:
+      - ref_states, id_prefix, applies, ended_lineages, merged, private_tag, kept_sets:
                      memory.list's id filters (`memory_id_where`)
       - include_lapsed: False leaves out a row past its `expires_at` or its
                      `valid_to`, and the shell an `anonymize` expiry left, none of
@@ -3151,7 +3160,7 @@ async def list_by_namespace(
         params["repo_tags"] = list(repo_tags)
     own_kept = _identity_where(identity, where, params, own_kept, label)
     where.extend(scope_where(scope, params))
-    where.extend(_one_version_per_key(label, identity, scope, params))
+    where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
     _content_where(
         where,
         params,
@@ -3176,6 +3185,7 @@ async def list_by_namespace(
         ended_lineages=ended_lineages,
         merged=merged,
         private_tag=private_tag,
+        kept_sets=kept_sets,
     )
     if exclude_transcripts:
         where.append("NOT " + TRANSCRIPT_ROW_SQL)
@@ -3191,10 +3201,9 @@ async def list_by_namespace(
             "or 'memory_key_asc'",
         )
 
-    # A list reads the stored 2 KB preview and the
-    # value's length, never the value column (54 MB per page of 100 on a
-    # namespace of large values); a caller that needs the whole value asks
-    # for it.
+    # A list reads the stored 2 KB preview and the value's length, never the value column
+    # (54 MB per page of 100 on a namespace of large values); a caller that needs the whole
+    # value asks for it.
     if preview:
         # Locate, then read — see _locate_then_preview.
         return await _locate_then_preview(
@@ -3511,6 +3520,7 @@ async def count_by_namespace(
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
     private_tag: str | None = None,
+    kept_sets: Sequence[int] = (),
     include_tombstoned: bool = False,
     created_since: datetime | None = None,
     ch: _CHClient | None = None,
@@ -3545,7 +3555,7 @@ async def count_by_namespace(
         where.append("status != 'proposed'")  # as list_by_namespace
     own_kept = _identity_where(identity, where, params, own_kept, label)
     where.extend(scope_where(scope, params))
-    where.extend(_one_version_per_key(label, identity, scope, params))
+    where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
     _content_where(
         where,
         params,
@@ -3570,6 +3580,7 @@ async def count_by_namespace(
         ended_lineages=ended_lineages,
         merged=merged,
         private_tag=private_tag,
+        kept_sets=kept_sets,
     )
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
@@ -3714,6 +3725,48 @@ async def kept_row_count(org: str, shadow: str, *, ch: _CHClient | None = None) 
         },
     )
     return int((row or {}).get("n") or 0)
+
+
+async def set_row_counts(
+    org: str,
+    sets: Mapping[str, Collection[int]],
+    *,
+    label: LabelScope,
+    cap: int,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """How many served memory rows (`SERVED_ROWS`) each derived shadow of `sets` holds under
+    one of its label sets there, less the rows the removal entries of `label` leave out
+    (`label_scope.shadow_removals_and`), at most `cap` in all; a shadow with none is left
+    out. One statement reads every shadow on the sort key's prefix and stops at its cap,
+    cut in more only where the (shadow, set) pairs pass what one parameter carries. Under
+    the Postgres memory authority, its heads (`pg_memory.set_head_counts`)."""
+    pairs = sorted((shadow, i) for shadow, ids in sets.items() for i in ids)
+    if not pairs or cap <= 0:
+        return {}
+    if pg.enabled():
+        return await pg_memory.set_head_counts(org, pairs, label, cap=cap)
+    ch = ch or _default_client()
+    counted: dict[str, int] = {}
+    for part in chunks(pairs):
+        shadows = sorted({s for s, _ in part})
+        params: dict[str, Any] = {"org": org, "shadows": shadows, "sets": part, "cap": cap}
+        removals = label_scope.shadow_removals_and(label, shadows, params)
+        with query_step_tag("set_row_counts"):
+            rows = await ch.query_all(
+                "SELECT namespace, count() AS n FROM (SELECT namespace FROM loom.memory FINAL "
+                "WHERE org = {org:String} AND namespace IN {shadows:Array(String)} "
+                "AND (namespace, label_set_id) IN {sets:Array(Tuple(String, UInt64))} "
+                f"AND {SERVED_ROWS}{removals} LIMIT {{cap:UInt32}}) GROUP BY namespace",
+                params,
+            )
+        for r in rows:
+            shadow, n = str(r["namespace"]), int(r["n"])
+            counted[shadow] = counted.get(shadow, 0) + n
+            cap -= n
+        if cap <= 0:
+            break
+    return counted
 
 
 async def live_row_counts_by_writer(

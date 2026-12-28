@@ -18,9 +18,9 @@ export type UncheckedReason =
   | "edits_unattributed";
 
 /** How a matched upstream id was found: stored beside an email or held on a participant
- *  whose stored identity holds its person key, by the chat workspace's lookup of an email,
- *  or given. */
-export type MatchStep = "email" | "slack_id" | "supplied";
+ *  whose stored identity holds its person key, by a code-host, tracker or wiki source's
+ *  user directory under an email, by the chat workspace's lookup of an email, or given. */
+export type MatchStep = "email" | "directory" | "slack_id" | "supplied";
 
 /** What the person is to a document: a speaker of a meeting or chat, the author of a
  *  written item's body, a commenter on it, or a participant with no turn of their own. */
@@ -113,7 +113,8 @@ export interface SpeakerMatchedId {
   step: MatchStep;
   /** A chat member id's speaker labels in the turns this preview lists. */
   display_names: string[];
-  /** A chat member id's name as the chat source shows it now. */
+  /** The account's name as its source shows it now: a chat member's, or the login or name a
+   *  source's user directory holds for an ID it found. */
   current_name: string;
   no_display_name: boolean;
 }
@@ -155,6 +156,9 @@ export interface SpeakerNameSuggestion {
   label: string;
   sources: { name: string; items: number }[];
   sample_turn: string;
+  /** The user ID its sampled participant holds, as `upstream_ids` takes it ("" for none);
+   *  absent from an older server's answer. */
+  upstream_id?: string;
 }
 
 export interface SpeakerTitle {

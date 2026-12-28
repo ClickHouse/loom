@@ -178,7 +178,11 @@ async def still_holds(org: str, request: OpenRequest) -> bool:
         if entries is None:
             return False
         _, items = await labels.items_of_set(org, request.namespace, request.label_set_id)
-        if not await disclosure.may_disclose(org, items):
+        rights = await disclosure.may_disclose(org, items)
+        if rights is None:
+            # `may_disclose` answers None for a right it could not read: the server's answer.
+            fail_closed.note_answered_unverified()
+        if not rights:
             return False
         others = [e for e in entries if not label_scope.is_kept_entry(e)]
         return await namespace_labels.entries_admitted(org, others)

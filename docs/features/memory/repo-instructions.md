@@ -97,7 +97,9 @@ The marker holds the first 12 hex digits of the memory's id and the first 8 of i
 hash. `memory.instructions_sync` reads the markers of the default branch and records which
 memories the repository's files carry (`memory.get` shows them as `instruction_refs`). A
 line keeps its marker when a person rewords it: the file wins on wording. To find where a
-rule came from, paste its marker into the search on the dashboard's Memories page.
+rule came from, paste its marker into the search on the dashboard's Memories page. To
+shorten the file, or to drop a line and still keep that link, follow
+[Trim a rules file](../../guides/prune-agents-md-without-losing-rules.md).
 
 Added lines go in a learned section at the end of the file, before a trailing Loom setup
 block. Where the file holds a
@@ -382,6 +384,8 @@ that user's memories alone.
 
 ## Related
 
+- [Trim a rules file](../../guides/prune-agents-md-without-losing-rules.md): audit a line
+  by its marker, and record a removal with `decline N` or `keep N`.
 - [Instruction-file refs](../../architecture/memory-architecture.md#instruction-file-refs):
   how the refs are stored, synced and used to hide memories.
 - [Agent instruction files](../integrations/agent-instructions.md): the Loom setup block.

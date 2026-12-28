@@ -51,8 +51,9 @@ corpus's model, a provider's, and every leg's searches spend on it:
         --leg permissioned --corpus encyclopedia-1536 --corpus-dir <dir>
 
 The `analyst-isolation` leg (`bench/documents_scale_analyst.py`) measures the semantic
-search while `insights.query` saturates a separate analyst compute: it needs a server
-with `LOOM_CH_ANALYST_HOST` set, and a URL of each compute, which reaches every replica of
+search while `insights.query` saturates a separate analyst compute. It needs a test server
+with `LOOM_CH_ANALYSIS_ENABLED=true` and `LOOM_CH_ANALYST_HOST` set.
+Supply a URL of each compute which reaches every replica of
 its cluster `default` (a server with no such cluster takes one URL per node):
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full \\

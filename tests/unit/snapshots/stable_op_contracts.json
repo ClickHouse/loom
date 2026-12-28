@@ -8966,6 +8966,13 @@
       "boolean"
      ]
     },
+    "repository_sets[].capabilities{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
     "repository_sets[].capabilities{}.proven": {
      "required": true,
      "type": [
@@ -9643,6 +9650,13 @@
       "boolean"
      ]
     },
+    "repository_sets[].contract.revision.words{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
     "repository_sets[].contract.revision.words{}.proven": {
      "required": true,
      "type": [
@@ -9717,6 +9731,13 @@
      "required": true,
      "type": [
       "boolean"
+     ]
+    },
+    "repository_sets[].contract.words{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
      ]
     },
     "repository_sets[].contract.words{}.proven": {
@@ -11168,6 +11189,13 @@
       "boolean"
      ]
     },
+    "sources[].capabilities{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
     "sources[].capabilities{}.proven": {
      "required": true,
      "type": [
@@ -11845,6 +11873,13 @@
       "boolean"
      ]
     },
+    "sources[].contract.revision.words{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
     "sources[].contract.revision.words{}.proven": {
      "required": true,
      "type": [
@@ -11919,6 +11954,13 @@
      "required": true,
      "type": [
       "boolean"
+     ]
+    },
+    "sources[].contract.words{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
      ]
     },
     "sources[].contract.words{}.proven": {

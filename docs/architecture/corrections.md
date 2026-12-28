@@ -741,12 +741,13 @@ resolve the accept made leaves the audit row of `knowledge.reports.update`.
 Nothing is published twice. A reply lost after an item's write, a process that stopped
 between a write and its outcome, and a second accept all reach the resume read, which
 finds the item's row by its trace and content hash. A `memory.update` that keeps the
-published text keeps the trace. A `memory.set` or `memory.pin` of the row stores the
-trace its caller sends, which is never this one, and a revision that holds another text,
-a copy of the row and a restored row carry no correction trace, so only the plan's own
-write matches. An accept whose work passes the claim's share of its lifetime is cut off
-and answers 503 `OVERLOADED`; the stored outcomes stay and the same call goes on from
-the resume read, and through the reports from their first step. An erasure that reaches a person the correction names, or the reviewer,
+published text keeps the trace, and so does a `memory.pin` that restates it. A
+`memory.set` of the row stores the trace its caller sends, which is never this one, and a
+revision that holds another text, a copy of the row and a restored row carry no
+correction trace, so only a row that holds the text the plan published matches. An
+accept whose work passes the claim's share of its lifetime is cut off and answers 503
+`OVERLOADED`; the stored outcomes stay and the same call goes on from the resume read,
+and through the reports from their first step. An erasure that reaches a person the correction names, or the reviewer,
 refuses the accept before it publishes an item and refuses each outcome write, as it
 refuses every correction write; the rows already published are ordinary memory rows.
 

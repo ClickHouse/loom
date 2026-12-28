@@ -17,13 +17,16 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from server.core import election_fence, pg
+from server.core import election_fence, org_registry, pg
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.knowledge.domain.owed_originals import ENDED_JOB
 
 # A row is deleted this long after it expires, as loom.knowledge_uploads' TTL drops it.
 KEPT_AFTER_EXPIRY = timedelta(days=7)  # not a setting: the ClickHouse table's TTL
-_GONE = f"expires_at < now() - make_interval(days => {KEPT_AFTER_EXPIRY.days})"
+_GONE = (
+    f"expires_at < now() - make_interval(days => {KEPT_AFTER_EXPIRY.days}) "
+    f"AND {org_registry.pg_unfenced_sql('knowledge_uploads.org')}"
+)
 
 COLUMNS = (
     "org",

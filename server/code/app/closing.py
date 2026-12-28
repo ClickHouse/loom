@@ -49,9 +49,11 @@ _worker_log = logging.getLogger("loom.workers.code_pr_history")
 CATCH_UP_ROWS: Final = 500
 # not a setting: the full descriptions one pass reads again per entry
 REFETCH_PER_PASS: Final = 50
-# The rules digest, whether descriptions could be read again, and the ledger generation
-# the last complete catch-up read.
+# The rules digest, whether descriptions could be read again, the ledger generation the last
+# complete catch-up read, and the remote's repository for an entry with another name.
 STATE_KEY: Final = "pr_links:generation"
+# The ledger retains rows from a fork even when the remote points back at the original.
+_REMOTE_HISTORY: Final = "pr_links:remote_history"
 # not a setting: the links one read of an issue's or a change's closure gathers per end
 _LINKS_READ: Final = 64
 # What a word is made of where a reference rule's `\b` reads one.
@@ -59,7 +61,8 @@ _WORD: Final = string.ascii_letters + string.digits + "_"
 
 # The full description of the change a ledger row (as `bodies_for` reads it) records, read
 # again from where the sync read it; None when that source answers it holds no such merged
-# change. Raises the source's error (`GitHubError`, `GitError`) when it does not answer.
+# change, or for an entry with another name than its remote none the sync takes. Raises the
+# source's error (`GitHubError`, `GitError`) when it does not answer.
 Refetch = Callable[[Mapping[str, Any]], Awaitable[str | None]]
 
 
@@ -90,6 +93,33 @@ def _cut(row: Mapping[str, Any]) -> bool:
     """Whether a live ledger row's excerpt was cut at BODY_EXCERPT_CHARS, so its
     description may run past it."""
     return not row.get("tombstoned_at") and len(str(row["body_excerpt"])) >= BODY_EXCERPT_CHARS
+
+
+async def note_remote(cfg: Any, repo: Any) -> None:
+    """Mark the ledger before the first write from a differently named remote."""
+    if cfg.remote_repo != cfg.repo and not await has_remote_history(cfg, repo):
+        await repo.set_state(cfg.org, cfg.namespace, _REMOTE_HISTORY, "1")
+
+
+async def has_remote_history(cfg: Any, repo: Any) -> bool:
+    """A ledger keyed only by PR number may contain another repository's rows."""
+    return bool(await repo.get_state(cfg.org, cfg.namespace, _REMOTE_HISTORY) == "1")
+
+
+def _reread(verify: bool, row: Mapping[str, Any]) -> bool:
+    """Whether a ledger row's links need its description from the source: a cut one, and
+    every live row when a remote change may have left another repository's excerpt,
+    even an empty one."""
+    return _cut(row) or bool(verify and not row.get("tombstoned_at"))
+
+
+def _read_again(verify: bool, row: Mapping[str, Any], body: str | None) -> str:
+    """The text a row's links are derived from once its description was read again: `body`,
+    or its excerpt where the source holds no such merged change (None), but nothing then
+    where the entry has another name than its remote."""
+    if body is not None:
+        return strip_block(body)
+    return "" if verify else _excerpt(row)
 
 
 def _excerpt(row: Mapping[str, Any]) -> str:
@@ -184,7 +214,7 @@ def _take(stale: Iterable[PrVersion], *, cuts: int, rows: int) -> list[int]:
 
 
 async def _stored(
-    repo: Any, org: str, ns: str, stale: Sequence[PrVersion], *, rereadable: bool
+    cfg: Any, repo: Any, stale: Sequence[PrVersion], *, rereadable: bool, verify: bool
 ) -> dict[int, Mapping[str, Any]]:
     """The stored rows, by number, of the stale changes one pass derives, taken in
     `stale`'s order: CATCH_UP_ROWS at most, and where descriptions are read again,
@@ -194,6 +224,7 @@ async def _stored(
     gives its slot to the next cut change. Each read takes up to REFETCH_PER_PASS changes
     read as cut, however few slots are left, so a run of many-byte whole ones costs few
     reads; a cut one read past the last slot waits for the next pass."""
+    org, ns = cfg.org, cfg.namespace
     if not rereadable:
         take = [v.pr_number for v in stale[:CATCH_UP_ROWS]]
         return await repo.bodies_for(org, ns, take) if take else {}
@@ -209,7 +240,7 @@ async def _stored(
     ):
         seen.update(take)
         for n, row in (await repo.bodies_for(org, ns, take)).items():
-            if _cut(row):
+            if _reread(verify, row):
                 if not slots:
                     continue  # read, and left for the next pass
                 slots -= 1
@@ -218,7 +249,12 @@ async def _stored(
 
 
 async def catch_up(
-    cfg: Any, repo: Any, refetch: Refetch | None = None, *, stop: Callable[[], bool] = lambda: False
+    cfg: Any,
+    repo: Any,
+    refetch: Refetch | None = None,
+    *,
+    verify_remote: bool = False,
+    stop: Callable[[], bool] = lambda: False,
 ) -> int:
     """Derive the closing links of the entry's changes whose derivation record is not
     current (`_current`), CATCH_UP_ROWS a pass, newest first: those an older build or a
@@ -227,10 +263,13 @@ async def catch_up(
     cut one whose description cannot be read again. An excerpt cut at BODY_EXCERPT_CHARS
     is read in full again through `refetch`, at most REFETCH_PER_PASS a pass and while
     `stop()` holds off, the rest waiting for the next; with no `refetch` the excerpt is all
-    the text there is. Once nothing is left the ledger's generation is kept: an unchanged
-    ledger costs one aggregate read a pass, and one whose every row `record` derived under
-    this rules digest costs a second over the records. How many changes it derived."""
-    if not pr_links.closable(cfg.remote_repo):
+    the text there is. An entry with another name than its remote derives only from what a
+    second read answers (`_read_again`), so nothing with no `refetch`. Once nothing is left the
+    ledger's generation is kept: an unchanged ledger costs one aggregate read a pass, and
+    one whose every row `record` derived under this rules digest costs a second over the
+    records. How many changes it derived."""
+    verify = verify_remote or cfg.remote_repo != cfg.repo
+    if not pr_links.closable(cfg.remote_repo) or (verify and refetch is None):
         return 0
     with query_step_tag("closing_catch_up"):
         if not await item_links_write.links_open():
@@ -242,6 +281,8 @@ async def catch_up(
         # A mark kept with no second read leaves cut changes a second read derives again:
         # those under an older digest or from their excerpt alone.
         mark = f"{pr_links.rules_digest()}:{int(rereadable)}:{generation[0]}:{generation[1]}"
+        if verify:  # the bare mark is that of the repository the entry's name gives
+            mark = f"{mark}:{cfg.remote_repo}"
         if await repo.get_state(org, ns, STATE_KEY) == mark:
             return 0
         prefix = pr_links.change_prefix(cfg.remote_repo)
@@ -252,6 +293,8 @@ async def catch_up(
             await repo.set_state(org, ns, STATE_KEY, mark)
             return 0
         versions = await repo.pr_versions(org, ns)
+        if verify:  # each is read again (`_reread`)
+            versions = [v._replace(cut=True) for v in versions]
         done = await item_links_read.derivations(org, ns, prefix)
 
         def owner(n: int) -> str:
@@ -263,8 +306,8 @@ async def catch_up(
             for v in reversed(versions)
             if not _current(done.get(owner(v.pr_number)), v, digests, rereadable=rereadable)
         ]
-        stored = await _stored(repo, org, ns, stale, rereadable=rereadable)
-        full, waiting = await _full_bodies(cfg, stored, refetch, stop)
+        stored = await _stored(cfg, repo, stale, rereadable=rereadable, verify=verify)
+        full, waiting = await _full_bodies(cfg, stored, refetch, stop, verify=verify)
         pass_context.check_stop()  # after the reads: a lost lease writes nothing
         derived = await _assert(cfg, (row for n, row in stored.items() if n not in waiting), full)
         if derived == len(stale):
@@ -286,8 +329,10 @@ async def _full_bodies(
     stored: Mapping[int, Mapping[str, Any]],
     refetch: Refetch | None,
     stop: Callable[[], bool],
+    *,
+    verify: bool,
 ) -> tuple[dict[int, str], set[int]]:
-    """The full descriptions of the live changes of `stored` whose excerpt was cut, read
+    """The full descriptions of the changes of `stored` that need one (`_reread`), read
     again through `refetch` newest first, none once `stop()` (`_stored` bounds how many),
     and the cut ones left waiting. A source that does not answer stops the reads: the rest
     wait for the next pass."""
@@ -296,7 +341,7 @@ async def _full_bodies(
 
     if refetch is None:
         return {}, set()
-    cut = sorted((n for n, row in stored.items() if _cut(row)), reverse=True)
+    cut = sorted((n for n, row in stored.items() if _reread(verify, row)), reverse=True)
     full: dict[int, str] = {}
     for n in cut:
         if stop():
@@ -306,7 +351,7 @@ async def _full_bodies(
         except (GitHubError, GitError) as e:
             _worker_log.info("code_pr_history: %s description #%d unread: %s", cfg.label, n, e)
             break
-        full[n] = strip_block(body) if body is not None else _excerpt(stored[n])
+        full[n] = _read_again(verify, stored[n], body)
     return full, set(cut) - set(full)
 
 

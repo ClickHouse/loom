@@ -17,7 +17,8 @@ reading the rows of one shadow in one read and their items in one read. The Requ
 the worklist leave out a request whose row's live head is not the version it names, and close
 it in one close, list one a sequentially consistent read finds on its version, and the
 worklist leaves out a declined request whose row has no live head. A check of a holder whose
-facts cannot be read admits no one and marks the reply the server's."""
+facts cannot be read admits no one and marks the reply the server's. A request ClickHouse
+stores carries every column of its table but the version a close leaves to the table."""
 
 from __future__ import annotations
 
@@ -39,10 +40,12 @@ from server.core.errors import (
 )
 from server.core.label_scope import LabelScope
 from server.memory.api.models_publish import MemoryPublishDeclineInput, MemoryPublishRequestInput
-from server.memory.app import disclosure, publish_requests, set_commit, update
+from server.memory.app import disclosure, labels, publish_requests, set_commit, update
 from server.memory.store import publication_requests as store
 from server.memory.store.pg_memory import ContendedBeforeCommitError
 from server.observability import degradations
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.schema_ddl import column_names, columns
 
 X = "x@acme.example"
 ROW = "6f1c2a52-9d4e-4b8a-9c5e-1f2a3b4c5d6e"
@@ -490,6 +493,33 @@ async def test_a_clickhouse_close_stores_only_the_requests_read_open(
     assert [r["version"] for r in sent["inserted"][0]] == [1]
 
 
+# Fails when a request is stored without a column of loom.publication_requests: under FINAL
+# the new version would serve that column's DEFAULT in place of the value the request held.
+# An open request is stored with every column; a close stores the request again as its read
+# holds it, with every column but the `version` the table stamps, and that read selects each
+# of them but the org it is keyed by.
+async def test_a_stored_request_carries_every_column_of_its_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened = _request("r1", "t")
+    recorded = RecordingCH().on(f"FROM {store.TABLE} FINAL", [asdict(opened)])
+    monkeypatch.setattr(store.pg, "enabled", lambda: False)
+    recorded.install(monkeypatch)
+    await store.insert("acme", opened)
+    await store.close("acme", {"r1": store.DECLINED}, datetime(2026, 3, 3, 8, 0))
+    first, closed = recorded.inserted(store.TABLE)
+    schema = set(column_names("publication_requests", materialized=False))
+    assert (set(first), first["state"]) == (schema, store.OPEN)
+    assert (set(closed), closed["state"]) == (schema - {"version"}, store.DECLINED)
+    [read] = recorded.statements(f"FROM {store.TABLE} FINAL")
+    assert f"SELECT {store._COLUMNS}\n" in read.sql
+    selected = {c.rsplit(" AS ", 1)[-1].strip() for c in store._COLUMNS.split(",")}
+    assert selected == schema - {"org", "version"}
+    assert columns("publication_requests")["version"] == (
+        "UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))"
+    )
+
+
 # Fails when a close that follows a publication or a revision that landed fails the call,
 # which the publication or the revision has already answered for.
 async def test_a_close_after_what_it_follows_landed_is_logged_and_left(
@@ -821,3 +851,33 @@ async def test_a_request_check_that_cannot_be_made_admits_no_one_as_the_server_s
     request_work.begin()
     assert not await publish_requests.still_holds("acme", _open("r1", "t"))
     assert fail_closed.answered_unverified()
+
+
+@pytest.mark.parametrize(("rights", "unverified"), [(None, True), (False, False)])
+async def test_a_holder_whose_disclosure_rights_cannot_be_read_is_refused_as_the_server_s(
+    monkeypatch: pytest.MonkeyPatch, rights: bool | None, unverified: bool
+) -> None:
+    """Fails when a holder check whose rights read fails (`disclosure.may_disclose`
+    answers None) refuses the holder as though it had lost the right, so a row read
+    through the request answers as the caller's miss, or when a right not held marks the
+    reply the server's."""
+
+    async def writes(org: str, target: str) -> bool:
+        return True
+
+    async def entries(org: str, shadow: str, label_set_id: int) -> tuple[str, ...]:
+        return tuple(KEPT)
+
+    async def items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 3, ()
+
+    async def may_disclose(org: str, items: Any) -> bool | None:
+        return rights
+
+    monkeypatch.setattr(disclosure, "writes_target", writes)
+    monkeypatch.setattr(publish_requests, "_entries", entries)
+    monkeypatch.setattr(labels, "items_of_set", items)
+    monkeypatch.setattr(disclosure, "may_disclose", may_disclose)
+    request_work.begin()
+    assert not await publish_requests.still_holds("acme", _open("r1", "t"))
+    assert fail_closed.answered_unverified() is unverified

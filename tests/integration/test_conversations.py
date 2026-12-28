@@ -976,3 +976,39 @@ async def test_an_exact_error_code_is_found_by_its_words_with_a_ref(agent) -> No
     assert code in hit["content_excerpt"]
     assert [h["ref"] for h in await search(phrase=f"failed with {code}")] == [hit["ref"]]
     assert await search(phrase=f"{code} failed") == []
+
+
+@pytest.mark.asyncio
+async def test_thread_sketch_replays_sampled_turn_refs(agent) -> None:
+    tid = f"thr-{uuid.uuid4().hex[:6]}"
+    messages = [
+        ("user", "start the build"),
+        ("assistant", "checking the configuration"),
+        ("assistant", "checking the configuration"),
+        ("assistant", "all tests passed"),
+    ]
+    for role, content in messages:
+        await agent.conversations.append(tid, uuid.uuid4().hex, role, content)
+
+    result = await agent.conversations.get(tid, mode="sketch", max_chars=480)
+    assert result["found"] and result["msg_count"] == len(messages)
+    assert not result["messages"]
+    turns = result["turns"]
+    assert [turn["content"] for turn in turns] == [
+        "start the build",
+        "checking the configuration",
+        "all tests passed",
+    ]
+    assert turns[0]["ref"] == f"session:{tid}#1"
+    assert turns[-1]["ref"] == f"session:{tid}#4"
+    assert sum(len(turn["content"]) for turn in turns) <= 480
+    for turn in turns:
+        replay = await agent.conversations.get(ref=turn["ref"], window=0)
+        assert replay["found"]
+        assert replay["turns"][0]["content"] == turn["content"]
+
+    default = await agent.conversations.get(tid, include_messages=True)
+    assert [message["content"] for message in default["messages"]] == [
+        content for _, content in messages
+    ]
+    assert default["turns"] == []

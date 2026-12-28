@@ -364,9 +364,10 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     answered, before any other read, as one nothing names, `found` false and nothing listed
     or counted. Each list of links then reads on past the links it leaves out, the two side
     by side (`filled_pages.filled`). A decision key adds the resting documents' reads (the
-    reverse link table's prefix, a readability read per namespace, the readable ones' heads
-    and the listed ones' titles). Like memory.export_evidence it reads the whole namespace:
-    a request bound below it is refused, by the transports first
+    reverse link table's prefix, a readability read per namespace, the readable ones' heads,
+    the listed ones' titles and, where a field class is hidden from the request, the item
+    values of the titled ones). Like memory.export_evidence it reads the whole namespace: a
+    request bound below it is refused, by the transports first
     (`read_scope.honours_read_scope`)."""
     from server.core.ch import get_client as _get_client
     from server.memory.store.summary_pages import verified_summary_page

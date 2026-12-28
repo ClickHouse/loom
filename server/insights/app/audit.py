@@ -19,6 +19,8 @@ from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app.policy_gate import gate_row
+from server.identity.app.restricted_access import administered_namespaces
+from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import mirrors, sources
@@ -236,8 +238,14 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     shown = await audit_label.served(org, [r.subject for r in page])
     page = [r for r, kept in zip(page, shown, strict=True) if kept]
     events = [(r.event_type, r.subject) for r in page]
-    readable = await readable_names(org, events, op="audit.list")
+    readable = await readable_names(
+        org, events, op="audit.list", filed_under=[r.namespace for r in page]
+    )
     listed = await listed_namespaces(org, events)
+    # The admins a label settings change names, only to an admin of the row's namespace.
+    admin_of = await administered_namespaces(
+        org, (r.namespace for r in page if names_an_admin(r.event_type, r.subject))
+    )
     rows = [
         AuditListRow(
             **{
@@ -249,6 +257,7 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
                     # The row's own namespace is one its reader reads (`held_names_shown`).
                     readable_names=readable | {r.namespace},
                     listed_namespaces=listed,
+                    names_admins=r.namespace in admin_of,
                 ),
             }
         )

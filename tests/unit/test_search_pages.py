@@ -606,8 +606,11 @@ async def test_a_row_parked_without_its_tags_keeps_its_stored_excerpt(monkeypatc
     assert [r.content_excerpt for r in blank.results] == ["", "", "", ""]
 
 
+@pytest.mark.parametrize("chars", [None, 40])
 @pytest.mark.asyncio
-async def test_a_decision_or_constraint_parked_with_its_tags_is_served_whole(monkeypatch) -> None:
+async def test_a_decision_or_constraint_parked_with_its_tags_is_served_whole(
+    monkeypatch, chars
+) -> None:
     """Under `excerpt` a page serves a decision and a constraint parked with their tags as
     stored, as the first page does, and clips a plain row parked with its tags."""
     decision, constraint = search_hit("d", 0.8, ns="n"), search_hit("c", 0.7, ns="n")
@@ -616,7 +619,9 @@ async def test_a_decision_or_constraint_parked_with_its_tags_is_served_whole(mon
     for row in rows:
         row.content_excerpt = "never " * 100
     decision._row_tags, constraint._row_tags, plain._row_tags = ("decision",), ("constraint",), ()
-    out = await _serve_page(monkeypatch, _encode(3, 3, rows), top_k=3, bodies="excerpt")
+    out = await _serve_page(
+        monkeypatch, _encode(3, 3, rows), top_k=3, bodies="excerpt", snippet_chars=chars
+    )
     assert [r.memory_key for r in out.results] == ["d", "c", "x"]
     assert [r.content_excerpt == "never " * 100 for r in out.results] == [True, True, False]
 
