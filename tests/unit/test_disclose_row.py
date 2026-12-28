@@ -213,7 +213,9 @@ def test_a_kept_rows_copy_is_a_write_of_its_key_into_the_target(
         namespace="t~derived",
         agent="a",
         user_id="ana",
+        session_id="s1",
         memory_key="deploy-day",
+        memory_type="episodic",
         value="Ship Friday.",
         tags=["plan"],
         input_namespaces=["kb", f"user:{PERSON}#kept"],
@@ -228,6 +230,7 @@ def test_a_kept_rows_copy_is_a_write_of_its_key_into_the_target(
     assert asyncio.run(disclose_row._publish_copy(row, "t", (P,))) == {"memory_id": "m2"}
     (copy,) = sent
     assert (copy.org, copy.namespace, copy.agent, copy.user_id) == ("acme", "t", "a", "ana")
+    assert (copy.session_id, copy.memory_type) == ("s1", "episodic")
     assert (copy.memory_key, copy.value, copy.tags) == ("deploy-day", "Ship Friday.", ["plan"])
     # The copy carries the row's label without its kept entry, and the items it discloses.
     assert (copy._label.entries, copy._disclosed) == (("kb",), (P,))
