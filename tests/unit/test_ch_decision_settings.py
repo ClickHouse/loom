@@ -1601,7 +1601,7 @@ async def _hold_change_waiting_erasures(client: _SettingsRecorder) -> None:
 
 
 async def _hold_change_source_rows(client: _SettingsRecorder) -> None:
-    """The row of the source a group of those records names, read from ClickHouse as
+    """The row of the source a group of deferred records names, read from ClickHouse as
     under the ClickHouse authority: one statement for two groups of one source, sent with
     no consistency setting, `latest_source` and `_runnable` adding none. With no row the
     group stays, its cause having an evaluator for every kind."""
