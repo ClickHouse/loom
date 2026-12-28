@@ -2563,6 +2563,7 @@
 4df7cb79e31f	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
 4df87fb7b323	DELETE FROM loom.entity_edge_memories WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)} SETTINGS lightweight_deletes_sync = ?
 4e04d0bfe4d1	SELECT user_corrections FROM loom.namespaces FINAL WHERE org = {org:String} AND namespace = {ns:String} LIMIT ?
+4e070e11977d	SELECT (SELECT sumIf(rows, NOT startsWith(name, ?)) FROM system.parts WHERE database = {loom_db:String} AND active AND has({vector_tables:Array(String)}, table)) AS class_vectors, (SELECT sumIf(rows,
 4e1f99c3e3ef	SELECT count() AS n FROM loom.address_alias_owners WHERE org = {org:String} AND (startsWith(canonical_address, ?) AND (namespace, owner_uri) IN {owners:Array(Tuple(String, String))}) AND namespace IN
 4e2098a817c6	SELECT DISTINCT version_id FROM loom.chunk_terms WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} AND term = ? AND (namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom.
 4e2398892e9a	DELETE FROM loom.item_link_ends WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri IN {uris:Array(String)} AND (namespace, owner_uri, asserter, relation, if(direction = ?, other_key, e
@@ -4704,6 +4705,7 @@
 8f6769345a53	SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, user_id, session_id, actor, memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with, cross_promote
 8f6d5504b6dd	SELECT count() AS n FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String}
 8f743d1205db	SELECT DISTINCT _partition_id AS partition_id, toString(scope) AS scope FROM loom.memory_vectors WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND scope = {
+8f85d784af4f	SELECT (SELECT sumIf(rows, NOT startsWith(name, ?)) FROM system.parts WHERE database = {loom_db:String} AND active AND has({vector_tables:Array(String)}, table)) AS class_vectors, (SELECT sumIf(rows,
 8f97325d6a5a	SELECT uniqExact(user_id, session_id, memory_key) AS n FROM loom.memory WHERE namespace = {agent_ns:String} AND agent = {agent:String} AND org = {slice_org:String} AND (namespace < {slice_upto_0:Strin
 8f9f3dc97cf8	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 8fa497996338	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, e.agent AS agent, e
@@ -4956,6 +4958,7 @@
 97566fa1fc85	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, e.content_sha256 AS sha, cosineDistance(e.embedding, {q:Array(Float32)}) AS value_distance FROM l
 975a7b84a6f7	SELECT namespace, memory_key, count() AS n FROM loom.memory WHERE org = {org:String} AND (memory_type = ? AND agent = ? AND user_id = ? AND session_id = ? AND startsWith(source_trace, ?) AND lowerUTF8
 9764634c520d	SELECT memory_key, agent, value, char_limit, updated_at, memory_id, namespace, actor, label_set_id, reach_removed FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND (
+976703a4fb32	SELECT (SELECT sumIf(rows, NOT startsWith(name, ?)) FROM system.parts WHERE database = {loom_db:String} AND active AND has({vector_tables:Array(String)}, table)) AS class_vectors, (SELECT sumIf(rows,
 976a3206306b	SELECT toUInt64(toUnixTimestamp64Milli(now64(?))) AS ms
 976afc76cb46	INSERT INTO loom.decision_sources (org, namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri, memory_id, source_name, doc_user_id, section, doc_revision, origin, item_type, ite
 976d9126e6c1	SELECT uniqExact(base, scope, item_key, version) AS n FROM loom.code_hnsw_staging WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND (base, scope, item_key,

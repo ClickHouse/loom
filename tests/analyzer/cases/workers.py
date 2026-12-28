@@ -238,6 +238,22 @@ def _many() -> list[str]:
     return [f"m{i:063d}" for i in range(1100)]
 
 
+async def _capacity_reading(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from unittest.mock import patch
+
+    from server.core import pg
+    from server.insights.store import ops
+
+    # A lagging org drops out of the mirror count even if it has no active row left.
+    lagging = c["registry"] != "current"
+    rows = [{"active": True}] if c["registry"] == "active" else []
+    with (
+        patch.object(pg, "enabled", return_value=lagging),
+        patch.object(pg, "fetch", side_effect=[[{"org": ORG}], rows]),
+    ):
+        await ops.capacity_class_reading(ch=ch)
+
+
 async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every reader of the admin store, by its signature: as an operator and as any other
     caller, over one org and over an org list that needs two parameters, with no hidden
@@ -1575,6 +1591,12 @@ def cases() -> list[Case]:
             _worker_passes,
             {"scoped": (False, True)},
             rows=_FOLD_CUT_ROWS,
+        ),
+        Case(
+            "ops.capacity_class_reading",
+            "server.insights.store.ops",
+            _capacity_reading,
+            {"registry": ("current", "empty", "active")},
         ),
         Case(
             "admin_repo.readers",

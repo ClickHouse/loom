@@ -43,8 +43,9 @@ TABLE = "loom.namespaces"
 _NO_HEAD_INDEX = (
     "a count over every org's rows that no head index serves, so it stays on the column store"
 )
+_CAPACITY_COUNT = "a count across all active namespaces in the same statement as system.parts"
 OWN_REASON = {
-    "server/insights/store/ops.py::capacity_class_reading": _NO_HEAD_INDEX,
+    "server/insights/store/ops.py::capacity_class_reading": _CAPACITY_COUNT,
     "server/observability/otel_probes.py::_agent_marks": _NO_HEAD_INDEX,
 }
 
@@ -297,7 +298,7 @@ SITES = {
     "server/insights/store/adoption_telemetry.py::window_report": "patch: the pass runs again; beside agent_events",
     "server/insights/store/analytics_export.py::_hashed": "builder: parquet",
     "server/insights/store/analytics_export.py::parquet": "patch: the pass runs again; beside memory",
-    "server/insights/store/ops.py::capacity_class_reading": f"patch: the capacity check fails; {_NO_HEAD_INDEX}",
+    "server/insights/store/ops.py::capacity_class_reading": f"patch: the capacity check fails; {_CAPACITY_COUNT}",
     "server/insights/store/pg_sql_access.py::restricted": "pg: the head",
     "server/insights/store/sql_access.py::restricted": "ch_only: pg_sql_access.restricted reads the head under Postgres",
     "server/knowledge/store/attribution_optout.py::namespaces_with_lists": "ch_only: the head's writer or reader under Postgres",
