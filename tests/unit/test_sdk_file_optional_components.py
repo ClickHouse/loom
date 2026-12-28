@@ -175,6 +175,12 @@ def test_a_conditional_constructor_can_pass_only_the_original_arguments() -> Non
     )
     sources = {_WRITER: write, _LOADER: read}
     _check(sources, _QUERY, _EXPECT, links=_LINKS)
+    # A copy constructor does not change the parse path for strings.
+    copy = write.replace(
+        "**options)\n\n", "**options)\n        else:\n            self.parts = name.parts\n\n"
+    )
+    assert "name.parts" in copy
+    _check({_WRITER: copy, _LOADER: read}, _QUERY, _EXPECT, links=_LINKS)
     for path, step, new in (
         (_WRITER, "if isinstance", "options = {}\n        if isinstance"),
         (_LOADER, "fragment = opts.", "opts = {}\n    fragment = opts."),
@@ -316,6 +322,9 @@ def test_a_constant_mapping_cannot_supply_an_unsent_option() -> None:
         "options['fragment'] = None",
         "options.update(fragment=None)",
         "del options['fragment']",
+        "if options: raise TypeError('unexpected options')",
+        "if len(options) > 0: raise TypeError('unexpected options')",
+        "assert not options",
     ],
 )
 def test_the_call_and_the_parser_must_keep_the_supplied_option(mutation: str) -> None:
@@ -400,3 +409,24 @@ def test_the_converted_value_must_reach_the_return() -> None:
         "    return Fields", "    if not end: raise ValueError()\n    return Fields"
     )
     _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
+
+
+def test_the_string_branch_cannot_pass_a_missing_positional_component() -> None:
+    writer = _RENDER.replace("self.parts =", "if isinstance(name, str):\n            self.parts =")
+    _check({**_FILES, _WRITER: writer}, _QUERY, (), links=_LINKS)
+
+
+def test_the_property_setter_can_discard_the_parsed_component() -> None:
+    writer = _RENDER.replace(
+        "    @property",
+        """    @property
+    def parts(self):
+        return self._parts
+
+    @parts.setter
+    def parts(self, value):
+        self._parts = value._replace(fragment=None)
+
+    @property""",
+    )
+    _check({**_FILES, _WRITER: writer}, _QUERY, (), links=_LINKS)

@@ -237,6 +237,15 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str) -> bool:
             ) if receiver == mapping and key != field:
                 pending.extend(other)
                 continue
+            case ast.If() | ast.Assert() if any(
+                isinstance(term, ast.Name) and term.id == mapping for term in ast.walk(node.test)
+            ):
+                # Rejecting the entire mapping prevents an explicit empty option.
+                # A nested loop may instead validate the types of individual keys.
+                if isinstance(node, ast.Assert) or any(
+                    isinstance(child, ast.Raise) for child in (*node.body, *node.orelse)
+                ):
+                    return True
             case ast.Subscript(ast.Name(receiver), index, ast.Store() | ast.Del()) if (
                 receiver == mapping
             ):
@@ -293,7 +302,8 @@ def _input(
     caller: ast.FunctionDef,
 ) -> bool:
     if fn.args.args[0].arg == field:
-        return True
+        # The conditional store accepts only strings. None cannot take that path.
+        return not isinstance(_body(caller)[-1], ast.If)
     init = caller.args
     if (
         not fn.args.kwarg
@@ -479,6 +489,9 @@ def sites(
         or not redirected.isdisjoint((owner.name, a.name, b.name, "property", "isinstance", "str"))
         or b.name in module.redirected
         or not (receiver := _stored(member[1], parser))
+        # A property setter can discard the parsed component during assignment.
+        or bindings(member[0])[receiver]
+        or (owner.name, receiver) in changed
     ):
         return frozenset()
     fields = set()

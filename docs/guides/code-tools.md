@@ -514,11 +514,13 @@ an empty fragment from a missing one, and where does that difference
 affect the bytes returned for the URL?” The client checks how the
 parser preserves a missing value and how a method adds the delimiter
 before encoding. The catalog must contain just one eligible call from
-a constructor to a function in another file whose name includes `parse`.
-The constructor must store its result. The parser must return a
-`NamedTuple` defined in its module. When the parser reads keyword options,
-the constructor must forward them. Check the input to see which value the
-parser got.
+a constructor to a function whose name includes `parse`. The function must
+be in a different file. The constructor must store its result in an
+instance attribute. For a constructor that parses only strings, the
+suggestion applies to the string branch. Other branches may copy an
+existing value. The parser must return a `NamedTuple` defined in its
+module. When the parser reads keyword options, the constructor must
+forward them. Check the input to see which value the parser got.
 
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks
