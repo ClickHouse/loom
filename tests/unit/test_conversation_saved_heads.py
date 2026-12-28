@@ -6,7 +6,9 @@ no statement rewrites the rows' saved state (docs/architecture/storage-layout.md
 from __future__ import annotations
 
 import ast
+import io
 import re
+import tokenize
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -609,26 +611,80 @@ UPDATES = {
     ),
     "server/erasure/store/steps_principals.py:remove_from_frozen_groups": "loom.principal_groups",
     "server/erasure/store/steps_principals.py:forget_frozen_owner": "loom.collections",
-    "server/memory/app/blacklist_guard.py:_write_hits": "loom.blacklist",
     "server/memory/store/lifecycle.py:_tombstone_where": "the memory tables",
     "server/cli/secrets.py:_reseal_pg_table": "Postgres tables",
     "server/knowledge/store/pg_heads.py:<module>": "Postgres tables: the report and correction heads",
     "server/core/governance_replay.py:pg_update": "Postgres tables: the governance heads",
 }
 
+# A string literal's prefix and opening quote. An f-string's start token is all of it, and
+# its end token is the quote alone.
+_OPENING = re.compile(r"[A-Za-z]*('''|\"\"\"|'|\")")
+
+
+def _joined(source: str) -> str:
+    """`source` with each run of adjacent string literals as one literal: the closing
+    quote of one and the prefix and opening quote of the next are cut. Every line keeps
+    its number, and a statement written as several literals reads as one text."""
+    lines = io.StringIO(source).readlines()
+    cuts: list[tuple[int, int, int]] = []
+    last: tokenize.TokenInfo | None = None
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type in (tokenize.NL, tokenize.COMMENT):
+            continue
+        if last is not None and token.type in (tokenize.STRING, tokenize.FSTRING_START):
+            closing = len(_OPENING.match(last.string).group(1))
+            opening = _OPENING.match(token.string).end()
+            cuts.append((last.end[0], last.end[1] - closing, last.end[1]))
+            cuts.append((token.start[0], token.start[1], token.start[1] + opening))
+        last = token if token.type in (tokenize.STRING, tokenize.FSTRING_END) else None
+    for row, start, end in sorted(cuts, reverse=True):
+        lines[row - 1] = lines[row - 1][:start] + lines[row - 1][end:]
+    return "".join(lines)
+
+
+def test_adjacent_string_literals_read_as_one_text() -> None:
+    """A line end or a comment between two literals joins them, whatever their prefixes
+    and quotes; a comma does not."""
+    source = (
+        "run(\n"
+        '    "ALTER TABLE loom.blacklist "  # the table\n'
+        '    f"UPDATE hit_count = {n} "\n'
+        "    '''WHERE a = 1''' r'x',\n"
+        '    "UPDATE b = 2",\n'
+        ")\n"
+    )
+    assert _joined(source) == (
+        "run(\n"
+        '    "ALTER TABLE loom.blacklist   # the table\n'
+        "    UPDATE hit_count = {n} \n"
+        "    WHERE a = 1 x',\n"
+        '    "UPDATE b = 2",\n'
+        ")\n"
+    )
+
 
 def _update_senders() -> set[str]:
     """Each function whose body holds such an UPDATE or a mutation's text, or names a
     module-level constant of its file that holds a mutation's text, and each module that
-    holds such an UPDATE outside its functions."""
+    holds such an UPDATE outside its functions. Adjacent string literals are one text
+    (`_joined`), so an UPDATE whose table is a literal is judged by that table.
+
+    The scan does not read a text a helper builds (`_acts_scrub` in
+    server/erasure/store/steps_memory.py) or a constant imported from another module,
+    nor, unless `mutation=` precedes it, a mutation's text in a class method or one whose
+    first column is interpolated."""
     found = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
-        text = path.read_text()
+        source = path.read_text()
+        if "UPDATE" not in source:
+            continue
+        text = _joined(source)
         if not _UPDATE.search(text) and not _MUTATION_TEXT.search(text):
             continue
         name = str(path.relative_to(ROOT))
         lines = text.splitlines(keepends=True)
-        tree = ast.parse(text)
+        tree = ast.parse(source)
         constants = [
             target.id
             for node in tree.body
