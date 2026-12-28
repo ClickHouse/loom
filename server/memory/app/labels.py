@@ -2917,7 +2917,8 @@ async def sets_carrying(
     return {(shadow, label_set_id): held[set_id] for shadow, label_set_id, set_id in carried}
 
 
-# A service account can have the same name. Its actor starts with `process:`.
+# Who the label sets a re-point stores were written by: the worker, never a principal
+# (a service account named `items-repoint` writes as `process:items-repoint`).
 REPOINT_ACTOR: Final = "worker:items-repoint"
 
 
