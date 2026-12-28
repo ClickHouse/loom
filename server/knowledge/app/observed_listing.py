@@ -117,11 +117,10 @@ KIND_STATE: Final = "observed_listing"
 STANDINGS_FROM: Final = "standings_from"
 
 
-# While this process runs a source's turns, the source's in-process listing record stays
-# published through passes that do not turn it, a held source's among them, for this many
-# times a pass and the interval after it (`_record_window_s`). A source this process no
-# longer turns drops out at the next publication: a removed or paused one, or a mirrored
-# one on a process without the deployment lease.
+# While this process runs a source's turns, its listing record stays published through
+# passes that hold it or otherwise do not turn it, for this many times a pass and the
+# interval after it (`_record_window_s`); a source it no longer turns (removed, paused, or
+# mirrored on a process without the deployment lease) drops out at the next publication.
 _RECORD_PASSES: Final = 3  # not a setting: counted in sync passes, whose length an operator sets
 
 

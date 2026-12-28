@@ -965,9 +965,9 @@ class Pass:
     # ARCHIVE_PROMPT_LEG_MAX_S for a request worker pass, none for any other pass, which
     # runs no leg.
     leg_time: LegTime = field(default_factory=LegTime)
-    # The request worker's pass (`source_requests`), whose turns a hint or a sync request
-    # starts as soon as a request gap after the source's last turn: a github turn lists
-    # in it only the boards a sync interval old (`github_boards.step`).
+    # The request worker's pass (`source_requests`): its turns start from a request marker
+    # (`_prompt_start`), run as REQUEST_WORKER and mine nothing, and a github turn in it
+    # lists only the boards a sync interval old (`github_boards.step`).
     prompt: bool = False
 
     def cut_by(self) -> str:
@@ -1546,14 +1546,14 @@ async def _turn_start(
     the namespace's sources lease once the turn's own lease is held, or a prompt turn's
     (`_prompt_start`) in the request worker's pass (`run.prompt`). The pass read both
     earlier, to order the turns: another copy's turn, a request or an update may have
-    written since, and a turn run on the older copy would write its waits and
-    bookkeeping back over them. SourceGone when the source was removed or replaced since the pass
-    read it; NotDue when its admin paused it since, or when a namespace source was
-    turned within half the interval (`_turned_lately`) or its upstream is held
+    written since, and a turn run on the older copy would write its waits and bookkeeping
+    back over them. SourceGone when the source was removed or replaced since the pass read
+    it; NotDue when its admin paused it since, or when a namespace source was turned
+    within half the interval (`_turned_lately`) or its upstream is held
     (`_upstream_held`), each judged on this fresh read; StartBusy when the sources lease
-    stays busy past its wait. A pass's
-    turn of a source the request worker serves clears the source's pending marker: the
-    turn serves the request, which then starts no second one."""
+    stays busy past its wait. A pass's turn of a source the request worker serves clears
+    the source's pending marker: the turn serves the request, which then starts no second
+    one."""
     async with contextlib.AsyncExitStack() as held:
         try:
             await held.enter_async_context(
