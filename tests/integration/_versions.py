@@ -137,7 +137,7 @@ async def records_of(org: str, namespace: str, memory_key: str) -> dict[str, dic
     await lineage.projected(org, namespace)
     rows = await get_client().query_all(
         "SELECT toString(record_id) AS rid, toString(status) AS state, record_json, valid_at,"
-        " valid_to, created_at, version FROM loom.memory_records FINAL"
+        " valid_to, created_at, version, source_class FROM loom.memory_records FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}"
         " AND memory_key = {key:String}",
         {"org": org, "ns": namespace, "schema": SCHEMA_NAME, "key": memory_key},

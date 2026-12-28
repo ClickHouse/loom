@@ -1331,7 +1331,10 @@ def test_an_assistant_tool_is_named_after_its_op_even_when_refused(monkeypatch, 
 
     monkeypatch.setattr("server.transport.mcp_call._session_content_refusal", admitted)
     # Hidden from every other listing, the assistant toolset calls it directly.
-    op = OPERATIONS_BY_NAME[next(n for n in sorted(MCP_ASSISTANT_OPS) if is_hidden(n))]
+    name = next(
+        n for n in sorted(MCP_ASSISTANT_OPS) if is_hidden(n) and not is_hidden(n, on_assistant=True)
+    )
+    op = OPERATIONS_BY_NAME[name]
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": op.mcp_tool_name}}
     response = mcp_client.post("/mcp?toolset=assistant", json=call)
     # The tool resolves, then its argument check refuses the empty call.

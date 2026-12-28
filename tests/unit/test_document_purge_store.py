@@ -698,7 +698,8 @@ async def test_a_whole_purge_retires_the_label_items_naming_the_document_on_clic
     monkeypatch.setattr(label_scope, "_item_check", admit_all)
     namespace_labels.items_memo.set(None)
     carried = [ShadowSet(11, (), alone, 1), ShadowSet(12, (), both, 2), ShadowSet(13, (), again, 1)]
-    assert (await namespace_labels._readable_item_sets(ORG, carried)).read == {again}
+    read = await namespace_labels._readable_item_sets(ORG, carried, with_items=False)
+    assert read.read == {again}
     assert RETIRED_ITEM in (await namespace_labels.item_sets(ORG, [alone]))[alone]
 
 

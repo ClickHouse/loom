@@ -21,7 +21,7 @@ from typing import Any, get_args
 from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, result_size_hint_chars
 from server.core.datetimes import utc_now as _now
-from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
+from server.core.read_envelope import SERVED_STATES, TIER_STOP, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import ReplyFormat
@@ -78,7 +78,6 @@ from server.operations.toolsets import (
     assistant_ops,
     capped_list_properties,
     curated_roster,
-    hidden_from_mcp,
     is_assistant,
     is_curated,
     namespace_from_connection,
@@ -130,6 +129,7 @@ from server.transport.mcp_op import DESCRIPTOR as LOOM_OP_DESCRIPTOR
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
     callable_on_listing,
+    is_hidden,
     loom_op_description,
     name_ops_for_listing,
     routes_writes,
@@ -752,6 +752,10 @@ def _context_description(op_name: str) -> str:
 
     return (
         CONTEXT_TOOL_DESCRIPTIONS[op_name]
+        .replace(
+            "{text_count}",
+            "Use insights.query to count text matches. " if settings.analysis_runs() else "",
+        )
         .replace("{top_k_max}", str(settings.search_top_k_max))
         .replace("{items_max}", str(settings.knowledge_fetch_max_items))
         .replace("{seeds_max}", str(settings.knowledge_links_traverse_max_seeds))
@@ -901,7 +905,7 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     # security boundary.
     readonly = toolset == "readonly"
     if is_assistant(toolset):
-        return assistant_ops()
+        return [op for op in assistant_ops() if not is_hidden(op.name, on_assistant=True)]
     if toolset == RECALL_TOOLSET:
         return [op for op in ALL_OPERATIONS if op.name in MCP_RECALL_OPS and op.read_only]
     code_tools = bool(settings.mcp_code_tools)
@@ -918,8 +922,7 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     upload_tools = settings.mcp_code_upload_tools
     out: list[Operation] = []
     for op in ALL_OPERATIONS:
-        hidden = hidden_from_mcp(op.name, code_upload_tools=upload_tools)
-        if hidden or op.name in SYNTHETIC_TOOL_OPS:
+        if is_hidden(op.name) or op.name in SYNTHETIC_TOOL_OPS:
             continue  # hidden, or listed by its synthetic descriptor below
         if core_only and op.name not in core_ops:
             continue
@@ -1631,18 +1634,51 @@ def _held_back(payload: dict[str, Any]) -> str:
     )
 
 
-def _not_read(payload: dict[str, Any]) -> str:
-    """The line naming the readable namespaces a limit left unread, from the coverage
-    legs; "" when none was."""
-    # Each distinct list of names a leg left unread, with the names the summary view cut
-    # from it to a count.
-    unread = list(
-        dict.fromkeys(
-            (tuple(leg.get("namespaces") or ()), int(leg.get("namespaces_more") or 0))
-            for leg in (payload.get("coverage") or {}).get("legs") or ()
-            if leg.get("reason") in UNREAD_REASONS
+def _not_read(payload: dict[str, Any]) -> list[str]:
+    """The lines naming the readable namespaces the coverage legs name: those a limit left
+    unread, then those the vector search of the question ended before (`TIER_STOP`),
+    which the search's other legs may have read; none when no leg names any. The memory
+    leg names both groups under the limit's reason, the limit's first (`fanout_leg`),
+    and its section tells them apart: `namespaces_searched` lists a name the vector
+    search ended before, and `namespaces_skipped` the names the limit left unread, so it
+    says how many of the names the summary view cut to a count are the limit's. A
+    section that lists none leaves that count with the limit."""
+    memory = payload["memory"]
+    in_scope = set(memory.get("namespaces_searched") or ())
+    skipped = memory.get("namespaces_skipped") or ()
+    limited: list[tuple[tuple[str, ...], int]] = []
+    ended: list[tuple[tuple[str, ...], int]] = []
+    for leg in (payload.get("coverage") or {}).get("legs") or ():
+        reason = leg.get("reason")
+        if reason not in UNREAD_REASONS:
+            continue
+        names = tuple(leg.get("namespaces") or ())
+        cut = int(leg.get("namespaces_more") or 0)
+        if reason == TIER_STOP:
+            ended.append((names, cut))
+        elif leg.get("leg") != "memory":
+            limited.append((names, cut))
+        else:
+            # The limit's names the leg does not show, of the `cut` it counts.
+            hidden = min(cut, len([ns for ns in skipped if ns not in names])) if skipped else cut
+            limited.append((tuple(ns for ns in names if ns not in in_scope), hidden))
+            ended.append((tuple(ns for ns in names if ns in in_scope), cut - hidden))
+    lines: list[str] = []
+    if named := _named(limited):
+        lines.append(f"Not read: {named}; name one to search it.")
+    if named := _named(ended):
+        lines.append(
+            f"The vector search of the question ended before: {named}; "
+            "name one to search it if this answer falls short."
         )
-    )
+    return lines
+
+
+def _named(listed_by_leg: list[tuple[tuple[str, ...], int]]) -> str:
+    """The readable namespaces of `listed_by_leg`, each leg's list of names with the
+    count the summary view cut from it, as a line lists them; "" when it holds none."""
+    # Each distinct list of names, with the names the summary view cut from it to a count.
+    unread = [entry for entry in dict.fromkeys(listed_by_leg) if any(entry)]
     names = list(dict.fromkeys(ns for listed, _ in unread for ns in listed))
     total = max([len(names), *(len(listed) + cut for listed, cut in unread)])
     if not total:
@@ -1653,12 +1689,10 @@ def _not_read(payload: dict[str, Any]) -> str:
     floor = "" if len(unread) == 1 or not any(cut for _, cut in unread) else "at least "
     # The summary view can count every name and name none: `coverage: "full"` names them.
     if not shown:
-        listed = f"{floor}{more} namespaces"
-    elif more:
-        listed = f"{', '.join(shown)} ({floor or '+'}{more} more)"
-    else:
-        listed = ", ".join(shown)
-    return f"Not read: {listed}; name one to search it."
+        return f"{floor}{more} namespaces"
+    if more:
+        return f"{', '.join(shown)} ({floor or '+'}{more} more)"
+    return ", ".join(shown)
 
 
 def _covered(payload: dict[str, Any]) -> list[str]:
@@ -1678,16 +1712,24 @@ _COUNTED = (
 )
 
 
-def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str, str, int]]:
+def _counted(
+    payload: dict[str, Any], counts: tuple[int, ...], *, page: bool, left_out: Mapping[str, int]
+) -> list[tuple[str, str, int]]:
     """The section, word and hits (`counts`, in `_COUNTED`'s order) of each section the
     count line counts: those whose coverage leg served a search, at another time as
     now. A section the request left out, or one skipped, cut off or failed, gets no
     count, since a zero would read as "searched, nothing found": the coverage summary
-    the text starts with names it."""
-    cov = payload.get("coverage") or {}
-    served = {leg.get("leg") for leg in cov.get("legs") or () if leg.get("state") in SERVED_STATES}
+    the text starts with names it. Nor does a section read partly of which a `page`
+    serves no hit and the reply budget cut none (`left_out`): the page may only restate
+    the leg of the answer it continues, having searched nothing there, and the summary
+    names the leg."""
+    legs = (payload.get("coverage") or {}).get("legs") or ()
+    served = {leg.get("leg") for leg in legs if leg.get("state") in SERVED_STATES}
+    restated = {leg.get("leg") for leg in legs if page and leg.get("state") == "partial"}
     return [
-        (name, word, n) for (name, word), n in zip(_COUNTED, counts, strict=True) if name in served
+        (name, word, n)
+        for (name, word), n in zip(_COUNTED, counts, strict=True)
+        if name in served and (n or left_out.get(name) or name not in restated)
     ]
 
 
@@ -1810,7 +1852,7 @@ def _count_lines(
     `type_check` adds its lines (`_type_check_lines`)."""
     query = arguments.get("query", "")
     lines = tracker_text_lines(payload.get("tracker"), top_k)
-    if counted := _counted(payload, counts):
+    if counted := _counted(payload, counts, page=bool(arguments.get("page")), left_out=left_out):
         hits = sum(n for _, _, n in counted)
         each = ", ".join(
             f"{n} {word}" + (f" ({gone} more cut)" if (gone := left_out.get(name)) else "")
@@ -2140,8 +2182,7 @@ def search_answer(
         lines.append(_cut_line(cut))
     if applied := _applied_line(payload.get("applied") or ()):
         lines.append(applied)
-    if not_read := _not_read(payload):
-        lines.append(not_read)
+    lines.extend(_not_read(payload))
     # The memory section's `identity` block prints nothing but one line for each name a
     # person marked not an entity, with or without hits.
     lines.extend(

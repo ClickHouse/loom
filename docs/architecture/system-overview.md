@@ -238,7 +238,8 @@ text-class argument (the `value` of `memory.update_by_id`, the `reason` of `memo
 `description` of `code.repo_group.set` and the `query` of `code.repo.remote_branches`), no
 key, id, path, source namespace or other name, and an empty `memory_key` column; the digest
 of its arguments covers what it keeps. Of its answer's identifier entries it keeps the same
-keys, so no id, key, path, hash or version the answer states; the counts, flags and
+keys and no list under one, so no id, key, path, hash or version the answer states and none
+of the members a `code.repo_group.set` answer lists in `removed`; the counts, flags and
 measurements derived from the answer stay. When the gate admitted the call and it then failed,
 the row keeps the error's code and class and not its message, which can name a namespace, a
 rule or a value the call sent. Which namespace the call acts in, and whether a reader of
@@ -434,11 +435,10 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    `AUTH_INSUFFICIENT` when the read check could not run, are `isError` results; a read
    the check needs that does not answer is a JSON-RPC error. A token's call is resolved
    before these phases, by the screen (`_screen_tool_call`, `mcp_auth.py`), which answers
-   the same except for a call of one of the two knowledge ops whose read check could not
-   run: it is refused `NAMESPACE_NOT_ACCESSIBLE`. Then the misspelled-argument refusal,
-   then validation. A failure is an `isError` result with the field errors, the likely
-   intended field for each unknown key, the op's arguments and an example call
-   (`arg_feedback.py`), in which a credential argument's string, array or object reads `…`
+   the same. Then the misspelled-argument refusal, then validation. A failure is an
+   `isError` result with the field errors, the likely intended field for each unknown key,
+   the op's arguments and an example call (`arg_feedback.py`), in which a credential
+   argument's string, array or object reads `…`
    ([wrong arguments](../reference/mcp.md#errors)).
 10. **Audience** (`_call_reach`). The shared gate resolves the call's `audience` argument,
     else the token's claim

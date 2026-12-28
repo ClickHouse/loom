@@ -747,7 +747,8 @@ def test_one_revision_policy_text_everywhere():
 # ---------------------------------------------------------------- counts derive from the registry
 
 
-def test_roster_sizes_derive_from_the_registry():
+def test_roster_sizes_derive_from_the_registry(monkeypatch):
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     synthetic = 3  # loom_search, loom_activate, loom_op
     assert len(_listing("core", False)) == len(_MCP_CORE_OPS) + synthetic
     assert len(_listing("core", True)) == len(_MCP_CORE_OPS | _MCP_CODE_CORE_OPS) + synthetic
@@ -1165,7 +1166,7 @@ def test_a_coding_context_plugin_listing_fits_its_ceiling():
     assert _tok(by_name["loom_query"]) <= CONTEXT_QUERY_END
 
 
-def test_the_compact_context_descriptions_on_the_plugin_listing():
+def test_the_compact_context_descriptions_on_the_plugin_listing(monkeypatch):
     """On the plugin listing each `context` tool keeps the purpose of its `context` text
     and its empty-result sentence, `loom_op` keeps the help call and its routing within
     the compact cut, and every field of a `context` fixed set is described in at most
@@ -1178,6 +1179,7 @@ def test_the_compact_context_descriptions_on_the_plugin_listing():
     )
     from server.transport.mcp_schemas import COMPACT_DESCRIPTION_MAX_CHARS
 
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     tools = {t["name"]: t for t in _plugin_listing("coding+context")}
     listed, writes = set(tools), mcp_op.routes_writes("coding+context")
     rules = {"loom_fetch": FETCH_ABSENCE_RULE, "loom_query": QUERY_ABSENCE_RULE}
@@ -1213,6 +1215,7 @@ def test_listing_hashes_match_the_snapshot(monkeypatch: pytest.MonkeyPatch):
     listings in both planes and in code mode and the `coding` one, at the settings'
     defaults: a change to a tool's name, text or input schema moves its hash."""
     for name in (
+        "ch_analysis_enabled",
         "search_top_k_max",
         "knowledge_fetch_max_items",
         "knowledge_links_traverse_max_seeds",

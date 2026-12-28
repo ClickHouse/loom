@@ -1124,7 +1124,8 @@ async def downgrade_consolidated_dependents(
     removing versions its caller is not served changes no row the caller reads: for a
     delete that answered as for a missing key, for a delete of the caller's own kept row,
     which answers `tombstoned: true`, that took such versions first while a version of the
-    key stays live, and for such a delete whose removal of the kept row then raised.
+    key stays live, and for a delete that took such versions first and whose removal of
+    the kept row then raised, whatever stays live.
     Returns (tombstoned, downgraded), the rows written (with `served`, those it keeps).
     Best effort; the caller never fails on it."""
     ch = ch or _default_client()

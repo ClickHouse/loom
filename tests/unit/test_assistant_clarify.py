@@ -19,6 +19,8 @@ from server.assistant.domain.answer_set import AnswerSet
 from server.auth import reach
 from server.knowledge.app import outbound_screen
 from server.observability import metrics
+from server.operations.base import strip_titles
+from server.settings import settings
 from tests.unit._assistant_script import (
     NAMESPACE,
     ORG,
@@ -306,6 +308,8 @@ QUERY_RESULT = {
 
 
 def test_a_clarification_carries_no_chart_and_no_chart_left_out(monkeypatch):
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
+
     def counted(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
         return QUERY_RESULT if name == "loom_insights_query" else {"results": []}
 
@@ -398,7 +402,9 @@ def test_the_descriptor_is_offered_last_with_its_keys_in_order_and_the_same_byte
     first = clarify.descriptor()
     assert ordered(first)
     assert json.dumps(first) == json.dumps(clarify.descriptor())
-    assert first["function"]["parameters"] == Clarification.model_json_schema()
+    # The model's own schema without the titles pydantic generates, as an op tool's is.
+    assert first["function"]["parameters"] == strip_titles(Clarification.model_json_schema())
+    assert '"title":' not in json.dumps(first)
     # A copy: changing what an answer was given never changes the next answer's.
     first["function"]["name"] = "changed"
     assert clarify.descriptor()["function"]["name"] == clarify.CLARIFY_TOOL

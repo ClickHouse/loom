@@ -47,7 +47,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.sources import credential_of
-from server.knowledge.domain import access_list, convert, kinds, speaker_text
+from server.knowledge.domain import access_list, convert, email_thread, kinds, speaker_text
 from server.knowledge.domain.discussion import TurnMap, discussion_kind, turn_mapped_doc
 from server.knowledge.domain.hidden_text import HiddenMarks
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_names_of
@@ -908,7 +908,9 @@ async def rewrite_document(
 ) -> Rewritten:
     """A new revision of `d` without the person's turns and participants (and with a
     neutral title when `retitle_at`), stored by `store_rewrite`. A removed author takes
-    `source_author` and their `author:` tag with them (`kinds.author_kept`). Nothing is
+    `source_author` and their `author:` tag with them (`kinds.author_kept`), and a removed
+    participant a mail thread's mailbox when it is their address
+    (`email_thread.mailbox_kept`). Nothing is
     stored when the item's new text, title or topic still holds a removed turn's 8-word
     run; the pages the text still quotes are their hosts' words, not a turn's."""
     r = speaker_text.remove_turns(
@@ -929,6 +931,8 @@ async def rewrite_document(
         )
         return Rewritten(False, False, d.row.revision, 0, 0, False, leaked=True)
     metadata, tags = kinds.author_kept(json_object(d.row.metadata), d.row.tags, r.turn_map)
+    people = d.turn_map.participants
+    gone = {people[i].email for i in m.participants if 0 <= i < len(people)}
     return await store_rewrite(
         org,
         ns,
@@ -938,7 +942,7 @@ async def rewrite_document(
         run_id=erasure_id,
         actor=actor,
         review_route="internal:erasure",
-        metadata=metadata,
+        metadata=email_thread.mailbox_kept(metadata, gone),
         tags=tags,
     )
 

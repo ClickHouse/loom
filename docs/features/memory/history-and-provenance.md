@@ -537,6 +537,13 @@ its `value` (the keys of an object too), `tags`, `redaction_reason`, `rejection_
 and `lock_reason` as well. The dashboard's comparison of two versions names the source
 of such a version `imported`.
 
+A `memory.pin` that restates the live value keeps the row's `source_trace`,
+`source_class` and `source_resource_id` where its request names none: a pin of the same
+text says nothing about where the text came from. The trace kept may be one only the
+server writes, and the class kept is the stored one, so a row that stores none still
+stores none and reads `imported`. A field the request names is the caller's, decided as
+on any write. A pin of another value and a `memory.set` store what their request says.
+
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
 `memory.update` or `memory.update_by_id`, whether or not the text changes. A fact that
@@ -607,8 +614,8 @@ A row that an accepted [correction plan](../../architecture/corrections.md#the-p
 published carries the trace `correction:<correction_id>:<item>`, the reviewer as
 `actor`, the class `derived`, the first cited document as `source_resource_id`, and the
 grade `cited` with the references to the cited revisions. A `memory.update` that keeps
-the text keeps the trace; a `memory.set` or `memory.pin` of the row, a revision that
-holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
+the text and a `memory.pin` that restates it keep the trace; a `memory.set` of the row, a
+revision that holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
 starts with `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`,
 `correction:`, `memory.set_aside:` or `live.proven:` (a
 [proven query](../live-queries.md#proven-queries)'s): a caller's write that carries one is
@@ -1341,6 +1348,15 @@ fresh namespace (the caller, or a delegated token's creator, becomes admin; refu
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
 
+A restore is audited under its target by two `namespace.restore` rows. The op's own row
+keeps the snapshot's id and counts and names no namespace but the target. The row the
+restore writes for what it stored names where the snapshot was taken, in `source_org` and
+`source_namespace`, as the payload says it: `audit.list`, `erasure.export` and a snapshot's
+audit tail answer `source_namespace` only to a caller who reads that namespace, and a
+snapshot of another org blank, with `source_org`, to every caller ([reading the
+trail](../observability/audit.md#reading-the-trail)). A namespace the restore creates is
+described as `Restored from a snapshot`.
+
 Under the [Postgres authority](../../architecture/storage-authority.md) a restored JSON
 memory hashes as the text it serves. The restore keeps the hash and the attestation stored
 with each row, and a row verified on ClickHouse carries the hash of the object as ClickHouse
@@ -1418,10 +1434,13 @@ with its entries and its `items` (the mirror and source URI of each document):
 | `true`             | every one the caller's access check admits, except those of another writer that carry a document of a collection whose `bulk_per_item` limit refuses the caller ([per-item limits](../namespaces-and-sharing.md#per-item-limits-of-a-collection)) |
 
 `memories` holds every other memory the caller reads. The answer's `applied` entry counts
-the per-item memories the caller could read that the payload leaves out, and
-`kept_left_out` counts the memories kept for a person that it does not hold, the caller's
-own included when they are left out. Those memories stay in the namespace, and no restore
-of the payload brings them back. The audit tail leaves out the documents a write cited.
+what the payload leaves out of the per-item memories the caller could read by the
+documents they carry, each document once however many memories carry it, and a memory
+kept for a person that carries none as one; under a `bulk_per_item` limit it counts the
+documents the limit refuses. `kept_left_out` counts the memories kept for a person that it
+does not hold, the caller's own included when they are left out. Those memories stay in
+the namespace, and no restore of the payload brings them back. The audit tail leaves out
+the documents a write cited.
 
 Where the deployment has a sealing root (`LOOM_SEALING_SECRET` or `LOOM_SEALING_KMS_KEY`),
 each row carries a `seal`, a keyed hash of the row as the snapshot served it, with the
@@ -1759,6 +1778,23 @@ operation.
   ([reference](../../reference/operations/governance.md#governancelabelled_list)): in the
   dashboard, Review queue → Labelled outputs; `loom call governance.labelled_list`. Not
   served over MCP: the titles it lists go to a person.
+- `memory.delete_unreadable`
+  ([reference](../../reference/operations/memory.md#memorydelete_unreadable)): the
+  `settle:` command `loom worklist --kind label_item_gone` prints under each memory that
+  reads for nobody, as an item of its label left Loom, and `--kind kept_person_inactive`
+  under each memory kept for a person who left; `loom call memory.delete_unreadable`. Not
+  in the dashboard, which cannot open such a memory, and not served over MCP: deleting it
+  is a person's decision ([labels](../../architecture/labels.md#when-items-leave)).
+- `memory.publish_decline`
+  ([reference](../../reference/operations/memory.md#memorypublish_decline)): in the
+  dashboard, Review queue → Labelled outputs → Requests, Decline;
+  `loom call memory.publish_decline`. Not served over MCP: declining is a person's
+  decision.
+- `memory.publish_request`
+  ([reference](../../reference/operations/memory.md#memorypublish_request)): in the
+  dashboard, the memory drawer → Request publication…, which shows who could publish the
+  memory first; `loom call memory.publish_request`. Not served over MCP: who is asked is a
+  person's decision.
 
 ## Limits
 

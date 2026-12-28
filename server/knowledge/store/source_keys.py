@@ -15,6 +15,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core.content_keys import lock_for_keys, mark_deleted, newest_wrap_sql
+from server.core.listed_names import quoted_name
 from server.core.seal import WRAP_MODE, wrap_key_sql
 from server.knowledge.domain.content_seal import DIRECT, SourceKey, SpeakerKey
 
@@ -136,7 +137,7 @@ def _addresses(addresses: Iterable[Address]) -> list[list[Any]]:
 def _unwrapped(org: str, row: Any) -> bytes:
     """A key row's bytes as its statement unwrapped them; NULL only when its wrap is gone."""
     if row["key"] is None:
-        raise RuntimeError(f"the org {org} has a content shard key whose wrap is gone")
+        raise RuntimeError(f"the org {quoted_name(org)} has a content shard key whose wrap is gone")
     return bytes(row["key"])
 
 

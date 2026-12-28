@@ -673,6 +673,28 @@ async def _first_page(world: _World, **more: Any) -> Any:
     return out
 
 
+@pytest.mark.parametrize("bodies", ["unit", "source"])
+@pytest.mark.parametrize("sent", [True, False, None])
+async def test_a_reviewed_page_refuses_text_from_another_source(
+    world: _World, bodies: str, sent: bool | None
+) -> None:
+    first = await _first_page(world, bodies="full")
+    fields: dict[str, Any] = {"page": first.next_page, "bodies": bodies}
+    if sent is not None:
+        fields["reviewed_only"] = sent
+    with pytest.raises(
+        ValidationError, match=f'reviewed_only cannot be combined with bodies "{bodies}"'
+    ):
+        await handler.handle_memory_search(
+            MemorySearchInput(
+                org="o", namespace=HOME, agent="a", query="what is my favorite color", **fields
+            )
+        )
+    # The same continuation is still usable for the reviewed text.
+    page = await _search(top_k=2, page=first.next_page, reviewed_only=False, bodies="full")
+    assert _keys(page) == ["row-2", "row-3"]
+
+
 async def test_a_review_revoked_between_pages_is_not_served_on_the_next_page(
     world: _World,
 ) -> None:

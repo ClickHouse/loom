@@ -207,6 +207,7 @@ def test_the_sharded_workers_read_a_mirror_claim_group_jobs_or_sync_sources() ->
     assert {w.name for w in _WORKERS if w.sharded} == {
         "code_paths_apply",  # claims the `code_paths` jobs of its shard group's namespaces
         "knowledge_source_sync",  # leases each source's turn
+        "decision_mining",  # leases each source's mining turn
         "ontology_code_refs",
         "code_ingest",
         "code_scip_delta",

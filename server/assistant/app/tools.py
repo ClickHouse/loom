@@ -55,7 +55,7 @@ from server.llm import endpoint_posture
 from server.llm.customer import ModelCallsDisabled
 from server.observability import metrics
 from server.observability.cost_accumulator import CostWatch, watch_costs
-from server.operations.base import Operation, nested_unmarked
+from server.operations.base import Operation, nested_unmarked, strip_titles
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
@@ -322,9 +322,9 @@ class Tools:
         self.live_titles: dict[str, str] = {}
         self.live_sql = False
         self.live_composites = False
-        # The model is not handed a tool that always refuses: SQL without a ClickHouse
-        # user per statement to run it as, or an op the audience's gate refuses.
-        sql = settings.ch_users_per_statement()
+        # The model is not handed a tool that always refuses: SQL where insights.query
+        # does not run (`analysis_runs`), or an op the audience's gate refuses.
+        sql = settings.analysis_runs()
         ops = assistant_ops()
         self.operations = {
             op.mcp_tool_name: op
@@ -450,12 +450,14 @@ class Tools:
     def descriptors(self, names: AbstractSet[str]) -> list[dict[str, Any]]:
         """The offered tools among `names`, in registry order, so the same names give the
         same descriptors, byte for byte; `live.query`'s says how to call and cite a
-        composite read when the answer offers one (`live_composites`)."""
+        composite read when the answer offers one (`live_composites`). A schema holds no
+        `title` pydantic generates (`strip_titles`): the model reads each property's name,
+        and the tools lead every request of the answer."""
         tools: list[dict[str, Any]] = []
         for name, op in self.operations.items():
             if op.name not in names:
                 continue
-            schema = op.input_model.model_json_schema()
+            schema = strip_titles(op.input_model.model_json_schema())
             schema["properties"] = self._offered(op, schema)
             # A member read that names no `namespace` reads home (`prepare`), so the
             # model may leave it out.

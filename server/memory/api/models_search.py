@@ -19,9 +19,15 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.ifc import UNKNOWN
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, CoverageView
+from server.core.read_envelope import (
+    Applied,
+    AudienceEcho,
+    AudienceInput,
+    Coverage,
+    CoverageView,
+)
 from server.core.tag_sql import BlankFreeTags
-from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
+from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX, SnippetChars
 from server.memory.api.models_common import (
     HoldsPrivateNotes,
     MemoryType,
@@ -62,8 +68,7 @@ SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input boun
 
 
 class MemorySearchFields(BaseModel):
-    """The fields of memory.search, which memory.search_trace shares: every one but
-    `coverage`, the view of a block the trace does not answer."""
+    """The fields that memory.search and memory.search_trace share."""
 
     org: str
     namespace: str
@@ -671,6 +676,14 @@ class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput, AudienceIn
 
     # How much the coverage block lists: `summary`, within 1,000 characters, or `full`.
     coverage: CoverageView = "summary"
+    snippet_chars: SnippetChars = Field(
+        default=None,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Limit each full or excerpt hit to this many characters around query terms. "
+            "Omit to keep the prefix."
+        ),
+    )
 
 
 # The hit fields that ride only under `include_usage`.
@@ -820,6 +833,8 @@ class _MemorySearchHit(
     _scope_tags: tuple[str, ...] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
+    # Resolving a date can shorten the clip before a context pack selects a snippet.
+    _clipped_before_dates: bool = False
     # A record hit's memory as the record names it, private: the deep pass of memory.ask
     # and `bodies="source"` read that memory's turns. None on every other plane.
     _record_parent: RecordParent | None = None
@@ -838,6 +853,9 @@ class _MemorySearchHit(
     _kept_warning: bool = False
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
+    # A chunk shows its own type. A source passage can carry a stricter class
+    # and never carries the fact's attestation. A later page checks the fact.
+    _row_fact: tuple[str, str, str, bool] | None = None
     # Private: for a hit whose text repeats other rows, whether one of them is an `external`
     # row no attestation covers (`SearchHit.repeats_unattested_external`), which probation
     # reads in place of the hit's class and `verified`; set, true or false, on every hit
@@ -1241,9 +1259,14 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # search in time. Over MCP an abstaining search says it too. Left out otherwise.
     searched: str = Field(default="", exclude_if=operator.not_)
     # What the answer covers and may leave out: the memory leg, partly searched with the
-    # readable namespaces a limit left unread, and one sentence. An answer to a request
-    # that sent a time field carries the past-time block instead.
+    # readable namespaces a limit left unread or the vector search of the question ended
+    # before at a tier, and one sentence. An answer to a request that sent a time field
+    # carries the past-time block instead.
     coverage: Coverage | None = None
+    # The `include_per_item` entry when the request counts what it leaves out: `left_out`
+    # counts the documents of the rows carrying per-item entries that its label scopes
+    # leave out and the caller's per-item check admits, 0 when none. Left out otherwise.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
     # What the search compared, of the `results` this output was built with: no code
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,
     # not the caller's checkout. '' when no hit names code.

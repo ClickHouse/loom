@@ -139,8 +139,12 @@ async def ids_in_scope(
 ) -> set[str]:
     """The ids among `memory_ids` whose rows lie inside `scope`, and whose newest version
     the namespace's label scope admits: every id given, with no statement, while neither
-    scope leaves a row of the namespace out. A row's `conflict_with` has no cap, so the ids
-    are bound a slice at a time; no id, no statement."""
+    scope leaves a row of the namespace out. A `conflict_with` names no row of a derived
+    shadow: a flag reads and writes its rows by their namespace and flags none stored in a
+    shadow (`conflicts.mark_peers_conflicted`), so the label scope leaves out such an id
+    only by a removal the request does not hold (`LabelScope.narrows`). A row's
+    `conflict_with` has no cap, so the ids are bound a slice at a time; no id, no
+    statement."""
     ids = set(memory_ids)
     if not ids:
         return set()

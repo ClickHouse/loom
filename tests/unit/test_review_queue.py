@@ -565,6 +565,8 @@ def test_the_marked_statement_lists_marks_newest_first(key: bool, after: bool) -
     assert "AS memory_id" not in sql
     assert ("memory_key = {memory_key:String}" in sql) == key
     assert ("marked_at < {ct:DateTime64(3, 'UTC')}" in sql) == after
+    # A decision its remaining sources are stating again is listed only by its key.
+    assert ("NOT IN (SELECT agent, user_id, session_id, memory_key" in sql) == (not key)
 
 
 # ---- the handler ----

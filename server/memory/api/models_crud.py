@@ -89,6 +89,7 @@ from server.memory.domain.redaction_lineage import caller_redaction_reason
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
@@ -359,6 +360,11 @@ class MemoryGetOutput(
     # to a request that sent a time field, else the memory read and what the request's
     # audience withheld. Absent from an entry of a bulk read.
     coverage: Coverage | None = None
+    # The `include_per_item` entry when the request counts what it leaves out: a key whose
+    # row its label scope leaves out answers as one no row holds, and `left_out` counts the
+    # documents of such rows the caller's per-item check admits, 0 when none. Left out
+    # otherwise, and from an entry of a bulk read.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
     # True when `if_version` matched the live row: id, version, type, class, `updated_at`
     # and `pinned` below, no body.
     unchanged: bool = False
@@ -421,7 +427,8 @@ class MemoryGetOutput(
     label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # The writer's provenance pointer, e.g. "conversation:<thread_id>"; '' when none.
     # A read-then-write sends it back to keep it on the new version, unless it starts
-    # with a prefix `source_trace` refuses. Free text its writer sent.
+    # with a prefix `source_trace` refuses; a `memory.pin` that restates the value keeps
+    # it without. Free text its writer sent.
     source_trace: Annotated[str, CONTENT] = ""
     # The resource the fact was lifted from (memory.provenance cites it); '' when none.
     source_resource_id: str = ""
@@ -464,7 +471,7 @@ class MemoryGetOutput(
     names_replaced_more: int = 0
     # The outcome quote of a mined decision with its turn, speaker, offset and link; null
     # for a recorded decision and one mined before quotes were recorded. Left out, with
-    # `source_gone`, for a row that is no decision.
+    # `source_gone` and `rederiving`, for a row that is no decision.
     quote: QuoteOut | None = None
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
@@ -473,6 +480,11 @@ class MemoryGetOutput(
     # (LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES): kept with their quotes emptied, the first
     # and the latest never among them. Left out at 0 and for a row that is no decision.
     lineage_folded: int | None = None
+    # True while one of a mined decision's versions is stated again from its remaining
+    # sources after a privacy removal took another source, and decision.review waits
+    # until it ends. When that version is the current one its text is empty and `quote`
+    # is a remaining source's; otherwise its text is the current version's.
+    rederiving: bool = False
     # A decision's review records, oldest first, with `include_reviews`; left out otherwise
     # and for a row that is no decision.
     reviews: list[ReviewEntry] | None = None
@@ -760,7 +772,9 @@ class MemorySetInput(
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and
     # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`,
-    # `memory.set_aside:` and `live.proven:` are refused. Not in the MCP listing.
+    # `memory.set_aside:` and `live.proven:` are refused. Not in the MCP listing. A
+    # `memory.pin` that restates the live value keeps the row's trace, class and resource
+    # id where it names none.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -828,7 +842,7 @@ class MemorySetInput(
     wait_for_verdict: bool = Field(
         default=False,
         description="Wait for the conflict verdict, `peers` and `older`; default false: an "
-        "unpinned new key may answer `pending`. A call over MCP waits unless it sends false.",
+        "unpinned write may answer `pending`. A call over MCP waits unless it sends false.",
         json_schema_extra=MCP_HIDDEN,
     )
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
@@ -872,10 +886,17 @@ class MemorySetInput(
     # Not on the wire: the tags say in full where the row applies, as memory.move's do, so a
     # repeat of a scoped row's text that names no scope applies everywhere.
     _states_scope: bool = PrivateAttr(default=False)
+    # Not on the wire: a model wrote the text from messages (an extracted fact written alone
+    # for its label), so the person whose own call it is verifies none of it.
+    _extracted: bool = PrivateAttr(default=False)
     # Not on the wire: `pinned` keeps the pin of a stored row, whose `pinned_by` this is
     # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
     # caller asks for the pin.
     _carried_pin: str | None = PrivateAttr(default=None)
+    # Not on the wire: the write is a memory.pin (`handlers.handle_memory_pin`). One that
+    # restates the live value keeps the row's source trace, class and resource id where
+    # its request names none (`write._stored_source`).
+    _pin_op: bool = PrivateAttr(default=False)
     # Not on the wire: `only_for` said `branch` and the call names none, so the tags keep the
     # memory for its session (`set_commit.as_said`); this is what the answer advises then
     # (`fact_scope.branch_advisory`), "" otherwise.
@@ -984,8 +1005,8 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied, Disc
     retyped_from: str = ""
     # What the write-time conflict check decided about THIS write — clear | merge |
     # duplicate | conflict | refines | rejected (the last only on a dry run; a real write
-    # answers 409). "pending" for a new memory that answered once stored: the check runs
-    # after the answer, and a duplicate or conflict it finds shows on the row's `status`
+    # answers 409). "pending" for a write that answered once stored: the check runs after
+    # the answer, and a duplicate or conflict it finds shows on the row's `status`
     # (`memory.get`, `conflicts.list`). Empty when no check ran (a non-searchable type, a
     # 'high' sensitivity row).
     conflict_verdict: str = ""
@@ -1060,6 +1081,10 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied, Disc
     # the verdict `rejected` (a pinned key, a pinned peer, or an agent's pin beside a
     # protected memory); None for any other answer.
     _refusal: dict[str, Any] | None = PrivateAttr(default=None)
+    # Not on the wire: what the write's chunk step did with the value of the row it
+    # stored, or on a dry run would do (`set_chunks.planned`, `SetChunks.stored`). A bulk
+    # write answers it for an entry it wrote alone.
+    _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
 
 
 class MemoryDeleteInput(_Identity):
@@ -1527,6 +1552,12 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # assistant alone. Hidden from the MCP listing: agents meet undecided rows labelled in
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Only the rows kept in your own scope, whoever wrote them: those of the namespace's
+    # derived shadow whose label holds your person's kept entry and that you still read, as
+    # the session-start line counts them. None for a caller that reads as no person or for
+    # an audience; 503 `label_state_unavailable` where the list would be short. Hidden from
+    # the MCP listing: the dashboard's Kept status reads with it.
+    kept_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Only deleted rows within the 14-day grace window, and rows past an expiry that deletes
     # them (`expired`), newest first whatever `sort_by` says; `restore_refused` marks a
     # row a restore would refuse, for a caller with the role a restore needs. Hidden from
@@ -1818,6 +1849,11 @@ class MemoryKeysOutput(BaseModel):
     keys: list[MemoryKeyRef]
     # True when the namespace holds more than `limit` such rows.
     truncated: bool = False
+    # The `include_per_item` entry: `left_out` counts the documents of the rows carrying
+    # per-item entries that the read's label scope leaves out and the caller's per-item
+    # check admits, where memory.list under `own` or `false` counts those rows themselves.
+    # Left out when the read counted nothing.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
@@ -1951,11 +1987,16 @@ class MemoryGetByIdOutput(
     names_replaced_more: int = 0
     # The outcome quote of a mined decision with its turn, speaker, offset and link; null
     # for a recorded decision and one mined before quotes were recorded. Left out, with
-    # `source_gone`, for a row that is no decision.
+    # `source_gone` and `rederiving`, for a row that is no decision.
     quote: QuoteOut | None = None
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
     source_gone: bool = False
+    # True while one of a mined decision's versions is stated again from its remaining
+    # sources after a privacy removal took another source, and decision.review waits
+    # until it ends. When that version is the current one its text is empty and `quote`
+    # is a remaining source's; otherwise its text is the current version's.
+    rederiving: bool = False
     # A decision's review records, oldest first, with `include_reviews`; left out otherwise
     # and for a row that is no decision.
     reviews: list[ReviewEntry] | None = None
@@ -2055,8 +2096,8 @@ class MemoryUpdateByIdInput(DisclosureFields):
         default=False,
         json_schema_extra=MCP_HIDDEN,
         description=(
-            "Preview the disclosure sent beside it and store nothing; refused without "
-            "disclosure. Default false."
+            "Preview the disclosure, or the share (per_item_outcome labelled), sent beside "
+            "it and store nothing; refused without either. Default false."
         ),
     )
     # Not on the wire: the pairs of `entity_types` that name an accepted type, by canonical

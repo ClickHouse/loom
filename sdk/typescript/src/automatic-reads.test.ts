@@ -11,6 +11,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "./agent.js";
 import { OPS } from "./generated/ops.js";
+import { PER_ITEM_WARNING } from "./index.js";
 import { LoomMemoryService } from "./integrations/google-adk.js";
 import { LoomKnowledgeRetriever, LoomMemoryRetriever } from "./integrations/langchain.js";
 import { leftOut, warnLeftOut } from "./per-item.js";
@@ -185,6 +186,8 @@ describe("the left-out warning", () => {
       ["OnceReader", { type: "LoomPerItemWarning" }],
       ["OtherReader", { type: "LoomPerItemWarning" }],
     ]);
+    // The package exports that type's name, which a listener of process warnings matches.
+    expect(emit.mock.calls.map((c) => c[1])).toEqual([{ type: PER_ITEM_WARNING }, { type: PER_ITEM_WARNING }]);
     expect(String(emit.mock.calls[0][0])).toContain("left out 2 documents you may read");
     expect(String(emit.mock.calls[0][0])).toContain("automaticPerItem: true");
     expect(String(emit.mock.calls[1][0])).toContain("left out 1 document you may read");

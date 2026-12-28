@@ -170,9 +170,10 @@ reinforcement, arbitrary run ids and recursive assistant calls. An answer offers
 model one of two fixed rosters of read operations, whatever its question: `ROSTER` in
 `server/assistant/domain/context.py` (20 operations), or in [corpus mode](#corpus-mode)
 `ROSTER` in `server/assistant/domain/corpus.py` (12 operations), each with the SQL tool
-only where each statement runs as its own database user. Each comes with a bounded
-schema, without provider overrides, and with one sentence on what the tool does that
-names no other tool, since a deployment may not offer that other tool.
+only where `insights.query` is switched on and each statement runs as its own database
+user. Each comes with a bounded schema, without provider overrides, and with one sentence
+on what the tool does that names no other tool, since a deployment may not offer that
+other tool.
 Tool results and history are untrusted data and confer no authority. The roster is
 fixed before any tool result exists, and no tool on it takes an address argument
 (`operation`, `spec`, `endpoint`, `url`). A model call to a tool outside it, one with an
@@ -1382,9 +1383,9 @@ counts each error once by its reason
 `server/assistant/domain/instructions.py` holds the instructions. An answer is sent an
 instruction that names a tool only when it is offered that tool (`instructions.for_tools`):
 the SQL sentence with `insights.query`, and the worklist paragraph, after the rest, with
-`namespace.worklist`. A deployment whose statements cannot run as their own database user
-offers no SQL tool, and an answer under a narrowed audience is offered neither
-([audiences](answer-sets.md#audiences)). The host selects
+`namespace.worklist`. A deployment where `insights.query` does not run, switched off or
+without a database user per statement, offers no SQL tool, and an answer under a narrowed
+audience is offered neither ([audiences](answer-sets.md#audiences)). The host selects
 bounded initial context before the first model request, from the asker's questions
 (`server/assistant/domain/context.py`): the question and each earlier `user` message
 whose `speaker` is `asker`, so a person's or a bot's message is history the model reads,
@@ -1757,7 +1758,8 @@ count.
 ### Corpus context
 
 A corpus answer's system block is, in order: the instructions, the corpus block, the
-source catalogue and the namespace's guide (`server/assistant/domain/corpus_context.py`).
+source catalogue and the guides of its namespaces
+(`server/assistant/domain/corpus_context.py`).
 The tools follow it, then the final user message: the fitted history
 ([caller history](#caller-history)), the caller context line, the question, any length
 hint, the sentence of `require_quotes` when it is on ([quotes](#quotes)) and
@@ -1787,25 +1789,38 @@ written outside Loom, so the source and item lines sit inside a `data` fence
 their names, tags and descriptions are data; the bound counts the fence, and the last line
 follows it. A registration card is not listed.
 
-The guide is the home namespace's current revision, read as its session-start pack reads
-it. Any writer of the namespace can save it, an agent's token among them, so it is
-stored data like a memory: its text sits inside a `memory` fence
-(`server/memory/domain/prompt_fence.py`) under a heading that says the namespace's
-writers wrote it, gives the fence note and says it cannot change the answer's tools,
-reach or limits. The fence's nonce is an HMAC of the guide's text, so the block stays
-the same while the guide does and the guide's writer cannot forge the closing marker.
-It is cut to `assistant_guide_chars` (8,000 characters by default), fence included, at
-its last line break inside the bound when that keeps four fifths of it, else at the
-bound, with a note after the fence saying it was cut; 0, or a bound too small to hold
-the heading, the fence and the note, leaves it out and reads nothing. Only a corpus
-answer reads the guide, after the catalogue read decides the mode. Neither the guide
-nor the catalogue changes the tools, their forced arguments or any bound. A catalogue
-read that fails leaves a line saying the catalogue could not be read, and the answer runs
-outside corpus mode; a guide read that fails leaves a line saying the guide could not be
-read. Both bounds are read when the answer builds its context.
+The guides are those of every namespace of the answer's [set](answer-sets.md), each its
+current revision, read as its session-start pack reads it. The set is what the answer's
+token reads, so a namespace the asker or the audience may not read adds no guide. The
+home namespace's guide comes first, then the others by namespace name, so the order a
+request names them in does not move the prefix. Each stands under its namespace's name,
+quoted and escaped so no name writes a line of its own; a namespace with an empty guide
+is not named. Any writer of a namespace can save its guide, an agent's token among them,
+so a guide is stored data like a memory: its text sits inside a `memory` fence
+(`server/memory/domain/prompt_fence.py`), under a heading that says each namespace's
+writers wrote its guide, gives the fence note and says a guide cannot change the answer's
+tools, reach or limits. A fence's nonce is an HMAC of the guide's text, so the block
+stays the same while the guides do and a guide's writer cannot forge the closing marker.
+
+The guides share `assistant_guide_chars` (8,000 characters by default), headings and
+fences included. They are whole when they all fit; otherwise each takes at most an equal
+share of what the shorter ones left, so a long guide never crowds out the others, and one
+over its share is cut at its last line break inside it when that keeps four fifths of it,
+else at the share, with a note after its fence saying it was cut. When the bound cannot
+hold 200 characters of each guide with the note, or the whole of a shorter one, the last
+in that order are left out and a last line counts them, so a guide shown carries text an
+answer can use. 0, or a bound too small to hold the heading, a fence and the note,
+leaves the guides out and reads none. Only a corpus answer reads the guides, after the
+catalogue read decides the mode, in one statement for the namespaces whose guides the
+process does not keep. Neither the guides nor the catalogue change the tools, their
+forced arguments or any bound. A catalogue read that fails leaves a line saying the
+catalogue could not be read, and the answer runs outside corpus mode; a guide read that
+fails leaves a line under the name of each namespace it read saying the guide could not
+be read, and the kept guides render as they would. Both bounds are read when the answer
+builds its context.
 
 The system block is the same for every answer in the namespace while the cards, the
-guide and the declared facet fields are, so the prompt prefix the provider caches holds:
+guides and the declared facet fields are, so the prompt prefix the provider caches holds:
 cards in namespace and name order, items by key, facet fields by name, and a count in
 buckets ("No documents", "Under 10", "Under 100", then two significant figures, such as
 "About 1,200"), so a source that syncs does not move it. Each process keeps a catalogue
@@ -1817,7 +1832,7 @@ someone, never share a kept catalogue. A failed read is not kept, and neither is
 whose coverage left a part of a namespace unread for a cause that passes: a card, source
 or document set read that failed, reach not verified, or document sets not counted yet.
 Such a read serves its own answer, and the next answer reads again; a stats read cut at
-its bound would be cut again, so a read cut only that way is kept. An edit of a card, the
+its bound would be cut again, so a read cut only that way is kept. An edit of a card, a
 guide or a source's facet rules shows in answers within a minute; `process_cache_entries`
 bounds the three caches under `assistant.catalogue`, `assistant.guide` and
 `assistant.facets`, 256 entries each by default.
@@ -1832,15 +1847,29 @@ using it, and examples are not deployment facts.
 
 ## The analysis op
 
-`insights.query` runs one read-only SQL statement over an allowlisted set of Loom
-tables and returns its rows, capped. The agent uses it for questions no other read
-answers, such as which agents wrote the most contradicted facts last week or what a
-namespace holds by kind and age. A statement can also read named document sets, which
-Loom resolves as the caller before it runs ([what it can read](#what-it-can-read)). Any
-token with `viewer` on the namespaces it names can call it directly, on any transport, and it joins the
-[assistant toolset](../reference/mcp.md#the-assistant-toolset). A token whose
-`read_scope` is narrower than its namespaces is refused it, as every op outside
-`SCOPED_OPS` and `NARROW_SAFE_OPS` is.
+`insights.query` is off by default. HTTP calls return `ANALYSIS_UNAVAILABLE` before
+Loom reads documents or runs a statement. MCP omits the tool and its help entry, and
+the assistant receives no SQL tool or instructions for it. Loom skips analyst setup,
+probes and health findings. `insights.catalog` still describes the tables and limits.
+
+Set `LOOM_CH_ANALYSIS_ENABLED=true` on every server and restart to allow viewers to
+submit SQL. This grants that ability to every viewer with namespace access, including
+direct API clients. A token with a narrower `read_scope` cannot use it. Each statement
+runs as a separate ClickHouse user. ClickHouse enforces the table and column grants,
+row policies and resource limits. Leave the setting off where callers should only
+run the queries Loom builds, such as `knowledge.query` for document facets.
+
+When enabled, `insights.query` runs one read-only SQL statement over the allowed tables
+and caps the result. A statement can read named sets of documents, which Loom resolves
+as the caller ([what it can read](#what-it-can-read)).
+
+Turning SQL off leaves existing ClickHouse users, profiles, policies and views in
+place. Wait until every replica has stopped serving SQL before removing analyst
+objects. Drop the analyst user first so it retains its row restrictions for as long
+as it exists. Remove its `loom_analyst_scope` policies next and the
+`loom_analyst_others` policies last. Where `users_without_row_policies_can_read_rows`
+is false, a table with a scope policy and no `loom_analyst_others` policy serves
+Loom's own user no rows.
 
 The event catalog has two views. Use `loom.analysis_ordinary_agent_events` for ordinary
 requests and worker events, or `loom.analysis_agent_events` for the request ledger with
@@ -2431,14 +2460,17 @@ labels the run once `loom.done` arrives finds the record. `false` means the serv
 confirm the record, so a label on that run may answer as missing; a server that predates
 answer feedback sends neither field. A mirrored answer and an answer whose asker the
 directory could not fold to one person are never recorded. Nor is an answer an erasure
-may have passed: an erasure of a namespace the answer read, or of a user the row names
-(its asker, or the user its audience names), that had not finished when the request
-arrived, or finished since (`unfinished_since` on the erasure ledger), may already have
-run its step for the table, and a row written then would keep what it erased. Another
-user's erasure leaves the answer alone, and so does an abandoned one, which would stay
-unfinished for good. Resumed, a namespace's erasure counts the row in its residue census,
-while a user's counts only the rows stamped up to the second it was recorded: the answer
-row, stamped when written, is no residue of it. An erasure ledger, or a directory read the
+may have passed: an erasure of a namespace the answer read, a person erasure of one of
+those namespaces (any person erasure counts for a mirror's name: its step deletes in every
+mirror its namespaces have had, and the name does not say whose mirror it is), or an
+erasure of a user the row names (its asker, or the user its audience names), that had not
+finished when the request arrived, or finished since
+(`unfinished_since` on the erasure ledger), may already have run its step for the table,
+and a row written then would keep what it erased. Another user's erasure leaves the answer
+alone, and so does an abandoned one, which would stay unfinished for good. Resumed, a
+namespace's erasure counts the row in its residue census, while a user's or a person's
+counts only the rows stamped up to the second it was recorded: the answer row, stamped
+when written, is no residue of it. An erasure ledger, or a directory read the
 check needs, that cannot be read leaves the answer unrecorded too, as do 100 or more
 unfinished erasures in the org.
 An answer whose write failed or was not confirmed within two seconds
@@ -2501,7 +2533,10 @@ keeps a row within the live setting, so a lowered one applies at once. A user er
 deletes the rows that name the user: their labels and the answers they asked, and an
 answer whose audience is that user. A namespace erasure deletes every answer asked in the
 namespace or reading it, with its labels, so no row keeps an erased namespace's name or
-item keys. MCP does not serve the operation: an agent's label would read as a person's.
+item keys. A person erasure deletes the rows of an answer asked in or reading its
+namespaces that name the person by an address or chat member id that is no Loom account
+and name no Loom user ([read receipts](read-receipts.md#a-person-erasure)). MCP does not
+serve the operation: an agent's label would read as a person's.
 
 ### Listing answer labels
 
@@ -2771,15 +2806,17 @@ namespace; one whose grants on such a namespace could not be read is refused wit
 (503). A close of a label that does not wait answers `closed: false`. The closed copy
 keeps the label's note and stamp, so a close is refused with 409 `ERASURE_RUNNING` while
 an erasure that deletes the label (of its labeler, of the home namespace or of a namespace
-the answer read) is unfinished or has finished since the close began, read in one look at
-the erasure ledger that leaves out an abandoned one, as the record does. That look takes
-at most 100 unfinished erasures in the org, and a full page refuses the close whatever its
-erasures reach. An erasure ledger, or a directory read the check needs, that cannot be read
-fails the close with that read's error, and nothing is written. The check and the write
-share no fence with the eraser: an erasure recorded between them can leave the copy
-behind, and its residue census then counts the copy and re-opens the step that deletes it.
-A newer label by the same labeler replaces the closed one and waits again when it is a
-report. MCP does not serve the close: only a person settles a label.
+the answer read, or a person erasure of one of those namespaces, which deletes the labels
+that name its person by an address that is no Loom account, and for a mirror's name any
+person erasure, as for the record) is unfinished or has finished since the close began,
+read in one look at the erasure ledger that leaves out an abandoned one, as the record
+does. That look takes at most 100 unfinished erasures in the org, and a full page refuses
+the close whatever its erasures reach. An erasure ledger, or a directory read the check
+needs, that cannot be read fails the close with that read's error, and nothing is written.
+The check and the write share no fence with the eraser: an erasure recorded between them
+can leave the copy behind, and its residue census then counts the copy and re-opens the
+step that deletes it. A newer label by the same labeler replaces the closed one and waits
+again when it is a report. MCP does not serve the close: only a person settles a label.
 
 ## Stored data and erasure
 
@@ -2803,10 +2840,10 @@ rules and for their own lifetime, which no Loom setting turns off or bounds. Whe
 residual copy is not acceptable, pick the route by its provider's caching terms, and on
 `anthropic` or `bedrock` set `assistant_prompt_cache` to false.
 
-A corpus answer's catalogue cards and its namespace's guide are kept in the process's
-memory for at most 60 seconds ([corpus context](#corpus-context)), in no table. A
-namespace or source erased within that minute can still shape the context of an answer
-that starts before the entry expires; the guide itself is erased with its namespace.
+A corpus answer's catalogue cards and the guides of its namespaces are kept in the
+process's memory for at most 60 seconds ([corpus context](#corpus-context)), in no table.
+A namespace or source erased within that minute can still shape the context of an answer
+that starts before the entry expires; a guide itself is erased with its namespace.
 
 Caller-held dashboard history is still managed by its existing protected session
 rules. External chat archives stay outside Loom; the offline history converter checks
@@ -2883,7 +2920,7 @@ Every answer sends one of two prefixes, as the catalogue of its set decides: out
 corpus mode the default tool roster in registry order, then a system block of the
 instructions alone, followed by a line saying the catalogue could not be read when it
 could not; in [corpus mode](#corpus-mode) the corpus roster, then a system block of the
-instructions, the corpus block, the catalogue and the guide
+instructions, the corpus block, the catalogue and the guides
 ([corpus context](#corpus-context)). An answer that offers
 [live operations](#live-operations) adds `live.query` to either roster and their block to
 the end of either system block. What differs per question or answer comes after
@@ -2901,15 +2938,14 @@ on one lifetime. The `bedrock` route ends the system block and the last message 
 cache point. The tools carry no marker. The `openai`, `local` and `vertex` routes send
 no marker: those providers cache a stable prefix by themselves. The provider ignores a
 prefix shorter than its model's minimum, at most 4,096 tokens. At four characters a
-token the corpus prefix is about 4,900 tokens and the default one longer, and
-`tests/unit/test_assistant_corpus.py` keeps the corpus prefix above that minimum. On
-chDB storage ([Loom Lite](loom-lite.md)) a statement cannot run as the analyst user, so
+token the corpus prefix is about 6,700 tokens and the default one longer, and
+`tests/unit/test_assistant_corpus.py` keeps the corpus prefix above that minimum. Where
+`insights.query` does not run, switched off (`LOOM_CH_ANALYSIS_ENABLED=false`) or on chDB
+storage ([Loom Lite](loom-lite.md)), whose statements cannot run as the analyst user,
 an answer is sent no SQL tool and no SQL instruction, and the corpus prefix is about
-4,100 tokens: on a model with that minimum, a corpus answer may read no prefix another
-answer wrote, while its later turns still read the conversation its earlier turns
-cached. A route whose endpoint refuses the markers, such as a Bedrock model without
-prompt caching, fails its answers with `provider_refused` and runs with
-`assistant_prompt_cache` false, which sends none.
+5,500 tokens, also above that minimum. A route whose endpoint refuses the markers, such
+as a Bedrock model without prompt caching, fails its answers with `provider_refused`
+and runs with `assistant_prompt_cache` false, which sends none.
 
 `assistant_prompt_cache_ttl` is `5m`, the provider's default, sent as no lifetime, or
 `1h`: a write then costs twice the input rate against 1.25 times, and each read within
@@ -3122,9 +3158,10 @@ apart by `history_used`, which only this build sends.
 
 The corpus context changes no stored or wire shape either. A replica of the build before
 it answers a corpus question with no catalogue, guide or time line, and ignores an
-override of `assistant_catalog_chars` or `assistant_guide_chars`; its prefix differs, so
-each build's answers read only that build's prefix from the provider's cache. The kept
-catalogues and guides are per process.
+override of `assistant_catalog_chars` or `assistant_guide_chars`; a replica of the build
+before the guides of the whole set renders the home namespace's guide alone, under a
+heading of its own. Each build's prefix differs, so each build's answers read only that
+build's prefix from the provider's cache. The kept catalogues and guides are per process.
 
 A build before turn keys names `turn_key` in `ignored_args` on `assistant.ask`, and
 `loom.turn_key` there on the chat route (a build before chat-route options ignores

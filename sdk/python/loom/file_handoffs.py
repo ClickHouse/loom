@@ -1,0 +1,346 @@
+"""Corroborate both parts of a location request inside a single cross-file call."""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections.abc import Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, NamedTuple
+
+from loom import file_conflicts, file_keyed_records, file_result_uses
+from loom.file_intent import paired_locations
+from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, _ordered_anchors
+from loom.file_tail import TailIndex, tail_request
+
+if TYPE_CHECKING:
+    from loom.file_catalog import FileCatalog
+
+_Terms = Callable[[str], Iterator[bytes]]
+_Words = frozenset[bytes]
+_OTHER = re.compile(
+    r"\b(?:not|no|never|without|unless|instead|or|except|only|neither|nor|excluding|"
+    r"caller|callee|declaration|implementation|defines?|defined|references?|tests?|"
+    r"before|after|then|another|else)\b|n['’]t\b",
+    re.I,
+)
+
+
+_ACTION = re.compile(
+    r"(?:what|which (?:helper|lookup|code|method|function|file|module)) ([a-z]+s)\b",
+    re.I,
+)
+
+
+class _Actions(NamedTuple):
+    initials: frozenset[str]
+    verbs: _Words
+    objects: tuple[_Words, ...]
+
+
+class _Request(NamedTuple):
+    report: _Words
+    context: frozenset[str]
+    first: _Words
+    second: _Words
+    left: _Actions
+    right: _Actions
+
+
+def _actions(step: str, terms: _Terms) -> _Actions | None:
+    # When the actor precedes the operation, require a determiner to
+    # distinguish a multiword subject from the object.
+    main, *extra = re.split(r" and ", step, flags=re.I)
+    action = _ACTION.match(main) or re.match(
+        r"(?:where|how) does (?:a|an|the) (?:[a-z]+ ){1,3}?([a-z]+) (?:a|an|the|its|their) ",
+        main,
+        re.I,
+    )
+    if not action or not (required := set(terms(action[1]))):
+        return None
+    objects = [frozenset(terms(main[action.end() :]))]
+    for clause in extra:
+        verb = re.match(r"([a-z]+s) ", clause, re.I)
+        if not verb or not (operation := set(terms(verb[1]))):
+            return None
+        required.update(operation)
+        objects.append(frozenset(terms(clause[verb.end() :])))
+    initials = frozenset(w.lower() for w in re.findall(r"\b[A-Z]{2,}\b", step))
+    return _Actions(initials, frozenset(required), tuple(objects))
+
+
+def _request(query: str, terms: _Terms) -> _Request | None:
+    pair = paired_locations(query)
+    if (
+        not pair
+        or _EXCLUSION.search(query)
+        or any(_OTHER.search(step) for step in pair[1:])
+        or re.search(
+            r"\b(?:not|cannot|never|no|or|except|without|unless|excluding)\b|n['’]t\b", query, re.I
+        )
+        or _OTHER_INTENT.search(query)
+        or re.search(r"\b[A-Z]{2,}\b", pair.report)
+        or _ordered_anchors(query)
+        or not re.fullmatch(r"[A-Za-z ,.'?-]+", query)
+    ):
+        return None
+    left, right = (frozenset(terms(txt)) for txt in pair[1:])
+    report = frozenset(terms(pair.report))
+    if min(len(left), len(right)) < 2 or not left - right or not right - left:
+        return None
+    a, b = _actions(pair.first, terms), _actions(pair.second, terms)
+    context = frozenset(re.findall(r"[a-z]+", pair.report.lower()))
+    return _Request(report, context, left, right, a, b) if a and b else None
+
+
+def _covers(name: str, initials: frozenset[str]) -> bool:
+    # Initials must match complete identifier components before stemming.
+    if not initials:
+        return True
+    pieces = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)
+    return initials <= set(re.findall("[a-z0-9]+", pieces.lower()))
+
+
+def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
+    if catalog._links and file_conflicts.matches(catalog, query):
+        return True
+    if catalog._links and (choice := tail_request(query)):
+        name = choice[0]
+        return len(catalog._owners.get(name, ())) == 1 and any(
+            link.kind == "calls"
+            and link.caller.name == name
+            and link.target.kind in ("function", "method")
+            and link.target.path != link.caller.path
+            for link in catalog._links
+        )
+    if catalog._links and (flow := file_result_uses.request(query, terms)):
+        return any(file_result_uses.candidate(link, flow, terms) for link in catalog._links)
+    if not catalog._links or not (req := _request(query, terms)):
+        return False
+    words = req.report | req.first | req.second
+    initials = req.left.initials | req.right.initials
+    return any(
+        link.kind == "calls"
+        and link.caller.path.endswith(".py")
+        and (names := set(terms(link.caller.name + " " + link.target.name)))
+        and not words.isdisjoint(names)
+        and (not initials or _covers(link.caller.name + " " + link.target.name, initials))
+        for link in catalog._links
+    )
+
+
+class _Span(NamedTuple):
+    path: str
+    declaration: str
+    names: _Words
+    code: _Words
+    text: _Words
+
+
+class Handoff(NamedTuple):
+    caller: _Span
+    target: _Span
+    retained: bytes = b""
+    conflicts: tuple[bytes, ...] = ()
+    use: file_result_uses.Use | file_keyed_records.Records | None = None
+
+
+def _body(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    if not isinstance(node, ast.ClassDef):
+        return node
+    # Calling a class does not run its other methods or their error paths.
+    constructors = [
+        child
+        for child in node.body
+        if isinstance(child, ast.FunctionDef) and child.name == "__init__"
+    ]
+    return constructors[0] if len(constructors) == 1 else None
+
+
+def _rejects_multiple(node: ast.If) -> bool:
+    # A diagnostic can describe an ambiguous result without using that word.
+    match node.test:
+        case ast.Compare(
+            left=ast.Call(func=ast.Name(id="len"), args=[ast.Name()], keywords=[]),
+            ops=[ast.Gt()],
+            comparators=[ast.Constant(value=1)],
+        ):
+            return any(isinstance(step, ast.Raise) for step in node.body)
+    return False
+
+
+def _inspect(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, terms: _Terms
+) -> tuple[_Words, set[str]]:
+    """Keep source words and call names local to catalog construction."""
+    code = []
+    calls = set()
+    pending: list[ast.AST] = list(node.body)
+    while pending:
+        part = pending.pop()
+        if isinstance(part, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return frozenset(), set()
+        pending.extend(ast.iter_child_nodes(part))
+        if isinstance(part, ast.Name):
+            code.append(part.id)
+        elif isinstance(part, ast.Attribute):
+            code.append(part.attr)
+        elif isinstance(part, ast.Call) and isinstance(part.func, (ast.Attribute, ast.Name)):
+            code.append("request call")
+            calls.add(part.func.attr if isinstance(part.func, ast.Attribute) else part.func.id)
+        elif isinstance(part, ast.If) and _rejects_multiple(part):
+            code.append("ambiguity ambiguous")
+        elif isinstance(part, ast.Raise):
+            code.append("raise reject error")
+            if any(
+                isinstance(z, ast.Constant)
+                and isinstance(z.value, str)
+                and re.search(r"\bplease ", z.value, re.I)
+                for z in ast.walk(part)
+            ):
+                code.append("ask")
+    return frozenset(terms(" ".join(code))), calls
+
+
+def handoffs(
+    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], terms: _Terms
+) -> tuple[Handoff, ...]:
+    """Bound total parse work and overlapping spans separately, without retaining syntax trees."""
+    if not sources or not catalog._links:
+        return ()
+    links = [e for e in catalog._links if e.kind == "calls"]
+    endpoints = {
+        (d.path, d.start, d.end, d.name): d for link in links for d in (link.caller, link.target)
+    }
+    paths = {k[0] for k in endpoints}
+    if not paths <= sources.keys() or sum(len(sources[p]) for p in paths) > 1024 * 1024:
+        return ()
+    spans = {}
+    tails = TailIndex(catalog)
+    conflicts = file_conflicts.ConflictIndex(catalog)
+    returns = file_result_uses.ResultIndex(catalog, sources, terms)
+    budget = 384 * 1024
+    for path in sorted(paths):
+        try:
+            tree = trees.get(path) or ast.parse(sources[path])
+        except (ValueError, SyntaxError, OverflowError, RecursionError):
+            return ()
+        conflicts.scope(path, tree)
+        lines = sources[path].split("\n")
+        declarations: list[tuple[ast.stmt, ast.ClassDef | None]] = [(n, None) for n in tree.body]
+        for node, owner in declarations:
+            if isinstance(node, ast.ClassDef):
+                declarations.extend((child, node) for child in node.body)
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if node.end_lineno is None:
+                continue
+            key = (path, node.lineno, node.end_lineno, node.name)
+            if key not in endpoints or not (body := _body(node)):
+                continue
+            snippet = "\n".join(lines[body.lineno - 1 : body.end_lineno])
+            budget -= len(snippet)
+            if budget < 0:
+                return ()
+            code, calls = _inspect(body, terms)
+            if isinstance(node, ast.FunctionDef):
+                returns.record(endpoints[key], node, tree, owner)
+                if calls:
+                    tails.record(endpoints[key], node, tree, owner)
+                    conflicts.record(endpoints[key], node, tree, owner)
+            spans[key] = (
+                _Span(
+                    path,
+                    endpoints[key].name,
+                    frozenset(terms(node.name)),
+                    code,
+                    frozenset(terms(snippet)),
+                ),
+                calls,
+            )
+    result = []
+    for link in links:
+        a, b = link.caller, link.target
+        src = (a.path, a.start, a.end, a.name)
+        dest = (b.path, b.start, b.end, b.name)
+        origin = spans.get(src)
+        target = spans.get(dest)
+        if origin and target and b.name in origin[1]:
+            result.append(
+                Handoff(
+                    origin[0], target[0], tails.field(a, b), conflicts.keys(a, b), returns.use(link)
+                )
+            )
+    return tuple(result)
+
+
+def _supports(a: _Span, b: _Span, req: _Request) -> bool:
+    left, right = req.first, req.second
+    first = left & a.text
+    second = right & b.text
+    if min(len(first), len(second)) < 2 or not first - right or not second - left:
+        return False
+    # The body must support each request, even if the name or a comment looks right.
+    if a.code.isdisjoint(left - right) or b.code.isdisjoint(right - left):
+        return False
+    for span, actions in ((a, req.left), (b, req.right)):
+        if not _covers(span.declaration, actions.initials):
+            return False
+        if actions.verbs - (span.code | span.names) or any(
+            (span.text | span.code).isdisjoint(obj) for obj in actions.objects
+        ):
+            return False
+    if len(first | second) < 6 or (a.names | b.names).isdisjoint(req.report | left | right):
+        return False
+    if not req.report or len(req.report & (a.text | b.text)) >= min(2, len(req.report)):
+        return True
+    # A module can supply the report subject when a step also names the
+    # other declaration through an acronym. A directory name cannot.
+    for module, other in ((a, req.right), (b, req.left)):
+        stem = module.path.rsplit("/", 1)[-1][:-3].strip("_").lower()
+        if other.initials and len(stem) >= 3 and stem in req.context:
+            return True
+    return False
+
+
+def pair_paths(query: str, links: tuple[Handoff, ...], terms: _Terms) -> tuple[str, ...]:
+    if links and (example := file_conflicts.request(query)):
+        key = file_conflicts.expected(example)
+        order = {(e.caller.path, e.target.path) for e in links if key in e.conflicts}
+        if len(order) != 1:
+            return ()
+        pair = order.pop()
+        return _locations(query, pair[::-1] if example.reverse else pair)
+    if links and (trail := tail_request(query)):
+        choices = {
+            (e.caller.path, e.target.path)
+            for e in links
+            if e.retained == trail[1] and e.caller.declaration == trail[0]
+        }
+        return _locations(query, choices.pop()) if len(choices) == 1 else ()
+    if links and (flow := file_result_uses.request(query, terms)):
+        if isinstance(flow, file_keyed_records.Request):
+            pairs = {
+                (e.target.path, e.caller.path)
+                for e in links
+                if isinstance(e.use, file_keyed_records.Records) and flow.matches(e.use)
+            }
+            return _locations(flow.query, pairs.pop()) if len(pairs) == 1 else ()
+        matches = {
+            (e.target.path, e.caller.path)
+            for e in links
+            if isinstance(e.use, file_result_uses.Use)
+            and flow.names(e.target.declaration, terms)
+            and flow.matches(e.use)
+        }
+        return _locations(query, matches.pop()) if len(matches) == 1 else ()
+    if not links or not (req := _request(query, terms)):
+        return ()
+    choices = {
+        (a.path, b.path)
+        for e in links
+        for a, b in ((e.caller, e.target), (e.target, e.caller))
+        if _supports(a, b, req)
+    }
+    return _locations(query, choices.pop()) if len(choices) == 1 else ()

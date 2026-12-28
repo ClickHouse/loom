@@ -270,8 +270,12 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
 
 async def _handle_ask(input: MemoryAskInput) -> MemoryAskOutput:
     from server.memory.app.ask.source_context import prepare_knowledge
+    from server.memory.app.ask_literal_evidence import LAST_LITERAL_STATEMENTS
     from server.memory.domain.ask_routing import is_corpus_task
 
+    # The count is this ask's own: a context that runs several asks one after the other
+    # checks none against the turns an earlier one read.
+    LAST_LITERAL_STATEMENTS.set(0)
     # A time field answers from the version history by its own short path: nothing
     # below serves a request that carries one.
     instants = past_time_search.asked("memory.ask", input)
@@ -859,6 +863,10 @@ async def ask_shape_sha256(
     # read, and a stored answer names no turn it read.
     if held_out:
         shape["held_turns"] = True
+    # Always set, so no precedent keyed by a shape without it matches: a build that
+    # stores the answer of an ask that read a raw turn may have written one from a turn
+    # this ask's caller does not read, and a stored answer names no caller's reach.
+    shape["read_no_turn"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

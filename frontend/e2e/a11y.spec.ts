@@ -25,7 +25,9 @@ import {
   routeDocumentLinks,
   ROUTES,
   settled,
+  UNRESOLVED_REPORT,
 } from "./fixtures";
+import { installSourceSetup, listedRow, withDetails } from "./sourceSetupSteps";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
 // and the shell's dialog and menu open. Any violation fails. Contrast is only measurable
@@ -166,7 +168,7 @@ test("the Decisions tab's edit, accept and decline dialogs", async ({ page }) =>
 
   await item.getByRole("button", { name: "Edit and confirm…" }).click();
   const edit = page.getByRole("dialog", { name: "Edit and confirm" });
-  await expect(edit.getByLabel("Owner")).toHaveValue("Ben");
+  await expect(edit.getByRole("textbox", { name: "Owner", exact: true })).toHaveValue("Ben");
   await expect(edit.getByRole("button", { name: "Clear Owner" })).toBeVisible();
   expect(await violations(page)).toEqual([]);
   await page.keyboard.press("Escape");
@@ -262,6 +264,201 @@ for (const width of [1400, 375]) {
     await page.goto("/admin/review_queue?tab=labelled");
     await page.getByRole("button", { name: "Disclosures", exact: true }).click();
     await expect(page.getByText("2 items from Team drive")).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+
+  // Request publication… on a memory kept for its person: the drawer's request state, and the
+  // dialog's target picker with who could publish to the picked target.
+  test(`the Request publication dialog at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page, { memoryRows: 8 });
+    await page.route("**/v1/memory.get", (route) =>
+      route.fulfill({
+        json: memoryDetail(route.request().postDataJSON().memory_key, {
+          ...route.request().postDataJSON(),
+          memory_id: "0190f3b4-5d1c-7e2a-9b3c-4d5e6f708192",
+          label: { namespaces: [], person_only: true, lapsed: [], can_request_publication: true },
+        }),
+      }),
+    );
+    await page.route("**/v1/memory.publish_request", (route) =>
+      route.fulfill({
+        json: {
+          found: true,
+          dry_run: true,
+          requested: false,
+          holders: ["grace@example.com", "alan@example.com"],
+          request: {
+            request_id: "req-1",
+            state: "declined",
+            target: NAMESPACE,
+            opened_at: "2026-03-01T10:00:00Z",
+            closed_at: "2026-03-02T10:00:00Z",
+            holders: ["grace@example.com"],
+          },
+        },
+      }),
+    );
+    await page.goto("/memories");
+    await page.locator("[data-memory-open]").first().click();
+    const drawer = page.getByRole("dialog");
+    await expect(drawer.getByText(/^Declined on/)).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    await drawer.getByRole("button", { name: "Request publication…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Request publication" });
+    await expect(dialog.getByText("Who can publish it: grace@example.com and alan@example.com.")).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+
+  test(`the Requests list at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/governance.labelled_list", (route) => {
+      const view = route.request().postDataJSON().view;
+      route.fulfill({
+        json:
+          view === "namespaces"
+            ? { view, namespaces: [{ namespace: NAMESPACE, role: "target_admin", pending: null }] }
+            : {
+                view,
+                requests: [
+                  {
+                    request_id: "req-1",
+                    memory_id: "0190f3b4-5d1c-7e2a-9b3c-4d5e6f708192",
+                    title: "launch_plan",
+                    target: NAMESPACE,
+                    requester: "ana@example.com",
+                    opened_at: "2026-03-01T10:00:00Z",
+                    items: ["knowledge:acl-0123456789abcdef01234567/https://docs.example.com/plan#a"],
+                    keeps: [],
+                  },
+                ],
+              },
+      });
+    });
+    await page.goto("/admin/review_queue?tab=labelled");
+    await page.getByRole("button", { name: "Requests", exact: true }).click();
+    await expect(page.getByText("asked by ana@example.com")).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+
+  // The drawer's edit of a row whose dry run keeps it in the person's own scope: the notice
+  // before the save, naming the items, with its saves.
+  test(`the memory editor with its kept notice at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page, { memoryRows: 8 });
+    await page.route("**/v1/memory.set", (route) => {
+      const sent = route.request().postDataJSON();
+      route.fulfill({
+        json: sent.disclosure
+          ? {
+              dry_run: true,
+              disclosure_preview: {
+                items: ["Q3 plan"],
+                item_count: 1,
+                target_readers: 12,
+                newly_reading: 4,
+                readers_over: null,
+                preview_sha256: "e".repeat(64),
+              },
+            }
+          : {
+              dry_run: true,
+              withheld: {
+                reason: "derived_from_mirror",
+                message: `Some readers of ${NAMESPACE} may not read what this draws on, so it is kept in your own scope.`,
+                kept_in: { namespace: `${NAMESPACE}~derived`, user_id: "user:maya@example.com#kept" },
+                ways_forward: [],
+                items: ["Q3 plan", "Pricing notes"],
+                items_total: 2,
+              },
+            },
+      });
+    });
+    await page.goto("/memories");
+    await page.locator("[data-memory-open]").first().click();
+    const drawer = page.getByRole("dialog");
+    await drawer.getByRole("button", { name: "Edit" }).click();
+    await expect(drawer.getByRole("button", { name: `Publish to ${NAMESPACE}…` })).toBeVisible();
+    await expect(drawer.getByText(/it draws on Q3 plan and Pricing notes/)).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+
+  // Share with the readers its items admit, on a row kept for its person: the count its dry
+  // run states before the confirm.
+  test(`the Share dialog at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page, { memoryRows: 8 });
+    await page.route("**/v1/memory.get", (route) =>
+      route.fulfill({
+        json: memoryDetail(route.request().postDataJSON().memory_key, {
+          ...route.request().postDataJSON(),
+          memory_id: "0190f3b4-5d1c-7e2a-9b3c-4d5e6f708192",
+          label: { namespaces: [], person_only: true, lapsed: [], can_share: true },
+        }),
+      }),
+    );
+    await page.route("**/v1/memory.update_by_id", (route) =>
+      route.fulfill({ json: { updated: false, dry_run: true, withheld_from_readers: 3 } }),
+    );
+    await page.goto("/memories");
+    await page.locator("[data-memory-open]").first().click();
+    const drawer = page.getByRole("dialog");
+    await drawer.getByRole("button", { name: "Share with readers its items admit" }).click();
+    const dialog = page.getByRole("dialog", { name: "Share with readers its items admit" });
+    await expect(dialog.getByText(`3 readers of ${NAMESPACE} will not see it; the others will.`)).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+
+  // Keeps contexts apart in a bot's detail, a platform admin's: the confirm says what the flag
+  // costs and that saving ends the bot's tokens.
+  test(`the bot's Keeps contexts apart confirm at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/admin/bots.list", (route) =>
+      route.fulfill({
+        json: {
+          bots: [
+            {
+              name: "triage-bot",
+              org: "acme",
+              active: true,
+              namespace_roles: [`${NAMESPACE}=writer`],
+              key: false,
+              issuer: "https://ci.example.com",
+              flags: {
+                read_only: false,
+                grants_only: false,
+                grants_only_max_role: "viewer",
+                acting_for: "attribution",
+                require_audience: false,
+                unknown: [],
+                delegation: "",
+              },
+              label: "",
+              audience_groups: [],
+              reads_as: [],
+              reads_as_complete: true,
+              quota: { rate_per_s: null, burst: null, daily_requests: 0, daily_cost_usd: 0, own: false },
+              use: { requests: 0, cost_usd: 0 },
+            },
+          ],
+          bot_flags: "enforced",
+          use_window_s: 86_400,
+          use_unread: false,
+        },
+      }),
+    );
+    await page.goto("/admin/users?tab=bots");
+    await page.getByRole("button", { name: "Details for triage-bot" }).click();
+    await page.getByRole("switch", { name: "Keeps contexts apart" }).click();
+    const dialog = page.getByRole("dialog", { name: "Keep contexts apart for triage-bot?" });
+    await expect(dialog.getByText("Saving ends this bot's current tokens", { exact: false })).toBeVisible();
     expect(await violations(page)).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
@@ -1694,6 +1891,25 @@ for (const width of [1400, 375]) {
       await expect(button).toBeFocused();
     });
 
+    test("a source's Coverage section with its unresolved references open", async ({ page }) => {
+      await installApi(page, {
+        knowledgeRows: 4,
+        knowledgeSources: sources,
+        unresolved: { "design-docs": UNRESOLVED_REPORT },
+      });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [] } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "design-docs" });
+      await dialog.getByRole("button", { name: "Unresolved references", exact: true }).click();
+      await expect(
+        dialog.getByRole("table", { name: "Unresolved references by relation, scheme and container" }),
+      ).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
     test("a namespace's settings on each tab", async ({ page }) => {
       await installApi(page);
       const info = {
@@ -1777,5 +1993,31 @@ for (const width of [1400, 375]) {
     await expect(dialog.getByRole("button", { name: "Add step" })).toBeVisible();
     await page.waitForLoadState("networkidle");
     expect(await violations(page)).toEqual([]);
+  });
+}
+
+// Edit items over a source's details, with each native kind's fields.
+const NATIVE_SOURCES = {
+  "acme-issues": "github",
+  "acme-wiki": "notion",
+  "acme-chat": "slack",
+  "acme-tracker": "linear",
+};
+for (const width of [1400, 375]) {
+  test(`Edit items of each native kind at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const sources = Object.entries(NATIVE_SOURCES).map(([name, kind]) => listedRow(kind, name));
+    await installSourceSetup(page, { sources: { [NAMESPACE]: sources } });
+    for (const name of Object.keys(NATIVE_SOURCES)) {
+      await withDetails(page, name, async (details) => {
+        await details.getByRole("button", { name: "Edit items and options", exact: true }).click();
+        const edit = page.getByRole("dialog", { name: `Edit items · ${name}` });
+        await expect(edit.getByRole("button", { name: "Save changes" })).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        expect(await violations(page), name).toEqual([]);
+        await edit.getByRole("button", { name: "Cancel", exact: true }).click();
+        await expect(edit).toHaveCount(0);
+      });
+    }
   });
 }

@@ -2,6 +2,7 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
 import zlib from "node:zlib";
 import { postBounded, postBoundedResult, postFireAndForget, repoHeader, requestJson } from "../lib/loom-client.mjs";
@@ -49,6 +50,21 @@ test("postBounded returns the body of a 2xx answer and sends the bearer", async 
     assert.equal(s.seen[0].url, "/v1/x.y");
     assert.equal(s.seen[0].headers.authorization, "Bearer t0k");
     assert.deepEqual(JSON.parse(s.seen[0].body), { a: 1 });
+  } finally {
+    await s.close();
+  }
+});
+
+test("every request names the plugin's build from its manifest", async () => {
+  const { version } = JSON.parse(fs.readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
+  const s = await server(json(200, { ok: 1 }));
+  try {
+    await postBounded("memory.get", { a: 1 }, { token: "t", serverUrl: s.url });
+    await requestJson(`${s.url}/v1/health`, { method: "GET" });
+    assert.deepEqual(
+      s.seen.map((r) => r.headers["x-loom-sdk"]),
+      [`loom-claude-code-plugin/${version}`, `loom-claude-code-plugin/${version}`],
+    );
   } finally {
     await s.close();
   }

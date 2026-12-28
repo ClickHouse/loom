@@ -140,6 +140,9 @@ _EXPECTED_MUTATIONS = Counter(
         # The leader's sweep, every ten minutes, of the heartbeat keys of processes gone an hour:
         # KeeperMap keys, not a MergeTree part.
         ("server/core/instances.py", "instances", "DELETE"): 1,
+        # The capture inbox's entries, once their rows land or are refused for good:
+        # KeeperMap keys, not a MergeTree part.
+        ("server/memory/store/capture_inbox.py", "capture_inbox", "DELETE"): 1,
         # Sign-in state, a KeeperMap key per pending login: a compare-and-swap on the key's
         # value under strict mode, its drop when the login ends, the sweep of expired keys,
         # and the drop of the keys the copy into Postgres moved.
@@ -1134,6 +1137,10 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # The tracker feed's deletes, from tables of the record database a feed writes and
         # not of Loom's: `test_the_tracker_record_deletes_are_classified` checks them.
         ("server/tracker/store/github_feed.py", "delete_items"): 4,
+        # A content namespace's space under one model on a content shard, module constants
+        # `delete_space` sends: its vectors, queued chunks, centres and codes, tables of the
+        # shard's database, none of which carries a projection.
+        ("server/knowledge/store/content_vectors.py", ""): 4,
         # The deployment move and instance absorb commands' own records, in the database
         # the store is configured with: rows of `deployment_moves` and `move_partitions`,
         # neither of which carries a projection.

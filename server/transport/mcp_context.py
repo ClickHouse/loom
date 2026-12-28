@@ -115,6 +115,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "audience",
             "expand",
             "facet_values",
+            "citation_prior",
         }
     ),
     "loom_fetch": frozenset(

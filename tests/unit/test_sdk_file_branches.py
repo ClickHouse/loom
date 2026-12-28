@@ -462,3 +462,24 @@ def test_loaded_results_also_name_the_direction(ask):
         assert deferred
         for select in (local, deferred):
             assert select.shortlist(ask, expected_commit=_REV) == expected
+
+
+def test_a_copy_check_and_call_inspection_share_a_parse_within_one_build(monkeypatch):
+    import ast
+    from unittest.mock import Mock
+
+    from tests.unit.test_sdk_file_handoffs import _catalog as linked
+
+    sources = {
+        "src/transform.py": _IMPL,
+        "src/options.py": "def apply(data): return convert(data)\n",
+    }
+    catalog = linked(sources, links=((1, 0, 0, 0),))
+    parse = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parse)
+    for run in (1, 2):
+        local = catalog.with_sources(sources, expected_commit=catalog.commit)
+        assert local and local.shortlist(_QUERY, expected_commit=catalog.commit) == (
+            "src/transform.py",
+        )
+        assert sum(call.args[0] == _IMPL for call in parse.call_args_list) == run

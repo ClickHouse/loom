@@ -1,11 +1,12 @@
 """The shared proven-query records a user wrote (`server.live.domain.proven`): rows of
 agent, user and session `-`, which no step that matches a user id finds, found by the
-principal their actor names on the versions the live plane wrote (`PROVEN_QUERY_ACTOR`)
-in ClickHouse's current rows and history, a tombstoned version too, and under the
-Postgres authority in its heads and journal. The user saga's
-`memory.proven_query_by_actor` purges them by key, and its census counts what is left of
-them per table (`PROVEN_RESIDUE`, `PG_PROVEN_RESIDUE`): both from one read of both stores
-(`proven_records`), so the census counts what the step purges.
+principal their actor names on the versions that carry the live plane's trace
+(`PROVEN_QUERY_ACTOR`: the ones it wrote, and a version that keeps a record's text and
+trace, as a pin that restates the record does) in ClickHouse's current rows and history,
+a tombstoned version too, and under the Postgres authority in its heads and journal. The
+user saga's `memory.proven_query_by_actor` purges them by key, and its census counts what
+is left of them per table (`PROVEN_RESIDUE`, `PG_PROVEN_RESIDUE`): both from one read of
+both stores (`proven_records`), so the census counts what the step purges.
 
 A key another writer also wrote a version at (a revision, a pin, a delete), in either
 store, is not the user's alone: the step leaves it, so no other writer's version is

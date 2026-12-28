@@ -349,7 +349,8 @@ class SpeakerMatchedId(BaseModel):
     step: Step
     # A chat member id's speaker labels in the turns this preview lists.
     display_names: list[str] = Field(default_factory=list)
-    # A chat member id's name as the chat source shows it now; '' when not read.
+    # The account's name as its source shows it now: a chat member's, or the login or name
+    # a source's user directory holds for an id it found; '' when not read.
     current_name: str = ""
     # A chat member id with no display name in the listed turns and no current name.
     no_display_name: bool = False
@@ -402,6 +403,9 @@ class SpeakerNameSuggestion(BaseModel):
     label: Annotated[str, CONTENT]
     sources: list[SpeakerSuggestionSource]
     sample_turn: Annotated[str, CONTENT]
+    # The user id the sampled participant holds, as `identifiers.upstream_ids` takes it
+    # (`<kind>:<id>`), which finds that account's items once given; '' for none.
+    upstream_id: str = ""
 
 
 class SpeakerTitle(BaseModel):
@@ -425,8 +429,10 @@ class SpeakerQuotingDecision(BaseModel):
     frozen: bool
     frozen_by: str = ""  # pinned | attested | edited | outcome | restored
     source_uri: str = ""
-    # `imported` or `external` for a decision copied from outside Loom, whose outcome MCP
-    # fences as data; '' otherwise.
+    # `imported` or `external` for a decision whose row or record was copied from outside
+    # Loom, `imported` too for one whose row stores no class Loom knows or whose record
+    # stores one Loom does not know, so that a reader can fence its outcome as data; ''
+    # otherwise.
     source_class: str = ""
     # Kept: only earlier versions or pending proposals quote the person, and an erasure
     # removes their words from them.

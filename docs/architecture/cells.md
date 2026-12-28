@@ -6,11 +6,11 @@ deployment as this documentation describes it: its replicas and workers, one Pos
 unit (a primary with its standbys), one ClickHouse service, one document bucket prefix,
 its own public host, and its own signing keys, grants, workers and erasure. A **router**
 on the deployment's shared host sends a request to the cell that holds what it
-addresses. An org lives in exactly one cell, the one that placed it, and never leaves
-it. An org is placed at attach (the orgs the cell held, and its configured orgs), by
-`loom cell update` (a changed configured org) or `loom cell place`, or at the first
-verified request of a principal scoped to it. A deployment with one cell and no router
-works as a single deployment does.
+addresses. An org lives in exactly one cell at a time, the one that placed it, until a
+move takes it to another ([Moving an org](#moving-an-org)). An org is placed at attach
+(the orgs the cell held, and its configured orgs), by `loom cell update` (a changed
+configured org) or `loom cell place`, or at the first verified request of a principal
+scoped to it. A deployment with one cell and no router works as a single deployment does.
 
 Cells need the Postgres authority (`LOOM_STORAGE_AUTHORITY=postgres`) and authentication
 that every transport enforces (`auth_actually_required()`, and `LOOM_MCP_AUTH_MODE` not
@@ -1802,6 +1802,112 @@ migration `166_org_registry_gate.sql` (`org_registry.GATE_MIGRATION`) marks it, 
 `required_at` waits until every live replica reports that version or later
 (`instances.every_live_replica_at`). The marker covers the call gate only.
 
+## Moving an org
+
+A cell's processes read the state of an org move on the cell's own `loom.tenancy` row
+(`server/core/org_move.py`, Postgres migration `192_org_move.sql`). This build writes no
+state but `held`, the default every row reads, so it answers every org as before; the states
+below are what a cell answers once a move writes them.
+
+| `loom.tenancy.state` | The cell answers the org                                                                                                                             |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `held`               | everything                                                                                                                                           |
+| `draining`           | everything but a call that starts work the drain waits for (an op that is not `interactive`: an import, a bulk load, an ingestion), 503 `ORG_MOVING` |
+| `moving`             | reads and revocations; every other call 503 `ORG_MOVING`                                                                                             |
+| `sealed`             | 503 `ORG_MOVING`                                                                                                                                     |
+| `moved`              | 409 `WRONG_CELL` with `detail.cell`, `detail.host` and `detail.reason` `moved`                                                                       |
+| `incoming`           | 409 `WRONG_CELL` naming the cell that still serves it, `detail.reason` `incoming`                                                                    |
+
+- **The listing.** A process that holds the org registry also holds every tenancy row that
+  is not `held`, loaded with the map and read past the same cursor: a write of a row's state
+  takes its `change_seq` from `loom.orgs_change_seq` under the registry's writer lock, so
+  the delta applies both tables' changes in one order. A row back to `held` leaves the
+  listing. The tenancy check (`server/auth/tenancy.py`) answers a listed org by its state
+  before any cache and before the registry; a state that serves is then judged by the
+  registry as a held org is. The class of a call is set before any check, by the
+  middleware from every request's path and by the op gate from its op, so a check a route
+  or handler makes of any org judges the same call. Each read evicts every org whose
+  listing changed from the process's caches, and an org placed on another cell is cached
+  for `LOOM_TENANCY_MODE_CACHE_S`, since a move changes its placement. A process that holds
+  no registry (a CLI) counts only a `held` row as held; the store's fence and the mutation
+  check refuse what it would write of a fenced org. A request row may name a listed org
+  while the cell serves it (`draining`, `moving`).
+- **Revocations.** In `moving` the calls that only take access away are served: grant,
+  delegation, service-account and token revokes, a bot disable, an SSO unlink, the revoke of
+  the org's SCIM token, `org.set_model_calls`, and the SCIM calls that remove or change a
+  group (`tenancy.REVOCATIONS`, `tenancy.SCIM_REVOCATIONS`). Their writes are the ones the
+  store's fence passes there, and it refuses the widening a call of them may also ask for,
+  such as a model-call switch-on or a group's new member. They run without an idempotency
+  record, which the fence refuses in `moving`: a revocation applied again is the same
+  revocation.
+- **The store's fence.** `tenancy_fence`, a trigger with no `WHEN`, judges every session,
+  marked or not, by the row's org's tenancy row: `held` and no row pass everything;
+  `draining` refuses an insert into `knowledge_jobs`; `moving` passes only a delivery's
+  bookkeeping and the writes that take access away (a token or bot revoke, a grant or SCIM
+  token revoke, an SSO unlink, a model-call switch-off, a cache generation bump, a
+  restrictive governance record); `sealed`, `moved` and `incoming` pass only the move's own
+  session (whose `loom.move_id` and `loom.move_owner` match the row) and a sweep's delete of
+  `memory_unconfirmed` or `memory_vector_stage` rows, and a `moved` row whose move has ended
+  here (its `move_id` cleared) also passes the governance outbox's day delete, since the
+  cell keeps the outbox and ages out that org's rows as any org's. A refusal raises SQLSTATE
+  `LT002`, answered 503 `ORG_MOVING` with `Retry-After`. A row it passes in `draining` or
+  `moving` is marked in `loom.cell_move_dirty` by its table and primary key. The migration
+  creates only its function: a move puts the trigger on its cell's org tables and
+  `idempotency` and `idempotency_fences` for its length (`cell_triggers.create_statement`),
+  so no cell pays its per-row read of `loom.tenancy` outside a move, and `loom doctor` names
+  an altered function.
+- **ClickHouse mutations.** `ch.mutate_org` sends a mutation of an org's rows. Off a cell it
+  is the plain statement. On a cell each attempt is refused unless the process's last read
+  lists every org it touches `held` or `draining` and the cell gate is open; a statement
+  that names no org is refused while any org is `moving`, `sealed` or `incoming` (a `moved`
+  org's rows here are residue that no reader is served). Each attempt runs under
+  `ch.write_limit_s()`, as its client deadline, `max_execution_time` and
+  `lock_acquire_timeout`, and is sent with `mutations_sync` and `lightweight_deletes_sync`
+  at 0, so it ends once ClickHouse has registered the mutation. An attempt counts in flight
+  for its orgs from its check until it answers, or for that bound more once it fails without
+  an answer; a refused attempt was never sent and does not count. A process acknowledges no
+  change that fenced an org a counted call may still mutate, so an acknowledgement at or
+  past that change means none is in flight. A mutation that asked to be waited for, as
+  ClickHouse reads it (an `ALTER TABLE` with `mutations_sync` above 0, a `DELETE FROM` with
+  `lightweight_deletes_sync` above 0 or unset), carries a tag in its `WHERE`, and is then
+  waited for outside the count until every replica lists each `system.mutations` entry under
+  the tag done (a resent attempt registers a second), under its statement class's bound: 503
+  once a replica reports one failing or once none is listed 15 s after the wait began
+  (killed), 504 past the bound. Inside a removal's quorum scope a replica that does not
+  answer is left out and every active replica is enough, as for a synchronous one. A
+  lightweight `UPDATE ... SET` writes its patch parts within its attempt, so the write limit
+  bounds all of it: the retention restamp worker splits a statement that times out by
+  namespace on a cell (by halves elsewhere), so each part fits the limit. A test lists,
+  each with why, every module that holds a ClickHouse mutation and calls `execute`.
+- **Reader rows.** Each `loom.cell_readers` row carries `window_s`, its writer's own
+  `org_registry.fence_window()` plus `ch.write_limit_s()`, so a move judges a row that has
+  not acknowledged by the settings of the process that wrote it.
+- **Workers.** `org_registry.work_refused` lists, beside the orgs that are not active, every
+  org listed `moving`, `sealed`, `moved` or `incoming`, from the listing with no read, and
+  `takes_work` refuses their items. The cell-wide retention sweeps leave out the same orgs'
+  rows (`org_registry.pg_unfenced_sql`), since the fence would fail a multi-org delete whole
+  on one of them, and a walk over namespaces passes them by (`org_registry.fenced`). The
+  governance outbox's day check leaves out the same orgs but a `moved` one whose move has
+  ended here, whose rows its delete takes as any org's, as the ClickHouse partition drop
+  does. It reads the orgs it leaves out when it begins (`governance_outbox.fenced_orgs`) and
+  leaves them out of its reads and of the day's delete, which also leaves out an org fenced
+  since, so the delete removes only rows the check read.
+- **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
+  sent again one org at a time, so the other orgs' rows land. The insert then raises 503
+  `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after
+  marking the rows that landed as any direct write's are.
+- **A retired cell.** The router reads a cell state `retired`: such a cell's host and
+  issuers leave the routing table, `loom cell each` and the fingerprint reservations skip
+  it, and its name is never registered again.
+
+The ClickHouse migration `502_org_move_readers.sql` (`org_move.READER_MIGRATION`) marks the
+build that reads these states: a step of a move that writes one waits until every live
+process of both cells reports that version or later. It waits as well for the build that
+sends every mutation of an org's rows through `ch.mutate_org`
+(`org_move.MUTATIONS_MIGRATION`), since neither the mutation check nor the in-flight count
+sees a mutation a process sends itself. Modules of this build still send some, so no build
+reaches that marker yet and no move starts.
+
 ## The org directory
 
 The router's directory is the platform's one registry of orgs, because it already holds
@@ -1988,7 +2094,8 @@ cell.
 `org.create` and a verified self-service sign-up answer a one-time owner claim, which is how
 an org gets its first org admin. Backfilled and configured orgs get none, nor does an org
 created before owner claims: a platform admin issues one with
-`org.update(reissue_owner_claim)`.
+`org.update(reissue_owner_claim)`, and with no router so does the host
+([with no router](#with-no-router)).
 
 - **The claim.** S is an HMAC under a key the first cell derives from its root secret, over
   the length-prefixed org, its create request's hash and its claim version
@@ -2275,15 +2382,27 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   columns and no cell (`server/auth/local_orgs.py`). Each write reads the org's row and
   writes its next version under the org's lease, so the create, the reissue and the spend
   are each one compare-and-set across replicas, and two redeems of one claim never both
-  pass. The org ops serve on every process. `org.create` of an org already in use (a table
-  the first attach would scan holds a row of it, registered or not, or the configuration
-  names it) registers it, which is how such an org gets its owner claim; a sign-up answers
-  `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing holds no
-  row, so a sign-up can take its name: a platform admin's `org.create` registers it first.
-  `org.list` lists the rows. Its first page with no filter also names, in `unregistered`,
-  up to 500 orgs that hold a `loom.namespaces` row, live or not, and have no directory row,
-  so the **Orgs** page can list every org in use and offer to register it. With a router
-  the field is empty: its backfill registers every org a cell held.
+  pass. The org ops serve on every process. With auth on, when it starts, each process
+  writes a row for each org its configuration names and for `LOOM_SELF_SIGNUP_ORG` that has
+  none (`local_orgs.configure`): origin `config`, active, with no claim, under the org's
+  lease, keeping a row that exists, so replicas starting together write one, and writing
+  none for an org that an absorb begun here and not landed brings. An absorb counts an org
+  that holds only this row as new here and deletes the row once it claims the org; the org
+  has a row again once it lands with the source's, and a pass or abandon that ends with a
+  configured org holding none (the absorb let it go or was abandoned, or the source held no
+  row of it) writes it this one ([deployment moves](deployment-moves.md)). The start's
+  audit row is the deployment's, org `-` with the org in its subject. Such an org's claim
+  comes from a reissue or the host's step below, which also writes rows with no claim
+  (origin `backfill`); `org.create` of an org whose row no request made answers
+  `ORG_EXISTS`, naming the reissue. `org.create` of another org already in use (a table the
+  first attach would scan holds a row of it, registered or not) registers it, which is how
+  such an org gets its owner claim; a sign-up answers `ORG_EXISTS` for it. An org named
+  only in minted tokens that have written nothing holds no row, so a sign-up can take its
+  name: a platform admin's `org.create` registers it first. `org.list` lists the rows. Its
+  first page with no filter also names, in `unregistered`, up to 500 orgs that hold a
+  `loom.namespaces` row, live or not, and have no directory row, so the **Orgs** page can
+  list every org in use and offer to register it. With a router the field is empty: its
+  backfill registers every org a cell held.
 - **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem,
   `org.admin.add` and `add_org_admin` write the row, sign-in reads it by key, and
   `org.admin.remove` and `remove_org_admin` revoke it and write the same cutoff as on a
@@ -2297,6 +2416,24 @@ org](#suspending-an-org), [deleting an org](#deleting-an-org)).
   TTL, so a revoke of that org answers 503 `OVERLOADED` until then. The redeem's revoke of
   such a grant is refused, so its row stays live and `auth.org_owner_ungrant_failed` names
   it.
+- **The host's step.** `loom org admin add --org <org> --subject <subject>`, run with the
+  deployment's configuration, makes an account of the org its org admin through the write
+  `org.admin.add` makes, refusing a subject with no account before it writes anything.
+  `--claim` instead issues the org's owner claim and prints it with its URL, so the first
+  admin of an org needs no account, no platform admin and no claim from before. That claim
+  is 32 random bytes, not derived from the root secret, which the command's shell may not
+  hold: a redeem checks only its hash, so a claim derived under the development default
+  would redeem for anyone who derives it too, and nothing derives the host's again. Under
+  either form an org with no row gets one first, under its lease, so the admin the command
+  makes finds the org when it makes the next one: origin `config` where the configuration
+  names it, as a start writes, and `backfill` where a table the first attach would scan
+  holds a row of it; a name in no use is refused, since `org.create` makes a new org, and so
+  is an org that an absorb begun here and not landed brings, as `org.create` refuses it
+  ([deployment moves](deployment-moves.md)). Each write leaves its audit row in the org with
+  actor `operator:<os user>`. On a cell the command runs with the cell's configuration and
+  takes `--subject` alone, since the claim is in the router's directory. A Postgres
+  deployment with no router keeps no org admins, and the command refuses there: its platform
+  admins are its org-wide authority.
 - Moving to a router leaves both tables behind: the cell's owner claims start from the
   router's directory, and a platform admin reissues a claim for an org whose admins should
   carry over.
@@ -2948,9 +3085,8 @@ expiry cannot prove that every process is stopped.
   orgs, its identity provider OIDC client and SCIM token, and its router credential
   (`LOOM_CELL_ROUTER_URL`, `LOOM_CELL_ROUTER_TOKEN`, which its pods hold, and
   `LOOM_CELL_ROUTER_TIMEOUT_S`).
-- **An org stays in its cell.** Moving an org between cells is a design of its own: it
-  needs the org's writes fenced in every process of the cell, a copy of every store that
-  counts nothing twice, and a verified removal.
+- **An org stays in its cell until a move.** A cell's processes and stores answer a move's
+  states, but no move starts yet ([Moving an org](#moving-an-org)).
 - **A cell's data stays in its stores.** Moving it to other stores (another deployment
   id, bucket name or prefix), or adding a bucket to a cell prepared without one, is a
   design of its own: old and new processes would write to different stores during any

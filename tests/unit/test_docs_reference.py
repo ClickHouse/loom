@@ -159,6 +159,7 @@ def test_the_default_listing_is_counted_as_the_page_says(footprint: str) -> None
 
 # Every setting a listing reads, each at a value other than its default.
 OTHER_LISTING_SETTINGS = {
+    "ch_analysis_enabled": True,
     "mcp_toolset": "all",
     "mcp_schema_profile": "compact",
     "mcp_code_tools": True,

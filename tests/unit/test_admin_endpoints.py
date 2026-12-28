@@ -110,7 +110,9 @@ def test_schema_status_accounts_for_boot_views_and_keeps_missing_and_extra_drift
 ):
     from server.insights.app import admin_routes
     from server.insights.domain.analysis import EVENT_VIEWS
+    from server.settings import settings
 
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     (tmp_path / "001_base.sql").write_text("CREATE TABLE loom.memory (value UInt8);")
     monkeypatch.setattr(admin_routes, "MIGRATIONS_DIR", tmp_path)
     present = ["memory", "_migration_lock", *(view for view in EVENT_VIEWS if view != missing_view)]
@@ -130,20 +132,34 @@ def test_schema_status_accounts_for_boot_views_and_keeps_missing_and_extra_drift
     assert body["drift"] is bool(missing_view or extra_view)
 
 
-def test_schema_status_on_lite_expects_no_analyst_views(client, monkeypatch, tmp_path):
-    # Only the analyst user's setup writes them, and chDB has no analyst user.
+@pytest.mark.parametrize(
+    ("field", "value", "views_left"),
+    [
+        ("storage", "chdb", False),
+        ("ch_analysis_enabled", False, False),
+        ("ch_analysis_enabled", False, True),
+    ],
+)
+def test_schema_status_reports_no_analyst_view_drift_where_the_analyst_does_not_run(
+    client, monkeypatch, tmp_path, field, value, views_left
+):
+    # Only the analyst user's setup writes them: chDB has no analyst user, and a
+    # deployment that switched insights.query off never runs the setup. The switch
+    # drops nothing, so the views a setup wrote before it are expected, not drift.
     from server.insights.app import admin_routes
+    from server.insights.domain.analysis import EVENT_VIEWS
     from server.settings import settings
 
     (tmp_path / "001_base.sql").write_text("CREATE TABLE loom.memory (value UInt8);")
     monkeypatch.setattr(admin_routes, "MIGRATIONS_DIR", tmp_path)
-    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, field, value)
 
     async def listed():
-        return ["memory", "_migration_lock"]
+        return ["memory", "_migration_lock", *(EVENT_VIEWS if views_left else ())]
 
     monkeypatch.setattr(admin_repo, "list_loom_tables", listed)
     body = client.get("/v1/admin/schema.status").json()
+    assert (set(EVENT_VIEWS) <= set(body["expected"])) is views_left
     assert (body["missing"], body["extra"], body["drift"]) == ([], [], False)
 
 
@@ -1036,6 +1052,47 @@ def test_the_settings_list_reports_clickhouse_against_the_floor(
     answers.append(None)
     response = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"})
     assert response.status_code == 200 and response.json()["clickhouse"] == unread
+
+
+def test_the_settings_list_reports_mirror_readiness_as_doctor_does(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list leaves out mirror readiness, a prerequisite's state, or the
+    line `loom doctor` prints for it, or when its states are not readiness's own."""
+    from typing import get_args
+
+    from server.core.schema import preflight
+    from server.insights.app.admin_models import MirrorState
+    from server.knowledge.app import mirror_readiness as mr
+
+    assert set(get_args(MirrorState)) == {s.value for s in mr.State}
+
+    async def oldest(ch: Any) -> str:
+        return "26.9.18.11"
+
+    readiness = mr.Readiness(
+        mr.State.RED,
+        (
+            mr.Result("census_complete", mr.State.GREEN, "every op is counted"),
+            mr.Result("fleet_mark", mr.State.RED, "every replica runs this release"),
+        ),
+    )
+
+    async def state() -> mr.Readiness:
+        return readiness
+
+    monkeypatch.setattr(preflight, "oldest_replica_version", oldest)
+    monkeypatch.setattr(mr, "state", state)
+    body = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"}).json()
+    assert body["mirror_readiness"] == {
+        "state": "red",
+        "switch": mr.asked(),
+        "prerequisites": [
+            {"name": "census_complete", "state": "green", "means": "every op is counted"},
+            {"name": "fleet_mark", "state": "red", "means": "every replica runs this release"},
+        ],
+        "summary": mr.describe(readiness),
+    }
 
 
 def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None:

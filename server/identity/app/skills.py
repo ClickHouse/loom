@@ -160,13 +160,15 @@ UNOWNED_TOOLS = ("loom_op", "loom_activate")
 
 
 def _op_facts(op: Operation, *, code_upload_tools: bool) -> dict[str, object]:
-    from server.operations.toolsets import hidden_from_mcp, op_toolsets
+    from server.operations.toolsets import analysis_disabled, hidden_from_mcp, op_toolsets
 
     # A toolset can list an op the other listings hide: `tool` wherever one lists it.
     toolsets = op_toolsets(op.name)
     if toolsets:
         mcp = "tool"
-    elif hidden_from_mcp(op.name, code_upload_tools=code_upload_tools):
+    elif analysis_disabled(op.name) or hidden_from_mcp(
+        op.name, code_upload_tools=code_upload_tools
+    ):
         mcp = "none"
     else:
         mcp = "loom_op"

@@ -520,9 +520,10 @@ async def _report_line(
     report as stored now, None when the reviewer reads none. One that is resolved or
     dismissed is settled as it is. Otherwise the item that fixes it must be applied and
     still be what readers are served: a procedure serves the item's graph with no
-    revision under test, and is named at the row version read here, since each
-    evaluation rewrites the row; a row added for a report with no target is still the
-    head its outcome names. Then the report record resolves it."""
+    revision under test, from a row a procedure write goes over (`plans.in_loom_shape`),
+    and is named at the row version read here, since each evaluation rewrites the row; a
+    row added for a report with no target is still the head its outcome names. Then the
+    report record resolves it."""
     from server.memory.app.procedure_evolve import pending_revision
 
     if report is None:
@@ -546,12 +547,14 @@ async def _report_line(
     if item["action"] == plan_rules.PROCEDURE:
         head = await plans.exact_row(row, item["target"])
         serving = plans.serving_digest(head)
-        under_test = (
-            head is not None
-            and serving is not None
-            and pending_revision(dict(head.value)) is not None  # type: ignore[arg-type]
+        unreadable = under_test = False
+        if head is not None and serving is not None:
+            # The digest alone does not say the row serves the item's graph.
+            unreadable = not plans.in_loom_shape(head)
+            under_test = pending_revision(dict(head.value)) is not None  # type: ignore[arg-type]
+        why = plan_rules.revision_reason(
+            serving, published["digest"], unreadable=unreadable, under_test=under_test
         )
-        why = plan_rules.revision_reason(serving, published["digest"], under_test=under_test)
         if why or head is None:
             return _open(ident, why)
         revision = int(head.version or 0)

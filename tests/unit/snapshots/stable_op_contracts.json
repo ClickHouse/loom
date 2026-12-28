@@ -1616,6 +1616,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -2859,6 +2867,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -3940,6 +3956,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -4857,6 +4881,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "coverage.sources[].mode": {
@@ -6213,6 +6245,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -7533,7 +7573,8 @@
      "enum": [
       "isolates_contexts",
       "label_person_writes",
-      "publish_in_dashboard"
+      "publish_in_dashboard",
+      "request_publication"
      ],
      "required": true,
      "type": [
@@ -7792,7 +7833,8 @@
      "enum": [
       "isolates_contexts",
       "label_person_writes",
-      "publish_in_dashboard"
+      "publish_in_dashboard",
+      "request_publication"
      ],
      "required": true,
      "type": [
@@ -8584,6 +8626,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -8914,6 +8964,13 @@
      "required": true,
      "type": [
       "boolean"
+     ]
+    },
+    "repository_sets[].capabilities{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
      ]
     },
     "repository_sets[].capabilities{}.proven": {
@@ -9593,6 +9650,13 @@
       "boolean"
      ]
     },
+    "repository_sets[].contract.revision.words{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
     "repository_sets[].contract.revision.words{}.proven": {
      "required": true,
      "type": [
@@ -9667,6 +9731,13 @@
      "required": true,
      "type": [
       "boolean"
+     ]
+    },
+    "repository_sets[].contract.words{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
      ]
     },
     "repository_sets[].contract.words{}.proven": {
@@ -11118,6 +11189,13 @@
       "boolean"
      ]
     },
+    "sources[].capabilities{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
     "sources[].capabilities{}.proven": {
      "required": true,
      "type": [
@@ -11795,6 +11873,13 @@
       "boolean"
      ]
     },
+    "sources[].contract.revision.words{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
     "sources[].contract.revision.words{}.proven": {
      "required": true,
      "type": [
@@ -11869,6 +11954,13 @@
      "required": true,
      "type": [
       "boolean"
+     ]
+    },
+    "sources[].contract.words{}.enumeration_complete": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
      ]
     },
     "sources[].contract.words{}.proven": {
@@ -17130,6 +17222,14 @@
       "string"
      ]
     },
+    "history_coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "history_coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -20151,6 +20251,14 @@
       "string"
      ]
     },
+    "items[].history_coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "items[].history_coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -20288,6 +20396,31 @@
      "type": [
       "null",
       "object"
+     ]
+    },
+    "items[].label.can_disclose": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "items[].label.can_request_publication": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "items[].label.can_share": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "items[].label.disclosure_target": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "items[].label.lapsed": {
@@ -22480,6 +22613,31 @@
      "type": [
       "null",
       "object"
+     ]
+    },
+    "label.can_disclose": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "label.can_request_publication": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "label.can_share": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "label.disclosure_target": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "label.lapsed": {
@@ -25880,6 +26038,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -27507,6 +27673,14 @@
       "string"
      ]
     },
+    "calls[].coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "calls[].coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -28460,6 +28634,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "calls[].parts[].coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "calls[].parts[].coverage.sources[].mode": {
@@ -29428,6 +29610,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "coverage.sources[].mode": {
@@ -30815,7 +31005,8 @@
      "enum": [
       "isolates_contexts",
       "label_person_writes",
-      "publish_in_dashboard"
+      "publish_in_dashboard",
+      "request_publication"
      ],
      "required": true,
      "type": [
@@ -30988,6 +31179,37 @@
      "default": "",
      "maxLength": 128,
      "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "disclosure": {
+     "default": null,
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "disclosure.disclose_items": {
+     "maxItems": 4096,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "disclosure.disclose_items[]": {
+     "maxLength": 2048,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "disclosure.target": {
+     "maxLength": 128,
+     "minLength": 1,
+     "required": true,
      "type": [
       "string"
      ]
@@ -31178,6 +31400,15 @@
      "required": false,
      "type": [
       "boolean"
+     ]
+    },
+    "preview_sha256": {
+     "default": null,
+     "pattern": "^[0-9a-f]{64}$",
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "private": {
@@ -31503,6 +31734,59 @@
      "required": true,
      "type": [
       "string"
+     ]
+    },
+    "disclosure_preview": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "disclosure_preview.item_count": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "disclosure_preview.items": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "disclosure_preview.items[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "disclosure_preview.newly_reading": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "disclosure_preview.preview_sha256": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "disclosure_preview.readers_over": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "disclosure_preview.target_readers": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "dry_run": {
@@ -31882,7 +32166,8 @@
      "enum": [
       "isolates_contexts",
       "label_person_writes",
-      "publish_in_dashboard"
+      "publish_in_dashboard",
+      "request_publication"
      ],
      "required": true,
      "type": [
@@ -31976,6 +32261,15 @@
      "required": false,
      "type": [
       "boolean"
+     ]
+    },
+    "citation_prior": {
+     "default": 0.0,
+     "maximum": 1.0,
+     "minimum": 0.0,
+     "required": false,
+     "type": [
+      "number"
      ]
     },
     "collapse_documents": {
@@ -33101,7 +33395,8 @@
       "meaning",
       "key",
       "title",
-      "filter"
+      "filter",
+      "citation_prior"
      ],
      "required": true,
      "type": [
@@ -33785,6 +34080,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "coverage.sources[].mode": {
@@ -37678,6 +37981,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -38496,7 +38807,8 @@
      "enum": [
       "isolates_contexts",
       "label_person_writes",
-      "publish_in_dashboard"
+      "publish_in_dashboard",
+      "request_publication"
      ],
      "required": true,
      "type": [
@@ -39898,6 +40210,14 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "coverage.sources[].mode": {
@@ -42318,6 +42638,14 @@
       "string"
      ]
     },
+    "coverage.sources[].mining_queued": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "coverage.sources[].mode": {
      "required": false,
      "type": [
@@ -43042,6 +43370,12 @@
      "required": true,
      "type": [
       "string"
+     ]
+    },
+    "publication_requests": {
+     "required": false,
+     "type": [
+      "integer"
      ]
     },
     "read_scope": {

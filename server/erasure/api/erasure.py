@@ -376,7 +376,7 @@ class SpeakerReceiptId(BaseModel):
     # tracker or wiki user id, `slack` for a chat member id
     kind: str
     id_sha256: str  # person_hash(org, "uid", "<kind>:<id>")
-    step: str  # how the preview found it: `email`, `slack_id` or `supplied`
+    step: str  # how the preview found it: `email`, `directory`, `slack_id` or `supplied`
 
 
 class SpeakerReceiptMirror(BaseModel):
@@ -654,7 +654,7 @@ class ErasureExportInput(PerItemInput, AudienceInput):
     section_limit: int = Field(default=10_000, ge=1, le=100_000)
     # A section's `next.arguments.cursor`: the call then answers that section's next page
     # alone, as of the first page. Unset: the first page of every section. It carries the
-    # key of the section's last row served, so only the request size bounds it.
+    # key the section's next page reads past, so only the request size bounds it.
     cursor: str = ""
     # With `cursor`: the `cursor` this export's call before sent. A continuation expires
     # `search_page_ttl_s` after the newer of the pages that issued the two, so a later

@@ -569,17 +569,62 @@ replica serves the listing the spec pins.
      --trust-snapshot bench/out/trust_snapshot.json
    ```
 
-Each `--items` line is `{id, cohort, question, gold}`, with gold a person wrote or
-verified ([gold](./methodology.md#gold-a-person-wrote-or-verified)), and no id is listed
-twice. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
+Each `--items` line is `{id, cohort, question, gold}`, and no id is listed twice. A
+person wrote or verified the gold of each item an answer names
+([gold](./methodology.md#gold-a-person-wrote-or-verified)); an item no answer names is not
+judged. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
 `arm`, `trial`, `answer`, `answer_usd` and `models`, every model that answered, ranked or
 reranked it, for the circular check; `run` refuses a repeated `answer_id` and a second
 answer of one arm to one item in one trial. `run` writes `judgments.jsonl`, one line per
 answer with its repeat labels, each claim's decision and citations and no answer text, and
-`run.json` with the spend and the counts by reason. `gate` always prints the verdict
-block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refuses: rows
-of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, an arm
-that judges one item and trial twice, or rows of a `--record-confidence` run.
+`run.json` with the spend and the counts by reason. The gate clusters by item, so over
+fewer than 50 items its verdict reads the [few-cluster rule](./methodology.md#few-clusters).
+`gate` always prints the verdict block, and exits 0 on pass, 1 on fail, 3 on any other
+verdict and 2 when it refuses: rows of two judges, rows whose judge is not the one
+`--spec` and `--scoring` describe, an arm that judges one item and trial twice, rows of a
+`--record-confidence` run, or a `--from-run` folder whose `trials.jsonl` cannot be read
+or names an item `--items` lacks.
+
+`gate --by cohort` then gates each cohort, under the same judge, trust snapshot and
+few-cluster rule: the cohort a judgments line names, and with `--from-run` the `--items`
+cohort of each trial that broke before an answer, so an item whose every trial broke in
+both arms counts in its cohort as in the pooled gate. A cohort of 30 items or more
+(`min_units` in `bench/goal_report.py`) prints its own verdict block. A smaller one is
+reported: it prints the block's run health and intervals, the judge-calibrated one and the
+one over stable items included, and no verdict. Only the pooled verdict sets the exit
+code. A judgments line without a cohort refuses, and so does one whose cohort is not its
+item's in `--items`, as an items file other than the judged one can hold: that item would
+count in two cohorts.
+
+`answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
+folder as an `--answers` file, and calls no model. Its `--items` is the items file the run
+read (`read_surface.py run --items`), which is then the `--items` file of `run` and `gate`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py answers \
+  --from-run /tmp/read_surface/run --items items.jsonl --out bench/out/answers.jsonl
+```
+
+Each line is one trial that answered: its `prompt_id` as `answer_id`, its `case_id` as
+`item_id`, its arm and trial, the text of the transcript's last assistant turn, its
+`model_cost_usd` as `answer_usd`, and as `models` the plan's model, which answered every
+request of the run. A trial only the run's label judge failed to grade answered and is
+written. Two kinds of trial are left out and printed apart:
+
+- The trials of an item whose gold no person wrote or verified, such as one a read-surface
+  run plans without gold, printed once per item with the reason. No answer names the item,
+  so `run` does not read its gold.
+- The trials that broke before an answer, printed with their reasons. Given the run
+  folder as `--from-run`, the gate counts each as a broken run of its arm, under
+  `--gate-failure-limit`, as the run's own gate does. Without it the gate withholds a
+  comparison in which one arm lacks an item and trial the other answered
+  ([run health](./methodology.md#run-health)).
+
+The command exits 2 with nothing written when `--items`, the plan or `trials.jsonl`
+cannot be read, a trial's item is not in `--items`, a transcript is missing or does not
+hold a trial's messages, its answer does not hash to the trial's `answer_sha256`, or a
+trial makes no valid `--answers` line, such as one whose answer is over 20,000
+characters. It does not read `proofs.json`: gate only arms whose proof passed.
 
 A spec may name a grounding checker to ask before the verifier (`grounding_checker`, the
 identity the checker reports) and a second family to ask after it (`second_family`); the
@@ -1052,6 +1097,57 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py --op search.query \
   --classes identifier_only,identifier_with_meaning --identifier-gate \
   --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" --out /tmp/parity
 ```
+
+#### Vector width
+
+`--prefix-dims DIMS`, on `beir_knowledge.py` or `knowledge_retrieval.py`, asks whether
+document search at the first DIMS coordinates of the embedder's vectors, renormalised,
+answers as well as search at their full width. It asks no server:
+
+- each document is cut into the windows a first write of it cuts;
+- each window and each judged query are embedded once, at the full width, by the embedder
+  the settings name (`LOOM_EMBEDDING_MODEL`);
+- each query ranks every window by an exact cosine scan twice, at the full width and at
+  the prefix, cut as the server cuts a `prefix:<dims>:<model>` vector.
+
+The two reports go beside `--out` (`scifact.3072.json` and `scifact.1024.json`) and differ
+in `params.dims` alone, so `retrieval_gate.py --arm-field dims` judges them. The harness
+prints that verdict and exits as the gate does. A fake embedder, a prefix not below the
+model's width and the flags of a server run (`--param`, `--op`, `--setting`, `--phase`,
+`--namespace`) are refused. The vectors stay under `bench/datasets/vectors/`
+(git-ignored), each batch named by model, width and texts, so a second run or another
+width embeds nothing and a stopped run embeds only the batches it had not kept. With the
+provider key in the environment:
+
+```bash
+export LOOM_EMBEDDING_MODEL=text-embedding-3-large
+for d in scifact nfcorpus arguana fiqa scidocs; do
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch $d
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/$d \
+    --prefix-dims 1024 --out /tmp/prefix_$d.json
+done
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
+  /tmp/prefix_scifact.3072.json /tmp/prefix_scifact.1024.json --arm-field dims
+```
+
+The scan measures the width alone, not the deployed search: no lexical leg, reranker or
+approximate index. The committed run is in
+[results](./results.md#document-search-at-a-1024-dimension-prefix).
+
+`--sign-codes DIMS` on `beir_knowledge.py` reads the same windows and vectors and asks
+whether a content shard's stored form keeps the scan's nearest windows. Each window's
+DIMS-prefix becomes the int8 vector of record and its sign code, as a writer stores them,
+and the harness prints two recall@10 figures with the gate's verdict
+(`bench/sign_codes.py`): the exact int8 scan against the exact float scan, and the best
+1,000 windows by code score rescored by int8 against the exact int8 scan. It exits 0 only
+when both pass, and writes its report to `--out`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+  --sign-codes 1024 --out /tmp/sign_codes_scifact.json
+```
+
+The committed run is in [results](./results.md#vectors-of-record-and-sign-codes).
 
 ### Windows per content class
 
@@ -1727,9 +1823,10 @@ Once every pair is measured, remove the harness ClickHouse and its data:
 `bench/documents_scale.py` loads ([results](./results.md#load-mix)). It spends: each
 replayed `assistant.ask` calls the server's model, so the run takes a spend cap and
 stops starting requests once the org's recorded provider spend reaches it. Point it at a
-private ClickHouse the run may load, and at a server from source with auth on,
+private ClickHouse the run may load. Start a dedicated server from source with auth on,
 background workers off, `LOOM_EMBEDDING_MODEL=fake-ngram-3072` and
-`LOOM_EMBEDDING_DIM=3072`:
+`LOOM_EMBEDDING_DIM=3072`. Set `LOOM_CH_ANALYSIS_ENABLED=true` on that server for
+the `insights.query` calls in the mix.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
@@ -2531,6 +2628,9 @@ line, rewrites `proofs.json`, and exits 0 when every proof passed, 1 when one fa
 2 when the folder cannot be read or names a cohort its plan lacks. It neither labels
 answers nor writes rows: those stay the run's.
 
+The claim verifier judges a run's answers too: `claim_verifier.py answers --from-run`
+writes them as its `--answers` file ([claim verifier](#claim-verifier)).
+
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic
 fixtures. A refusal names an input by its name, hash and count, never by its content.
@@ -3189,6 +3289,10 @@ follow-up on it, a second bug in another directory of the same repository, the t
 and the first bug again. Before the fourth prompt the runner breaks the test setup, and one of
 the eight notes in the session's memory says how to repair it
 ([what is measured](./methodology.md#sessions-of-five-turns)).
+
+Use a dedicated test server. The plugin arms call `insights.query` to check the first
+`context.pack` result. Start the offline server with `LOOM_CH_ANALYSIS_ENABLED=true`.
+The `settings` command for a paid run prints that line for the test stack's `.env`.
 
 The offline run needs a server from this checkout with auth on, whose `LOOM_JWT_SECRET` and
 `LOOM_CH_*` are in this shell too, `node`, and the agent client. It takes the made-up chain of

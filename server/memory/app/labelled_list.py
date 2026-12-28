@@ -49,7 +49,7 @@ from server.memory.api.models_declassify import (
     LapsedEntry,
 )
 from server.memory.api.models_labels import DISCLOSE_ITEMS_MAX
-from server.memory.app import disclosure, read_receipts
+from server.memory.app import disclosure, publish_requests, read_receipts
 from server.memory.app.declassify import (
     Reader,
     answers_for_target,
@@ -62,6 +62,7 @@ from server.memory.app.declassify import (
 from server.memory.app.labels import parse_ref
 from server.memory.domain.worklist import LABELLED_OUTPUT, Caller, Entry
 from server.memory.store import declassify as store
+from server.observability import degradations
 from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -187,6 +188,8 @@ async def handle_governance_labelled_list(
             raise _refused_label(input.namespace)
         rows, cursor = await (_rows if view == "rows" else _removal_lapsed)(input, reader)
         out.rows, out.next_cursor = rows, cursor
+    elif view == "requests":
+        out.requests = await publish_requests.requests_view(input.org)
     elif view == "target_counts":
         verdict = await authz.row_reach(input.org, input.namespace, Role.ADMIN)
         if verdict is not True:
@@ -549,10 +552,11 @@ async def _disclosures(
     admitted = await namespace_labels.items_admitted(org, every)
     try:
         sources = await item_check.sources_of(org, every)
-    except Exception as e:  # noqa: BLE001 — titles and source names unread: listed as counts
+    except Exception as e:  # noqa: BLE001 — titles and source names unread: the page is noted
         log.warning(
             "disclosures of %s listed without sources: %s", log_value(org), error_summary(e)
         )
+        degradations.partial("governance.labelled_list", "disclosure_sources_unread", e)
         sources = {}
     out: list[DisclosureRow] = []
     for r in page:

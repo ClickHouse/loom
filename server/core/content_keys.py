@@ -36,6 +36,7 @@ from typing import Any
 
 from server.core import hourly_partitions, pg
 from server.core.ch import query_tag
+from server.core.listed_names import quoted_names
 from server.core.seal import SEALED, WRAP_MODE, KeyRef, SealedTable, wrap_key_sql
 
 log = logging.getLogger(__name__)
@@ -136,7 +137,8 @@ async def keys_for(conn: Any, refs: Iterable[KeyRef]) -> dict[KeyRef, bytes]:
     if len(keys) != len(wanted):
         # Only a missing wrap leaves a key unread here: no write of Loom's removes the last.
         unwrapped = sorted({r[0] for r in wanted if r not in keys})
-        raise RuntimeError(f"the orgs {unwrapped} have no wrap in loom.content_key_wraps")
+        named = quoted_names(unwrapped) or f"{len(unwrapped)} of the call's orgs"
+        raise RuntimeError(f"no wrap in loom.content_key_wraps for {named}")
     return keys
 
 

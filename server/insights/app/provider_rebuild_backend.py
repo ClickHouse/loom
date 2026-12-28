@@ -10,6 +10,7 @@ from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.core.vectors.index.domain import RESET_REEMBED
 from server.insights.app.provider_rebuild_batch import PASSAGE_TABLES, TEXT_COLUMNS, RebuildTarget
 from server.insights.app.provider_rebuild_page import rebuild_snapshot_page
@@ -30,7 +31,6 @@ from server.insights.store.provider_verify import verify_reembedded_target
 from server.insights.store.provider_views import capture_rebuild_views, rebind_rebuild_views
 from server.knowledge.app import vector_copy_state
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.domain.vector_copy import CHUNK_SCOPE
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 
 log = logging.getLogger(__name__)
@@ -48,7 +48,7 @@ IVF_SLOTS = (
 # The memory rows that name an `ivf` scope's generation: its memories' and its chunks'.
 MEMORY_IVF_SLOTS = (
     methods.slot("generation", "memory"),
-    methods.slot("generation", "memory", CHUNK_SCOPE),
+    methods.slot("generation", "memory", CHUNKS_SCOPE),
 )
 
 _INDEX_RESET_ACTOR = "process:embedding-rebuild"

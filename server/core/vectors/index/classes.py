@@ -33,6 +33,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, get_args
 
+from server.core import label_scope
 from server.core.datetimes import as_aware_utc
 from server.core.vectors import code_tables
 from server.core.vectors.index.domain import IndexSpec
@@ -514,6 +515,31 @@ CLASS_TABLES: Final[Mapping[VectorClass, tuple[ClassTables, ...]]] = MappingProx
         "other": _shared("other", "categories", "query_nodes"),
     }
 )
+# The memory class's scopes. `private` and `shared` take a method each; their rows are
+# partitions of one graph table. `chunks`, the namespace's memory chunks, takes the
+# method they name (`chunks_method`), and no set writes it.
+MEMORY_SCOPES: Final = ("private", "shared")
+CHUNKS_SCOPE: Final = "chunks"
+# The scope of a namespace's derived shadow (`naming.shadow_of`), whose rows a reader
+# reads by their label set. Its slots are its target's, under this scope; its rows are
+# the shadow's own. Only a class with a base table a shadow row is written to has one:
+# those that carry the label set of a derived row (`label_scope.DEPENDENT_TABLES`).
+DERIVED_SCOPE: Final = "derived"
+SHADOWED_TABLES: Final[tuple[tuple[VectorClass, str], ...]] = tuple(
+    (cls, t.base)
+    for cls, tables in CLASS_TABLES.items()
+    for t in tables
+    if t.base in label_scope.DEPENDENT_TABLES
+)
+SHADOWED_CLASSES: Final[frozenset[VectorClass]] = frozenset(cls for cls, _ in SHADOWED_TABLES)
+# The order `chunks_method` picks in.
+CHUNKS_ORDER: Final[tuple[Method, ...]] = ("hnsw", "ivf", "codes_first", "exact")
+
+
+def chunks_method(private: Method, shared: Method) -> Method:
+    """The method of a namespace's memory chunks: the first of `CHUNKS_ORDER` that either
+    memory scope is configured with."""
+    return next(m for m in CHUNKS_ORDER if m in (private, shared))
 
 
 def class_of(table: str, column: str = "embedding") -> VectorClass:
@@ -612,7 +638,7 @@ def scanned_columns(cls: VectorClass) -> list[tuple[str, str]]:
     scan method: the copy of a class whose copy holds every namespace's vectors but those it
     leaves out (`WHOLE_COPY_CLASSES`: the documents' `chunk_ivf`), whose base table a scan
     reads only for the namespaces the copy leaves out; else every column of the class but its
-    copies, which hold the rows of `ivf` scopes alone."""
+    copies, which hold the rows of the namespaces with an `ivf` scope alone."""
     tables = CLASS_TABLES[cls]
     if cls in WHOLE_COPY_CLASSES:
         return [(t.copy.removeprefix("loom."), "embedding") for t in tables if t.copy]

@@ -193,9 +193,10 @@ def test_the_audit_log_pages_in_its_tables_order_a_requests_rows_together(limit:
         assert len(tied) in (0, 2)
 
 
-def test_a_subject_read_leaves_out_the_rows_naming_an_earlier_needle() -> None:
-    """A user's audit rows match the id as a substring: a row that also names an id read
-    before it was served under that one."""
+def test_a_subject_read_holds_each_row_whose_stored_subject_holds_the_needle() -> None:
+    """A user's audit rows match the id as a substring of the stored subject, so a row
+    naming an id that holds another matches both reads. The export decides which read
+    serves it, on the subject as its caller is answered it (`handlers._user_audit_page`)."""
     ch = _audit_ch(
         [
             ("eng", "memory.set", "2026-01-01 00:00:01", "r1", "ana"),
@@ -204,15 +205,13 @@ def test_a_subject_read_leaves_out_the_rows_naming_an_earlier_needle() -> None:
         ]
     )
 
-    async def read(needle: str, earlier: list[str]) -> list[str]:
-        got = await exports.export_audit_by_subject_substring(
-            ORG, needle, limit=10, earlier=earlier, ch=ch
-        )
+    async def read(needle: str) -> list[str]:
+        got = await exports.export_audit_by_subject_substring(ORG, needle, limit=10, ch=ch)
         return sorted(r["request_id"] for r in got)
 
-    assert asyncio.run(read("ana", [])) == ["r1", "r2"]
-    assert asyncio.run(read("ana.ruiz", ["ana"])) == []
-    assert asyncio.run(read("bo", ["ana"])) == ["r3"]
+    assert asyncio.run(read("ana")) == ["r1", "r2"]
+    assert asyncio.run(read("ana.ruiz")) == ["r2"]
+    assert asyncio.run(read("bo")) == ["r3"]
 
 
 @pytest.mark.parametrize("limit", [1, 2, 3])

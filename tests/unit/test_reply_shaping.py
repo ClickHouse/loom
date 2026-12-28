@@ -587,7 +587,14 @@ def test_a_projected_document_read_keeps_the_label_of_a_labelled_document(
         return answer.model_dump(mode="json")
 
     labelled = served(LabelView(namespaces=["hr"]))
-    assert labelled["label"] == {"namespaces": ["hr"], "person_only": False, "lapsed": []}
+    assert labelled["label"] == {
+        "namespaces": ["hr"],
+        "person_only": False,
+        "lapsed": [],
+        "can_disclose": False,
+        "disclosure_target": None,
+        "can_share": False,
+    }
     assert labelled["title"] == "Refunds" and "content" not in labelled
     assert "label" not in served(None)
 

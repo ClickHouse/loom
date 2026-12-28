@@ -195,8 +195,13 @@ async def test_a_session_end_flush_leaves_the_observation_deleted_after_it_read_
 ) -> None:
     """Fails when one expired observation keeps the rest of its write from the extraction
     worker."""
+
+    async def no_captures_left(**_scope: str) -> None:
+        pass
+
     await world.store(memory_type="episodic", tags=[OBSERVATION_TAG])
     world.monkeypatch.setattr(observe, "get_client", lambda: world.ch)
+    world.monkeypatch.setattr(observe.capture_landing, "land_session", no_captures_left)
     world.deleted_after((memory_repo, "get_many_by_keys"))
     out = await observe.handle_observe_crystallize(ObserveCrystallizeInput(**_ID))
     assert out.enqueued == 2 and world.reads == 2

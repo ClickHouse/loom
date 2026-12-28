@@ -19,8 +19,9 @@ export interface CorrectedFields {
   decision_maker?: string;
 }
 
-/** The people fields a review stored, and which of them name no person: neither an email of
- *  someone with a Loom account nor a person's address named them (`DecisionPeopleAnswer`). */
+/** The people fields a review stored, and which of them name no person: neither an email a
+ *  Loom account holds verified nor a person address the caller reads named them
+ *  (`DecisionPeopleAnswer`). */
 export interface ReviewedPeople extends DecisionPeople {
   unlinked?: ("decision_maker" | "owner")[];
 }

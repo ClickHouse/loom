@@ -18,8 +18,10 @@ live server also sends them and deletes them with what it purges or a privacy re
 takes (`links_ready`), since an older build's purge and privacy cascade leave them. An
 older build writes a decision's record without the removals its row carries, so a decision
 carries removals only once every live server keeps them on its record (`removals_ready`).
-Each answer is the cached fleet read (`instances.fleet_at_cached`): an unread fleet answers
-no.
+A removal strips a version for its remaining sources to state again only once every live
+server holds the re-derivation table and serves a stripped version as one being updated
+(`rederive_ready`); before, such a version is purged. Each answer is the cached fleet
+read (`instances.fleet_at_cached`): an unread fleet answers no.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from server.core import instances
 from server.erasure.domain.scopes import PERSON_DECISION_MIGRATION
 from server.memory.domain.decision_categories import DECISION_CATEGORIES_MIGRATION
 from server.memory.domain.decision_lineage_links import DECISION_LINKS_MIGRATION
+from server.memory.domain.decision_rederive import DECISION_REDERIVE_MIGRATION
 from server.memory.domain.decision_schema import (
     DECISION_LINEAGE_MIGRATION,
     DECISION_REMOVALS_MIGRATION,
@@ -77,3 +80,10 @@ async def removals_ready() -> bool:
     """Whether every live server writes a decision's record and field rows with the
     removals its row carries, so a rewrite of the decision keeps them on its record."""
     return await instances.fleet_at_cached(DECISION_REMOVALS_MIGRATION)
+
+
+async def rederive_ready() -> bool:
+    """Whether every live server holds `loom.decision_rederivations`, serves a stripped
+    version as one being updated and refuses its review, so a removal may strip a version
+    for its remaining sources to state again."""
+    return await instances.fleet_at_cached(DECISION_REDERIVE_MIGRATION)
