@@ -1,5 +1,5 @@
 import userEvent from "@testing-library/user-event";
-import { cleanup, fireEvent, render, screen, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../api", async (importOriginal) => ({
@@ -170,7 +170,21 @@ describe("Health's decision mining spend section", () => {
     useStore.setState({ whoami: null, identity: null, myNamespaces: null });
   });
 
-  it("?tab=mining_spend opens Is it working scrolled to the section", () => {
+  it("waits for the section to open before reading the org's spend", async () => {
+    as(["ORG_ADMIN"]);
+    render(<Health />);
+    const toggle = screen.getByRole("button", { name: "Decision mining spend" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    // useAbortableEffect schedules the initial read in a microtask.
+    await act(async () => {});
+    expect(listCostRollup).not.toHaveBeenCalled();
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText("No decision mining spend in the last 7 days.")).toBeVisible();
+    expect(listCostRollup).toHaveBeenCalledTimes(1);
+  });
+
+  it("?tab=mining_spend opens Is it working scrolled to the section", async () => {
     as(["ORG_ADMIN"]);
     window.history.replaceState(null, "", "/admin/health?tab=mining_spend");
     const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
@@ -178,7 +192,11 @@ describe("Health's decision mining spend section", () => {
     expect(screen.getByRole("tab", { name: "Is it working" })).toHaveAttribute("aria-selected", "true");
     expect(scrolled.mock.contexts).toEqual([screen.getByRole("region", { name: "Decision mining spend" })]);
     expect(screen.getByText(/A source that spends its daily budget queues the rest for the next day/)).toBeVisible();
-    expect(screen.getByText(/uploaded files spend the deployment's daily budget: raise it, or turn off/)).toBeVisible();
+    expect(screen.getByText(/mining options to raise its budget or narrow what it mines/)).toBeVisible();
+    expect(screen.getByText(/Uploaded files use the deployment's daily budget/)).toBeVisible();
+    expect(screen.getByText(/raise it or turn off Mine uploads for the namespace/)).toBeVisible();
+    expect(await screen.findByText("No decision mining spend in the last 7 days.")).toBeVisible();
+    expect(listCostRollup).toHaveBeenCalledTimes(1);
   });
 
   // Fails when the org's spend shows to, or is read for, a role without the org admin claim.

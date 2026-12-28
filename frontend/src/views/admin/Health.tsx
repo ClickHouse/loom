@@ -344,16 +344,7 @@ export function Health() {
                 <ProjectionFailuresPanel />
               </Section>
             )}
-            {seesOrg && (
-              <Section
-                id="mining_spend"
-                title="Decision mining spend"
-                about="What mining decisions from each source cost over the last 7 days, in UTC. A source that spends its daily budget queues the rest for the next day: raise its budget or narrow what it mines with knowledge.source.update and its mining options. A namespace's uploaded files spend the deployment's daily budget: raise it, or turn off the namespace's Mine uploads."
-                arrived={arrived("mining_spend")}
-              >
-                <DecisionMiningSpendPanel />
-              </Section>
-            )}
+            {seesOrg && <MiningSpendSection arrived={arrived("mining_spend")} />}
             <RepairsSection unavailable={repairsReason} arrived={arrived("repairs")} />
           </div>
         </Tabs.Content>
@@ -434,6 +425,23 @@ function Section({
       <p className="m-0 mb-3 text-sm text-text-muted">{about}</p>
       {children}
     </section>
+  );
+}
+
+function MiningSpendSection({ arrived }: { arrived: boolean }) {
+  const [open, setOpen] = useState(arrived);
+  return (
+    <Section
+      id="mining_spend"
+      title="Decision mining spend"
+      about="Decision mining costs by source over the last 7 days (UTC). A source that spends its daily budget queues the rest for the next day. Use the source's mining options to raise its budget or narrow what it mines. Uploaded files use the deployment's daily budget. Ask an operator to raise it or turn off Mine uploads for the namespace."
+      arrived={arrived}
+      fold={{ open, onToggle: () => setOpen((v) => !v), controls: "health-mining-spend-body" }}
+    >
+      <div id="health-mining-spend-body" hidden={!open}>
+        {open && <DecisionMiningSpendPanel />}
+      </div>
+    </Section>
   );
 }
 

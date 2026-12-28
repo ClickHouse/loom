@@ -3648,8 +3648,9 @@ with the same badges; a badge whose read fails is hidden.
 **Health** answers two questions, one tab each. **Is it working** holds what an admin acts
 on: **Background workers** (for a platform admin), **Writes not fully indexed** (the
 projection failures, for an org admin), **Decision mining spend** (for an org admin) and
-**Repairs**. **Decision mining spend** reads the ledger once for the org: what mining
-decisions from each source cost today and over the last 7 days, in UTC, and its
+**Repairs**. **Decision mining spend** reads the org's ledger when you expand it or follow
+a link to the section. It shows what mining decisions from each source cost today and
+over the last 7 days, in UTC, and its
 **Document runs** (the worker's ledger rows: one per run on a document that spent, a failed
 try's included, whatever model calls it made), with an **All sources** row first, a
 namespace's uploads as `Uploaded files in <namespace>`

@@ -262,8 +262,11 @@ describe("with no namespace picked", () => {
     // An org admin opens on Is it working, where the projection failures are.
     render(<Health />);
     // The org is the scope: badged, each row's namespace named, and Retry says how far it reaches.
-    const table = await screen.findByRole("table", { name: "Projection failures" });
-    expect(screen.getByText("organization")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Decision mining spend" }));
+    expect(await screen.findByText("No decision mining spend in the last 7 days.")).toBeVisible();
+    const panel = within(screen.getByRole("region", { name: "Writes not fully indexed" }));
+    const table = await panel.findByRole("table", { name: "Projection failures" });
+    expect(panel.getByText("organization")).toHaveTextContent("organization acme");
     expect(within(table).getAllByText("Namespace").length).toBeGreaterThan(0);
     expect(within(table).getAllByText("team").length).toBeGreaterThan(0);
     await user.click(screen.getByRole("button", { name: "Retry failures across the org" }));
@@ -307,8 +310,9 @@ describe("with no namespace picked", () => {
     });
     answers = { "ops.projection_failures.list": { rows: [] } };
     render(<Health />);
-    expect(await screen.findByText("No write in the org is waiting on a projection.")).toBeInTheDocument();
-    expect(screen.getByText("organization")).toHaveTextContent("organization acme");
+    const panel = within(screen.getByRole("region", { name: "Writes not fully indexed" }));
+    expect(await panel.findByText("No write in the org is waiting on a projection.")).toBeInTheDocument();
+    expect(panel.getByText("organization")).toHaveTextContent("organization acme");
   });
 
   it("Usage reads an org admin's usage by namespace across the org, the one breakdown it offers", async () => {
