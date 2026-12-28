@@ -573,6 +573,7 @@
  "content_embedding_previous_base_url": "",
  "content_embedding_previous_model": "",
  "content_embedding_provider": "",
+ "content_erasure_page_versions": 1000,
  "content_exhaustive_rows": 1100000,
  "content_glossary_names_max": 8,
  "content_hedge_min_samples": 20,

@@ -191,7 +191,10 @@ bug leaves.
    that acts on a stored version is refused for one whose newest head is `withdrawn` or
    `taken_back`, as for a version with no head, and refused `HeadMoved` unless the head it
    read is of that version: a row of another version would sort above the head and replace
-   it.
+   it. A document's head is the newest row of its newest version, as readers take it, so an
+   erasure step's row of an older version leaves it in place; a write built on an `erased`
+   head read the document after its erasure, and is refused only for its own revision or
+   hash.
 2. **Keys and holds.** One Postgres statement reads the key that seals each write's new
    version, the keys of the stored versions the batch opens and the namespace's active
    holds (`source_keys.batch_keys`; a mirror's are its namespace's, projected to their
@@ -253,6 +256,11 @@ or moves one to another access group marks its namespace for the recount of `ter
 that fails leaves the batch to the holder's close, which marks it, and the write is
 answered. The recount counts only versions whose newest head is `live`. Every insert names
 no `ins_time`, which the server sets, and none is a mutation or a lightweight delete.
+
+An erasure step sends two kinds of entry (`content_batch.ERASURE_OPS`): an `erased` head,
+which keeps the version's keys, address, revision and content hashes and nothing else of
+its row, and a scrub, a head row of the version in its state that sets only the person
+columns it names to `<erased>` ([erasure](content-shards.md#erasure)).
 
 ## Embedding
 

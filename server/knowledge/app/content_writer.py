@@ -1078,7 +1078,7 @@ async def _plan(
     built.rows["vectors"] += [_vector_row(b, v) for v in kept]
     again = vector_lists.recoded(written, heads)
     await _code(b, shard, built, again, vector_lists.group_of(written, heads))
-    erasure = bool(todo) and all(e.op is Op.ERASE for e in todo)
+    erasure = bool(todo) and all(e.erasure for e in todo)
     return results, landed, _Plan(shard, built, version, erasure, kept)
 
 
@@ -1273,7 +1273,7 @@ def _key_gone(b: Bucket, e: Entry, own: Sequence[StoredHead], keys: source_keys.
     again. An erasure step needs none."""
     if e.op is Op.WRITE:
         return _address(b, e) not in keys.sealing
-    if e.op is Op.ERASE or not e.sealed:
+    if e.erasure or not e.sealed:
         return False
     return _document_key(b, _version(own, e.content_version), keys) is None
 
@@ -1611,7 +1611,8 @@ def _head_change(
 ) -> None:
     """A head change of a stored version: one head row, in the state its op writes. A
     metadata change keeps the version's rows, an access-group move included; a restore
-    that carries its segments indexes them again."""
+    that carries its segments indexes them again. An erasure's head keeps no key, group
+    or person (`cb.ERASED_COLUMNS`), and a scrub's sets the person columns it names."""
     h = _version(own, e.content_version)
     extra: dict[str, Any] = dict(e.head)
     reindexes = e.op is Op.RESTORE and bool(e.segments)
@@ -1624,10 +1625,10 @@ def _head_change(
             # bucket's: a change of bucket count may have given the document to it.
             extra["writer_bucket"] = b.bucket
     if e.op is Op.ERASE:
+        extra.update(cb.ERASED_COLUMNS)
         extra["erased_hashes"] = sorted({*h.erased_hashes, *e.erased_hashes})
     if e.sealed and (key := _document_key(b, h, keys)) is not None:
-        # Step 2 refused a head change whose key was not read; an erasure step keeps the
-        # stored `enc`.
+        # Step 2 refused a head change whose key was not read.
         extra["enc"] = _sealed_head(b, e, key, e.content_version)
     state = cb.STATE_OF[e.op] or h.state
     built.rows["heads"].append(_moved(b, h, version, state, extra))
