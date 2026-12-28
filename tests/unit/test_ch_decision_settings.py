@@ -2491,6 +2491,22 @@ _PLACING = decision_lineage_write.PlaceContext(
 )
 
 
+async def _emptied_decision_vectors(client: _SettingsRecorder) -> None:
+    """The head read of an emptied decision, then the listing of the vectors it retires."""
+    head = {**_HEAD.model_dump(), "memory_id": "m1", "memory_key": _DECISION[4], "value": '""'}
+    one = client.query_one
+
+    async def query_one(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> dict[str, Any]:
+        await one(sql, params, settings, **kw)
+        return head
+
+    client.query_one = query_one  # type: ignore[method-assign,assignment]
+    await decision_current._retire_emptied("acme", "team", _DECISION[4])
+    assert len(client.sent) > 1, "the head read alone: no vector was listed"
+
+
 async def _placement_target(client: _SettingsRecorder) -> None:
     """A placement's read of its target again under the decision's lease: the writer read
     answers the extractor, the head read the row the search found and the record read the
@@ -3951,6 +3967,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision versions a retire tombstones": lambda c: decision_current.held_versions(
         "acme", "team", _DECISION[4]
     ),
+    "vectors of a decision left stating nothing": _emptied_decision_vectors,
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",
