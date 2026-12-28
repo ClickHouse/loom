@@ -383,11 +383,19 @@ def test_the_reconcile_runs_as_a_job_built_from_the_workers_pod_template(
     assert (cell.logs / "reconcile.log").read_text() == "applied"
 
 
+def test_a_cell_with_one_web_pod_is_refused(
+    cell: hosted.HostedDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cell, "pod_names", lambda _component: ["loom-web-a"])
+    with pytest.raises(hosted.GateError, match="1 web pods, and F4 needs two"):
+        cell.eraser_pods()
+
+
 async def test_f4_sends_its_erasures_alone_to_named_pods(
     cell: hosted.HostedDeployment, kube: _Kube, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """All to the pod the kill deletes, but the second contended one, since a pod runs its
-    sagas one at a time; the quiet ones once both contended sagas are registered."""
+    """All to the pod the kill deletes, but the second contended one, since two
+    requests to one pod can meet the same process, which runs one saga at a time; the quiet ones once both contended sagas are registered."""
     runner = _runner(cell, tmp_path)
     sent: list[tuple[str, str, str | None]] = []
 

@@ -201,6 +201,13 @@ class HostedDeployment(Deployment):
     def pod_names(self, component: str | None = None) -> list[str]:
         return [p["metadata"]["name"] for p in self.pods(component)]
 
+    def eraser_pods(self) -> tuple[str, str]:
+        """The web pods F4 sends its erasures to: the one the kill deletes and another."""
+        names = self.pod_names("web")
+        if len(names) < 2:
+            raise GateError(f"the cell runs {len(names)} web pods, and F4 needs two")
+        return names[0], names[-1]
+
     def pod_url(self, name: str) -> str:
         (pod,) = [p for p in self.pods("web") if p["metadata"]["name"] == name]
         return f"http://{pod['status']['podIP']}:7777"
@@ -391,6 +398,7 @@ class HostedDeployment(Deployment):
         )
         if not self.lease_ttl_s:
             raise GateError("the cell holds no workers lease: no workers pod has run")
+        self.eraser_pods()  # F4 is the last fault, so a cell too small for it stops here
         # The planner's count, which a loaded table's last analyze keeps.
         self.documents = max(
             0,
@@ -852,15 +860,13 @@ class HostedRunner(Runner):
 
     async def erase_f4(self) -> None:
         """F4's erasures, sent to one web pod by its address, so one deletion ends their
-        sagas; the workers' erasure recovery resumes them. A pod runs its sagas one at a
-        time, so the second contended erasure goes to another pod. Only the erasures and
-        their follow-up reads go to a named pod: the workload keeps the Service."""
-        pods = await self.blocking(self.d.pod_names, "web")
-        if len(pods) < 2:
-            raise GateError(f"F4: the cell runs {len(pods)} web pods, and the step needs two")
-        self.eraser = pods[0]
+        sagas; the workers' erasure recovery resumes them. A web process runs its sagas one
+        at a time, and two requests to one pod can meet the same process, so the second
+        contended erasure goes to another pod. Only the erasures and their follow-up reads
+        go to a named pod: the workload keeps the Service."""
+        self.eraser, second = await self.blocking(self.d.eraser_pods)
         self.wl.named["eraser"] = await self.blocking(self.d.pod_url, self.eraser)
-        self.wl.named["eraser 2"] = await self.blocking(self.d.pod_url, pods[-1])
+        self.wl.named["eraser 2"] = await self.blocking(self.d.pod_url, second)
         await self._send_f4("eraser", "eraser 2")
         self.fact("eraser", self.eraser)
 
