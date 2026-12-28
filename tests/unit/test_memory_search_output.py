@@ -5598,7 +5598,7 @@ async def test_a_parked_page_reads_its_upstream_notes_beside_its_guidance(
 
 
 @pytest.mark.usefixtures("pages")
-async def test_a_parked_page_reads_the_upstream_notes_of_the_rows_it_serves(
+async def test_a_parked_page_reads_the_upstream_notes_of_the_rows_it_can_serve(
     world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.memory.app.search import output
