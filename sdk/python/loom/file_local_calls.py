@@ -163,7 +163,12 @@ def _mapping_writes(mapping: ast.expr, field: str) -> Iterator[tuple[ast.expr | 
 
 def _writes(tree: ast.Module) -> set[str]:
     """Unknown writes through aliases affect the whole package, unless the receiver is local."""
-    fields = set()
+    # A base class can choose a metaclass for its subclasses or be replaced outright.
+    fields = {
+        cls.name + "::*"
+        for cls in tree.body
+        if isinstance(cls, ast.ClassDef) and (cls.keywords or cls.decorator_list)
+    }
     instances = _instances(tree)
     names = _bindings(tree)
     classes = {
@@ -239,14 +244,30 @@ def _calls(fn: ast.FunctionDef) -> Iterator[tuple[str, str]]:
 
 
 def _bases(tree: ast.Module, parents: dict[str, set[str]]) -> None:
-    for cls in tree.body:
-        if isinstance(cls, ast.ClassDef):
-            for base in cls.bases:
-                while isinstance(base, ast.Subscript):
-                    base = base.value
-                if isinstance(base, (ast.Name, ast.Attribute)):
-                    name = base.id if isinstance(base, ast.Name) else base.attr
-                    parents.setdefault(cls.name, set()).add(name)
+    """Keep possible base names, including direct aliases, only to disqualify calls."""
+
+    def remember(name: str, value: ast.expr) -> None:
+        while isinstance(value, ast.Subscript):
+            value = value.value
+        if isinstance(value, (ast.Name, ast.Attribute)):
+            target = value.id if isinstance(value, ast.Name) else value.attr
+            parents.setdefault(name, set()).add(target)
+
+    for node in tree.body:
+        match node:
+            case ast.ClassDef(name, bases):
+                for base in bases:
+                    remember(name, base)
+            case ast.ImportFrom(_, aliases):
+                for alias in aliases:
+                    if alias.asname:
+                        parents.setdefault(alias.asname, set()).add(alias.name)
+            case ast.Assign(targets, value):
+                for item in targets:
+                    if isinstance(item, ast.Name):
+                        remember(item.id, value)
+            case ast.AnnAssign(ast.Name(name), _, value) if value:
+                remember(name, value)
 
 
 def _hidden(caller: _Declaration, parents: Mapping[str, set[str]], writes: set[str]) -> bool:
@@ -262,6 +283,8 @@ def _hidden(caller: _Declaration, parents: Mapping[str, set[str]], writes: set[s
             return True
         seen.add(name)
         pending.extend(parents.get(name, ()))
+        if len(seen) + len(pending) > 128:
+            return True
     return False
 
 
@@ -277,12 +300,17 @@ def candidates(
     roots = {_package(p) for p in paths}
     packages: dict[str, set[str]] = {root: set() for root in roots}
     parents: dict[str, set[str]] = {}
+    instance_writes: set[str] = set()
     try:
         # An imported sibling can patch a helper without declaring any symbols.
-        for path in sorted(p for p in sources if _package(p) in roots):
+        for path in sorted(sources):
             if path not in trees:
                 trees[path] = ast.parse(sources[path])
-            packages[_package(path)].update(_writes(trees[path]))
+            writes = _writes(trees[path])
+            if _package(path) in packages:
+                packages[_package(path)].update(writes)
+            # Base classes can live outside the package containing the call.
+            instance_writes.update(attr for attr in writes if "::" in attr)
             _bases(trees[path], parents)
         for root in roots:
             packages[root].update(_scope(trees[root]).redirected)
@@ -302,7 +330,7 @@ def candidates(
     result = []
     for caller, body in functions.items():
         root = _package(caller.path)
-        if _hidden(caller, parents, packages[root]):
+        if _hidden(caller, parents, instance_writes):
             continue
         for module, name in _calls(body):
             target = targets.get((root, module, name))

@@ -281,8 +281,9 @@ partial link data or a directory filter disables this check.
 
 This is a static check. The client does not run package code or predict
 how an application changes a class at runtime. Without a server link,
-it skips decorated classes, classes with a custom metaclass and methods
-that an assignment to a dynamically named instance attribute could hide.
+it skips a class if it finds decorators or a custom metaclass on that
+class or its visible bases. It also skips a method if it finds an
+assignment to a dynamically named instance attribute that could hide it.
 Use live search when the client cannot establish the call.
 
 In a JavaScript or TypeScript listing, the same option can also locate a

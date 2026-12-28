@@ -391,3 +391,37 @@ class Intermediate(Base):
 class Thumbnail(Intermediate):"""
     files[results._RENDER] = files[results._RENDER].replace("class Thumbnail:", classes)
     _declines(files, results._QUERY)
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "from .base import Base as Parent",
+        "from .base import Base\nParent = Base",
+        "from .base import Base as Original\nParent: type = Original",
+        "from . import base\nParent = base.Base",
+    ],
+)
+def test_an_alias_cannot_hide_an_inherited_write(binding: str) -> None:
+    files = _package(results._FILES)
+    files["lib/base.py"] = """class Base:
+    def __init__(self):
+        key = 'show'
+        setattr(self, key, other)
+"""
+    files[results._RENDER] = files[results._RENDER].replace(
+        "class Thumbnail:", binding + "\nclass Thumbnail(Parent):"
+    )
+    _declines(files, results._QUERY)
+
+
+@pytest.mark.parametrize(
+    "declaration", ["@replace\nclass Parent:", "class Parent(metaclass=Meta):"]
+)
+def test_an_indirect_base_can_change_the_method_during_class_creation(declaration: str) -> None:
+    files = _package(results._FILES)
+    files["shared/base.py"] = declaration + "\n    pass\n"
+    files[results._RENDER] = files[results._RENDER].replace(
+        "class Thumbnail:", "from shared.base import Parent as Alias\nclass Thumbnail(Alias):"
+    )
+    _declines(files, results._QUERY)
