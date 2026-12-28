@@ -8,6 +8,7 @@
 - the worker renews a job at its turn, drops one whose content is now refused, and leaves
   one it lost to its lease;
 - a status read shows a job as a queue row; an id that is not a queue id names none;
+  a session waits while a job its caller queued is open;
 - the first boot's step copies the open requests a bounded page at a time;
 - a session erasure deletes the session's jobs under the Postgres authority alone.
 
@@ -18,7 +19,9 @@ Postgres in tests/integration/test_extraction_jobs_pg.py.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -27,17 +30,19 @@ from uuid import UUID
 
 import pytest
 
+from server.auth.context import current_auth
 from server.core import jobs, mode_steps, pg
 from server.erasure.app import saga, saga_steps
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import census, steps_pg
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.memory.api.models_bulk import MemorySetFromMessagesInput, _Message
 from server.memory.app import extraction_boot, pending_evidence
 from server.memory.app import extraction_queue as q
 from server.memory.store import pg_extraction_jobs as pg_jobs
 from server.memory.store import refusals
 from server.memory.workers import extraction_queue as worker
+from tests.unit.session_reach_fakes import everyone, kept_since, mine_only, reader_of
 
 JOB_ID = UUID("00000000-0000-4000-8000-0000000000ab")
 OTHER_ID = UUID("00000000-0000-4000-8000-0000000000cd")
@@ -525,8 +530,18 @@ async def test_pending_evidence_reads_the_identity_s_open_jobs(
         return [{"id": JOB_ID, "session_id": "s1", "request": request, "created_at": NOW}]
 
     monkeypatch.setattr(pg_jobs, "pending_requests", _pending)
-    got = await pending_evidence.pending_batches(org="o", namespace="n", agent="*", user_id="-")
-    assert asked == [{"agent": None, "user_id": None, "limit": 20}]
+    reach = everyone("n")
+    got = await pending_evidence.pending_batches(
+        org="o",
+        namespace="n",
+        scope=WHOLE_NAMESPACE,
+        reach=reach,
+        held_out=True,
+        agent="*",
+        user_id="-",
+    )
+    scoped = {"agent": None, "user_id": None, "scope": WHOLE_NAMESPACE, "reach": reach}
+    assert asked == [{**scoped, "held_out": True, "limit": 20}]
     assert got == [
         {
             "queue_id": JOB_ID.hex,
@@ -537,6 +552,166 @@ async def test_pending_evidence_reads_the_identity_s_open_jobs(
     ]
     turns = pending_evidence.rank_pending_turns("Which week was Lisbon", got, max_turns=1)
     assert turns and "Lisbon" in turns[0].content
+
+
+def _compared(statement: str, args: tuple[Any, ...], column: str) -> list[Any]:
+    """The values `statement` compares `column` with, in the order it names them."""
+    numbers = re.findall(rf"{re.escape(column)} = (?:ANY\()?\$(\d+)", statement)
+    return [args[int(n) - 1] for n in numbers]
+
+
+@pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
+async def test_the_pending_read_chooses_jobs_inside_the_read_scope_and_the_session_reach(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch, recording: bool
+) -> None:
+    """The statement that chooses an ask's waiting jobs binds what the ClickHouse
+    authority's binds: the user and the session a token is bounded to, and the caller's
+    session reach, compared with the owner each job's request was stamped with, else its
+    enqueuer. Fails when a token bounded to its session chooses the same user's other
+    sessions' jobs, or a caller who reads only its own sessions chooses another owner's."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def _fetch(statement: str, *args: Any) -> list[Any]:
+        sent.append((statement, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    with reader_of(monkeypatch, "o", "n", recording=recording) as me:
+        with read_filters_bound(current_auth(), ReadFilters("own_session", "u1", "s1")):
+            read = await pending_evidence.pending_evidence_for(
+                "Which week was Lisbon",
+                org="o",
+                namespace="n",
+                agent=None,
+                user_id="u1",
+                held_out=True,
+            )
+    assert read == []
+    ((statement, args),) = sent
+    chosen = statement.split("(SELECT j.org, j.id FROM loom.jobs j WHERE ", 1)[1]
+    chosen = chosen.split(" ORDER BY ", 1)[0]
+    assert _compared(chosen, args, "session_id") == ["s1"]
+    assert set(_compared(chosen, args, "user_id")) == {"u1"}
+    owner = "COALESCE(NULLIF(j.payload->>'session_owner', ''), j.summary->>'enqueued_by', '')"
+    every, own = (["n"], []) if recording else ([], ["n"])
+    assert _compared(chosen, args, "j.namespace") == ["n", every, own]
+    assert _compared(chosen, args, owner) == [[me]]
+    assert f"{owner} <> ''" in chosen
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["hold_on", "hold_off"])
+async def test_the_pending_read_chooses_no_job_that_declared_external_under_the_hold(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """The statement that chooses an ask's waiting jobs compares the class a job's
+    request declared inside the limited select, as the ClickHouse authority's does,
+    while the ask holds `external` rows out of its pool: a held job is none of the jobs
+    the read is limited to. With the hold off the statement names no class. Fails when
+    the hold is read after the limit, where held jobs fill it."""
+    sent: list[str] = []
+
+    async def _fetch(statement: str, *args: Any) -> list[Any]:
+        sent.append(statement)
+        return []
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    with reader_of(monkeypatch, "o", "n", recording=True):
+        read = await pending_evidence.pending_evidence_for(
+            "Which week was Lisbon",
+            org="o",
+            namespace="n",
+            agent=None,
+            user_id="u1",
+            held_out=held,
+        )
+    assert read == []
+    (statement,) = sent
+    chosen = statement.split("(SELECT j.org, j.id FROM loom.jobs j WHERE ", 1)[1]
+    chosen = chosen.split(" ORDER BY ", 1)[0]
+    declared = "(j.payload #>> ARRAY['users', j.user_id, 'source_class'])"
+    assert (f" AND {declared} IS DISTINCT FROM 'external'" in chosen) is held
+    assert statement.count("'external'") == int(held)
+    assert statement.count("source_class") == int(held)
+
+
+@pytest.mark.parametrize(
+    ("floor_s", "bound"),
+    [(1_750_000_000, [["n"], [1_750_000_000]]), (0, [])],
+    ids=["window", "no_window"],
+)
+async def test_the_pending_read_chooses_no_job_enqueued_before_the_retention_window(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch, floor_s: int, bound: list[Any]
+) -> None:
+    """The statement that chooses an ask's waiting jobs compares a job's enqueue time
+    with the start of its namespace's retention window, as the ClickHouse authority's
+    compares a batch's, and takes no term and no argument more for a namespace with no
+    window. Fails when a job enqueued before the window is chosen."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def _fetch(statement: str, *args: Any) -> list[Any]:
+        sent.append((statement, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    await pg_jobs.pending_requests(
+        "o",
+        "n",
+        agent=None,
+        user_id=None,
+        scope=WHOLE_NAMESPACE,
+        reach=kept_since(everyone("n"), floor_s),
+        held_out=False,
+        limit=20,
+    )
+    ((statement, args),) = sent
+    chosen = statement.split("(SELECT j.org, j.id FROM loom.jobs j WHERE ", 1)[1]
+    chosen = chosen.split(" ORDER BY ", 1)[0]
+    floors = re.findall(
+        r" AND j\.created_at >= to_timestamp\(COALESCE\("
+        r"\(\$(\d+)::bigint\[\]\)\[array_position\(\$(\d+)::text\[\], j\.namespace\)\], 0\)\)",
+        chosen,
+    )
+    compared = [[args[int(names) - 1], args[int(seconds) - 1]] for seconds, names in floors]
+    assert compared == ([bound] if floor_s else []) and ("created_at" in chosen) == bool(floor_s)
+    assert args == ("o", "n", ["n"], [], [], *bound, 20)
+
+
+@pytest.mark.parametrize(
+    ("mine", "bound"),
+    [(("sa:me", "x\x00"), ([], ["n"], ["sa:me"])), (("x\x00",), ([], [], []))],
+    ids=["one_of_two", "the_only_one"],
+)
+async def test_a_writer_postgres_cannot_store_owns_no_waiting_job(
+    postgres: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    mine: tuple[str, ...],
+    bound: tuple[list[str], list[str], list[str]],
+) -> None:
+    """The statement that chooses an ask's waiting jobs binds the writers of the caller's
+    list that Postgres can store, and a caller left with none reads its own sessions in
+    no namespace. Fails when a writer that holds a NUL reaches Postgres, which refuses the
+    statement and with it the caller's whole waiting read, or when the caller's other
+    writers stop choosing their jobs."""
+    sent: list[tuple[Any, ...]] = []
+
+    async def _fetch(statement: str, *args: Any) -> list[Any]:
+        sent.append(args)
+        return []
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    reach = dataclasses.replace(mine_only("n"), mine=mine)
+    await pg_jobs.pending_requests(
+        "o",
+        "n",
+        agent=None,
+        user_id=None,
+        scope=WHOLE_NAMESPACE,
+        reach=reach,
+        held_out=False,
+        limit=20,
+    )
+    ((*_, every, own, writers, _limit),) = sent
+    assert (every, own, writers) == bound
 
 
 async def test_the_status_statements_read_no_payload(
@@ -576,6 +751,33 @@ async def test_the_status_statements_read_no_payload(
     assert len(sql) == 3 and not [s for s in sql if "payload" in s]
 
 
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_a_session_waits_while_a_job_its_caller_queued_is_open(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch, waiting: bool
+) -> None:
+    """Fails when the Postgres queue's answer for session `s1` reads jobs that ended, or
+    drops the agent, user, session or enqueuer filter. A held job is `ready` with its
+    `held: ` label, so the ready and running jobs are the ones it waits for. Which jobs
+    count, on a database, is `test_extraction_jobs_pg.py`'s."""
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def _fetchval(statement: str, *args: Any) -> bool:
+        asked.append((statement, args))
+        return waiting
+
+    monkeypatch.setattr(pg, "fetchval", _fetchval)
+    assert await q.session_waiting("o", "n", "a", "u1", "s1", enqueued_by="sa:x") is waiting
+    ((statement, args),) = asked
+    filters = (
+        "j.state IN ('ready', 'running')",
+        "j.agent = $3",
+        "j.user_id = $4",
+        "j.session_id = $5",
+        "j.summary->>'enqueued_by' = $6",
+    )
+    assert all(f in statement for f in filters) and args == ("o", "n", "a", "u1", "s1", "sa:x")
+
+
 @pytest.mark.parametrize("field", ["agent", "user_id", "session_id"])
 async def test_a_filter_postgres_cannot_store_reads_nothing(
     postgres: list[Any], monkeypatch: pytest.MonkeyPatch, field: str
@@ -593,7 +795,18 @@ async def test_a_filter_postgres_cannot_store_reads_nothing(
     if field != "session_id":
         named = {k: v for k, v in asked.items() if k != "session_id"}
         assert await q.pending_count(org="o", namespace="n", **named) == 0
-        assert await pending_evidence.pending_batches(org="o", namespace="n", **named) == []
+        waiting = await pending_evidence.pending_batches(
+            org="o",
+            namespace="n",
+            scope=WHOLE_NAMESPACE,
+            reach=everyone("n"),
+            held_out=True,
+            **named,
+        )
+        assert waiting == []
+    session = {"agent": "a", "user_id": "u1", "session_id": "s1", field: "x\x00"}
+    assert await q.session_waiting("o", "n", **session, enqueued_by="sa:x") is False
+    assert await q.session_waiting("o", "n", "a", "u1", "s1", enqueued_by="x\x00") is False
     own = await q.list_own_status(
         org="o", namespace="n", queue_ids=[JOB_ID.hex], enqueued_by="x\x00", scope=WHOLE_NAMESPACE
     )

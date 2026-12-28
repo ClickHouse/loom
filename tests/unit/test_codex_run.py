@@ -48,7 +48,7 @@ def _inp(**kw: Any) -> MemoryListInput:
 @pytest.mark.asyncio
 async def test_a_prefix_listing_names_the_keys_it_hid(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_repo(monkeypatch, visible=0, every=1)
-    out = await mq._handle_memory_list(_inp(prefix="test/x/"))
+    out = await mq._handle_memory_list(_inp(prefix="test/x/"), None)
     assert out.total == 0 and out.hidden == 1
     assert (
         "include_duplicates=true" in out.hidden_hint
@@ -61,7 +61,7 @@ async def test_a_listing_that_shows_keys_pays_no_extra_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _fake_repo(monkeypatch, visible=2, every=3)
-    out = await mq._handle_memory_list(_inp(prefix="test/x/"))
+    out = await mq._handle_memory_list(_inp(prefix="test/x/"), None)
     assert out.hidden == 0 and out.hidden_hint == ""
     assert len(calls) == 2  # total + today only
 
@@ -71,11 +71,11 @@ async def test_no_prefix_or_widened_listing_skips_the_extra_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _fake_repo(monkeypatch, visible=0, every=5)
-    out = await mq._handle_memory_list(_inp())
+    out = await mq._handle_memory_list(_inp(), None)
     assert out.hidden == 0
     n_plain = len(calls)
     out = await mq._handle_memory_list(
-        _inp(prefix="p/", include_duplicates=True, include_superseded=True)
+        _inp(prefix="p/", include_duplicates=True, include_superseded=True), None
     )
     assert out.hidden == 0
     assert len(calls) - n_plain == 2  # total + today only: no third count

@@ -19,7 +19,7 @@ DEFAULT_CHAR_LIMIT = 4096
 
 def _label_fields(
     payload: dict[str, Any],
-    derived_from_run: str | None,
+    derived_from_run: str,
     labels: list[str] | None,
     derived_from_complete: bool,
 ) -> None:
@@ -84,7 +84,7 @@ class WorkingMemoryClient:
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
-        derived_from_run: str | None = None,
+        derived_from_run: str = "",
         labels: list[str] | None = None,
         derived_from_complete: bool = False,
     ) -> dict[str, Any]:
@@ -114,7 +114,7 @@ class WorkingMemoryClient:
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
-        derived_from_run: str | None = None,
+        derived_from_run: str = "",
         labels: list[str] | None = None,
         derived_from_complete: bool = False,
     ) -> dict[str, Any]:
@@ -144,7 +144,7 @@ class WorkingMemoryClient:
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
-        derived_from_run: str | None = None,
+        derived_from_run: str = "",
         labels: list[str] | None = None,
         derived_from_complete: bool = False,
     ) -> dict[str, Any]:

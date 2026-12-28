@@ -27,9 +27,10 @@ from server.core.datetimes import parse_iso_aware
 from server.knowledge.app import read_item, source_sync_notion, source_sync_slack
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
-from server.knowledge.domain import access_list, convert, source_fields
+from server.knowledge.domain import access_list, convert, kinds, source_fields
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.kinds import linear as linear_kind
+from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY
 from server.knowledge.domain.sources import (
     GDRIVE_MIME_TYPES,
     KnowledgeSource,
@@ -142,7 +143,8 @@ async def linear_issue_item(
     team, a private one the source withholds included, it reads `moved` and nothing else,
     and its sync judges the copy. Its revision is the one a turn would stamp the copy with
     (`issue_revision`): it moves when the issue's own change is later than the copy's
-    revision, or a comment's is later than the one the copy recorded (`linear_stored`).
+    revision, or a comment's is later than the one the copy recorded (`linear_stored`),
+    or the source's history fields changed since the copy was written.
     An archived issue reads `gone` on a source that retires archived issues and
     `present`, status `archived`, on one that keeps them. Its text is never read: every
     issue copy holds a revision."""
@@ -170,11 +172,12 @@ async def linear_issue_item(
     if archived and linear_kind.retires_archived(src):
         return ItemRead(state="gone", status="archived")
     commented_at = opts.stored.get("commented_at")
-    revision = _value(linear_kind.issue_revision(state, opts.stored_revision, commented_at))
+    digest = linear_kind.history_digest(kinds.option(src, EVENT_FIELDS_KEY))
+    revision = _value(linear_kind.issue_revision(state, opts.stored_revision, commented_at, digest))
     return ItemRead(
         state="present",
         revision=revision,
-        source_modified_at=parse_iso_aware(revision),
+        source_modified_at=parse_iso_aware(linear_kind.revision_time(revision or "")),
         status="archived" if archived else None,
         permalink=_value(state.get("url")),
     )

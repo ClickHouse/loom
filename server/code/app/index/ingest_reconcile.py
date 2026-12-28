@@ -57,14 +57,13 @@ def _text(row: dict[str, Any], column: str) -> str:
 
 
 def _same_symbol_row(row: dict[str, Any], s: Any) -> bool:
-    """Is the live symbol row still exact for this parse? Same kind AND same
-    span AND same signature — keeping a row on key alone would leave spans
-    stale whenever an edit above the symbol shifted its lines."""
+    """A doc edit can change the symbol preview without moving the definition."""
     return (
         str(row.get("kind")) == s.kind
         and int(row.get("start_line") or 0) == int(s.start_line)
         and int(row.get("end_line") or 0) == int(s.end_line)
         and str(row.get("signature") or "") == str(s.signature or "")
+        and _text(row, "doc_comment") == s.doc_comment
         # A return type the parser now states re-versions the row; a row read without
         # the column (None) counts as unchanged
         and (
@@ -77,10 +76,7 @@ def _same_symbol_row(row: dict[str, Any], s: Any) -> bool:
 def _symbol_as_shipped(row: dict[str, Any], s: Any) -> bool:
     """Snapshot mode: the live symbol row holds every column of the record."""
     return (
-        _same_symbol_row(row, s)
-        and _text(row, "name") == s.name
-        and _text(row, "doc_comment") == s.doc_comment
-        and not _at_other_commit(row, s)
+        _same_symbol_row(row, s) and _text(row, "name") == s.name and not _at_other_commit(row, s)
     )
 
 
@@ -95,10 +91,7 @@ async def _reconcile_symbols(
     *,
     run_symbol: bool,
 ) -> bool:
-    """The symbol stage of `ingest_file`: key-diff the parse's symbols
-    against the live parser-tier rows (kept when kind, span and signature
-    match; rewritten when moved; tombstoned when gone). Returns whether
-    anything was written."""
+    """Reconcile the parsed symbols and report whether any row changed."""
     if not run_symbol:
         return False
     return await write_symbol_diff(repo, org, ns, path, pf.symbols, commit_sha, stats)
@@ -116,9 +109,8 @@ async def write_symbol_diff(
     snapshot: bool = False,
     held_elsewhere: AbstractSet[tuple[str, str]] = frozenset(),
 ) -> bool:
-    """Key-diff the symbols `path` should hold against its live parser-tier rows: a row
-    whose kind, span and signature match is kept, a moved one is rewritten, one the file
-    no longer holds is tombstoned. Of each symbol it reads `qualified_name`, `id`, `name`,
+    """Keep unchanged parser rows, rewrite changed ones and tombstone removed symbols.
+    Of each symbol the diff reads `qualified_name`, `id`, `name`,
     `kind`, `signature`, `return_type`, `start_line`, `end_line` and `doc_comment`.
     Returns whether anything was written.
 
@@ -140,8 +132,7 @@ async def write_symbol_diff(
         if existing_row is not None and same(existing_row, s):
             continue  # unchanged symbol — keep the live row
         if existing_row is not None:
-            # key matches but the span, signature or kind changed (function
-            # moved by an edit above it; parser upgrade): rewrite the row.
+            # The same symbol has a new span or metadata.
             stats.symbols_moved += 1
         else:
             stats.symbol_names_added.append(s.name)

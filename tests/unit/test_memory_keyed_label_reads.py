@@ -110,7 +110,8 @@ async def test_a_bulk_key_read_fetches_its_located_versions_by_names_alone(
     assert [r.memory_key for r in got] == ["k"]
     locate, fetch = ch.calls
     assert TESTS in locate.sql
-    assert NAMES in fetch.sql and "reach_removed" not in fetch.sql
+    # It selects the removals for the label it serves, and tests none.
+    assert NAMES in fetch.sql and "hasAny(reach_removed" not in fetch.sql
     assert fetch.params["lk_n"] == [NS] and "ns" not in fetch.params
 
 
@@ -446,6 +447,29 @@ async def test_a_conflict_names_no_peer_the_scope_hides_under_the_whole_namespac
     named = [readable] if hides else [hidden, readable]
     assert (row["conflict_with"], row["conflict_with_hidden"]) == (named, hides)
     assert [TESTS in c.sql for c in ch.calls[1:]] == ([True] if hides else [])
+
+
+@pytest.mark.parametrize("hides", [False, True])
+async def test_a_proposal_names_no_conflicting_peer_the_scope_hides_under_the_whole_namespace(
+    hides: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `memory.proposals` serves a reader of the whole namespace the id of a
+    conflicting peer its label scope leaves out; with nothing to leave out, the peers are
+    named with no statement."""
+    from server.memory.api.models_proposals import MemoryProposal
+    from server.memory.app import proposals_ops
+
+    hidden, readable = MID, "00000000-0000-0000-0000-000000000002"
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(HIDING, targets=targets) if hides else LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    page = [MemoryProposal(memory_key="k", memory_id=MID, conflict_with=[hidden, readable])]
+    ch = RecordingCH().on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    await proposals_ops._keep_visible_conflicts(ch, ORG, NS, page, WHOLE_NAMESPACE)
+    assert page[0].conflict_with == ([readable] if hides else [hidden, readable])
+    assert [TESTS in c.sql for c in ch.calls] == ([True] if hides else [])
 
 
 async def test_a_duplicate_names_no_canonical_the_scope_hides(

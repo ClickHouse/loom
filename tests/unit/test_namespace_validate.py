@@ -20,14 +20,16 @@ from server.identity.domain import ontology_layers
 from server.memory.app import code_link_reads, event_ref_reads
 from server.operations import toolsets
 from server.transport import mcp_descriptions
+from tests.unit import clickhouse_local
 from tests.unit.event_ref_fakes import marked, repo_entry
 
 _STALE_LINKS = code_link_reads.stale_links  # the real read, before `_no_code_links`
 _SKIP_CAUSE = event_ref_reads.event_stale_skip_cause  # the real one, before `_no_event_refs`
 # the checks read from the code links or the event refs rather than with SQL of their own
 _CODE_LINK_CHECKS = ("code_links_stale", "code_rename_edits", "event_stale")
-# the check read from the namespace's vocabulary, which a report scoped to keys leaves out
-_VOCABULARY_CHECKS = ("ontology_warnings",)
+# the checks read from the namespace's vocabulary, which a report scoped to keys leaves out
+_VOCABULARY_CHECKS = ("ontology_warnings", "types_over_offer")
+_KEYS_SCOPED = [f"{check}: keys_scoped" for check in _VOCABULARY_CHECKS]
 
 
 class _CH:
@@ -279,6 +281,42 @@ def test_divergent_status_joins_on_the_full_identity_and_names_the_reconcile() -
     assert f"USING ({nv._IDENT})" in sql and "session_id" in nv._IDENT
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_unembedded_ages_a_row_from_its_updated_at() -> None:
+    """A key's next value answered `pending` keeps the key's `created_at` and holds a stub
+    with no vector over its old document until its step lands one. The check passes it over;
+    a key whose stub has waited past the grace since its `updated_at` is reported."""
+    hour_ago = "now() - INTERVAL 1 HOUR"
+    memory = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "version, value, created_at, updated_at) VALUES "
+        f"('o', 'ns', 'a', '-', '-', 'revised', 2, 'v2', {hour_ago}, now()), "
+        f"('o', 'ns', 'a', '-', '-', 'stalled', 1, 'v', {hour_ago}, {hour_ago}), "
+        f"('o', 'ns', 'a', '-', '-', 'embedded', 1, 'v', {hour_ago}, {hour_ago})"
+    )
+    vectors = (
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, scope, embedding_model, embedding_dim, created_at, version, "
+        "embed_retry_at) VALUES "
+        f"('o', 'ns', 'a', '-', '-', 'revised', 'private', 'm', 768, {hour_ago}, 1, NULL), "
+        f"('o', 'ns', 'a', '-', '-', 'revised', 'private', 'm', 0, {hour_ago}, 2, "
+        "now64(3) + INTERVAL 10 MINUTE), "
+        f"('o', 'ns', 'a', '-', '-', 'stalled', 'private', 'm', 0, {hour_ago}, 1, NULL), "
+        f"('o', 'ns', 'a', '-', '-', 'embedded', 'private', 'm', 768, {hour_ago}, 1, NULL)"
+    )
+    local = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl_less_vector_codec("memory_embeddings"),
+        memory,
+        vectors,
+    )
+    params: dict[str, Any] = {"org": "o", "lim": 10, "grace": 600, "keys": []}
+    sql = label_scope.fill(nv._CHECKS["unembedded"][2], label_scope.every_row("ns"), params)
+    rows = await local.query_all(sql, params=params)
+    assert [r["memory_key"] for r in rows] == ["stalled"]
+
+
 # ---------------------------------------------------------------------------
 # A report scoped to the keys one session wrote.
 # ---------------------------------------------------------------------------
@@ -398,7 +436,7 @@ async def test_two_hundred_keys_that_fit_one_read_reach_every_check(
     ch = _CH({})
     monkeypatch.setattr(nv, "get_client", lambda: ch)
     out = await nv.handle_namespace_validate(_inp(keys=keys))
-    assert out.keys_scoped == 200 and out.skipped == ["ontology_warnings: keys_scoped"]
+    assert out.keys_scoped == 200 and out.skipped == _KEYS_SCOPED
     assert {f.check for f in out.findings} == {
         *nv._CHECKS,
         *_CODE_LINK_CHECKS,
@@ -480,6 +518,7 @@ async def test_findings_carry_the_contract_and_cite_the_live_revisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     revision = {
+        "namespace": "ns",
         "memory_key": "k1",
         "id": "00000000-0000-0000-0000-000000000001",
         "version": 7,
@@ -892,10 +931,38 @@ async def test_vocabulary_warnings_are_reported_from_the_cached_snapshot(
         "parent_type_chain_broken",
     )
     assert "Accept or restore svc" in sample["text"]
-    assert out.healthy is True and read == [("o", "ns")]
+    # each vocabulary check reads the snapshot, a cache hit after the first
+    assert out.healthy is True and read == [("o", "ns")] * 2
     out = await nv.handle_namespace_validate(_inp(keys=["k"]))
     assert "ontology_warnings" not in {f.check for f in out.findings}
     # The keyed report names the check it left out, and stays complete.
-    assert out.skipped == ["ontology_warnings: keys_scoped"] and out.coverage.complete
+    assert out.skipped == _KEYS_SCOPED and out.coverage.complete
     assert "ontology_warnings" not in out.coverage.rules_run
-    assert read == [("o", "ns")]
+    assert read == [("o", "ns")] * 2
+
+
+@pytest.mark.parametrize(("accepted", "count"), [(21, 1), (20, 0)])
+@pytest.mark.asyncio
+async def test_more_types_than_extraction_offers_warn_once(
+    monkeypatch: pytest.MonkeyPatch, accepted: int, count: int
+) -> None:
+    """`types_over_offer` warns while the namespace accepts more entity types than an input
+    is offered, with the text namespace.list_ontology serves, and only then."""
+    rows = [
+        {"kind": "entity_type", "name": f"type{i:02}", "status": "accepted"}
+        for i in range(accepted)
+    ]
+
+    async def load_snapshot(org: str, namespace: str) -> Any:
+        return ontology_layers.derive(namespace_ontology._BASE, rows)
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load_snapshot)
+    monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
+    out = await nv.handle_namespace_validate(_inp(strict=True))
+    found = next(f for f in out.findings if f.check == "types_over_offer")
+    assert (found.count, found.severity, found.kind) == (count, "warning", "usage_heuristic")
+    assert out.healthy is (count == 0)
+    if count:
+        [sample] = found.samples
+        assert (sample["types_accepted"], sample["offered_per_input"]) == (21, 20)
+        assert sample["text"].startswith("Extraction offers up to 20 types per input")

@@ -800,7 +800,14 @@ resolves the head to its end. Each waits for it up to the `code_ingest` deadline
 a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
 exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
 mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
-loses the lease stops; run it again to resume.
+loses the lease before its last write stops with exit 1; run it again to resume. A backfill
+that loses it while its `--workers` processes retire, as they drain their last writes, waits
+for them: it keeps its exit and says so, unless one of them exits non-zero for a reason
+other than a Ctrl-C or SIGTERM: that fails the run. Under ClickHouse alone a `code.refresh`
+sent while one of these runs holds the lease answers `already_running` and runs no pass; in
+Postgres mode it waits for the lease, and runs none when the run outlasts that wait. With
+the poller off, send the trigger again once the run ends: a push that landed during it stays
+unindexed until the next trigger.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 
@@ -904,9 +911,9 @@ repository whose `pyproject.toml` only serves its test tooling. Add tiers beside
 producer with `scip_extra_producers`. A tier the tree's build files identify, that the entry
 does not select and that has no watermark, is noted in `quality_warnings` with how to select
 it, and keeps that note when it is left out on purpose. A repository added from the
-dashboard keeps the producer it was added with and has no `scip_extra_producers`, so its
-note says that selecting the tiers means removing the repository, which purges its index,
-and adding it again with no producer. Each tier works in its own tree: the named producer
+dashboard keeps the tiers it was added with, so its note says that selecting the tiers
+means removing the repository, which purges its index, and adding it again with no
+producer, or with the tier in `scip_extra_producers`. Each tier works in its own tree: the named producer
 (C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
 `<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that is
 switched off is noted with the variable that turns it on, with or without a watermark. While
@@ -963,7 +970,12 @@ DELETE FROM loom.code_index_state
 WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_py'
 ```
 
-Until that run applies, Python files are read against `scip_commit`, the C++ tier's
+A pass indexing the entry at that moment writes the watermark back, so check the worker's
+log and repeat. The first run logs `code_scip_py_delta: <namespace> full..<commit> applied`.
+A line for the entry after the DELETE with a base commit in place of `full`, or with
+`no Python changes in window`, is a pass that wrote the watermark back: delete it again.
+
+Until the first run applies, Python files are read against `scip_commit`, the C++ tier's
 watermark. On an entry with no C++ tier every Python file reads stale. On an entry with a
 C++ tier, a Python file changed since the Python tier last ran reads as current once the C++
 tier has run after the change, though its compiler rows are still the old ones.
@@ -2701,10 +2713,10 @@ and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` fo
 namespace, as for the first index.
 
 A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
-registry row records the namespace it was added from (`base_namespace`), which is its
-`embed_reuse_from`. The first index of the branch takes its vectors from the indexed
+registry row records the namespace it was added from, or the one the call names
+(`base_namespace`), which is its `embed_reuse_from`. The first index of the branch takes its vectors from the indexed
 sibling of the same repository whose files differ least from the branch's head (one on this
-worker, no stricter than the branch), and from the namespace it was added from when that
+worker, no stricter than the branch), and from that namespace when that
 cannot be told or two are as near. A vector is reused only for the same text under the same
 model, so the source changes the cost of the first index and never its rows. A branch whose
 row records no base namespace and has no such sibling embeds every chunk.
@@ -2713,25 +2725,28 @@ row records no base namespace and has no such sibling embeds every chunk.
 
 `loom code reconcile --namespace NS` lists indexed paths whose chunks predate their last
 change at the branch head; `--heal` re-ingests them without moving the watermark, then
-re-resolves the dependents of what it healed the way a commit does. It records each batch
-of `LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it
-heals them, as a reconciliation does, so a run stopped between a heal and that step, or
-whose step fails, leaves them for the next `--heal` or reconciliation, which runs the step
-even with nothing stale. It exits 1 when that step fails. Paths past the step's cap wait
-in `dependents_pending` for the worker's next reconcile, which drains them
-(`LOOM_CODE_RECONCILE_ENABLED`).
+re-resolves the dependents of what it healed the way a commit does. It records each batch of
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` paths in the `dependents_owed` row before it heals them,
+as a reconciliation does, so a run stopped between a heal and that step, or whose step
+fails, leaves them for the next `--heal` or reconciliation, which runs the step even with
+nothing stale. It exits 1 when that step fails. Paths past the step's cap wait in
+`dependents_pending` for the drain of the worker's next passes, up to
+`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` paths a pass.
 
 **After an extractor change.** The code of the modules in `EXTRACTOR_MODULES`
-(`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the
-index's version stamp. The stamp hashes code tokens only; comment and docstring edits do
-not move it. When a deploy moves the stamp, `code_ingest` re-derives the live files of
-every namespace in the language families the change touches,
+(`server/code/domain/extract/extractor_stamp.py`) and the grammar versions form the index's
+version stamp. The stamp hashes code tokens only; comment and docstring edits do not move
+it. When a deploy moves the stamp, `code_ingest` re-derives the live files of every
+namespace in the language families the change touches,
 `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` files per pass, and runs only the stages (chunk,
-symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk
-over the same files for the edge and guard stages, which re-resolves their calls without
-writing chunks or embedding for a file unchanged since its last ingest, before the stamp
-completes. `code.index_status` shows progress
-in its `extractor_stamp*` state keys. On a large index this takes hours.
+symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk over
+the same files for the edge and guard stages, which re-resolves their calls without writing
+chunks or embedding for a file unchanged since its last ingest, before the stamp completes.
+`code.index_status` shows progress in its `extractor_stamp*` state keys. On a large index
+this takes hours. The walk waits while a dependents step is owed (`dependents_owed`), since
+the step's retries read their lookups from the rows it rewrites: `code.index_status` then
+warns that the re-chunk is paused behind the step, and a step that fails still fails the
+ingest tier with its own kind.
 
 **After a change outside the stamp** (a language lane, a facet, a new file type),
 existing rows are not healed automatically. Re-ingest the affected paths at the
@@ -2920,7 +2935,7 @@ copy.
 | Command                                      | Does                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom code compact [--table T] [--apply]`    | measures, and with `--apply` runs, `OPTIMIZE … FINAL` on a code vector table once its physical copies per key reach `LOOM_CODE_COMPACT_MIN_RATIO` (1.5), and waits for the merge; bulk passes do it themselves after `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows ([maintenance](./maintenance.md#compaction-and-optimize)) |
-| `loom code warm <questions.txt>`             | asks each question once to populate shared `code.ask` answers (text lines or JSONL with `question`); a valid answer hit avoids fresh synthesis, but query embedding can still cost                                                                                                                                      |
+| `loom code warm <questions.txt>`             | asks each question once, as `code.ask` would, to populate shared `code.ask` answers and briefly kept abstentions (text lines or JSONL with `question`); a valid answer hit avoids fresh synthesis, but query embedding can still cost                                                                                   |
 | `loom code answers-purge`                    | retires stored `code.ask` answers; dry run until `--apply`. Normal reuse already checks the model and prompt, answer-key settings, maximum age and recorded source hashes                                                                                                                                               |
 | `loom code repack`                           | rebuilds context packs for recently merged PRs in the current shape                                                                                                                                                                                                                                                     |
 | `loom code crossref`                         | the SQL/shell test → implementing C++ reference pass (idempotent)                                                                                                                                                                                                                                                       |
@@ -3028,7 +3043,24 @@ that is held whole builds nothing and writes the hold's record the same way. A `
 record written beside a hold keeps the refusal's own line, so the next record's fix still
 names the cap.
 
-The record is read where each reader already looks:
+A dependents step whose lookups do not fit their record (`dependents_scans`) starts a lap
+instead: a cursor in `dependents_rederive` that re-derives the edges of every live file,
+while the step completes and the commit walk goes on. `code.index_status` warns while a lap
+runs and says how far it has read. Until it ends, caller and impact answers stay lower
+bounds, and `code.search` keeps its baseline order where it would rank by call-graph
+connectivity (`connectivity_gap: repair pending`), as it does while any repair is queued. A
+lap costs one re-extraction per live file, at most
+`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` files a pass within the drain's share of the
+pass: a repository of 70,000 files at 700 files a pass takes about 100 passes, and raising
+the setting shortens that while passes have time left. During a rolling upgrade a worker of
+the previous version waits instead: its pass fails the ingest tier with kind
+`dependents_backlog`, which clears once a worker of this version runs the step. A drain
+whose own write would pass the record's limit fails, and the worker log names it:
+`dependents scan record write passes its size limit`. The drain then cannot write the
+record, no setting clears it and the entry stays stalled: report it as a defect with that
+log line.
+
+A tier's record is read where each reader already looks:
 
 - an agent's code answers carry it in `as_of.failing_tiers`
   ([freshness](../features/code-index/freshness.md#the-as_of-block));

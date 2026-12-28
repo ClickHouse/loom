@@ -50,7 +50,8 @@ async def test_a_matching_known_version_answers_unchanged_with_one_read() -> Non
     from server.memory.app.query import _handle_memory_list
 
     out = await _handle_memory_list(
-        MemoryListInput(org="acme", namespace="team", agent="*", limit=100, known_version=4200)
+        MemoryListInput(org="acme", namespace="team", agent="*", limit=100, known_version=4200),
+        None,
     )
     assert out.unchanged is True and out.entries == [] and out.total == 0 and out.today == 0
     assert out.namespace_version == "4200"
@@ -63,13 +64,14 @@ async def test_a_stale_or_absent_known_version_gets_the_full_answer_with_the_wat
     from server.memory.app.query import _handle_memory_list
 
     out = await _handle_memory_list(
-        MemoryListInput(org="acme", namespace="team", agent="*", limit=100, known_version=4199)
+        MemoryListInput(org="acme", namespace="team", agent="*", limit=100, known_version=4199),
+        None,
     )
     assert out.unchanged is False and out.namespace_version == "4200"
     assert (_Calls.lists, _Calls.counts) == (1, 2)
 
     out2 = await _handle_memory_list(
-        MemoryListInput(org="acme", namespace="team", agent="*", limit=100)
+        MemoryListInput(org="acme", namespace="team", agent="*", limit=100), None
     )
     assert out2.unchanged is False and out2.namespace_version == "4200"
     # The same version remembers its two counts
@@ -86,7 +88,7 @@ async def test_an_empty_namespace_never_answers_unchanged(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(memory_repo, "namespace_version", zero)
     out = await _handle_memory_list(
-        MemoryListInput(org="acme", namespace="team", agent="*", limit=100, known_version=0)
+        MemoryListInput(org="acme", namespace="team", agent="*", limit=100, known_version=0), None
     )
     assert out.unchanged is False and _Calls.lists == 1
 
@@ -107,17 +109,19 @@ async def test_a_nanosecond_version_round_trips_as_a_string(
 
     monkeypatch.setattr(memory_repo, "namespace_version", nsv)
     full = await _handle_memory_list(
-        MemoryListInput(org="acme", namespace="team", agent="*", limit=10)
+        MemoryListInput(org="acme", namespace="team", agent="*", limit=10), None
     )
     assert full.namespace_version == str(big)
     same = await _handle_memory_list(
-        MemoryListInput(org="acme", namespace="team", agent="*", limit=10, known_version=str(big))
+        MemoryListInput(org="acme", namespace="team", agent="*", limit=10, known_version=str(big)),
+        None,
     )
     assert same.unchanged is True
     rounded = await _handle_memory_list(
         MemoryListInput(
             org="acme", namespace="team", agent="*", limit=10, known_version=1789763207370253000
-        )
+        ),
+        None,
     )
     assert rounded.unchanged is False
 
@@ -163,6 +167,6 @@ async def test_a_version_the_rows_were_read_under_is_the_only_one_served(
 
     monkeypatch.setattr(memory_repo, "namespace_version", moving)
     out = await _handle_memory_list(
-        MemoryListInput(org="acme", namespace="team", agent="*", limit=100, offset=100)
+        MemoryListInput(org="acme", namespace="team", agent="*", limit=100, offset=100), None
     )
     assert out.namespace_version == ""

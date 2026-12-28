@@ -460,7 +460,6 @@ async def test_governance_lists_sources_live_sources_trackers_then_holds(monkeyp
     [live] = [args for name, _, _, args in world.calls if name == "live.source.list"]
     assert live["fields"] == [
         "name",
-        "source_id",
         "engine",
         "credential_mode",
         "host",

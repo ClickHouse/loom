@@ -394,7 +394,9 @@ async def test_a_copied_precedent_that_settles_a_question_fences_its_answer(
 async def test_a_copied_precedent_names_its_class_so_its_text_is_fenced(world: World) -> None:
     """A precedent copied from outside Loom serves its class on question.ask as on
     decision.precedents, so the MCP fence wraps its scenario, outcome and decision maker;
-    a precedent written in Loom names none and is served as it is."""
+    a precedent written in Loom names none and its text is served as it is. A precedent
+    serves no basis for its decision maker, who can be a source's words (a mined
+    decision's), so the fence wraps the maker of either."""
     from server.memory.domain.prompt_fence import fence_untrusted
 
     world.precedents = [
@@ -411,7 +413,12 @@ async def test_a_copied_precedent_names_its_class_so_its_text_is_fenced(world: W
     copied, written = fenced["precedents"]
     for field in ("scenario", "outcome", "decision_maker"):
         assert copied[field].startswith(f"<<data {field} 0123abcd>>")
-    assert written == answer["precedents"][1] and count == 3
+    maker = answer["precedents"][1]["decision_maker"]
+    assert maker
+    assert written == answer["precedents"][1] | {
+        "decision_maker": f"<<data decision_maker 0123abcd>>\n{maker}\n<</data 0123abcd>>"
+    }
+    assert count == 4
 
 
 async def test_the_same_question_with_other_options_keeps_its_score(world: World) -> None:
@@ -613,7 +620,9 @@ async def test_a_runs_questions_and_decisions_elsewhere_are_read_only_where_the_
     }
     away = await ask(to="questions-ops", question="Which runner image does the release use?")
 
-    async def for_run(org: str, namespace: str, run_id: str, *, limit: int) -> list[Any]:
+    async def for_run(
+        org: str, namespace: str, run_id: str, *, limit: int, left: Any = None
+    ) -> list[Any]:
         return [t for t in world.fake.tasks.values() if t["kind"] == "question"]
 
     reach: dict[str, bool | None] = {}

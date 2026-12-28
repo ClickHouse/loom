@@ -6,8 +6,9 @@ check. A server that serves budget reservations lists `FEATURE` in its claim's
 upstream calls a second until `ends_in_s` after the answer, and `paused_for_s` when the
 upstream asked every caller of the credential to wait. A reader that sends a step's
 upstream calls one at a time (`sync_types.CallsPerStep`) waits for a step before each
-call after the first, so the pacer counts every call it sends; any other step counts as
-one call, and sends the rest at the reader's own pace
+call after the first, and before every call of a removal check, which takes no step of
+its own, so the pacer counts every call it sends; any other step counts as one call, and
+sends the rest at the reader's own pace
 (docs/architecture/upstream-budgets.md#remote-holders). It reads those times on its own
 clock when the answer arrives, spaces the reader's steps `1 / rps` apart, never steps
 past the share's end without a renewal, and renews at a random point between RENEW_LOW
@@ -135,6 +136,10 @@ class Pacer:
         self.rps = 0.0
         self.renewals = 0
         self.paused_s = 0.0
+        # One interval of the share's rate for each step it let go, at the rate it went
+        # at: over a run of steps, how long after the first of them the share's rate alone
+        # lets the next start, no pause and no wait for a renewal counted.
+        self.spaced_s = 0.0
         self._ends = self._renew_at = self._paused_until = self._next_at = 0.0
         self._started = now()
         self._steps: deque[float] = deque()
@@ -248,6 +253,8 @@ class Pacer:
                 return Step.SPENT
             if at > now:
                 await self._sleep(at - now)
-            self._next_at = at + 1 / self.rps
+            interval = 1 / self.rps
+            self._next_at = at + interval
+            self.spaced_s += interval
             self._steps.append(at)
             return Step.GO

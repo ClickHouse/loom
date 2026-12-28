@@ -24,7 +24,7 @@ namespace cut by its record bound, a rolling source not reached, changed namespa
 pass did not reach, an owner left with copies to retag, a listed namespace with maps left
 to rewrite) marks itself behind, so the next one runs
 `knowledge_source_governance_behind_interval_seconds` later; a pass with nothing left, or
-whose only failures are the advice leg's, waits the worker's interval.
+whose only failures are the floor and advice legs', waits the worker's interval.
 """
 
 from __future__ import annotations
@@ -84,14 +84,16 @@ async def run_pass() -> dict[str, int]:
         set_worker_identity(WORKER)
         optout = await _optout_leg(stop_at=started + MAX_PASS_SECONDS)
         set_worker_identity(WORKER)
-        await _extractor_floor_leg(stop_at=started + MAX_PASS_SECONDS)
         failed_before = _failures()
+        await _extractor_floor_leg(stop_at=started + MAX_PASS_SECONDS)
+        set_worker_identity(WORKER)
         advice = await _advice_leg(
             reads, stop_at=started + MAX_PASS_SECONDS - mode_advice.ADVICE_NAMESPACE_S
         )
         if failed_before == 0 and _failures() > 0:
-            # The advice leg's failures alone: a failed namespace is due again a day later,
-            # so a sooner pass would repeat every other leg's reads for nothing.
+            # The floor and advice legs' failures alone: the gauge keeps its last count
+            # until it ages out and a failed namespace is due again a day later, so a sooner
+            # pass would repeat every other leg's reads for nothing.
             pass_context.skip_partial_retry()
         rec.outcome = {
             "revocation": revoked.outcome(),
@@ -226,11 +228,14 @@ async def _advice_leg(reads: source_governance.PassReads, *, stop_at: float) -> 
 async def _extractor_floor_leg(*, stop_at: float) -> None:
     """Count the current extractor versions below the precision floor for the alert's
     gauge, each org the pass's deadline leaves unread as the last pass that read it
-    counted it; a failed read leaves the last count to age out."""
+    counted it. A failed read, or a count that has not yet reached every labelled org
+    (`link_audits.below_floor_count`), publishes nothing and leaves the last count to
+    age out."""
     try:
         with query_tag("worker.knowledge_source_governance.extractor_floor"):
             n = await link_audits.below_floor_count(stop_at=stop_at)
     except Exception as e:  # noqa: BLE001 — a failed count must not fail the other legs
         pass_context.note_failure(e, "extractor floor")
         return
-    metrics_gauges.set_extractors_below_floor(n)
+    if n is not None:
+        metrics_gauges.set_extractors_below_floor(n)

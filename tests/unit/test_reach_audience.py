@@ -12,12 +12,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import aliases, bot_flags, machines, reach, sharing
+from server.auth import aliases, bot_flags, reach, sharing
 from server.auth.bot_flags import BotFlags
 from server.auth.directory import ClassificationUnavailable
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
-from server.core import grant_cache
+from server.core import grant_cache, instances
 from server.core.errors import (
     AudienceRequestError,
     AuthInsufficientError,
@@ -390,7 +390,7 @@ def members(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(sharing, "groups_with_members", _groups)
     monkeypatch.setattr(aliases, "verified_owner", _owner)
     monkeypatch.setattr(aliases, "canonical_subject", _canonical)
-    monkeypatch.setattr(machines, "fleet_at_cached", _fleet)
+    monkeypatch.setattr(instances, "fleet_at_cached", _fleet)
     return state
 
 
@@ -472,13 +472,14 @@ def test_only_a_request_that_reads_within_the_person_is_not_narrowed_by_them(
 
 
 def test_the_ledger_records_an_audience_once_every_process_reads_it(
-    members: dict[str, Any],
+    members: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A user erasure of an earlier build matches a person audience under the one
     spelling it is given, so a reach records its audience only once the fleet runs the
     audience gate."""
     from server.observability import ledger
 
+    monkeypatch.setattr(bot_flags, "for_subject", AsyncMock(return_value=bot_flags.NO_FLAGS))
     for fleet in (False, True):
         members["fleet"] = fleet
         resolved = _resolve("user:bob", subject="ann", service_account=False, act="sa:helper")

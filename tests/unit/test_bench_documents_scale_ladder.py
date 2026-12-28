@@ -1,7 +1,8 @@
 """bench/documents_scale_ladder.py, its fits and its local stack: the corpus generators
-against their reference rows, the chunk count draw, the power-law fit, the verdicts, the
-legs' refusals, the disk guard and the stack's cleanup. No server, no store and no spend;
-the SQL cases run on clickhouse-local and skip without it."""
+against their reference rows, the chunk count draw, the load's copy and chunk rows against
+the server's chunk write, the power-law fit, the verdicts, the legs' refusals, the disk
+guard and the stack's cleanup. No server, no store and no spend; the SQL cases run on
+clickhouse-local and skip without it."""
 
 from __future__ import annotations
 
@@ -27,9 +28,12 @@ from bench import documents_scale_fit as fits
 from bench import documents_scale_ladder as ladder
 from bench import documents_scale_ladder_local as local
 from bench.documents_scale import Tokens
+from server.core.vectors import codes_state, placeholders
+from server.knowledge.app import chunk_writes
 from server.knowledge.domain.document_heads import CONTENT_BYTES, HEAD_FIELDS
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store.documents import DOCUMENT_COLUMNS
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, KeptClient, ddl, run
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 NS = "docs-1000"
@@ -137,6 +141,156 @@ def test_a_chunk_vector_is_its_clusters_centre_plus_noise_and_a_near_member_is_t
             assert r["cos"] > 0.99
         else:
             assert 0.74 < r["cos"] < 0.82
+
+
+# --- the load -----------------------------------------------------------------------------
+
+# The vector column of `loom.chunks` as a fresh install declares it, and as an install
+# that coded it stores it.
+_PLAIN_VECTOR = "`embedding` Array(BFloat16) CODEC(NONE)"
+_CODED_VECTOR = "`embedding` Array(BFloat16) CODEC(Quantized('rabitq', 3072, 0))"
+# Chunk 1 of a document is a stub: no width and no vector, as a chunk stored before its
+# vector is. Every other chunk carries its vector.
+_STUB = {
+    "embedding_dim": f"if(c = 1, 0, {ladder.EMBED_DIM})",
+    "embedding": "if(c = 1, CAST([] AS Array(BFloat16)), vec)",
+}
+# Each stored row read back whole, its 64-bit integers as numbers.
+_WHOLE = "SET output_format_json_quote_64bit_integers = 0"
+
+
+def _chunks_ddl(coded: bool) -> str:
+    table = ddl("chunks")
+    assert _PLAIN_VECTOR in table
+    return table.replace(_PLAIN_VECTOR, _CODED_VECTOR) if coded else table
+
+
+class _Sent(KeptClient):
+    """The harness's client over clickhouse-local, keeping the table of each INSERT."""
+
+    def __init__(self, path: Any) -> None:
+        super().__init__(path)
+        self.inserted: list[str] = []
+
+    def command(self, stmt: str, parameters: Any = None, settings: Any = None) -> None:
+        if stmt.startswith("INSERT INTO "):
+            self.inserted.append(stmt.split()[2])
+        super().command(stmt, parameters, settings)
+
+
+class _Server(KeptCH):
+    """The server's client over clickhouse-local: an insert sends its rows in one
+    statement, each empty vector padded first as `ch.insert` pads it
+    (`placeholders.pad_rows`, by the widths `codes_state.probe` read off this store)."""
+
+    async def insert(
+        self, table: str, rows: list[dict[str, Any]], settings: Any = None, **_: Any
+    ) -> None:
+        placeholders.pad_rows(table, rows)
+        cols = ", ".join(rows[0])
+        lines = "\n".join(json.dumps(r, default=str) for r in rows)
+        insert = f"INSERT INTO {table} ({cols}) SELECT {cols} FROM format(JSONEachRow, $${lines}$$)"
+        run([insert], "SELECT 1", path=self.path, settings={"max_query_size": 2 * len(insert)})
+
+
+def _stored(path: Any, table: str) -> list[dict[str, Any]]:
+    """Every stored column of each row of `loom.<table>` (its defaults too), by key."""
+    return run([_WHOLE], f"SELECT * FROM loom.{table} ORDER BY source_uri, chunk_idx", path=path)
+
+
+async def _server_writes(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, coded: bool, rows: list[dict[str, Any]]
+) -> Any:
+    """What the server's chunk write (`chunk_writes.insert_chunks`) stores for `rows`, in a
+    store of its own of the same layout: a namespace with no index state, of a deployment
+    whose every server stores no vector its copy row holds (`vectors_dropped`). The
+    stamps of a namespace and org with no retention row are 0 (`retention_stamp`), the
+    tables' default."""
+    path = tmp_path / "server"
+    path.mkdir()
+    server = _Server(
+        path,
+        "SET enable_quantized_codec = 1",
+        _chunks_ddl(coded),
+        ddl("chunk_ivf"),
+        ddl("chunk_vector_state"),
+    )
+
+    async def every_server_stores_none() -> bool:
+        return True
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: server)
+    monkeypatch.setattr(chunk_writes, "vectors_dropped", every_server_stores_none)
+    await codes_state.probe(server)
+    assert await chunk_writes.insert_chunks(rows) == len(rows)  # type: ignore[arg-type]
+    return path
+
+
+@needs_clickhouse
+@pytest.mark.copy_rows
+@pytest.mark.parametrize("coded", [False, True], ids=["plain", "coded"])
+async def test_a_load_writes_each_chunks_copy_row_first_as_the_servers_write_does(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, coded: bool
+) -> None:
+    # A load that wrote no copy row left every method leg searching an empty copy, and
+    # one whose chunks kept their vectors would store them twice where a deployment
+    # stores them once.
+    monkeypatch.setattr(ladder, "CHUNK_COLUMNS", {**ladder.CHUNK_COLUMNS, **_STUB})
+    dim = ladder.EMBED_DIM
+    path = tmp_path / "harness"
+    path.mkdir()
+    run(
+        [
+            f"CREATE DATABASE {ladder.SCRATCH_DB}",
+            f"CREATE TABLE {ladder.SCRATCH_DB}.centres (k UInt32, v Array(Float32)) "
+            "ENGINE = MergeTree ORDER BY k",
+            f"INSERT INTO {ladder.SCRATCH_DB}.centres SELECT number, "
+            f"arrayMap(j -> toFloat32(j = number % {dim}), range({dim})) "
+            f"FROM numbers({ladder.CLUSTERS})",
+            "SET enable_quantized_codec = 1",
+            ddl("documents"),
+            _chunks_ddl(coded),
+            ddl("chunk_ivf"),
+        ],
+        "SELECT 1",
+        path=path,
+    )
+    sent = _Sent(path)
+    stores = ladder.Stores(sent, "", "http://x", "clickhouse")
+
+    loaded = ladder.load(stores, ladder.Point(1, 1), None, final=False)
+
+    # document 0's chunks, its copy rows written before them
+    chunks = ladder.chunk_count(0)
+    assert sent.inserted == ["loom.documents", "loom.chunk_ivf", "loom.chunks"]
+    assert (loaded["chunk_rows"], loaded["copy_rows"]) == (chunks, chunks - 1)
+    # the vector each chunk's write carried, as the load generates it
+    carried = {
+        r["c"]: r["v"]
+        for r in run(
+            [],
+            f"SELECT c, CAST({_STUB['embedding']} AS Array(Float32)) AS v "
+            f"FROM ({ladder.chunk_rows_sql(0, 1)})",
+            path=path,
+        )
+    }
+    harness_chunks, harness_copies = _stored(path, "chunks"), _stored(path, "chunk_ivf")
+    written = [{**r, "embedding": carried[r["chunk_idx"]]} for r in harness_chunks]
+    server = await _server_writes(tmp_path, monkeypatch, coded, written)
+
+    # every column, the partition key and the stamps too
+    assert harness_copies == _stored(server, "chunk_ivf")
+    assert harness_chunks == _stored(server, "chunks")
+    # one copy row a chunk that carries a vector, holding it; none for the stub
+    assert [r["chunk_idx"] for r in harness_copies] == [c for c in range(chunks) if c != 1]
+    assert all(r["embedding"] == carried[r["chunk_idx"]] for r in harness_copies)
+    assert all(len(r["embedding"]) == dim for r in harness_copies)
+    # no chunk keeps the vector: an empty array, or a coded column's zeros
+    assert {len(r["embedding"]) for r in harness_chunks} == {dim if coded else 0}
+    assert {x for r in harness_chunks for x in r["embedding"]} <= {0}
+    assert [r["embedding_dim"] for r in harness_chunks] == [
+        0 if c == 1 else dim for c in range(chunks)
+    ]
 
 
 # --- the fit ------------------------------------------------------------------------------
@@ -944,6 +1098,7 @@ def test_a_hosted_rung_runs_one_server_an_authority_and_no_disk_guard(
     monkeypatch.setattr(ladder, "remote_stores", remote)
     monkeypatch.setattr(ladder, "server_settings", lambda stores: {})
     monkeypatch.setattr(ladder, "service_size", lambda ch: service)
+    monkeypatch.setattr(ladder, "check_vectors_in_copy", lambda stores: None)
     monkeypatch.setattr(ladder, "check_stop_wait", lambda stores: checked.append(stores.base_url))
     monkeypatch.setattr(ladder, "run_on", run_on)
     monkeypatch.setattr(ladder, "conclude", lambda *a: 0)
@@ -961,6 +1116,43 @@ def test_a_hosted_rung_runs_one_server_an_authority_and_no_disk_guard(
     with pytest.raises(SystemExit, match="CGroupMaxCPU"):
         ladder.main([*argv, "--env", "postgres=pg.env", "--env", "ch.env"])
     assert ran == {}
+
+
+@pytest.mark.parametrize("rung", ["H1", "smoke"])
+def test_stores_whose_database_has_not_applied_the_vectors_in_copy_migration_are_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, rung: str
+) -> None:
+    # The load stores each chunk as a server that applied the migration does, its vector
+    # in its copy row alone, and a server of another build serves `--env` stores.
+    monkeypatch.setattr(ladder.Guard, "start", lambda self, points: None)
+    ledger = {"loom_bench._migrations": [(0,)]}
+    ch = _CH(ledger)
+    ran: list[str] = []
+    monkeypatch.setattr(
+        ladder,
+        "remote_stores",
+        lambda path, authority: ladder.Stores(ch, "", f"http://{path}", authority, "loom_bench"),
+    )
+    monkeypatch.setattr(ladder, "server_settings", lambda stores: {})
+    monkeypatch.setattr(ladder, "service_size", lambda ch: {"cpus": 16.0})
+    monkeypatch.setattr(ladder, "check_stop_wait", lambda stores: None)
+    monkeypatch.setattr(ladder, "run_on", lambda stores, *_: ran.append(stores.authority))
+    monkeypatch.setattr(ladder, "conclude", lambda *a: 0)
+    argv = ["--rung", rung, "--spend-approved", "--authority", "clickhouse", "--env", "ch.env"]
+    argv += ["--out", str(tmp_path / "out.json")]
+
+    with pytest.raises(SystemExit, match="migration 441 .chunk_vectors_in_copy.sql") as refused:
+        ladder.main(argv)
+    assert "whose build applied it" in str(refused.value)
+    # refused before any load, on the ledger of the database the env file names
+    assert ran == []
+    assert [sql for sql, _ in ch.sent if "_migrations" in sql] == [
+        "SELECT count() AS n FROM loom_bench._migrations FINAL "
+        "WHERE endsWith(filename, '_chunk_vectors_in_copy.sql')"
+    ]
+    ledger["loom_bench._migrations"] = [(1,)]
+    assert ladder.main(argv) == 0
+    assert ran == ["clickhouse"]
 
 
 def _workers_status(monkeypatch: pytest.MonkeyPatch, enabled: dict[str, bool]) -> list[Any]:
@@ -1105,13 +1297,20 @@ def test_a_hosted_rung_measures_bytes_with_no_final_merge_and_counts_its_namespa
     ch = _CH(
         {
             "has_lightweight_delete": [("chunks",)],
-            "sum(bytes_on_disk)": [("documents", 2000), ("chunks", 85_000)],
+            "sum(bytes_on_disk)": [
+                ("documents", 2000),
+                ("chunks", 80_000),
+                ("chunk_vectors_3", 5000),
+            ],
             "count()": [[10]],
         }
     )
     stores = ladder.Stores(ch, "", "http://x", "clickhouse")
     got = ladder.store_bytes(stores, NS, final=False)
+    # A chunk row's bytes take in every document graph table a namespace's index may be in.
     assert (got["clickhouse_bytes_per_doc"], got["clickhouse_bytes_per_chunk"]) == (200, 8500)
+    read = next(sql for sql, _ in ch.sent if "sum(bytes_on_disk)" in sql)
+    assert all(f"'{t.removeprefix('loom.')}'" in read for t in DOCUMENT_INDEX.tables)
     assert not any("OPTIMIZE" in sql for sql, _ in ch.sent)
     assert [sql for sql, _ in ch.sent if "APPLY DELETED MASK" in sql] == [
         "ALTER TABLE loom.chunks APPLY DELETED MASK"

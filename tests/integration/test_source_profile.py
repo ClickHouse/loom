@@ -12,9 +12,10 @@ erasure, run by the server under test, leaves no row of any version of a link on
 removed speaker's turn stated, while the other speaker's link stays live; and a mirrored
 source's preview, run by the server under test for a namespace admin, previews the copy
 the admin's access list names and tells nothing of the one it does not, writing nothing;
-sent again with its idempotency key once the copy's access list names someone else, it
-runs again and lists nothing; and on a server that does not enforce auth it lists
-neither copy.
+of 430 copies it samples the 200 the admin's listing of the source shows them and tells
+nothing of the other 230; sent again with its idempotency key once the copy's access
+list names someone else, it runs again and lists nothing; and on a server that does not
+enforce auth it lists neither copy.
 
 A defect these fail on: a statement of `source_rules.profile_rows` that ClickHouse
 refuses or that misses a live row; an audit row that holds a template or a principal;
@@ -23,17 +24,20 @@ holds; a moved alias the read path does not resolve to the new address; a moved 
 without the item's user, or one no record names; a person end the
 user's erasure misses; a speaker rewrite that keeps a removed turn's link, or a purge
 that leaves its tombstone or an older version below the rewritten head; a preview that
-lists, counts or names a copy the caller may not read, or that writes a row; a dry
-run's answer kept for its idempotency key. The ops' other wire cases are the unit tests'
-(`test_source_profile.py`), with the stores stubbed. Skips without LOOM_CH_HOST; the
-speaker erasure and the mirrored previews also without LOOM_BASE_URL; the two previews
-that list a copy on a server that does not enforce auth, and the one that lists none on
-a server that does."""
+lists, counts or names a copy the caller may not read, or that writes a row; a preview
+of a mirrored source that samples other copies than its caller's listing of the source
+selects first; a dry run's answer kept for its idempotency key. The ops' other wire
+cases are the unit tests' (`test_source_profile.py`), with the stores stubbed. Skips
+without LOOM_CH_HOST; the speaker erasure and the mirrored previews also without
+LOOM_BASE_URL; the three previews that list a copy on a server that does not enforce
+auth, and the one that lists none on a server that does."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable, Iterator
+from itertools import batched
 from typing import Any
 from uuid import uuid4
 
@@ -593,6 +597,48 @@ async def test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then(
     preview = again.json()["preview"]
     assert preview["sampled"] == 0 and preview["items"] == [], preview
     assert copy.public_uri not in again.text
+
+
+async def test_a_mirrored_preview_samples_the_copies_its_caller_is_listed(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """A mirrored source holds 430 copies, written as its sync writes them: the access
+    list of 200 names the namespace admin who previews, that of 230 names someone else and
+    their address, title and text hold a secret word. The server under test samples the
+    200 copies its caller's listing of the source shows them, lists 50 of them, tells
+    nothing of the other 230, and writes no row."""
+    if not await auth_on(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    org = unique_org("profile-mirror-listed")
+    secret = f"minutes-{uuid4().hex[:8]}"
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, NS, f"The plan is at {PLAN}.", AccessList(owner="ada"), actor=SYNC_WORKER_ACTOR
+        )
+
+        async def mirrored(n: int) -> None:
+            hidden = n > 200
+            name = f"{secret}-{n}" if hidden else f"item-{n}"
+            await document(
+                org,
+                copy.mirror,
+                mirror_uri(f"gdrive:{name}", copy.source),
+                f"The notes are at https://docs.example.com/acme/{name}.",
+                title=name,
+                access_json=to_json(AccessList(owner="bo" if hidden else "ada")),
+                tags=("source-id:" + copy.source,),
+                actor=SYNC_WORKER_ACTOR,
+            )
+
+        for batch in batched(range(2, 431), 25):
+            await asyncio.gather(*(mirrored(n) for n in batch))
+    answer = _previewed(control_plane_url, mint_test_token, org)
+    preview = answer.json()["preview"]
+    assert preview["sampled"] == 200, {k: v for k, v in preview.items() if k != "items"}
+    assert preview["totals"]["added"] == 200 and preview["totals"]["items_changed"] == 200
+    assert len(preview["items"]) == 50 and preview["truncated"]
+    assert secret not in answer.text
+    _nothing_written(ch_client, org)
 
 
 async def test_a_mirrored_preview_lists_nothing_where_auth_is_not_enforced(

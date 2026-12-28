@@ -6,3 +6,6 @@ metadata:
 data:
   config.yaml: |
     {{- include "loom-chat-app.config" . | nindent 4 }}
+  {{- if .Values.homeMarkdown }}
+  home.md: {{ .Values.homeMarkdown | quote }}
+  {{- end }}

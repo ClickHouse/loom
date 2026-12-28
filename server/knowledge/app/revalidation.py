@@ -111,12 +111,6 @@ class RevalidationRun:
         (`CUT_DOCUMENTS`) or its time (`CUT_TIME`); '' while neither is."""
         return self._pass.cut_by()
 
-    @property
-    def stop_after(self) -> float:
-        """When the turn's pass stops (`time.monotonic()`), the deadline of a credential's
-        checkout (`sources.credential_for`)."""
-        return self._pass.budget.stop_after
-
 
 class Revalidator(Protocol):
     """A kind's re-read of the copies its listing cannot vouch for, one per kind, which

@@ -1,13 +1,13 @@
 """A native source set to withhold, on the test's own ClickHouse, through the real HTTP
 transport in this process on a server that requires a token: the action is set with
 `knowledge.source.update`, and while the source's newest clocks row holds a deletion time
-past its bound, a search, `knowledge.get`, grep, a folder list, the list, inspect and the
-worklist's stale sections and drafts leave its documents out and keep another source's in
-the namespace. A clocks row 1,900 s old whose deletion time is within its bound serves
-them; `flag` serves them and shows the clock `behind`; a search of a namespace read
-through its vector index scans it and names it `filtered`; and a source removed and added
-again under the same name is served while the removed source's card still holds
-`withhold`.
+past its bound, a search, `knowledge.get`, grep, a folder list, the list, inspect,
+`knowledge.source.inspect` and the worklist's stale sections and drafts leave its
+documents out and keep another source's in the namespace. A clocks row 1,900 s old whose
+deletion time is within its bound serves them; `flag` serves them and shows the clock
+`behind`; a search of a namespace read through its vector index scans it and names it
+`filtered`; and a source removed and added again under the same name is served while the
+removed source's card still holds `withhold`.
 
 A defect these fail on: a read that serves a withheld source's document, or one that
 leaves out another source's; a withhold judged from the age of the clocks row rather than
@@ -171,6 +171,11 @@ class _World:
             for uri in (WIKI_DOC, NOTES_DOC)
             if (await self.op("knowledge.get", source_uri=uri))["found"]
         }
+        sourced = {
+            doc["source_uri"]
+            for name in ("wiki", "notes")
+            for doc in (await self.op("knowledge.source.inspect", name=name))["documents"]
+        }
         return {
             "search": await self.searched(),
             "lexical search": await self.searched(search_mode="lexical"),
@@ -179,6 +184,7 @@ class _World:
             "folder": await self.listed(delimiter="/", uri_prefix=["kb/"]),
             "list": await self.listed(limit=100),
             "inspect": {doc["source_uri"] for doc in inspect["listed"]},
+            "source inspect": sourced,
         }
 
 

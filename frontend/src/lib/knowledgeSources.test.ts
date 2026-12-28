@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  addedNotMined,
+  MIRRORED_NOT_MINED,
+  ROLLING_NOT_MINED,
   takesUnfurl,
   unfurlCountsLine,
   unfurlLine,
@@ -44,7 +47,6 @@ import {
   NO_IDENTITY_SOURCE_LINE,
   noIdentitySource,
   hasExclusionList,
-  hasMiningSwitch,
   isRolling,
   rollingChoice,
   rollingDaysValid,
@@ -116,11 +118,11 @@ import {
   cadenceRefusal,
   cadenceRefusalLine,
   hoursMinutes,
+  transcriptionLines,
   unshareBoundOf,
   unshareFields,
   unshareLine,
   unshareSeconds,
-  transcriptionLines,
   type KnowledgeSourceTranscription,
   windowDaysProblem,
   windowLine,
@@ -176,14 +178,14 @@ describe("syncBadge", () => {
       revoked_purge_at: "2026-12-23T10:00:00+00:00",
     });
     const before = Date.parse("2026-12-20T00:00:00Z");
-    expect(syncBadge(revoked, undefined, 0, "", before)).toEqual({
+    expect(syncBadge(revoked, undefined, 0, "", { now: before })).toEqual({
       text: "Credential revoked",
       tone: "danger",
       tip: "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Rotate it before Dec 23, 2026, 10:00 UTC, or Loom deletes the source's copies then.",
     });
     // Past the deletion time a rotation no longer saves the copies.
     const after = Date.parse("2026-12-23T10:00:00Z");
-    expect(syncBadge(revoked, undefined, 0, "", after).tip).toBe(
+    expect(syncBadge(revoked, undefined, 0, "", { now: after }).tip).toBe(
       "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Loom has been deleting the source's copies since Dec 23, 2026, 10:00 UTC; rotate it to read the source again.",
     );
     // An older server answers the status without the times.
@@ -349,16 +351,16 @@ describe("syncBadge", () => {
     });
     // Any kind's budget pause is the time the next request goes out while it is ahead.
     const paused = sync({ status: "rate_limited", error: "rate_limited", paused_until: "2026-03-01T12:30:00+00:00" });
-    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T12:00:00Z")).tip).toBe(
+    expect(syncBadge(paused, "shared", 0, "", { now: Date.parse("2026-03-01T12:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.",
     );
-    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+    expect(syncBadge(paused, "shared", 0, "", { now: Date.parse("2026-03-01T13:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
     // An older server's answer for a chat source names its back-off in next_due_at alone: a
     // past one is never shown as the time the source goes on.
     const older = sync({ status: "rate_limited", error: "rate_limited", next_due_at: "2026-03-01T12:30:00+00:00" });
-    expect(syncBadge(older, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+    expect(syncBadge(older, "shared", 0, "", { now: Date.parse("2026-03-01T13:00:00Z") }).tip).toBe(
       "Stopped by the source's rate limit; continues at the next sync pass.",
     );
     const limited = sync({
@@ -410,7 +412,7 @@ describe("syncBadge", () => {
   it("tips a source blocked for its tier with the line that names both tiers", () => {
     const held = sync({ status: "blocked", reason: "tier_mismatch" });
     const check = { state: "mismatch", tier: "staging", deployment_tier: "production" };
-    expect(syncBadge(held, "shared", 0, "", Date.now(), check)).toEqual({
+    expect(syncBadge(held, "shared", 0, "", { tierCheck: check })).toEqual({
       text: "Blocked",
       tone: "warn",
       tip: tierLine(check),
@@ -418,7 +420,7 @@ describe("syncBadge", () => {
     expect(tierLine(check)).toMatch(/^Sync stopped: tier staging does not match this production deployment\./);
     expect(syncBadge(held).tip).toBe(BLOCKED_LINE.tier_mismatch);
     expect(
-      syncBadge(sync({ status: "blocked", reason: "holds_unreadable" }), "shared", 0, "", Date.now(), check).tip,
+      syncBadge(sync({ status: "blocked", reason: "holds_unreadable" }), "shared", 0, "", { tierCheck: check }).tip,
     ).toBe(BLOCKED_LINE.holds_unreadable);
     expect(BLOCKED_ACTION.get("tier_mismatch")).toBe("tier");
   });
@@ -1243,15 +1245,38 @@ describe("the comments choice", () => {
   });
 });
 
-describe("a rolling Drive source", () => {
-  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace", mine_decisions: true } as const;
+// Fails when an add offers a mining choice for a source the server never mines, or sends
+// the choice made before the form's audience made it one.
+describe("a new source never mined", () => {
+  const on = { ...emptySourceForm(), name: "src", credential: "{}", mineDecisions: "on" as const };
 
-  it("is every Drive source but one assigned to a worker subject, and has no mining switch", () => {
+  it("is rolling, or kept for its channels' or teams' members or its meetings' attendees", () => {
+    expect(addedNotMined({ ...on, kind: "gdrive" })).toBe(ROLLING_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "notion" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "members" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "namespace" })).toBe("");
+    const teams = { ...on, kind: "linear" as const, linearScope: "teams" as const };
+    expect(addedNotMined({ ...teams, privateTeams: "members" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...teams, privateTeams: "namespace" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "recording", audience: "participants" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "recording", audience: "namespace" })).toBe("");
+  });
+
+  it("sends no mining switch, whatever was chosen", () => {
+    const sent = (f: SourceForm) => sourceAddBody("acme", "eng", f, true);
+    expect(sent({ ...on, kind: "slack", privateChannels: "members" })).not.toHaveProperty("mine_decisions");
+    expect(sent({ ...on, kind: "slack", privateChannels: "namespace" })).toHaveProperty("mine_decisions", true);
+    expect(sent({ ...on, kind: "recording", audience: "participants" })).not.toHaveProperty("mine_decisions");
+  });
+});
+
+describe("a rolling Drive source", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace" } as const;
+
+  it("is every Drive source but one assigned to a worker subject", () => {
     expect(isRolling({ kind: "gdrive" })).toBe(true);
     expect(isRolling({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
     expect(isRolling({ kind: "notion" })).toBe(false);
-    expect(hasMiningSwitch(shared)).toBe(false);
-    expect(hasMiningSwitch({ ...shared, kind: "notion" })).toBe(true);
   });
 
   it("answers its window only where the server states it", () => {
@@ -1722,7 +1747,8 @@ describe("accessRuleWords", () => {
       });
       expect(policy("unavailable", "mirrored_sources_off")).toMatchObject({
         stated: true,
-        policy: "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+        policy:
+          "Nobody can read the copies: permission-checked sources are turned off on this deployment, or not ready on every server yet.",
         token: "",
       });
       for (const reason of ["", "a_later_reason", "toString"]) {
@@ -1860,7 +1886,7 @@ describe("accessRuleWords", () => {
       expect(policy("unavailable", "worker_paused").policy).toBe("Nobody can read this source while it is paused.");
       // A live registration keeps no copy for the sentence to name.
       expect(policy("unavailable", "mirrored_sources_off").policy).toBe(
-        "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs.",
+        "Nobody can read this source: permission-checked sources, which a live read also needs, are turned off on this deployment or not ready on every server yet.",
       );
       // A reason it does not know keeps the fallback, and a registration that does not
       // decode states no rule.

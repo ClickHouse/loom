@@ -154,7 +154,7 @@ class World:
         async def drop_superseded(org: str, ns: str, uri: str, key: str, v: int, **_: Any) -> None:
             self.log.append(("drop", (uri, key, v)))
 
-        async def head_labels(org: str, ns: str, uris: list[str], **_: Any) -> Any:
+        async def head_columns(org: str, ns: str, uris: list[str], *_a: Any, **_k: Any) -> Any:
             self.log.append(("labels", (ns, sorted(uris))))
             return {u: self.labels[u] for u in uris if u in self.labels}
 
@@ -201,7 +201,7 @@ class World:
         m(store, "insert_held", insert_held)
         m(store, "listed", listed)
         m(store, "drop_superseded", drop_superseded)
-        m(app.documents_repo, "head_labels", head_labels)
+        m(app.documents_repo, "head_columns", head_columns)
         m(app.documents_repo, "get_many_by_uris", get_many)
         m(app.discussion_reads, "turn_maps", turn_maps)
         m(writes, "handle_knowledge_upsert", upsert)

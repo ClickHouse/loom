@@ -119,24 +119,26 @@ lists and fetches on its own host, so retention applies in three places:
 - **The floor.** `knowledge.source.worker.claim` answers the turn `item_floor`: the later
   of the retention cut-off and the window's start (`created_at` less `backfill_days`), as
   an ISO 8601 UTC time, or `""` when neither applies. The worker skips a listed item
-  changed before the floor that has no copy, without fetching it, and keeps it in what
-  it has seen, so it is not reported gone; its turn log counts it as `kept_out`. A
-  worker that does not know the field fetches every item, and the put keeps the item
-  out.
+  changed before the floor that has no copy, without fetching it, and one whose fetched
+  time is before the floor without sending it (a listing may give no time, or another
+  time than the upload's), and keeps it in what it has seen, so it is not reported gone;
+  its turn log counts it as `kept_out`. A worker that does not know the field fetches
+  every item, and the put keeps the item out.
 - **The gate at put.** `put` and each `put_batch` entry answer `unchanged`, storing
-  nothing, for an upload whose item time is past retention, or before the window with
-  no copy at its address, nor at the listed id a moved document's upload names
-  (`moved_from`). A copy already stored is written again when its item changes,
-  however far before the window, since the window says how far back the first run reads
-  and deletes nothing; a change past retention is not written, and the governance pass
+  nothing, for an upload whose item time is past retention, or before the window with no
+  copy at its address, nor at the listed id a moved document's upload names
+  (`moved_from`). A copy already stored is written again when its item changes, however
+  far before the window, since the window says how far back the first run reads and
+  deletes nothing; a change past retention is not written, and the governance pass
   removes that copy. Both decide in one order, the exclusion list, then retention and
   the window, then a person erasure's keep-out, all before the secret screen, so an
   upload kept out is never screened. Every worker already reads `unchanged` as nothing
   to write. The turn reads the controls once, with its secret policy, and uses them for
   at most 30 s; controls that cannot be read refuse the put with `PRECONDITION_FAILED`
-  (`retention_unreadable`), and the claim starts no turn of the source and names it in
-  `attention` as `blocked` with the same reason, as for an exclusion list it cannot
-  read.
+  (`retention_unreadable`), which reads the controls row alone (`turn_controls`). The
+  claim starts no turn of the source, and names it in `attention` as `blocked` with the
+  same reason, as for an exclusion list it cannot read, when the controls or an acting
+  change row cannot be read (`controls_for_turn`).
 - **Retirement.** A copy the worker reports gone whose item time is already past
   retention, and that no legal hold keeps, is removed by the retention funnel
   (`document_removals.privacy_remove`, cause `retention`) for good, as the governance
@@ -165,16 +167,21 @@ document the source holds nowhere, changed before the floor, gets no put and cou
 `kept_out`.
 
 The governance pass visits such a source for retention as it visits a served one
-([the governance pass](#the-governance-pass)), so a change that deletes stored
-documents is previewed, confirmed and waits its hour. An item with no item time never
-expires and is never kept out. `backfill_days` is null until set, which reads every
-item; `0` reads only items changed after the source was added. A wider window, or a
-longer retention, lets the next full listing fetch the older items no copy holds: an
-incremental turn lists only what changed since its checkpoint, a full listing comes
-each full interval, and `knowledge.source.sync_now` with `full` asks for one. A push
-source stores them only when its owner pushes them again. A narrower window deletes
-nothing stored. A save that changes only the window is in force at once, even while a
-retention change waits its hour, and its answer names that change.
+([the governance pass](#the-governance-pass)), so a change that deletes stored documents
+is previewed, confirmed and waits its hour. An item with no item time never expires and
+is never kept out. `backfill_days` is null until set, which reads every item; `0` reads
+only items changed after the source was added. A wider window, or a longer retention,
+lets the next full listing fetch the older items no copy holds: an incremental turn
+lists only what changed since its checkpoint, a full listing comes each full interval,
+and `knowledge.source.sync_now` with `full` asks for one. A push source stores them only
+when its owner pushes them again. A narrower window deletes nothing stored. A save that
+changes only the window is in force at once, even while a retention change waits its
+hour, and its answer names that change. A save that sends no `retention_days` (the one
+field whose save rewrites the whole row), such as the window, the scope or either
+`follow_store` switch alone, to a source whose controls row does not decode answers 409
+`PRECONDITION_FAILED` with `reason` `retention_unreadable`, a dry run too: the defaults
+it would be saved beside would undo the retention, scope and secret policy the row
+holds, so the retention is set again first.
 
 ## Rolling sources
 
@@ -573,7 +580,7 @@ the lease are bounded: a confirm that deletes nothing takes at most 7, one that 
 change at most 8 (10 when it also rewrites an unreadable controls row), a cancel 7.
 Turning `follow_store` on also re-reads the store check: at most 8 when it deletes
 nothing (10 when the check found transcripts whose copies are gone already, since it
-writes `unsettled`, 2 statements), 9 when it opens a change (11 with the rewrite).
+writes `unsettled`, 2 statements), 9 when it opens a change.
 Turning it off takes at most 9, since it also writes `unsettled`; starting a check takes 5.
 Governance takes the source's turn lease first, then the sources lease, the same order a
 sync turn takes them.
@@ -622,9 +629,10 @@ counts the current extractor versions below the precision floor
 last 5 minutes. The sources leg starts no source past half the pass's deadline and the
 rolling leg none past 70% of it. A failed revocation, sources or rolling leg is noted on
 the pass and the release leg still runs; a failed catalogue, opt-out, floor or advice leg
-is noted and the other legs' counts stand. A pass whose only failures are the advice leg's
-waits the worker's interval, not the sooner retry a failed pass gets: a namespace whose
-advice failed is due again a day later. Five deployment-wide reads (the active sources,
+is noted and the other legs' counts stand. A pass whose only failures are the floor and
+advice legs' waits the worker's interval, not the sooner retry a failed pass gets: the
+floor's gauge keeps its last count until it ages out, and a namespace whose advice failed
+is due again a day later. Five deployment-wide reads (the active sources,
 the governance rows, the controls that can delete, the sources with an active exclusion
 rule, the due changes) decide which sources a pass takes, and why:
 
@@ -682,7 +690,13 @@ For each source, under its turn lease:
    would leave ClickHouse no live row of the thread. Each visit runs the owed purges
    first, in calls of the same bound, once no delivery of the head is owed and no hold
    covers the thread; one whose document is gone, or whose head is below its revision
-   (the write never committed), is settled with nothing purged. A thread whose purge is
+   (the write never committed), is settled with nothing purged. Under the Postgres
+   authority, before a visit purges or settles any of them, it asks, in the read a list
+   delete uses, whether an address it would settle with nothing purged has a head above
+   the row it read, or a head and no row; with one the source's pass fails with 409
+   (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that read), no
+   purge of the visit runs and every one stays owed ([storage
+   authority](storage-authority.md#knowledge-documents)). A thread whose purge is
    still owed is not rewritten again until it ran, and while more than 1,000 purges are
    owed (`OWED_MAX`) the leg rewrites nothing until fewer are. The sync owes the purge
    of each thread it writes without a stored version's older messages in the same key,
@@ -704,7 +718,8 @@ For each source, under its turn lease:
    Under the Postgres authority, before an entry whose address holds no live copy of the
    source leaves, the leg asks, in the read a list delete uses, whether that address has
    a head above the row it read, or a head and no row; with one the source's pass fails
-   with 409 (`HeadMoved`) and every entry stays
+   with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since that
+   read) and every entry stays
    ([storage authority](storage-authority.md#knowledge-documents)).
 4. On a recording source that follows the store, remove what Zoom deleted: the
    candidates of an applied `store_check` change and those of its follow sweeps
@@ -1136,27 +1151,46 @@ two configs whether or not it follows the store.
 Loom acts on positive evidence only. The store check asks about each stored transcript;
 a meeting's summary is not asked about, since it retires with its transcript. For a cloud
 transcript it asks Zoom's "get meeting recordings" (`GET /meetings/{uuid}/recordings`,
-`recording.recording_state`) about its meeting instance (`metadata.ingested_from`):
+`recording.recording_state`) about its meeting instance (`metadata.ingested_from`), and
+reads the answer as Zoom's API reference defines it (`recording.recording_answer`):
 
-| Zoom's answer                      | Series visible to the credential | Verdict                                                    |
-| ---------------------------------- | -------------------------------- | ---------------------------------------------------------- |
-| a completed transcript file        | any                              | present                                                    |
-| recordings with no transcript file | yes                              | missing (the transcript file was deleted)                  |
-| 404                                | yes                              | missing                                                    |
-| 404 or no transcript file          | no, or not known                 | unknown                                                    |
-| 403 on the recording               | any                              | unknown                                                    |
-| a server error or a timeout        | any                              | unknown, asked once more at the end of the sweep           |
-| 429                                | any                              | none: the slice ends and the credential waits 60 s         |
-| 401, or a refused token exchange   | any                              | the check fails: "Zoom refused the credential: rotate it." |
+| Zoom's answer                                                                    | Series visible to the credential | Verdict                                                    |
+| -------------------------------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------- |
+| a completed transcript file with no `deleted_time`                               | any                              | present                                                    |
+| 200 whose transcript files (every file, with none listed) carry a `deleted_time` | any                              | missing (deleted or in the trash)                          |
+| 200 with code 200 ("You do not have the right permissions")                      | any                              | unknown, counted in the log by its status and code         |
+| any other 200 with no code: no completed transcript file                         | yes                              | missing (the transcript file was deleted)                  |
+| 404 with code 3301 ("There is no recording for this meeting")                    | yes                              | missing                                                    |
+| no transcript file, or 404 with code 3301                                        | no, or not known                 | unknown                                                    |
+| any other 4xx but 401, 403 and 429: 404 with code 1001 or 400 with code 1010     | any                              | unknown, counted in the log by its status and code         |
+| 403 on the recording                                                             | any                              | unknown                                                    |
+| a server error or a timeout                                                      | any                              | unknown, asked once more at the end of the sweep           |
+| 429                                                                              | any                              | none: the slice ends and the credential waits 60 s         |
+| 401, or a refused token exchange                                                 | any                              | the check fails: "Zoom refused the credential: rotate it." |
+
+Zoom's reference defines a file's `deleted_time` as the time the recording was deleted, and
+documents it on the trash listing; an answer that marks every file the copy could be read
+from deleted is evidence whatever the series. Codes 1001 and 1010 name the user, not the
+recording, the reference gives a 200 with code 200 to a credential without the permission,
+and a 404 with no code, or a code the reference does not give this endpoint, says nothing:
+each is unknown. The server counts such answers for each source by status and code, and
+logs a source's counts at its first such answer, then at most once a minute, and once more
+as its store check or follow slice ends with what it still holds
+(`zoom recording: <org>/<namespace>/<source>: answers that are no evidence since the last line: status <status> code <code> x<count>`),
+so an operator sees every such answer and which source met it without a line per
+transcript.
+A stored instance's lookup (`ZoomDiscussionSource.gone`) reads the same answers: gone on a
+404 with code 3301 or files marked deleted, still there on any other 200 that names no
+code, and no answer on the rest.
 
 A series is visible when Zoom answers its instance listing for the meeting id. A
 transcript's meeting id is `metadata.source_meeting_id`, else the one its title names
 (`sources.meeting_id_of`), else the instance listings' uuid-to-id map, else the source's
 one configured id. A meeting id the source no longer configures is listed too, once a
-slice, the first time Zoom answers 404 or no transcript for one of its transcripts; a
-transcript with no meeting id is visible only when every configured id is. When no
-configured id is visible the check fails: "Zoom no longer shows this source's meetings
-to its credential." Only a missing verdict writes a candidate record
+slice, the first time Zoom answers 404 with code 3301 or no transcript for one of its
+transcripts; a transcript with no meeting id is visible only when every configured id is.
+When no configured id is visible the check fails: "Zoom no longer shows this source's
+meetings to its credential." Only a missing verdict writes a candidate record
 (`document_removals`, cause `store_deleted`); the check itself never deletes.
 
 A copy read from a meeting transcript (revision `<start>#meeting`) has no cloud recording
@@ -1173,73 +1207,111 @@ from the recording's audio or video, which has no transcript file by definition,
 check asks "get meeting recordings" whether that media is still there
 (`recording.recording_state` with `media`): a completed audio (`M4A`), video (`MP4`) or
 transcript file is present, the last because the store's transcript replaces the copy at
-a later listing. Recordings with none of them, and a 404, are judged as the table judges a
-cloud transcript's absence, by the series.
+a later listing. Each of those files carrying a `deleted_time` is missing at once, as in
+the table. Recordings with none of them, and a 404 with code 3301, are judged as the table
+judges a cloud transcript's absence, by the series.
 
 A source that reads people's meetings configures no meeting id. Its transcripts name the
 person they were listed for (`metadata.source_host_key`, the key the walk gives each
 person; a transcriber's copy takes it from its job, which the listing that queued it
 named), and a person stands for the series: the series is visible while Zoom's user
 lookup (`GET /users/{user}`, `recording.get_user`) answers for that person, asked once a
-slice and only when one of their transcripts is answered 404 or no transcript. A 404 or a
-403 on the lookup is not visible; a 429, a 401 and a server error end the slice as they do
-for an instance listing. A slice opens by looking up the source's people in walk order,
-at most 20 (`OPEN_HOSTS`), until Zoom knows one; when it knows none, the check fails as
-above. A transcript that names no person (written while the source listed meeting ids) is
-judged by its meeting id, as a source of meeting ids judges a meeting it no longer
-configures; with none, its verdict is unknown.
+slice and only when one of their transcripts is answered 404 with code 3301 or no
+transcript. A 404 or a 403 on the lookup is not visible; a 429, a 401 and a server error
+end the slice as they do for an instance listing. A slice opens by looking up the source's
+people in walk order, at most 20 (`OPEN_HOSTS`), until Zoom knows one; when it knows none,
+the check fails as above. A transcript that names no person (written while the source
+listed meeting ids) is judged by its meeting id, as a source of meeting ids judges a
+meeting it no longer configures; with none, its verdict is unknown.
 
 A source that reads the whole account (`config.scope: "account"`) stands each person for
 the series the same way, but reads them from one listing of the account's active users
 (`GET /users`, `recording.list_users`) when a slice opens, with the excluded people left
 out as the walk leaves them: a listed person is visible with no lookup. Each page of the
 listing waits its turn on the credential's pace as any other request does. The listing
-reads up to one person past `knowledge_recording_account_max_users`, as the turn's does,
-so an account within the bound is read whole, and no more pages than half of the slice's
-time left reads (`LISTING_SHARE`), so a slice keeps as long again to ask about its
-transcripts and never spends its time on a listing it cannot finish. An account with more
-people than either is read from its first page alone. A listing read whole serves the
-lane's later slices in that pass, which share the credential and so the account. A
-transcript of a person the listing does not name (one who left the account, an excluded
-one, or one past the bound or past what the slice could list) is judged by its meeting
-id, as above. A listing read whole that names no one fails the check as above; with one
-read in part, every transcript is then judged by its meeting id. A 429 or a server error
-on it ends the slice as for an instance listing, and a 401 or a 403 (a credential without
-the users scope) fails the check as a refused credential does.
+reads up to one person past the lower of two limits: the people of the pages that half of
+the slice's time left can read at that pace (`LISTING_SHARE`), so a slice keeps as long
+again to ask about its transcripts and never spends its time on a listing it cannot
+finish, and `knowledge_recording_account_max_users`, as the turn's listing reads. An
+account within both limits is read whole, and one with more people than either is read
+from its first page alone. A listing read whole serves the lane's later slices in that
+pass, which share the credential and so the account. A transcript of a person the listing
+does not name (one who left the account, an excluded one, or one past the bound or past
+what the slice could list) is judged by its meeting id, as above. A listing read whole
+that names no one fails the check as above; with one read in part, every transcript is
+then judged by its meeting id. A 429 or a server error on it ends the slice as for an
+instance listing, and a 401 or a 403 (a credential without the users scope) fails the
+check as a refused credential does.
 
 #### A recording in Zoom's trash
 
-Moving a recording to the trash is how its owner deletes it: Zoom deletes it for good 30
-days later with no further step, and the owner can restore it until then. What "get
-meeting recordings" answers for a trashed recording has not been checked on a live
-account. Either answer follows the store's deletion; only the timing differs:
+Moving a recording to the trash is how its owner deletes it: Zoom's reference lets the
+owner recover it for up to 30 days. The reference documents a `deleted_time` on each file
+of a trashed recording in the trash listing, and code 3301 on a 404 for a meeting with no
+recording, but not which of them "get meeting recordings" answers while the recording is
+in the trash, and no live answer is recorded here. Loom reads each answer the reference
+defines:
 
-- 404 (code 3301): the check and the follow sweeps count the recording missing once it is
-  in the trash, so Loom removes its copy while the owner could still restore the
-  recording.
-- 200 with the files: the recording reads present while it is in the trash, so Loom
-  removes its copy at the first follow sweep after Zoom deletes it for good (30 days after
-  it was trashed), then the next governance pass. By then the meeting is more than 30 days
-  old and only the weekly sweep asks about it, so that is within a week of the deletion.
+- 404 with code 3301: missing while the series is visible, so the check and the follow
+  sweeps count the recording missing from the trash on, and Loom removes its copy while
+  the owner could still recover the recording.
+- 200 whose files carry a `deleted_time`: missing whatever the series, as above.
+- 200 with the files and no `deleted_time`: present while the recording is in the trash.
+  Loom removes its copy at the first follow sweep after Zoom answers one of the two above,
+  then the next governance pass; a meeting more than 30 days old is asked about by the
+  weekly sweep alone.
+- Anything else: unknown, counted in the log by its status and code, and the copy stays.
 
 A source that reads people's meetings also finds a trashed recording in its person's
-trash at its next full listing ([from the sync](#evidence-from-the-sync)), so either way
-Loom removes its copy by then, unless [the share guard](#the-share-guard) holds it.
+trash at its next full listing ([from the sync](#evidence-from-the-sync)), so Loom removes
+its copy by then whatever "get meeting recordings" answers, unless
+[the share guard](#the-share-guard) holds it.
 
-An operator with a Zoom account finds out which applies:
+`dev/check_zoom_trash.py` records the live answer. It takes the recording source's own
+credential and the credential of a server-to-server app of the same account that may also
+trash and recover recordings (`cloud_recording:delete:meeting_recording:admin`,
+`cloud_recording:update:recover_meeting_recordings:admin`) in environment variables, and
+the `uuid` of a test meeting's instance with a cloud transcript (from
+`GET /users/{userId}/recordings`). Record a meeting for the run: one that ends with exit 1
+leaves its recording in the trash, which Zoom empties after 30 days.
 
-1. Record a test meeting to the cloud with the audio transcript on, wait until its
-   transcript is ready, and take the instance's `uuid` from Zoom's recording list
-   (`GET https://api.zoom.us/v2/users/{userId}/recordings`).
-2. Take a token of a server-to-server app with the recording read scope: a `POST` to
-   `https://zoom.us/oauth/token` with `grant_type=account_credentials` and the app's
-   `account_id`, its client id and secret as Basic auth.
-3. Call `GET https://api.zoom.us/v2/meetings/{uuid}/recordings`, the uuid URL-encoded
-   twice when it starts with `/` or holds `//`. It answers 200 with a `TRANSCRIPT` file.
-4. Move the recording to the trash in the Zoom web portal and call the same URL again. A
-   404 with code 3301, or a 200 with no completed `TRANSCRIPT` file, is the first case; a
-   200 with that file is the second.
-5. Delete the test recording from the trash.
+```bash
+ZOOM_SOURCE_CREDENTIAL='{"account_id": "…", "client_id": "…", "client_secret": "…"}' \
+ZOOM_ADMIN_CREDENTIAL='{"account_id": "…", "client_id": "…", "client_secret": "…"}' \
+LOOM_API_KEY=<namespace admin token> LOOM_BASE_URL=https://loom.example.com \
+  python dev/check_zoom_trash.py --uuid '<instance uuid>' \
+    --org acme --namespace legal --source zoom-trash-check
+```
+
+It asks "get meeting recordings" with the source's token, then reads the Loom source and
+stops with nothing trashed when the source follows the store or holds a pending change
+that turns following on, since its sweeps would count the trashed recording missing and
+governance would remove the copy. It moves the recording to the trash
+(`DELETE /meetings/{uuid}/recordings?action=trash`), asks again, starts a store check of
+the source and waits for it to end, up to `--wait` (900 s by default). It then recovers
+the recording (`PUT /meetings/{uuid}/recordings/status`) unless Zoom refused the trash
+with a 4xx other than 429, whatever happened once the trash request was sent, a Ctrl-C, a
+SIGTERM or an unexpected error included, and asks a last time. Once Zoom answers the
+recording again it starts another store check, since following turned on from the one
+that found the recording missing would remove the copy of a recording that exists. When
+the report's `next_check` says `started: false`, or the run stopped before it, run a store
+check to its end before turning following on for the source.
+
+It prints each answer's status and error code, the names of the body's fields and of each
+file's, each file's type, status and `deleted_time`, and how the store check reads it. It
+keeps no link, id or person of Zoom's: not the uuid it was given, and not Zoom's error
+message, which can name a user, an account or a meeting. It prints the store check as
+`knowledge.source.inspect` answers it. The source should hold only that meeting's
+transcript, so `missing_at_store` 1 says the check found it missing; the server must run
+the `knowledge_store_check` worker. When every start answered a check already running
+(`store_check_started` false), the check recorded may have begun before the trash, and
+when the check was still running at `--wait` its counts are partial: the report's `error`
+names either. Without `--source` it records Zoom's answers alone. Exit 0 says Zoom answers
+the recording with its transcript again, 1 that it may still be in the trash (recover it
+in the Zoom web portal), and 2 that nothing was trashed. An answer the rows above do not
+name is one Zoom's reference does not define, which Loom reads as unknown, and a field
+name the report lists that this section does not name is a mark the reference does not
+document.
 
 #### Evidence from the sync
 
@@ -1304,10 +1376,11 @@ and a store check then finds the same deletions for the admin to review and turn
 again. The check finds a meeting transcript Zoom answered deleted or trashed at once, as
 the turn did. It finds a cloud recording held on the trash listing's word only once Zoom
 answers it missing ([a recording in Zoom's trash](#a-recording-in-zooms-trash)): at once
-in the first case, and in the second only after Zoom deletes it for good, 30 days after
-it was trashed. Until then the check finds none of those, turning following on again
-takes effect at once when nothing else is missing, and the next full listing records the
-same meetings from the trash and holds them again while they are over the share.
+when Zoom answers a trashed recording 404 with code 3301 or marks its files deleted, and
+otherwise only after Zoom deletes it for good, up to 30 days after it was trashed. Until
+then the check finds none of those, turning following on again takes effect at once when
+nothing else is missing, and the next full listing records the same meetings from the
+trash and holds them again while they are over the share.
 
 ### The store check and its states
 
@@ -1357,8 +1430,7 @@ candidate: the check stays done with its candidates, and **Review and turn on…
 the same documents until the check goes stale or is replaced. `follow_store: false` is in
 force at once. Under the lease it puts the follow id and the ids of the checks that turned
 the switch on into `unsettled`, then writes the controls; after the lease it cancels their
-candidates. Either switch, like a retention save, rewrites a controls row that does not
-decode with the defaults and clears `retention_unreadable`. A retry finds the switch off and answers unchanged, so governance finishes a
+candidates. A retry finds the switch off and answers unchanged, so governance finishes a
 cancel the op did not. A governance pass that reads the new controls removes nothing, and
 one that read the old ones stops at its next batch's version check. A held transcript that
 check found stays deferred and is removed when its hold is released
@@ -1368,6 +1440,11 @@ back on when it applies. A follow sweep reads the controls again when it ends, a
 too (its records are written before a later page or its save can fail), and cancels the
 follow id's candidates when the source no longer follows, since the op's cancel may have
 run before its records.
+
+Either switch over a controls row that does not decode, a dry run too, answers 409
+`PRECONDITION_FAILED` with `reason` `retention_unreadable` and writes nothing: saved beside
+the defaults, it would undo the row's retention, scope and secret policy, so the retention
+is set again first.
 
 ### The worker
 
@@ -1412,10 +1489,10 @@ tombstone); a live head is removed only when it still carries the source's tag a
 record names a document id, that id; any other is cancelled, since the sync writes a
 transcript again only when Zoom lists it. Under the Postgres authority, before the leg
 cancels a candidate it asks, in the read a list delete uses, whether its address has a
-head above the row it read; with one the source's pass fails with 409 (`HeadMoved`) and
-the candidate stays a candidate
-([storage authority](storage-authority.md#knowledge-documents)). A controls version that
-moved between batches stops the leg until the next pass.
+head above the row it read; with one the source's pass fails with 409 (`HeadUnpublished`,
+or `HeadMoved` for a head a write committed since that read) and the candidate stays a
+candidate ([storage authority](storage-authority.md#knowledge-documents)). A controls
+version that moved between batches stops the leg until the next pass.
 
 Each verdict counts on `loom.knowledge.store_check.checked`, by `mode` (`check` or
 `follow`) and `verdict`; the pass's public counts are `checked`, `missing` and `failed`

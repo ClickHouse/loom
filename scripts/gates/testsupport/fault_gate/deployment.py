@@ -41,7 +41,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Coroutine
+from collections import defaultdict
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
@@ -65,12 +66,12 @@ CH_PASSWORD = PG_PASSWORD = "loomdev"
 CELL = "fg"
 # An ubuntu-latest runner has 16 GB: the run fails past this, sampled throughout.
 PEAK_GB = 12.0
-# The tables of `loom` a replica has not caught up on: not yet serving, entries left to
-# fetch or mutate (merges change no row), or log entries it has not copied to its queue.
-_BEHIND = (
-    "SELECT count() FROM system.replicas WHERE database = 'loom' AND (is_readonly"
-    " OR inserts_in_queue + part_mutations_in_queue > 0"
-    " OR (log_max_index > 0 AND log_pointer <= log_max_index))"
+# Each table of `loom` on a replica: whether it is not yet serving or has entries left to
+# fetch or mutate (merges change no row), the next entry of the table's log it copies to its
+# queue, and the log's newest entry (`behind`).
+_LOGS = (
+    "SELECT table, is_readonly OR inserts_in_queue + part_mutations_in_queue > 0,"
+    " log_pointer, log_max_index FROM system.replicas WHERE database = 'loom'"
 )
 # The tables whose rows for an org are work the Postgres authority still owes ClickHouse
 # once the writers stop.
@@ -88,6 +89,23 @@ _OWED = (
 class GateError(RuntimeError):
     """Setup or a step could not do what the schedule says: the run fails, apart from the
     oracle's violations."""
+
+
+def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
+    """The tables `replica` has not caught up on, from each replica's `_LOGS` rows: not
+    serving, entries left to fetch or mutate, or log entries not yet copied. A log numbers
+    its entries from 0, so log_max_index 0 is an empty log, or one entry once another
+    replica's pointer passed 0."""
+    passed: dict[str, int] = defaultdict(int)
+    for other, rows in logs.items():
+        if other != replica:
+            for table, _, pointer, _ in rows:
+                passed[table] = max(passed[table], pointer)
+    return sum(
+        1
+        for table, busy, pointer, newest in logs[replica]
+        if busy or ((newest > 0 or passed[table] > 0) and pointer <= newest)
+    )
 
 
 def free_port() -> int:
@@ -590,12 +608,19 @@ class ReplicatedDeployment(Deployment):
         self.compose("start", f"ch-{replica}")
 
     def caught_up(self, replica: int) -> bool:
-        """Whether `replica` serves and holds every entry of its tables' logs."""
+        """Whether `replica` serves and holds every entry of its tables' logs (`behind`).
+        The other replica's pointers only tell whether a log's entry 0 exists: one not
+        answering counts as at 0, since its own wait judges it."""
         try:
-            [(behind,)] = self.ch_query(replica, _BEHIND)
+            logs = {replica: self.ch_query(replica, _LOGS)}
         except Exception:  # noqa: BLE001 — a replica not answering yet has not caught up
             return False
-        return int(behind) == 0
+        other = 3 - replica
+        try:
+            logs[other] = self.ch_query(other, _LOGS)
+        except Exception:  # noqa: BLE001 — its pointers are context; its own wait judges it
+            pass
+        return behind(logs, replica) == 0
 
     def leakage_env(self) -> dict[str, str]:
         """The leakage file's environment: server A's, with its stores reached straight."""
@@ -660,7 +685,8 @@ class ClickHouseDeployment(ReplicatedDeployment):
     def owed(self, orgs: tuple[str, ...]) -> int:
         """With one store nothing is owed between stores: the replicas' backlog, so every
         replica shows each row."""
-        return sum(int(self.ch_query(replica, _BEHIND)[0][0]) for replica in (1, 2))
+        logs = {replica: self.ch_query(replica, _LOGS) for replica in (1, 2)}
+        return sum(behind(logs, replica) for replica in (1, 2))
 
     # -- setup ------------------------------------------------------------------------------
 
@@ -1070,6 +1096,10 @@ class ContentDeployment(PostgresDeployment):
         # The search statements I4 has judged, and when the shards were last read.
         self._judged: set[str] = set()
         self._read_at = 0
+
+    def base_env(self) -> dict[str, str]:
+        # The cell's own number: a cell issues no content id under 0.
+        return {**super().base_env(), "LOOM_CELL_NUMBER": "1"}
 
     def shard_container(self, shard: str) -> str:
         return f"loom-fault-{self.run_id}-shard-{shard}"

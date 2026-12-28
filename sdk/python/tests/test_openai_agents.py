@@ -18,9 +18,9 @@ import pytest
 from _toolset_fake import LISTING, REPLY, loaded_toolset
 from agents import FunctionTool
 from agents.tool_context import ToolContext
-from loom import Agent
+from loom import Agent, per_item
 from loom.capabilities import Capabilities
-from loom.errors import LoomError
+from loom.errors import LoomError, ValidationError
 from loom.integrations.openai_agents import LoomSession, loom_tools
 from loom.session_protection import AutomaticCaptureSuppressed, SessionProtection
 from loom.tools import LOOM_TOOL_SPECS
@@ -226,9 +226,21 @@ class _Rows:
 
 
 class _Memory:
+    namespace = "n"
+
     def __init__(self, rows: _Rows) -> None:
         self.memory = rows
-        self.transport = SimpleNamespace(session_protection=None)
+        self.transport = SimpleNamespace(session_protection=None, automatic_per_item="own")
+        self.reads: list[str] = []
+
+    async def automatic_read(self, op: str, body: dict[str, Any], **scope: Any) -> dict[str, Any]:
+        """Every read of the items is one the client makes on its own."""
+        self.reads.append(op)
+        if op == "memory.list":
+            return await self.memory.list(**body, **scope)
+        assert op == "memory.get"
+        row = await self.memory.get(body["memory_key"], **scope)
+        return {"found": False} if row is None else {"found": True, **row}
 
     async def capabilities(self) -> Capabilities:
         return Capabilities.from_response({"ops": [{"name": "memory.append_batch"}]}, None)
@@ -511,6 +523,7 @@ def test_a_runner_reads_and_extends_the_history_through_the_session() -> None:
 def _protected_session_agent(
     family: SessionProtection,
     respond: Callable[[httpx.Request], httpx.Response],
+    automatic_per_item: per_item.AutomaticPerItem = "own",
 ) -> Agent:
     agent = Agent(
         org="acme",
@@ -519,6 +532,7 @@ def _protected_session_agent(
         base_url="http://inert.invalid",
         api_key="test-token",
         session_protection=family,
+        automatic_per_item=automatic_per_item,
         pacing=False,
         coalesce_sets=False,
         auto_run=False,
@@ -870,3 +884,92 @@ def test_an_oversized_session_addition_is_not_split_or_dispatched() -> None:
     session = LoomSession(TooLarge(_Rows()), "s")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="at most 1,000"):
         asyncio.run(session.add_items([_msg("user", "again")] * 1001))
+
+
+# ---- the session's own scope ----
+
+
+def test_the_session_reads_its_items_as_automatic_reads(tmp_path: Path) -> None:
+    sent: list[tuple[str, str | None, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        path = request.url.path
+        sent.append((path, request.headers.get("X-Loom-Read"), body.get("include_per_item")))
+        if path == "/v1/memory.append_batch":
+            return httpx.Response(200, json={"written": [{"memory_key": "k"}]})
+        if path == "/v1/memory.get":
+            return httpx.Response(200, json={"found": True, "value": _msg("user", "whole")})
+        cut = {"memory_key": _HISTORY_KEY, "value": None, "value_truncated": True}
+        return httpx.Response(200, json={"entries": [cut], "truncated": False})
+
+    async def go() -> None:
+        family = SessionProtection.create(base=tmp_path / "family")
+        agent = _protected_session_agent(family, respond)
+        try:
+            session = LoomSession(agent, "s", user_id="alice")
+            await session.add_items([_msg("user", "hi")])
+            assert await session.get_items() == [_msg("user", "whole")]
+        finally:
+            await agent.transport.close()
+
+    asyncio.run(go())
+    assert sent == [
+        ("/v1/memory.append_batch", None, None),
+        ("/v1/memory.list", "automatic", "own"),
+        ("/v1/memory.get", "automatic", "own"),
+    ]
+
+
+def test_an_addition_after_a_per_item_read_raises_the_append_refusal(tmp_path: Path) -> None:
+    """`memory.append_batch` keeps no entry apart from the readers of the namespace, so the
+    server refuses an addition that per-item reads attribute and stores nothing: the
+    session raises that 422 as a `ValidationError` naming `per_item_append`."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/memory.append_batch"
+        refused = {"code": "VALIDATION_FAILED", "reason": "per_item_append", "message": "-"}
+        return httpx.Response(422, json={"detail": refused})
+
+    async def go() -> None:
+        agent = _protected_session_agent(SessionProtection.create(base=tmp_path), respond)
+        try:
+            with pytest.raises(ValidationError) as refused:
+                await LoomSession(agent, "s").add_items([_msg("user", "hi")])
+            assert refused.value.reason == "per_item_append"
+        finally:
+            await agent.transport.close()
+
+    asyncio.run(go())
+
+
+def test_pop_and_clear_read_the_items_as_the_setting_says(tmp_path: Path) -> None:
+    """The reads behind pop_item and clear_session send the client's setting as well, and
+    each deletes only an item its read served."""
+    sent: list[tuple[str, str | None, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        path = request.url.path
+        sent.append((path, request.headers.get("X-Loom-Read"), body.get("include_per_item")))
+        if path == "/v1/memory.list":
+            return httpx.Response(200, json=_history_page())
+        return httpx.Response(200, json={"tombstoned": True})
+
+    async def go() -> None:
+        family = SessionProtection.create(base=tmp_path / "family")
+        agent = _protected_session_agent(family, respond, automatic_per_item=False)
+        try:
+            session = LoomSession(agent, "s")
+            assert await session.pop_item() == _msg("user", "retained history")
+            await session.clear_session()
+        finally:
+            await agent.transport.close()
+
+    asyncio.run(go())
+    assert sent == [
+        ("/v1/memory.list", "automatic", False),
+        ("/v1/memory.delete", None, None),
+        ("/v1/memory.list", "automatic", False),
+        ("/v1/memory.delete", None, None),
+    ]

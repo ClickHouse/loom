@@ -1,6 +1,7 @@
-"""What the graph reads cost on a hub and on a namespace of ten million relations.
+"""What the graph reads cost on a hub and on a namespace of ten million relations, and
+what a search by entity type adds.
 
-`--build` writes four namespaces of one org straight into the ClickHouse `server.settings`
+`--build` writes five namespaces of one org straight into the ClickHouse `server.settings`
 names (`LOOM_CH_*`, from the environment or `.env`), `--run` sends each graph read 50
 times through a server and reports what it read and how long it took, and `--erase`
 erases the namespaces. Free: the rows are built in this process by the row builders the
@@ -21,14 +22,26 @@ vector scan is the same size in every fixture.
 - `hub-large`: 1,000,000 rows, 1,000,000 pairs (100,000 of them with the hub) and
   1,000,000 relations;
 - `relations-large`: 1,000,000 rows, 10,000,000 relations and 1,000,000 pairs;
-- `hub-small`, `relations-small`: the same at a tenth of the rows.
+- `hub-small`, `relations-small`: the same at a tenth of the rows;
+- `typed-small`: 500,000 live rows, each naming four of 500,000 entities, so each entity
+  is named by four rows, and 2,000,000 type rows, one for each entity a row names. The
+  namespace accepts 40 entity types in three levels: four roots, three types under each
+  and two under each of those. 10,000 entities (the most a search's legs bind), spread
+  over the name range, are of one of the 24 leaf types, the others spread over the other
+  23. It states no facts and only the searches read it.
 
 The reads: `facts.list` with no filter and with `subject`, `facts.related`,
 `facts.traverse` over pairs and over relations, from the hub and from another entity,
-`facts.path`, and `memory.search` in graph mode. For each read and fixture the report
+`facts.path`, and `memory.search` in graph mode; on `typed-small`, `memory.search` with no
+type, by the leaf type of 10,000 entities, whose names the legs bind, and by a root type
+of more, which is checked on the ranked hits alone. For each read and fixture the report
 holds `read_rows` and `read_bytes` a call (the statements `system.query_log` holds under
-the request's tag) and the p50 and p95 of the request. A read that answers nothing is an
-error: an empty answer measures nothing.
+the request's tag) and the p50 and p95 of the request; a typed search adds a line for
+each statement the type adds (`search.type_set`, `search.type_entities`,
+`search.type_check`), with the p50 and p95 of its `query_duration_ms`. Before each call
+on `typed-small` the run drops ClickHouse's query condition cache, so each call reads the
+type rows as a first one does. A read that answers nothing is an error: an empty answer
+measures nothing.
 
 The bar. With `--baseline`, a read is over its bar when its p50 is more than 1.25 times
 the baseline's on the same fixture or its p95 more than 1.5 times. A read filtered by a
@@ -84,7 +97,9 @@ from bench.bench_namespaces import erase_bench_namespaces_sync, register_bench_n
 from scripts.ops.benchmark import percentile
 from server.core.hashing import sha256_value
 from server.memory.app import projections
+from server.memory.app.type_filter import TYPE_SET_MAX
 from server.memory.domain.triples_follow_rows import SortKey
+from server.memory.store import entity_type_rows
 from server.memory.store import rows as memory_rows
 
 SUBJECT = "graph-read-cost-bench"
@@ -114,9 +129,53 @@ TRIPLES, TRIPLE_KEYS, TRIPLE_LINKS = (
     "loom.entity_triple_memories",
     "loom.entity_triple_rows",
 )
+TYPE_ROWS = "loom.entity_type_rows"
 # The links before the facts, the facts before the rows: a fixture cut short by a failed
-# insert holds no row whose facts are missing.
+# insert holds no row whose facts are missing. A typed fixture's type rows come first too.
 TABLES = (PAIR_LINKS, TRIPLE_LINKS, PAIR_KEYS, TRIPLE_KEYS, PAIRS, TRIPLES, DOCUMENTS, MEMORY)
+TYPED_TABLES = (TYPE_ROWS, DOCUMENTS, MEMORY)
+# The entity types a typed fixture accepts: under each root three types, under each of
+# those two leaf types.
+_TYPE_LEVELS = {
+    "organization": {
+        "company": ("customer", "vendor"),
+        "agency": ("regulator", "ministry"),
+        "team": ("squad", "guild"),
+    },
+    "product": {
+        "service": ("database", "queue"),
+        "device": ("laptop", "sensor"),
+        "document": ("contract", "invoice"),
+    },
+    "place": {
+        "city": ("capital", "suburb"),
+        "building": ("office", "warehouse"),
+        "region": ("province", "county"),
+    },
+    "event": {
+        "meeting": ("standup", "retrospective"),
+        "incident": ("outage", "breach"),
+        "release": ("hotfix", "launch"),
+    },
+}
+_LEAVES = {
+    leaf: mid for mids in _TYPE_LEVELS.values() for mid, leaves in mids.items() for leaf in leaves
+}
+# Each type and its parent type, parents first, the order they are registered in.
+TYPES: dict[str, str | None] = {
+    **dict.fromkeys(_TYPE_LEVELS),
+    **{mid: root for root, mids in _TYPE_LEVELS.items() for mid in mids},
+    **_LEAVES,
+}
+# The leaf type of TYPE_SET_MAX entities, whose names a search's legs bind, and the root
+# above it, whose set passes that bound and is checked on the ranked hits.
+SET_TYPE, RANKED_TYPE = "customer", "organization"
+# A prime: entity `i` is of SET_TYPE when `i * SPREAD`, modulo the entities, is below
+# TYPE_SET_MAX, which spreads them over the name range as a type's entities are.
+SPREAD = 7919
+_OTHER_LEAVES = [leaf for leaf in _LEAVES if leaf != SET_TYPE]
+# The statements a search by entity type adds, by the step its query tag names.
+TYPE_STEPS = ("search.type_set", "search.type_entities", "search.type_check")
 
 
 class HarnessError(RuntimeError):
@@ -128,12 +187,19 @@ class Fixture:
     name: str
     rows: int
     relations: int
+    # Rows that name and type four entities each (`typed_entities`) and state no facts.
+    typed: bool = False
 
     @property
     def entities(self) -> int:
         """The entities the reads name, and as many that only the hub's rows name: a
-        tenth of the rows each."""
-        return self.rows // 10
+        tenth of the rows each; on a typed fixture as many as it has rows."""
+        return self.rows if self.typed else self.rows // 10
+
+    @property
+    def tables(self) -> tuple[str, ...]:
+        """The tables a load writes, in the order it writes them."""
+        return TYPED_TABLES if self.typed else TABLES
 
     @property
     def document_step(self) -> int:
@@ -147,6 +213,7 @@ FIXTURES = {
         Fixture("relations-large", 1_000_000, 10),
         Fixture("hub-small", 100_000, 1),
         Fixture("relations-small", 100_000, 10),
+        Fixture("typed-small", 500_000, 0, typed=True),
     )
 }
 # The fixture the rows a read adds on a large one are held against.
@@ -196,11 +263,10 @@ def _text(i: int, shape: RowShape, revised: bool) -> str:
     )
 
 
-def _memory_rows(
-    fixture: Fixture, org: str, i: int, shape: RowShape, now: datetime
-) -> list[dict[str, Any]]:
-    """The version rows of row `i`: its first write, then its revision or its tombstone."""
-    value = _text(i, shape, False)
+def _first_write(
+    fixture: Fixture, org: str, i: int, value: str, entities: list[str], now: datetime
+) -> memory_rows.MemoryRow:
+    """Row `i`'s first write, naming `entities`."""
     first = memory_rows.build_first_version_row(
         {
             "org": org,
@@ -213,12 +279,20 @@ def _memory_rows(
             "content_sha256": sha256_value(value),
             "actor": SUBJECT,
             "source_class": "asserted",
-            "entities": sorted((shape.first, shape.second)),
+            "entities": entities,
         },
         now=now,
     )
+    return memory_rows.MemoryRow.from_snapshot(first)
+
+
+def _memory_rows(
+    fixture: Fixture, org: str, i: int, shape: RowShape, now: datetime
+) -> list[dict[str, Any]]:
+    """The version rows of row `i`: its first write, then its revision or its tombstone."""
+    entities = sorted((shape.first, shape.second))
+    head = _first_write(fixture, org, i, _text(i, shape, False), entities, now)
     # Through the version builder, as a harness row carries every persisted column.
-    head = memory_rows.MemoryRow.from_snapshot(first)
     out = [memory_rows.build_memory_version_row(head)]
     if shape.revised:
         value = _text(i, shape, True)
@@ -305,6 +379,35 @@ def _fact_rows(
         )
 
 
+def entity_type(index: int, entities: int) -> str:
+    """The leaf type of typed entity `index` of `entities`: SET_TYPE for TYPE_SET_MAX of
+    them spread over the name range (`SPREAD`), so no run of the type rows' key range holds
+    them alone, else one of the other leaf types in turn."""
+    if index * SPREAD % entities < TYPE_SET_MAX:
+        return SET_TYPE
+    return _OTHER_LEAVES[index % len(_OTHER_LEAVES)]
+
+
+def typed_entities(i: int, entities: int) -> list[int]:
+    """The four entities typed row `i` names: `i`, then a quarter, half and three quarters
+    of the fixture on, so each of `entities` is named by four rows."""
+    return sorted((i + j * (entities // 4)) % entities for j in range(4))
+
+
+def _typed_rows(
+    fixture: Fixture, org: str, i: int, now: datetime, out: dict[str, list[dict[str, Any]]]
+) -> dict[str, Any]:
+    """Typed row `i`: its one version, which names four entities, and their type rows."""
+    named = typed_entities(i, fixture.entities)
+    names = [entity(index) for index in named]
+    value = f"note {i}: {' '.join(names)}"
+    version = memory_rows.build_memory_version_row(_first_write(fixture, org, i, value, names, now))
+    out[MEMORY].append(version)
+    types = {entity(index): entity_type(index, fixture.entities) for index in named}
+    out[TYPE_ROWS] += entity_type_rows.type_rows(version, types, typed_at=now)
+    return version
+
+
 async def _vectors(texts: list[str]) -> tuple[str, list[list[float]]]:
     """The fake embedder's model label and its vector of each text."""
     from server.embedding import embedder as embedding
@@ -321,17 +424,21 @@ def fixture_rows(
     fixture: Fixture, org: str, indexes: Iterable[int], *, now: datetime
 ) -> dict[str, list[dict[str, Any]]]:
     """The rows of the fixture's memory rows `indexes`, by table."""
-    out: dict[str, list[dict[str, Any]]] = {table: [] for table in TABLES}
+    out: dict[str, list[dict[str, Any]]] = {table: [] for table in fixture.tables}
     documented: list[dict[str, Any]] = []
     for i in indexes:
-        shape = row_shape(i, fixture.entities)
-        versions = _memory_rows(fixture, org, i, shape, now)
-        out[MEMORY].extend(versions)
-        # A tombstone restates nothing: only the values are observed and linked.
-        for version in versions[: 2 if shape.revised else 1]:
-            _fact_rows(fixture, org, shape, version, now, out)
-        if not shape.tombstoned and i % fixture.document_step == 0:
-            documented.append(versions[-1])
+        if fixture.typed:
+            head, live = _typed_rows(fixture, org, i, now, out), True
+        else:
+            shape = row_shape(i, fixture.entities)
+            versions = _memory_rows(fixture, org, i, shape, now)
+            out[MEMORY].extend(versions)
+            # A tombstone restates nothing: only the values are observed and linked.
+            for version in versions[: 2 if shape.revised else 1]:
+                _fact_rows(fixture, org, shape, version, now, out)
+            head, live = versions[-1], not shape.tombstoned
+        if live and i % fixture.document_step == 0:
+            documented.append(head)
     if documented:
         texts = [str(json.loads(row["value"])) for row in documented]
         model, vectors = asyncio.run(_vectors(texts))
@@ -367,6 +474,10 @@ class Read:
     # Filtered by the name of an entity other than the hub: it reads that entity's
     # facts, whatever the size of the namespace.
     by_name: bool = False
+    # Run on the typed fixtures alone, which the other reads do not run on.
+    typed: bool = False
+    # The steps whose statements the report counts apart (`TYPE_STEPS`).
+    steps: tuple[str, ...] = ()
 
 
 def _walk(labeled: bool, hub: bool) -> Callable[[Fixture, int], dict[str, Any]]:
@@ -375,6 +486,20 @@ def _walk(labeled: bool, hub: bool) -> Callable[[Fixture, int], dict[str, Any]]:
         # of the hub's walk asks under another ceiling that cuts nothing.
         seed = {"seed_entity": HUB, "max_nodes": _WALK_CEILING - call} if hub else {}
         return {"seed_entity": entity(_other(fixture, call)), "labeled": labeled} | seed
+
+    return body
+
+
+def _search(by: str | None) -> Callable[[Fixture, int], dict[str, Any]]:
+    """A search of a typed fixture by the entity type `by` (None for none). Its question
+    names two types and no entity, so the legs fill the whole pool the type check reads,
+    and is another each call, so no call is answered from a cache."""
+    names = list(TYPES)
+
+    def body(fixture: Fixture, call: int) -> dict[str, Any]:
+        a, b = names[call % len(names)], names[(call + 1 + call // len(names)) % len(names)]
+        query = f"what do the notes say about the {a} and the {b}"
+        return {"query": query, "top_k": 10} | ({"entity_type": by} if by else {})
 
     return body
 
@@ -421,7 +546,29 @@ READS = (
         },
         "results",
     ),
+    Read("memory.search with no type", "memory.search", _search(None), "results", typed=True),
+    Read(
+        "memory.search by a type set",
+        "memory.search",
+        _search(SET_TYPE),
+        "results",
+        typed=True,
+        steps=TYPE_STEPS,
+    ),
+    Read(
+        "memory.search by a type checked on ranked hits",
+        "memory.search",
+        _search(RANKED_TYPE),
+        "results",
+        typed=True,
+        steps=TYPE_STEPS,
+    ),
 )
+
+
+def reads_of(fixture: Fixture) -> list[Read]:
+    """The reads run on `fixture`: the typed ones on a typed fixture, the others elsewhere."""
+    return [read for read in READS if read.typed == fixture.typed]
 
 
 def answered(read: Read, fixture: Fixture, out: dict[str, Any]) -> None:
@@ -504,24 +651,32 @@ def report(result: dict[str, Any], baseline: dict[str, Any] | None = None) -> st
     head = ["Read", "Fixture", "`read_rows`", "`read_bytes`", "p50", "p95"]
     lines = ["| " + " | ".join(head + (["Bar"] if judged else [])) + " |"]
     lines.append("| --- | --- | ---: | ---: | ---: | ---: |" + (" --- |" if judged else ""))
+    blank = [""] if judged else []
     for read in READS:
-        for fixture in FIXTURES:
+        for fixture in (f.name for f in FIXTURES.values() if f.typed == read.typed):
             got = _measure(result, fixture, read.name)
             if got is None:
                 lines.append(f"| `{read.name}` | `{fixture}` | not run |")
                 continue
-            cells = [
-                f"`{read.name}`",
-                f"`{fixture}`",
-                f"{int(got['read_rows']):,}",
-                f"{int(got['read_bytes']):,}",
-                f"{float(got['p50_ms']):.1f} ms",
-                f"{float(got['p95_ms']):.1f} ms",
-            ]
-            if judged:
-                cells.append("over" if f"{read.name} on {fixture}" in over else "inside")
-            lines.append("| " + " | ".join(cells) + " |")
+            bar = ["over" if f"{read.name} on {fixture}" in over else "inside"] if judged else []
+            lines.append(_line(f"`{read.name}`", fixture, got, bar))
+            for step in read.steps:
+                # A step's time is its statements' `query_duration_ms`; no bar holds it.
+                lines.append(_line(f"`{read.name}`: `{step}`", fixture, got["steps"][step], blank))
     return "\n".join(lines)
+
+
+def _line(read: str, fixture: str, got: dict[str, Any], bar: list[str]) -> str:
+    cells = [
+        read,
+        f"`{fixture}`",
+        f"{int(got['read_rows']):,}",
+        f"{int(got['read_bytes']):,}",
+        f"{float(got['p50_ms']):.1f} ms",
+        f"{float(got['p95_ms']):.1f} ms",
+        *bar,
+    ]
+    return "| " + " | ".join(cells) + " |"
 
 
 # --- the stores and the server ---------------------------------------------------------
@@ -557,22 +712,23 @@ async def _own_store(ch: Any, org: str) -> None:
         )
 
 
-async def _held(ch: Any, org: str, namespace: str) -> int:
+async def _held(ch: Any, org: str, fixture: Fixture) -> int:
     """The rows the fixture holds in the table a load writes first: a load cut short
     left some there, and a second load over them would observe each fact twice."""
     rows = await ch.query_all(
-        "SELECT count() AS n FROM loom.entity_edge_rows"
+        f"SELECT count() AS n FROM {fixture.tables[0]}"
         " WHERE org = {org:String} AND namespace = {ns:String}",
-        params={"org": org, "ns": namespace},
+        params={"org": org, "ns": fixture.name},
     )
     return int(rows[0]["n"])
 
 
 async def _insert(ch: Any, built: dict[str, list[dict[str, Any]]]) -> None:
-    for table in TABLES:
-        if built[table]:
+    # In the order of the fixture's tables, which `fixture_rows` keeps.
+    for table, rows in built.items():
+        if rows:
             # One block a batch, sent when the call returns: nothing is left in a buffer.
-            await ch.insert(table, built[table], settings={"async_insert": 0})
+            await ch.insert(table, rows, settings={"async_insert": 0})
 
 
 async def _load(org: str, fixtures: list[Fixture], post: Callable[[str, Any], Any]) -> None:
@@ -587,18 +743,28 @@ async def _load(org: str, fixtures: list[Fixture], post: Callable[[str, Any], An
 async def _load_one(
     ch: Any, org: str, fixture: Fixture, post: Callable[[str, Any], Any], now: datetime
 ) -> None:
-    if await _held(ch, org, fixture.name):
+    if await _held(ch, org, fixture):
         raise HarnessError(f"{fixture.name} holds rows already: run --erase first")
     if not register_bench_namespace_sync(
         post, org=org, namespace=fixture.name, description="graph read cost fixture"
     ):
         raise HarnessError(f"{fixture.name} was not registered: nothing is written to it")
+    if fixture.typed:
+        for name, parent in TYPES.items():
+            post("/v1/namespace.register_ontology", type_body(org, fixture.name, name, parent))
     began = time.monotonic()
     for start in range(0, fixture.rows, BATCH_ROWS):
         indexes = range(start, min(fixture.rows, start + BATCH_ROWS))
         # The rows are built off the loop the inserts run on.
         await _insert(ch, await asyncio.to_thread(fixture_rows, fixture, org, indexes, now=now))
     print(f"{fixture.name}: {fixture.rows:,} rows in {time.monotonic() - began:.0f} s", flush=True)
+
+
+def type_body(org: str, namespace: str, name: str, parent: str | None) -> dict[str, Any]:
+    """The `namespace.register_ontology` body that accepts the entity type `name` under
+    `parent` (None for a root)."""
+    body = {"org": org, "namespace": namespace, "kind": "entity_type", "name": name}
+    return body | {"status": "accepted"} | ({"parent_type": parent} if parent else {})
 
 
 def _call(http: httpx.Client, op: str, body: dict[str, Any]) -> tuple[float, str, dict[str, Any]]:
@@ -609,19 +775,28 @@ def _call(http: httpx.Client, op: str, body: dict[str, Any]) -> tuple[float, str
     return r.elapsed.total_seconds() * 1000, r.headers["X-Request-Id"], r.json()
 
 
-async def _reads_of(ch: Any, op: str, request_ids: list[str]) -> tuple[int, int]:
+async def _reads_of(ch: Any, op: str, request_ids: list[str], step: str = "") -> dict[str, Any]:
     """What the statements of these requests read, from `system.query_log`: rows and
-    bytes a request."""
+    bytes a request, and the p50 and p95 of the time a request's statements took, those
+    tagged `step` alone when one is named (`query_step_tag`)."""
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     rows = await ch.query_all(
-        "SELECT sum(read_rows) AS read_rows, sum(read_bytes) AS read_bytes"
+        "SELECT sum(read_rows) AS read_rows, sum(read_bytes) AS read_bytes,"
+        " sum(query_duration_ms) AS ms"
         " FROM system.query_log WHERE type = 'QueryFinish' AND event_date >= yesterday()"
         " AND startsWith(log_comment, {op:String})"
-        " AND splitByChar(' ', log_comment)[2] IN {ids:Array(String)}",
-        params={"op": op + " ", "ids": request_ids},
+        " AND splitByChar(' ', log_comment)[2] IN {ids:Array(String)}"
+        " AND (empty({step:String}) OR has(splitByChar(' ', log_comment), {step:String}))"
+        " GROUP BY splitByChar(' ', log_comment)[2]",
+        params={"op": op + " ", "ids": request_ids, "step": step},
     )
-    n = max(1, len(request_ids))
-    return round(int(rows[0]["read_rows"] or 0) / n), round(int(rows[0]["read_bytes"] or 0) / n)
+    n, ms = max(1, len(request_ids)), [float(r["ms"]) for r in rows] or [0.0]
+    return {
+        "read_rows": round(sum(int(r["read_rows"]) for r in rows) / n),
+        "read_bytes": round(sum(int(r["read_bytes"]) for r in rows) / n),
+        "p50_ms": round(percentile(ms, 0.50), 1),
+        "p95_ms": round(percentile(ms, 0.95), 1),
+    }
 
 
 async def _measure_all(http: httpx.Client, org: str, fixtures: list[Fixture]) -> dict[str, Any]:
@@ -629,7 +804,7 @@ async def _measure_all(http: httpx.Client, org: str, fixtures: list[Fixture]) ->
     async with _clickhouse() as ch:
         for fixture in fixtures:
             reads[fixture.name] = {}
-            for read in READS:
+            for read in reads_of(fixture):
                 reads[fixture.name][read.name] = await _measure_one(http, ch, org, fixture, read)
                 print(f"{fixture.name}: {read.name}: {reads[fixture.name][read.name]}", flush=True)
     return reads
@@ -642,20 +817,27 @@ async def _measure_one(
     ids: list[str] = []
     for call in range(CALLS):
         body = {"org": org, "namespace": fixture.name} | read.body(fixture, call)
+        if read.typed:
+            # A set read repeats its condition, and the cache would let it skip the
+            # granules an earlier call found without the type.
+            await ch.execute("SYSTEM DROP QUERY CONDITION CACHE")
         took, request_id, out = await asyncio.to_thread(_call, http, read.op, body)
         answered(read, fixture, out)
         times.append(took)
         ids.append(request_id)
-    read_rows, read_bytes = await _reads_of(ch, read.op, ids)
-    if not read_rows:
+    measured = await _reads_of(ch, read.op, ids)
+    if not measured["read_rows"]:
         raise HarnessError(f"{read.name} on {fixture.name}: no statement in the query log")
-    return {
+    out = {
         "calls": CALLS,
         "p50_ms": round(percentile(times, 0.50), 1),
         "p95_ms": round(percentile(times, 0.95), 1),
-        "read_rows": read_rows,
-        "read_bytes": read_bytes,
+        "read_rows": measured["read_rows"],
+        "read_bytes": measured["read_bytes"],
     }
+    if read.steps:
+        out["steps"] = {step: await _reads_of(ch, read.op, ids, step) for step in read.steps}
+    return out
 
 
 def _machine() -> dict[str, Any]:

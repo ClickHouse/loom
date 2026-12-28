@@ -110,7 +110,14 @@ def seed(control_plane_url: str) -> _Seed:
             control_plane_url,
             tok,
             "memory.set",
-            {"org": org, "namespace": ns, "agent": "canary", "memory_key": key, "value": nonce},
+            {
+                "labels": [],
+                "org": org,
+                "namespace": ns,
+                "agent": "canary",
+                "memory_key": key,
+                "value": nonce,
+            },
         )
         assert r.status_code == 200, r.text
     r = _call(
@@ -473,6 +480,7 @@ def test_an_erased_user_is_gone_from_the_next_statement(
         seed.writer_a,
         "memory.set",
         {
+            "labels": [],
             "org": seed.org_a,
             "namespace": seed.ns_a,
             "agent": "canary",

@@ -24,7 +24,7 @@ from server.core import audit_label, label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.label_scope import HEAD_COLUMNS
-from server.core.nesting import nests_past
+from server.core.nesting import nests_past, repeats_a_path
 from server.core.rmt_carry import register
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.expire_reasons import carried_reason
@@ -46,8 +46,9 @@ LIVE_HEADS_IDS_MAX = 1000
 
 class IdHead(NamedTuple):
     """The newest row of one key that carries a memory id (`live_heads`), with the label
-    columns a read tests it by (`label_scope.admits`) and its writer, which a write's
-    own-writer clause tests."""
+    columns a read tests it by (`label_scope.admits`), its writer, which a write's
+    own-writer clause tests, and its content hash, which names the version an open
+    publication request admits (`label_scope.row_version`)."""
 
     namespace: str
     memory_id: str
@@ -58,6 +59,7 @@ class IdHead(NamedTuple):
     label_set_id: int = 0
     actor: str = ""
     input_namespaces: tuple[str, ...] = ()
+    content_sha256: str = ""
 
 
 def row_field(row: Any, name: str) -> Any:
@@ -93,6 +95,12 @@ class Identity(BaseModel):
     agent: str
     user_id: str = "-"
     session_id: str = "-"
+
+
+def identity_of(row: Any) -> Identity:
+    """The identity tuple of `row`, an object with the five fields as attributes: a
+    `MemoryRow`, or a write's input."""
+    return Identity(**{field: getattr(row, field) for field in Identity.model_fields})
 
 
 class MemoryRow(BaseModel):
@@ -491,6 +499,14 @@ def uuid_or_none(value: Any) -> str | None:
     return text
 
 
+def as_uuid(value: str) -> uuid.UUID | None:
+    """`value` as a UUID, in any spelling `UUID` reads; None when it spells none."""
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
+
+
 def serialize_value(value: Any) -> str:
     """The `value` column bytes memory.set writes for a Python value: the
     same `json.dumps(value)` call (default separators, insertion order, no
@@ -535,6 +551,14 @@ def _carried_json(row: Any, rendered: str) -> str:
         return rendered
     text = stored_value_text(row)
     return text if deep and text.lstrip().startswith("{") else rendered
+
+
+def json_column(value: Any, text: str) -> str:
+    """The `value_json` of a row that stores `value`, whose stored text is `text`: the text
+    of an object, and `{}` for any other value and for an object the column refuses or
+    renders with a value missing (`repeats_a_path`). Reads serve a row whose column is `{}`
+    from its text."""
+    return text if isinstance(value, dict) and not repeats_a_path(value) else "{}"
 
 
 def written_now() -> datetime:

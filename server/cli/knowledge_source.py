@@ -100,6 +100,7 @@ from server.cli._client import (
     stored_without,
     typed_command,
     unapplied,
+    undeclared_hint,
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
@@ -280,6 +281,7 @@ def _register_assign(ssub: Any) -> None:
         "own",
     )
     _mailing(p_assign, shape=True)
+    _mining(p_assign, left_out=_MINING_LEFT_OUT_ASSIGN)
     p_assign.add_argument(
         "--preview-sha256",
         default="",
@@ -296,9 +298,15 @@ def _register_assign(ssub: Any) -> None:
 
 def _register_reads(ssub: Any) -> None:
     """`list`, then `inspect`, `check` and `locate`."""
-    p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
+    text = "List the namespace's sources, items and sync state (knowledge.source.list)."
+    p_list = ssub.add_parser("list", help=text, description=text)
     _common(p_list)
     shown = p_list.add_mutually_exclusive_group()
+    shown.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the answer as JSON, as the command does without --progress or --unread",
+    )
     shown.add_argument(
         "--progress",
         action="store_true",
@@ -381,8 +389,9 @@ def _register_add(ssub: Any) -> None:
         help="Register a source from links or items (a recording source: meeting ids with "
         "--meeting-id, or a --config file that names people to read), "
         "probed with the credential before anything is stored; a source added with a "
-        "credential file is read by every reader of the namespace; a namespace admin may "
-        "declare its upstream rate (knowledge.source.add).",
+        "credential file is read by every reader of the namespace unless added with "
+        "--access mirrored; a namespace admin may declare its upstream rate "
+        "(knowledge.source.add).",
     )
     _common(p_add)
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -390,6 +399,15 @@ def _register_add(ssub: Any) -> None:
         "--kind",
         help="The source kind: gdrive, github, linear, notion, recording or slack; recording "
         "when --config is given and --kind is not",
+    )
+    p_add.add_argument(
+        "--access",
+        choices=("namespace", "mirrored"),
+        default=None,
+        help="Who reads the copies, chosen here and kept by every update: namespace, every "
+        "reader of the namespace; mirrored, only the readers each copy's upstream permission "
+        "list admits, for a kind whose release proves it keeps them (gdrive). Left out: "
+        "namespace, or what the kind's private options set",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -457,7 +475,8 @@ def _register_add(ssub: Any) -> None:
     )
     p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
     p_add.add_argument("--profile-file", metavar="FILE", help=_PROFILE_FILE_ADD)
-    p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
+    _mining(p_add, left_out=_MINING_LEFT_OUT_ADD)
+    _mining_options(p_add)
     p_add.add_argument(
         "--backfill-days",
         type=_backfill_days,
@@ -471,7 +490,22 @@ def _register_add(ssub: Any) -> None:
     _kind_option(p_add)
     _rating(p_add)
     _tiering(p_add)
+    _duplicate_reason(p_add, "; a source with a shared credential only")
     p_add.set_defaults(func=_cmd_add)
+
+
+def _duplicate_reason(p: argparse.ArgumentParser, tail: str) -> None:
+    """`--duplicate-reason` of `add` and `update`, its help ending with `tail`."""
+    # Loaded with the parser tree already: no start of `loom` loads more for it.
+    from server.knowledge.domain.sources import DUPLICATE_REASON_CHARS
+
+    p.add_argument(
+        "--duplicate-reason",
+        default=None,
+        metavar="TEXT",
+        help="Why the source is kept beside another registration of the same upstream, at "
+        f"most {DUPLICATE_REASON_CHARS} characters, shown by inspect{tail}",
+    )
 
 
 # The tiers `--tier` takes; `update` takes `inherit` too, which sends ''.
@@ -750,6 +784,7 @@ def _register_update(ssub: Any) -> None:
         "replaces the stored one",
     )
     _mining(p_update)
+    _mining_options(p_update)
     _pausing(p_update)
     _attesting(p_update)
     _carding(p_update)
@@ -783,6 +818,7 @@ def _register_update(ssub: Any) -> None:
     )
     _tiering(p_update, update=True)
     _unfurling(p_update)
+    _duplicate_reason(p_update, "; '' clears it. A namespace admin's, given alone.")
     p_update.set_defaults(func=_cmd_update)
 
 
@@ -1172,20 +1208,203 @@ def _include(p: argparse.ArgumentParser, then: str) -> None:
     )
 
 
-def _mining(p: argparse.ArgumentParser) -> None:
+# What `--mining` left out stores on `add`, and on `assign`, whose first call makes the source.
+_MINING_LEFT_OUT_ADD = "Left out: the default for the source's origin."
+_MINING_LEFT_OUT_ASSIGN = (
+    "Left out: on the call that makes the source, the default for its origin; on a later "
+    "call, the stored switch."
+)
+
+
+def _mining(p: argparse.ArgumentParser, *, left_out: str = "") -> None:
     """`--mining` and `--no-mining`; with neither, `mining` is None and the op keeps the
-    stored value."""
+    stored value, or for a new source takes the default for its origin (`left_out`, the
+    help's sentence saying so)."""
     group = p.add_mutually_exclusive_group()
     group.add_argument(
         "--mining",
         dest="mining",
         action="store_true",
         default=None,
-        help="Mine decisions from this source's documents.",
+        help=f"Mine decisions from this source's documents. {left_out}".rstrip(),
     )
     group.add_argument(
         "--no-mining", dest="mining", action="store_false", default=None, help=_NO_MINING
     )
+
+
+# The word a mining option flag takes to go back to the deployment's value, and the words
+# that reset the selection and the exclusions.
+_DEFAULT = "default"
+_SELECT_ALL = "all"
+_EXCLUDE_NONE = "none"
+# The bounds of the options `knowledge.source.update` takes (`KnowledgeSourceMiningOptions`).
+# A test holds them equal: importing the model here would load it at every start of `loom`.
+MINING_BUDGET_MAX = 100_000  # not a setting: a copy of the op's `le` bound
+QUIET_PERIOD_MAX = 604_800  # not a setting: a copy of the op's `le` bound
+# The dests of the mining option flags, each None or [] when not given.
+_MINING_OPTIONS = ("mining_budget", "quiet_period", "mining_select", "mining_exclude")
+
+
+def _mining_options(p: argparse.ArgumentParser) -> None:
+    """The decision mining option flags of `add` and `update`; only those given change."""
+    p.add_argument(
+        "--mining-budget",
+        type=_mining_budget,
+        default=None,
+        metavar="USD|default",
+        help="USD the source's decision mining may spend in a UTC day, 0 to "
+        f"{MINING_BUDGET_MAX:,} (0 pauses it); default takes the deployment's",
+    )
+    p.add_argument(
+        "--quiet-period",
+        type=_quiet_period,
+        default=None,
+        metavar="SECONDS|default",
+        help="Seconds a chat, issue or email thread waits after its last message before it is "
+        f"mined, 0 to {QUIET_PERIOD_MAX:,}; default takes the deployment's",
+    )
+    p.add_argument(
+        "--mining-select",
+        action="append",
+        default=[],
+        metavar="FIELD=VALUE[,VALUE...]|all",
+        help="Mine only the documents of these containers, one flag per field: channels=ID "
+        "(a Slack channel's id, C024BE91L), projects=NAME (a Linear project's name or a "
+        "GitHub repository's owner/name) or labels=NAME; the flags given replace the stored "
+        "selection, and all mines every container",
+    )
+    p.add_argument(
+        "--mining-exclude",
+        action="append",
+        default=[],
+        metavar="FACET=VALUE[,VALUE...]|none",
+        help="Do not mine a document holding one of these values of a facet, one flag per "
+        "rule; the flags given replace the stored rules, and none excludes nothing",
+    )
+
+
+def _mining_budget(value: str) -> float | str:
+    """`--mining-budget`: USD from 0 to `MINING_BUDGET_MAX`, or `default`."""
+    if value == _DEFAULT:
+        return value
+    usd = _finite(value, 0)
+    if usd is None or usd > MINING_BUDGET_MAX:
+        raise argparse.ArgumentTypeError(
+            f"expected USD from 0 to {MINING_BUDGET_MAX:,}, for example 50, or default"
+        )
+    return usd
+
+
+def _quiet_period(value: str) -> int | str:
+    """`--quiet-period`: whole seconds from 0 to `QUIET_PERIOD_MAX`, or `default`."""
+    if value == _DEFAULT:
+        return value
+    if not value.isdigit() or int(value) > QUIET_PERIOD_MAX:
+        raise argparse.ArgumentTypeError(
+            f"expected seconds from 0 to {QUIET_PERIOD_MAX:,}, for example 3600, or default"
+        )
+    return int(value)
+
+
+def _named_values(values: list[str], flag: str, reset: str) -> dict[str, list[str]] | None:
+    """`flag`'s NAME=VALUE[,VALUE...] values by name, {} for `reset` given alone; None with
+    the reason printed for a value of another form, a name given twice, or `reset` beside
+    a value."""
+    if reset in values:
+        if len(values) > 1:
+            print(f"{flag} {reset} is given alone", file=sys.stderr)
+            return None
+        return {}
+    named: dict[str, list[str]] = {}
+    for value in values:
+        name, eq, listed = value.partition("=")
+        picked = [v.strip() for v in listed.split(",") if v.strip()]
+        if not eq or not name.strip() or not picked:
+            print(
+                f"{flag}: expected NAME=VALUE[,VALUE...] or {reset}, not {value!r}", file=sys.stderr
+            )
+            return None
+        if name.strip() in named:
+            print(f"{flag}: give {name.strip()} once, with all its values", file=sys.stderr)
+            return None
+        named[name.strip()] = list(dict.fromkeys(picked))
+    return named
+
+
+def _mining_body(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The `mining` a run sends for its mining option flags: each option given, and in
+    `reset` those given as `default`, `all` or `none`; {} for none given; None with the
+    reason printed."""
+    body: dict[str, Any] = {}
+    reset: list[str] = []
+    for dest, field in (("mining_budget", "daily_budget_usd"), ("quiet_period", "quiet_period_s")):
+        value = getattr(args, dest)
+        if value == _DEFAULT:
+            reset.append(field)
+        elif value is not None:
+            body[field] = value
+    if args.mining_select:
+        select = _named_values(args.mining_select, "--mining-select", _SELECT_ALL)
+        if select is None:
+            return None
+        if select:
+            body["select"] = select
+        else:
+            reset.append("select")
+    if args.mining_exclude:
+        exclude = _named_values(args.mining_exclude, "--mining-exclude", _EXCLUDE_NONE)
+        if exclude is None:
+            return None
+        if exclude:
+            body["exclude"] = [{"facet": f, "values": v} for f, v in exclude.items()]
+        else:
+            reset.append("exclude")
+    return {**body, "reset": reset} if reset else body
+
+
+def _switch_flags(mining: bool | None) -> list[str]:
+    """`--mining` or `--no-mining` for a switch, none for None."""
+    return [] if mining is None else ["--mining" if mining else "--no-mining"]
+
+
+def _mining_flags(args: argparse.Namespace) -> list[str]:
+    """The run's mining flags, for a command that runs it again, each value as parsed."""
+    flags = _switch_flags(args.mining)
+    for dest in ("mining_budget", "quiet_period"):
+        if (value := getattr(args, dest)) is not None:
+            flags += option(f"--{dest.replace('_', '-')}", str(value))
+    for dest in ("mining_select", "mining_exclude"):
+        flags += [
+            w for value in getattr(args, dest) for w in option(f"--{dest.replace('_', '-')}", value)
+        ]
+    return flags
+
+
+def _mining_default(out: Mapping[str, Any]) -> bool | None:
+    """The switch an add's or an assignment's answer reports it took by default (its
+    `applied` entry for `mine_decisions`); None when it took none."""
+    for taken in out.get("applied") or ():
+        if isinstance(taken, dict) and taken.get("field") == "mine_decisions":
+            return taken.get("served") is True
+    return None
+
+
+def _mining_default_line(
+    args: argparse.Namespace, sent: bool | None, out: Mapping[str, Any]
+) -> str:
+    """The line an add or the assignment that makes a source prints for the switch it
+    stored: the default its answer's `applied` reports, sent as it (the add after a Slack
+    notice) or not, with its origin and the update that changes it; else the one the run
+    `sent`; '' for neither (a source whose documents are never mined, or an older server's
+    answer)."""
+    on = _mining_default(out)
+    if on is None:
+        return "" if sent is None else f"Decision mining: {'on' if sent else 'off'} (set by you)"
+    origin = _one_line(str(out.get("mining_origin", "")))
+    command = _again(args, "update", ["--name", args.name, *_switch_flags(not on)], notified=False)
+    state, then = ("on", "off") if on else ("off", "on")
+    return f"Decision mining: {state} (default for {origin} sources; {command} turns it {then})"
 
 
 def _attesting(p: argparse.ArgumentParser) -> None:
@@ -1376,7 +1595,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         "--mailbox",
         action="append",
         default=None,
-        metavar="ADDRESS",
+        metavar="MAILBOX",
         help="A mailbox or list archive the mail source reads; repeatable. The mailboxes "
         "given replace the stored list, and the attestation of one they drop is withdrawn",
     )
@@ -1385,7 +1604,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         nargs=3,
         action="append",
         default=[],
-        metavar=("ADDRESS", "PURPOSE", "OWNER"),
+        metavar=("MAILBOX", "PURPOSE", "OWNER"),
         help="A person admin's attestation of a mailbox the directory reports no type for: "
         "its purpose and the team that owns it; repeatable, three values each. Adds or "
         "replaces this mailbox's attestation; others stay",
@@ -1394,7 +1613,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         "--withdraw-attestation",
         action="append",
         default=[],
-        metavar="ADDRESS",
+        metavar="MAILBOX",
         help="Withdraw this mailbox's attestation; repeatable. Others stay",
     )
     p.add_argument(
@@ -1853,8 +2072,8 @@ def _call(
         refusal = detail if isinstance(detail, dict) else {}
         code = str(refusal.get("code") or "")
         lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
-        if code == "SESSION_PROTECTION_REQUIRED" and not declares():
-            lines.append(UNDECLARED_HINT)
+        if hint := undeclared_hint(code):
+            lines.append(hint)
         if status == 401 and not token:
             lines.append(not_signed_in(args))
         if lines:
@@ -2588,8 +2807,8 @@ def unread_counts(unread: dict[str, Any]) -> str:
 def _progress_words(progress: dict[str, Any]) -> str:
     """A source's `progress` in the words the dashboard shows without the rate: its items
     and documents done, of the upstream's estimate, and the pages a worker committed, "so
-    far" while its listing runs; only the documents the caller may read of a mirrored
-    source. '—' when it says nothing."""
+    far" while its listing runs. '—' when it says nothing, as for a source whose counts the
+    caller is not shown (`scope: admitted`), whose figures the list leaves null."""
 
     def number(key: str) -> int | None:
         value = progress.get(key)
@@ -2598,9 +2817,9 @@ def _progress_words(progress: dict[str, Any]) -> str:
     def noun(n: int, singular: str) -> str:
         return singular if n == 1 else f"{singular}s"
 
-    done, estimate = number("documents_done"), number("documents_total_estimate")
     if progress.get("scope") == "admitted":
-        return "—" if done is None else f"{done:,} {noun(done, 'document')} you can read"
+        return "—"
+    done, estimate = number("documents_done"), number("documents_total_estimate")
     parts = []
     items, total = number("items_done"), number("items_total")
     if items is not None and total is not None:
@@ -2637,6 +2856,12 @@ _LINKS_NOT_ADDED = "Turn recording links on once every replica runs this build."
 _RETENTION_NOT_ADDED = "Set the retention after the upgrade with:"
 _RULES_NOT_ADDED = (
     "Add the exclusion rules after the upgrade with the SDK CLI's `sources rules add`."
+)
+# What an add sent with `--access mirrored` prints when the server stored the source
+# without `access`: an update keeps who reads a source, so only a new add changes it.
+_ACCESS_NOT_ADDED = (
+    "Every reader of the namespace reads its copies. Remove it with its documents, then add "
+    "it again once every replica runs this build:"
 )
 # What an assignment sent with `--access mirrored` prints when the server stored it
 # without `access` (and the bound that goes with it): every reader of the namespace reads
@@ -2703,11 +2928,26 @@ def _retention_command(args: argparse.Namespace) -> str:
     return printed_command(words, sdk_words(args))
 
 
+def _remove_command(args: argparse.Namespace) -> str:
+    """The `remove` that takes a source an older server added for every reader of the
+    namespace away with its documents, in the run's namespace, org and server (`_again`),
+    so it can be added again per item once every replica runs this build."""
+    flags = ["--name", args.name, "--confirm", args.name, "--delete-documents"]
+    return _again(args, "remove", flags, notified=False)
+
+
 def _profile_command(args: argparse.Namespace) -> str:
     """The update that sets the profile an add sent, from the same file, in the run's
-    namespace, org and server (`_again`)."""
-    flags = ["--name", args.name, "--profile-file", args.profile_file, "--apply"]
+    namespace, org and server (`_again`); a profile read from standard input is printed as
+    `<file>`, as `_replayed_flags` prints it."""
+    flags = ["--name", args.name, "--profile-file", _replayed_path(args.profile_file), "--apply"]
     return _again(args, "update", flags, notified=False)
+
+
+def _replayed_path(path: str) -> str:
+    """A file flag's value in a printed command: `<file>` for `-`, standard input, which a
+    replayed command would wait on with nothing to read."""
+    return "<file>" if path == "-" else path
 
 
 def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -2772,6 +3012,23 @@ def _reads_people(body: Mapping[str, Any]) -> bool:
     return isinstance(config, dict) and str(config.get("scope") or "ids") != "ids"
 
 
+# The kind option that names who reads a kind's private containers' copies.
+_PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
+
+
+def _kept_for_members(body: Mapping[str, Any]) -> bool:
+    """Whether an add's own fields keep its copies for members, as the server reads them:
+    a chat or tracker source's private option with access members, or a recording
+    config's participants audience."""
+    kind = str(body["kind"]).strip().lower()
+    if kind == "recording":
+        config = body.get("config")
+        return isinstance(config, dict) and config.get("audience") == "participants"
+    key = _PRIVATE_OPTION.get(kind)
+    private = (body.get("kind_options") or {}).get(key) if key else None
+    return isinstance(private, dict) and private.get("access") == "members"
+
+
 def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
     """The body an add sends for the run's flags, or None with the reason printed."""
     fields = _add_items(args)
@@ -2787,8 +3044,13 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         "dry_run": args.dry_run,
         **fields,
     }
-    if args.no_mining:
-        body["mine_decisions"] = False
+    if args.mining is not None:
+        body["mine_decisions"] = args.mining
+    mining = _mining_body(args)
+    if mining is None:
+        return None
+    if mining:
+        body["mining"] = mining
     # Off is the default, so it is never sent.
     if args.recording_links:
         body["recording_links"] = True
@@ -2810,6 +3072,11 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         body["kind_options"] = options
     if private := _private_options(args):
         body["kind_options"] = {**body.get("kind_options", {}), **private}
+    # Sent only when it changes what is stored: namespace is the default, and options that
+    # keep the copies for members store the source mirrored on every build that takes
+    # them. An older server names a sent key in `ignored_args` of an add it stored as asked.
+    if args.access == "mirrored" and not _kept_for_members(body):
+        body["access"] = args.access
     budget = _flag_rate(args)
     if _rate_refused(args, budget or {}):
         return None
@@ -2820,6 +3087,8 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         if profile is None:
             return None
         body["profile"] = profile
+    if args.duplicate_reason is not None:
+        body["duplicate_reason"] = args.duplicate_reason
     return body | _tier_body(args)
 
 
@@ -2863,6 +3132,8 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
     ignored, each with the command that sets it, and the update that sets a profile the
     server stored the source without. 1 for either, else the call's code."""
     after = {"retention": f"  {_retention_command(args)}"} if "retention" in body else {}
+    if "access" in body:
+        after["access"] = f"  {_remove_command(args)}"
     if args.profile_file is not None:
         after["profile"] = f"  {_profile_command(args)}"
     # A dry run stores nothing, so its line asks for the add again after the upgrade.
@@ -2870,6 +3141,13 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
     code = check.exit_code(
         _call(args, "knowledge.source.add", body, show=check, refused=_add_refusal, whole=True)
     )
+    # A dry run stores no switch, and its answer's `applied` shows the default it would take.
+    if (
+        code == 0
+        and check.stored
+        and (line := _mining_default_line(args, args.mining, check.answer))
+    ):
+        print(line, file=sys.stderr)
     if code == 0 and check.stored and "profile" in after and check.answer.get("profile") is None:
         # A server that runs profiles answers one with every add it stored with one.
         print(_PROFILE_NOT_STORED, after["profile"], sep="\n", file=sys.stderr)
@@ -2976,6 +3254,7 @@ _GIVE = {
 }
 # The line an add prints after the not-applied line for a field it has a remedy for.
 _REMEDY: Mapping[str, str] = {
+    "access": _ACCESS_NOT_ADDED,
     "recording_links": _LINKS_NOT_ADDED,
     "retention": _RETENTION_NOT_ADDED,
     "rules": _RULES_NOT_ADDED,
@@ -3046,7 +3325,12 @@ def _notice_dry_run(args: argparse.Namespace, body: dict[str, Any], *, confirm: 
             print(json.dumps(out, indent=2, sort_keys=True))
         notice = str(out.get("notice") or "")
         first = _GIVE[confirm] if asked else _TELL[confirm]
-        command = _again(args, "add", *_replayed_flags(args, out), confirm=confirm)
+        flags, answered = _replayed_flags(args, out)
+        if confirm == _MEMBERS and args.mining is None:
+            # The notice names decision mining by the default this answer took: the add
+            # sends that switch, so a replica that defaults otherwise stores the one named.
+            answered += _switch_flags(_mining_default(out))
+        command = _again(args, "add", flags, answered, confirm=confirm)
         lines = _notice_lines(notice, first, command)
         if asked and notice:
             lines[-1:] = ["Then add the source:", lines[-1]]
@@ -3074,26 +3358,27 @@ def _replayed_flags(
     answer's words. A config or profile read from standard input is printed as `<file>`:
     a replayed `-` would wait for input that is gone."""
     flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
+    if args.access == "mirrored":
+        flags += ["--access", args.access]
     for meeting in args.meeting_id:
         flags += ["--meeting-id", meeting]
     if args.config is not None:
-        flags += option("--config", "<file>" if args.config == "-" else args.config)
+        flags += option("--config", _replayed_path(args.config))
     flags += [*_option_flags(args), *_private_flags(args)]
     flags += _credential_flags(args)
     for kind in args.include or []:
         flags += option("--include", kind)
-    if args.no_mining:
-        flags.append("--no-mining")
+    flags += _mining_flags(args)
     if args.recording_links:
         flags.append("--recording-links")
     flags += _retention_flags(args) + ["--follow-store"] * bool(args.follow_store)
     for rule in args.rule_json:
         flags += option("--rule-json", rule)
     flags += _rate_flags(args) + _tier_flags(args)
+    if args.duplicate_reason is not None:
+        flags += option("--duplicate-reason", args.duplicate_reason)
     if args.profile_file is not None:
-        flags += option(
-            "--profile-file", "<file>" if args.profile_file == "-" else args.profile_file
-        )
+        flags += option("--profile-file", _replayed_path(args.profile_file))
     days = out.get("backfill_days")
     return flags, [] if days is None else option("--backfill-days", str(days))
 
@@ -3249,7 +3534,7 @@ class _AppliedCheck:
         # Flushed: a script reads standard output whole before the line on standard error.
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
         self.missed = unapplied(out, _asked(self.body))
-        for line in [*self._unapplied_lines(), *_projection_lines(out)]:
+        for line in [*self._unapplied_lines(), *_warning_lines(out), *_projection_lines(out)]:
             print(line, file=sys.stderr)
 
     def _unapplied_lines(self) -> list[str]:
@@ -3265,6 +3550,25 @@ class _AppliedCheck:
     def exit_code(self, code: int) -> int:
         """1 for an answer that left a sent field unapplied, else `code`."""
         return 1 if code == 0 and self.missed else code
+
+
+_DUPLICATE_HINT = (
+    'Give --duplicate-reason "<why>" with the add, or with update (a namespace admin), to '
+    "record why both registrations are kept."
+)
+
+
+def _warning_lines(out: Mapping[str, Any]) -> list[str]:
+    """An add's warnings, a `WARNING <code>:` line each, then `_DUPLICATE_HINT` after an
+    `already_registered` one; none from an answer without them, an older server's."""
+    warnings = [w for w in out.get("warnings") or () if isinstance(w, dict)]
+    lines = [
+        f"WARNING {_one_line(str(w.get('code') or ''))}: {_one_line(str(w.get('message') or ''))}"
+        for w in warnings
+    ]
+    if any(w.get("code") == "already_registered" for w in warnings):
+        lines.append(_DUPLICATE_HINT)
+    return lines
 
 
 # What an answer's `copies` word says of a source's stored copies: a worker source's
@@ -3452,6 +3756,7 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
     if args.acknowledge_wide_credential is not None:
         ack = args.acknowledge_wide_credential
         words.append("--acknowledge-wide-credential" if ack else "--no-acknowledge-wide-credential")
+    words += _switch_flags(args.mining)
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -3537,6 +3842,8 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     if args.derived is not None:
         body["derived"] = args.derived == "true"
     body.update(_mail_body(args))
+    if args.mining is not None:
+        body["mine_decisions"] = args.mining
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
@@ -3559,7 +3866,14 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         )
         if reasons == ["preview_required"]:
             return _widening_preview(args, body)
-        return 2 if reasons == ["preview_changed"] else check.exit_code(code)
+        if reasons == ["preview_changed"]:
+            return 2
+        # An older server names the switch in `ignored_args` and stores none.
+        made = code == 0 and check.answer.get("created") is True
+        stored = made and "mine_decisions" not in check.missed
+        if stored and (line := _mining_default_line(args, args.mining, check.answer)):
+            print(line, file=sys.stderr)
+        return check.exit_code(code)
 
     def show(out: dict[str, Any]) -> None:
         _show_assign_preview(out, args)
@@ -3662,6 +3976,7 @@ _UPDATE_CHANGES = (
     "confirm_channel",
     "notice_sha256",
     "mining",
+    *_MINING_OPTIONS,
     "members_notified",
     "private_repositories_attested",
     "kind_option",
@@ -3669,6 +3984,7 @@ _UPDATE_CHANGES = (
     "config",
     "participants_notified",
     "recheck_after_s",
+    "duplicate_reason",
     "tier",
     "tier_override_reason",
     *_RATE_OPTIONS,
@@ -4011,13 +4327,15 @@ def _unfurl_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
-def _recheck_update(args: argparse.Namespace) -> int:
-    """`update --recheck-after-s`: the flag alone, as the server takes it."""
-    others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
+def _alone_update(args: argparse.Namespace, field: str) -> int:
+    """`update --<field>` (`--recheck-after-s`, `--duplicate-reason`): the flag alone, as
+    the server takes it."""
+    others = [d for d in _UPDATE_CHANGES if d != field]
     if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
-        print("--recheck-after-s is given alone, with no other change", file=sys.stderr)
+        flag = "--" + field.replace("_", "-")
+        print(f"{flag} is given alone, with no other change", file=sys.stderr)
         return 2
-    body: dict[str, Any] = {"name": args.name, "recheck_after_s": args.recheck_after_s}
+    body: dict[str, Any] = {"name": args.name, field: getattr(args, field)}
     check = _AppliedCheck(body)
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
@@ -4053,13 +4371,17 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if args.tier is not None or args.tier_override_reason is not None:
         return _tier_update(args)
     if args.recheck_after_s is not None:
-        return _recheck_update(args)
+        return _alone_update(args, "recheck_after_s")
+    if args.duplicate_reason is not None:
+        return _alone_update(args, "duplicate_reason")
     if any(getattr(args, d) not in (None, []) for d in _UNFURL_OPTIONS):
         return _unfurl_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):
         return _rate_update(args)
     if args.paused is not None:
         return _pause(args)
+    if any(getattr(args, d) not in (None, []) for d in _MINING_OPTIONS):
+        return _mining_update(args)
     # Each refusal stops the command, so only the first one is printed.
     added = _all_items(args)
     if added is None:
@@ -4125,6 +4447,27 @@ def _cmd_update(args: argparse.Namespace) -> int:
         args, "knowledge.source.update", body, show=show, refused=_update_refusal, whole=True
     )
     return check.exit_code(code)
+
+
+def _mining_update(args: argparse.Namespace) -> int:
+    """`update` with mining option flags: they go alone, beside `--mining` or `--no-mining`
+    only, which a source assigned to a worker takes with them; only the options given
+    change."""
+    others = [d for d in _UPDATE_CHANGES if d != "mining" and d not in _MINING_OPTIONS]
+    if any(getattr(args, d) not in (None, []) for d in others):
+        print(
+            "the mining option flags are given alone, beside --mining or --no-mining only",
+            file=sys.stderr,
+        )
+        return 2
+    mining = _mining_body(args)
+    if mining is None:
+        return 2
+    body: dict[str, Any] = {"name": args.name, "mining": mining}
+    if args.mining is not None:
+        body["mine_decisions"] = args.mining
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
 def _channel_label(channel: Mapping[str, Any]) -> str:
@@ -4193,9 +4536,7 @@ def _update_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any])
     flags += _confirm_flags(args, args.confirm_channel, sha256_text(notice) if notice else "")
     if args.backfill_days is not None:
         flags += option("--backfill-days", str(args.backfill_days))
-    if args.mining is not None:
-        flags.append("--mining" if args.mining else "--no-mining")
-    flags += _option_flags(args)
+    flags += _switch_flags(args.mining) + _option_flags(args)
     return _notice_lines(notice, _TELL_MEMBERS, _again(args, "update", flags))
 
 
@@ -4205,10 +4546,8 @@ def _config_refusal(args: argparse.Namespace, detail: Mapping[str, Any]) -> list
     flags = ["--name", args.name, *_item_flags(args), *_item_flags(args, "remove-")]
     for kind in args.include or []:
         flags += option("--include", kind)
-    if args.mining is not None:
-        flags.append("--mining" if args.mining else "--no-mining")
-    flags += _option_flags(args)
-    flags += option("--config", "<file>" if args.config == "-" else args.config)
+    flags += _switch_flags(args.mining) + _option_flags(args)
+    flags += option("--config", _replayed_path(args.config))
     command = _again(args, "update", flags, confirm=_PARTICIPANTS)
     return _notice_lines(str(detail.get("notice") or ""), _TELL_PARTICIPANTS, command)
 

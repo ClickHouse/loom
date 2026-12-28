@@ -75,9 +75,10 @@ _REAL_FLUSH = patch_parts.flush_part_log
 class _CH:
     """Answers the system tables a run and a restore read, by a marker in the SQL, and
     records each statement sent. A BACKUP or RESTORE ends at its first poll with
-    `ends[kind]`, a RESTORE of definitions alone with `ends["STRUCTURE"]`. As ClickHouse
-    answers a client whose session database does not exist, every statement fails while
-    `tables` is None."""
+    `ends[kind]`, a RESTORE of definitions alone with `ends["STRUCTURE"]`, and a RESTORE
+    that names a table the backup at its path lacks (`absent`) fails as ClickHouse fails
+    it. As ClickHouse answers a client whose session database does not exist, every
+    statement fails while `tables` is None."""
 
     def __init__(self) -> None:
         self.sent: list[str] = []
@@ -101,6 +102,7 @@ class _CH:
         self.replicated = False  # a Replicated database, whose cluster the reads ask
         self.destination = True  # the server defines backup_destination's disk
         self.replica_down = False  # a replica of the cluster does not answer
+        self.absent: dict[str, set[str]] = {}  # the tables the backup at each path lacks
 
     def _in_session(self) -> None:
         if self.tables is None:
@@ -126,7 +128,21 @@ class _CH:
                     "hosts. (TIMEOUT_EXCEEDED)"
                 )
         if m := re.search(r"SETTINGS id = '([^']+)'", sql):
-            self.ops[m[1]] = self.ends["STRUCTURE" if "structure_only" in sql else sql.split()[0]]
+            kind = "STRUCTURE" if "structure_only" in sql else sql.split()[0]
+            self.ops[m[1]] = self._lacking(sql) or self.ends[kind]
+
+    def _lacking(self, sql: str) -> tuple[str, str] | None:
+        path = re.search(r" FROM Disk\('backups', '([^']+)/'\)", sql)
+        if not sql.startswith("RESTORE ") or path is None:
+            return None
+        for table in sorted(self.absent.get(path[1], ())):
+            if re.search(rf"TABLE {re.escape(table)}(?=[ ,])", sql):
+                return (
+                    "RESTORE_FAILED",
+                    f"Code: 605. DB::Exception: Table {table} not found in backup. "
+                    "(BACKUP_ENTRY_NOT_FOUND), Stack trace (when copying this message)",
+                )
+        return None
 
     async def query_all(self, sql: str, params: Any = None, settings: Any = None) -> list[Any]:
         self._in_session()
@@ -383,6 +399,58 @@ def test_the_base_is_the_newest_full_backup_within_seven_days_at_this_destinatio
     assert base() is None
     world.completed = [_full(NOW - timedelta(days=7))]
     assert base() == world.completed[0]
+
+
+@pytest.mark.parametrize("group", ["governance", "content"])
+def test_a_backup_names_this_builds_layout_and_takes_the_label_settings_with_both_groups(
+    world: _World, monkeypatch: pytest.MonkeyPatch, group: str
+) -> None:
+    async def existing(ch: Any) -> dict[str, str]:
+        return {**ENGINES, "loom.namespace_label_settings": "MergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+    out = world.run(group)
+    assert out.status == "completed" and parse_path(out.path).layout == bg.LAYOUT
+    assert f"Z-m{HEAD}-g{bg.LAYOUT}" in out.path
+    (statement,) = world.backups()
+    assert "TABLE loom.namespace_label_settings" in statement
+    assert "loom.namespace_label_settings" in world.rows[-1].detail["tables"]
+
+
+def test_a_run_on_a_schema_behind_this_build_is_refused_before_any_statement(
+    world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Its path would name this build's layout at a head whose own builds may predate that
+    layout, and after a restore whose final migrate is refused, no build would both serve
+    at that head and read the path. Fails if the run backs up there."""
+
+    async def behind(ch: Any = None) -> int:
+        return HEAD - 1
+
+    monkeypatch.setattr(backup_points, "migration_head", behind)
+    out = world.run("governance")
+    assert (out.status, out.code, out.path) == ("refused", 2, "")
+    assert world.rows == [] and world.ch.sent == []
+    assert (
+        f"loom backup: governance: the database is at migration head {HEAD - 1}, behind this "
+        f"build's {HEAD}: back up with a Loom build whose newest migration is {HEAD - 1} or "
+        "older (the build serving it), or once loom migrate ran"
+    ) in capsys.readouterr().err
+
+
+def test_a_run_on_a_newer_schema_backs_up_at_its_head_with_this_builds_layout(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As build N-1 runs on N's schema during a rolling upgrade (rule 907), or on a head N's
+    migrations reach part way: a staged `loom migrate --target <n>`, or a boot migration
+    still running or stopped by a precheck."""
+
+    async def ahead(ch: Any = None) -> int:
+        return HEAD + 1
+
+    monkeypatch.setattr(backup_points, "migration_head", ahead)
+    out = world.run("governance")
+    assert out.status == "completed" and f"Z-m{HEAD + 1}-g{bg.LAYOUT}" in out.path
 
 
 def test_full_takes_a_backup_with_no_base(world: _World) -> None:
@@ -849,10 +917,17 @@ def test_a_failed_key_retirement_keeps_the_exit_code_and_logs_one_warning(
 # -- restore --------------------------------------------------------------------------------
 
 
-def _path(group: str, minutes: int, *, since: int | None = None, head: int = HEAD) -> str:
+def _path(
+    group: str,
+    minutes: int,
+    *,
+    since: int | None = None,
+    head: int = HEAD,
+    layout: int = bg.LAYOUT,
+) -> str:
     point = NOW - timedelta(minutes=minutes)
     in_flight = NOW - timedelta(minutes=since) if since is not None else None
-    return backup_path(group, point, head, in_flight, retake=False)  # type: ignore[arg-type]
+    return backup_path(group, point, head, in_flight, retake=False, layout=layout)  # type: ignore[arg-type]
 
 
 def _never(*args: Any, **kwargs: Any) -> Any:
@@ -908,6 +983,11 @@ def offline(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
         (
             [("memory", _path("memory", 5, head=GONE))],
             f"this build's migrations no longer hold {GONE}: restore with a Loom build that does",
+        ),
+        (
+            [("memory", _path("memory", 5, layout=bg.LAYOUT + 1))],
+            f"names backup layout {bg.LAYOUT + 1}, newer than this build's {bg.LAYOUT}: restore "
+            "with a Loom build that writes it",
         ),
         ([], "loom backup restore: name the path of each group (--from <group>=<path>)"),
     ],
@@ -984,6 +1064,353 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
         "after 2026-06-01T11:40:00.000Z"
     ) in out
     assert "memory: mutations were in flight from 2026-06-01T11:40:00.000Z" in out
+
+
+LABELS = "loom.namespace_label_settings"
+
+
+@pytest.mark.parametrize(
+    ("governance_layout", "content_layout", "source"),
+    [
+        (0, 0, "content"),
+        (bg.LAYOUT, bg.LAYOUT, "governance"),
+        # Paths of one head written by builds on either side of the move.
+        (bg.LAYOUT, 0, "governance"),
+        (0, bg.LAYOUT, "content"),
+    ],
+)
+def test_a_restore_takes_the_label_settings_from_the_path_whose_layout_holds_them(
+    offline: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    governance_layout: int,
+    content_layout: int,
+    source: str,
+) -> None:
+    """They joined the governance group at layout 1 and stayed in the content group: a
+    governance path with no layout lacks them, and every content path holds them. Each set
+    of one head restores them once, from the governance path where it holds them, and their
+    retention ledger entries are cut at the point of that path's group."""
+
+    async def existing(ch: Any) -> dict[str, str]:
+        return {**ENGINES, LABELS: "ReplacingMergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+    paths = {
+        "governance": _path("governance", 10, layout=governance_layout),
+        "content": _path("content", 5, layout=content_layout),
+    }
+    assert backup.restore_groups(list(paths.items()), apply=True) == 0
+    sent = _shown(offline.ch.sent)
+    restored = [
+        group
+        for s in sent
+        if s.startswith("RESTORE ") and " AS " not in s
+        for group, path in paths.items()
+        if s.endswith(f"'{path}/')") and f"TABLE {LABELS}" in s
+    ]
+    assert restored == [source]
+    assert sent.count(f"TRUNCATE TABLE {LABELS}") == 1
+    (reset, *_) = [sql for sql in offline.ch.sent if sql in retention_state.RESTORE_RESETS]
+    assert (LABELS in offline.ch.params[reset]["governance_tables"]) == (source == "governance")
+
+
+def test_the_dry_run_names_the_label_settings_under_the_path_that_holds_them(
+    world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The dry run reads the tables of the backup's head from this build's migrations: a
+    governance path with no layout restores the label settings from the content path."""
+    monkeypatch.setattr(backup, "run_restore_step", _never)
+    monkeypatch.setattr(backup, "_migrate", _never)
+    governance, content = _path("governance", 10, layout=0), _path("content", 5, layout=0)
+    pairs = [("governance", governance), ("content", content)]
+    assert backup.restore_groups(pairs, apply=False) == 0
+    restores = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("would send: RESTORE ") and "structure_only" not in line
+    ]
+    assert [(f"TABLE {LABELS}," in line, f"'{governance}/'" in line) for line in restores] == [
+        (False, True),
+        (True, False),
+    ]
+
+
+HISTORY = "loom.person_address_history"
+
+
+def _with_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def existing(ch: Any) -> dict[str, str]:
+        return {**ENGINES, HISTORY: "ReplacingMergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+
+
+def _reads(sent: list[str]) -> list[str]:
+    """The paths whose holding of the address history the restore read, in order."""
+    return [
+        re.search(r"FROM Disk\('backups', '([^']+)/'\)", s)[1]  # type: ignore[index]
+        for s in sent
+        if s.startswith(f"RESTORE TABLE {HISTORY} AS ")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("governance_layout", "content_layout", "absent", "source"),
+    [
+        # The paths a build before migration 437 wrote on its schema: content holds it.
+        (0, 0, "governance", "content"),
+        # The paths a build from it before layout 1 wrote: governance holds it.
+        (0, 0, "content", "governance"),
+        (0, bg.LAYOUT, "content", "governance"),
+        # A governance path of layout 1 holds it, and nothing is read.
+        (bg.LAYOUT, 0, "content", "governance"),
+    ],
+)
+def test_a_restore_reads_which_path_holds_the_address_history_where_no_layout_says(
+    offline: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    governance_layout: int,
+    content_layout: int,
+    absent: str,
+    source: str,
+) -> None:
+    """Fails if the restore names the address history in the `RESTORE` of a path that lacks
+    it, or empties a table before it read which path holds it. A table taken from the
+    content path is named with that path's point, as every time this command prints."""
+    _with_history(monkeypatch)
+    paths = {
+        "governance": _path("governance", 10, layout=governance_layout),
+        "content": _path("content", 5, layout=content_layout),
+    }
+    offline.ch.absent = {paths[absent]: {HISTORY}}
+    assert backup.restore_groups(list(paths.items()), apply=True) == 0
+    out = capsys.readouterr().out
+    point = iso_utc_ms(NOW - timedelta(minutes=5))
+    taken = f"{HISTORY} comes back from the content path, at its point {point}, not the "
+    assert (f"{taken}governance point\n" in out) == (source == "content")
+    assert "keeps what the migrate wrote" not in out
+    sent = _shown(offline.ch.sent)
+    # The governance path is read where its layout says nothing, the content path only
+    # once the governance path lacks it.
+    read_content = [paths["content"]] if source == "content" else []
+    expected = [] if governance_layout else [paths["governance"], *read_content]
+    assert _reads(offline.ch.sent) == expected
+    # Each read restores the definition alone into a copy, dropped at once, before any table
+    # is emptied.
+    copy = "loom._restore_<id>_person_address_history"
+    assert sent.count(f"DROP TABLE IF EXISTS {copy} SYNC") == len(expected)
+    if expected:
+        last_read = max(i for i, s in enumerate(sent) if s == f"DROP TABLE IF EXISTS {copy} SYNC")
+        assert last_read < min(i for i, s in enumerate(sent) if s.startswith("TRUNCATE "))
+    restored = [
+        group
+        for s in sent
+        if s.startswith("RESTORE ") and " AS " not in s
+        for group, path in paths.items()
+        if s.endswith(f"'{path}/')") and f"TABLE {HISTORY}" in s
+    ]
+    assert restored == [source]
+    assert sent.count(f"TRUNCATE TABLE {HISTORY}") == 1
+
+
+@pytest.mark.parametrize("holds", [True, False])
+def test_a_set_with_no_governance_path_reads_whether_its_content_path_holds_the_history(
+    offline: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    holds: bool,
+) -> None:
+    """A content path of layout 0 alone: the restore reads whether it holds the address
+    history and takes the table from it where it does, with no governance point to name.
+    Where it does not, no path of the governance group was given to hold it, so the restore
+    keeps what the migrate wrote rather than refuse the set, and says so."""
+    _with_history(monkeypatch)
+    content = _path("content", 5, layout=0)
+    if not holds:
+        offline.ch.absent = {content: {HISTORY}}
+    assert backup.restore_groups([("content", content)], apply=True) == 0
+    out = capsys.readouterr().out
+    assert "comes back from the" not in out
+    kept = f"{HISTORY} keeps what the migrate wrote: no path given holds it\n"
+    assert (kept in out) == (not holds)
+    assert _reads(offline.ch.sent) == [content]
+    sent = _shown(offline.ch.sent)
+    restored = [
+        s
+        for s in sent
+        if s.startswith("RESTORE ")
+        and " AS " not in s
+        and s.endswith(f"'{content}/')")
+        and f"TABLE {HISTORY}" in s
+    ]
+    assert len(restored) == (1 if holds else 0)
+    assert sent.count(f"TRUNCATE TABLE {HISTORY}") == (1 if holds else 0)
+
+
+def test_a_governance_path_alone_that_lacks_the_history_keeps_what_the_migrate_wrote(
+    offline: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A governance path a build before migration 437 wrote, with no content path: no path
+    given holds the address history, so the restore keeps the empty table the migrate wrote
+    and says so rather than leave it unsaid."""
+    _with_history(monkeypatch)
+    governance = _path("governance", 10, layout=0)
+    offline.ch.absent = {governance: {HISTORY}}
+    assert backup.restore_groups([("governance", governance)], apply=True) == 0
+    assert _reads(offline.ch.sent) == [governance]
+    out = capsys.readouterr().out
+    assert f"{HISTORY} keeps what the migrate wrote: no path given holds it\n" in out
+    assert f"TRUNCATE TABLE {HISTORY}" not in _shown(offline.ch.sent)
+
+
+def test_a_set_that_holds_no_copy_of_the_address_history_is_refused_before_emptying_a_table(
+    offline: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A governance path a build before migration 437 wrote, beside a content path of a
+    build that lists the table in governance."""
+    _with_history(monkeypatch)
+    governance, content = _path("governance", 10, layout=0), _path("content", 5)
+    offline.ch.absent = {governance: {HISTORY}, content: {HISTORY}}
+    pairs = [("governance", governance), ("content", content)]
+    assert backup.restore_groups(pairs, apply=True) == 1
+    assert _reads(offline.ch.sent) == [governance]
+    assert not [s for s in offline.ch.sent if s.startswith(("TRUNCATE ", "RESTORE TABLE loom.b"))]
+    db = database()
+    assert (
+        f"loom backup restore: no path holds {HISTORY}: the build that wrote the governance "
+        "path backed it up with content, and the build that wrote the content path with "
+        "governance. Take a governance path tagged -g1 or later, or a content path that holds "
+        f"it, of the same head. If the backups were taken from a database other than {db}, "
+        "every table reads as missing: set LOOM_CH_DATABASE to that database instead. Then "
+        f"DROP DATABASE {db} SYNC, and run the restore again"
+    ) in capsys.readouterr().err
+
+
+def test_a_set_with_no_layout_from_another_database_names_the_setting_to_change(
+    offline: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With LOOM_CH_DATABASE naming another database than the backups were taken from,
+    every read of a set with no layout meets a missing table and the set reads as holding
+    no copy of the address history: the refusal names the setting, as the RESTORE of a
+    group's rows does (`test_a_backup_from_another_database_names_the_setting_to_change`)."""
+    _with_history(monkeypatch)
+    monkeypatch.setattr(settings, "ch_database", "acme")
+    offline.ch.ends["STRUCTURE"] = (
+        "RESTORE_FAILED",
+        "Code: 605. DB::Exception: Table acme.person_address_history not found in backup. "
+        "(BACKUP_ENTRY_NOT_FOUND), Stack trace (when copying this message, always include it):",
+    )
+    governance, content = _path("governance", 10, layout=0), _path("content", 5, layout=0)
+    pairs = [("governance", governance), ("content", content)]
+    assert backup.restore_groups(pairs, apply=True) == 1
+    assert _reads(offline.ch.sent) == [governance, content]
+    assert not [s for s in offline.ch.sent if s.startswith("TRUNCATE ")]
+    assert (
+        "If the backups were taken from a database other than acme, every table reads as "
+        "missing: set LOOM_CH_DATABASE to that database instead. Then DROP DATABASE acme SYNC, "
+        "and run the restore again"
+    ) in capsys.readouterr().err
+
+
+def test_a_read_that_fails_otherwise_stops_the_restore_before_emptying_a_table(
+    offline: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _with_history(monkeypatch)
+    offline.ch.ends["STRUCTURE"] = ("RESTORE_FAILED", "Code: 243. DB::Exception: No space left")
+    pairs = [("governance", _path("governance", 10, layout=0))]
+    assert backup.restore_groups(pairs, apply=True) == 1
+    assert not [s for s in offline.ch.sent if s.startswith("TRUNCATE ")]
+    assert "DROP TABLE IF EXISTS loom._restore_" in offline.ch.sent[-1]
+    err = capsys.readouterr().err
+    assert "loom backup restore: governance: Code: 243. DB::Exception: No space left" in err
+
+
+def test_the_dry_run_names_each_read_of_the_address_history(
+    world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """At the backup's head the migrations create the address history: a set of paths with
+    no layout reads it from the governance path, then the content path."""
+    monkeypatch.setattr(backup, "run_restore_step", _never)
+    monkeypatch.setattr(backup, "_migrate", _never)
+    governance, content = _path("governance", 10, layout=0), _path("content", 5, layout=0)
+    assert (
+        backup.restore_groups([("governance", governance), ("content", content)], apply=False) == 0
+    )
+    lines = capsys.readouterr().out.splitlines()
+    copy = "loom._restore_<id>_person_address_history"
+    reads = [line for line in lines if line.startswith(f"would send: RESTORE TABLE {HISTORY} AS")]
+    assert reads == [
+        f"would send: RESTORE TABLE {HISTORY} AS {copy} FROM Disk('backups', '{path}/') "
+        f"SETTINGS id = 'loom-restore-{group}-<id>-holds-<n>', structure_only = 1 ASYNC, with "
+        "enable_quantized_codec = 1 and allow_suspicious_codecs = 1 where this user may turn "
+        f"them on, to read whether the {group} path holds {HISTORY}, then DROP TABLE IF "
+        f"EXISTS {copy} SYNC"
+        for group, path in (("governance", governance), ("content", content))
+    ]
+    data = [
+        line for line in lines if line.startswith("would send: RESTORE ") and " AS " not in line
+    ]
+    assert not [line for line in data if f"TABLE {HISTORY}" in line]
+
+
+@pytest.mark.parametrize(
+    ("layouts", "read", "plan"),
+    [
+        (
+            {"governance": 0, "content": 0},
+            ["governance", "content"],
+            "from the governance path where it holds it, else from the content path, read only "
+            "then, and refuse before emptying a table where neither does",
+        ),
+        # A content path of layout 1 lacks the address history: it is neither read nor taken.
+        (
+            {"governance": 0, "content": bg.LAYOUT},
+            ["governance"],
+            "from the governance path where it holds it, and refuse before emptying a table "
+            "where it does not",
+        ),
+        # With no path of a group that may hold it, the table keeps what the migrate wrote, as
+        # the tables of a group with no path do.
+        (
+            {"governance": 0},
+            ["governance"],
+            "from the governance path where it holds it, and keep what the migrate wrote where "
+            "it does not",
+        ),
+        (
+            {"content": 0},
+            ["content"],
+            "from the content path where it holds it, and keep what the migrate wrote where it "
+            "does not",
+        ),
+    ],
+)
+def test_the_dry_run_says_where_each_set_takes_the_address_history_from(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    layouts: dict[str, int],
+    read: list[str],
+    plan: str,
+) -> None:
+    """The line follows the paths the set has and the reads they leave open
+    (`Restore.unsure`, `Restore.missing`), which `--apply` acts on."""
+    monkeypatch.setattr(backup, "run_restore_step", _never)
+    monkeypatch.setattr(backup, "_migrate", _never)
+    minutes = {"governance": 10, "content": 5}
+    pairs = [(group, _path(group, minutes[group], layout=n)) for group, n in layouts.items()]
+    assert backup.restore_groups(pairs, apply=False) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith(f"would restore {HISTORY} ")] == [
+        f"would restore {HISTORY} {plan}"
+    ]
+    reads = [
+        re.search(r"to read whether the (\w+) path holds", line)[1]  # type: ignore[index]
+        for line in lines
+        if line.startswith(f"would send: RESTORE TABLE {HISTORY} AS")
+    ]
+    assert reads == read
 
 
 def _cut(minutes: int) -> datetime:
@@ -1092,8 +1519,9 @@ def test_a_failed_final_migrate_names_the_head_and_both_ways_on(
     assert (
         f"loom migrate failed after the restore. The database is complete at migration head "
         f"{HEAD}, with its views running. Run loom migrate again. If a migration's precheck "
-        f"refused: with the Loom build whose newest migration is {HEAD}, run the step above, "
-        "then serve"
+        f"refused: with a Loom build whose newest migration is {HEAD} and that reads every "
+        "restored path (for paths at a head that is no build's newest migration, the build "
+        "that served at that head, which wrote them), run the step above, then serve"
     ) in err
     assert offline.ch.sent[-1] == "migrate None"
 
@@ -1120,10 +1548,20 @@ def test_a_restore_sends_no_codec_setting_the_server_holds_or_lacks(offline: _Wo
 def test_a_restore_refuses_a_database_that_holds_a_table(
     offline: _World, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The same-server way names the renamed copy's materialized views: ClickHouse keeps the
+    database name of a view's `TO` table and query across the rename. A refreshable view left
+    in the copy refreshes the restored tables past the restore's view stop, one without
+    `APPEND` holds its target against the restore's migrate, and after a restart the target
+    of an incremental one receives each row twice."""
     offline.ch.tables = 3
     assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 2
-    assert f"{database()} already holds 3 tables: a restore goes into a fresh database" in (
-        capsys.readouterr().err
+    db = database()
+    assert capsys.readouterr().err == (
+        f"loom backup restore: {db} already holds 3 tables: a restore goes into a fresh "
+        f"database. Restore on another ClickHouse, or RENAME DATABASE {db} TO {db}_damaged, "
+        "drop its KeeperMap tables and materialized views, and keep it until the reconcile "
+        "and the census pass. Only a database that a restore cut short wrote is dropped: "
+        f"DROP DATABASE {db} SYNC, then run it again\n"
     )
     assert offline.ch.sent == []
 
@@ -1214,9 +1652,11 @@ def test_a_table_that_differs_from_its_definition_in_the_backup_names_it_and_the
         f"(CANNOT_RESTORE_TABLE): the definition of loom.memory_vectors in the backup differs "
         f"from the one this build's migrations create at head {HEAD}. They shape it from "
         "LOOM_EMBEDDING_DIM (the width of the vector tables), LOOM_KNOWLEDGE_TEXT_INDEX_MERGES "
-        "(the merge settings of loom.chunks) and LOOM_CH_REPLICATED_MERGETREE (the table "
-        f"engine): set each as the source had it, DROP DATABASE {database()} SYNC, and run "
-        "the restore again. Otherwise restore with the Loom build that took the backup"
+        "(the merge settings of loom.chunks), LOOM_CH_REPLICATED_MERGETREE (the table "
+        "engine) and whether the ClickHouse user may turn on enable_quantized_codec and "
+        "allow_suspicious_codecs (the codec of the vector tables): set each as the source "
+        f"had it, DROP DATABASE {database()} SYNC, and run the restore again. Otherwise "
+        "restore with the Loom build that took the backup"
     ) in err
     assert "migrate None" not in offline.ch.sent
 
@@ -1277,6 +1717,23 @@ def test_a_table_kept_without_the_block_number_columns_restores_under_its_backup
     assert _shown(names) == ["_restore_<id>_memory", "_restore_<id>_memory_versions"]
 
 
+def test_copies_of_tables_no_migration_sets_the_block_number_columns_on_are_not_read(
+    offline: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a group whose copies are all of tables the retention settings give a
+    TTL reads their layout: a statement over no table, which answers nothing."""
+    ch = offline.ch
+
+    async def existing(ch: Any) -> dict[str, str]:
+        return {**ENGINES, "loom.audit_log": "MergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+    ch.ttls = {"audit_log": "ts + toIntervalDay(7)"}
+    assert backup.restore_groups([("governance", _path("governance", 10))], apply=True) == 0
+    assert f"ALTER TABLE loom.audit_log MODIFY TTL {ch.ttls['audit_log']}" in _shown(ch.sent)
+    assert ch.layout_reads == []
+
+
 def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1327,9 +1784,10 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
         "would record each restored running row of loom.backup_points as failed",
         *(f"would send: TRUNCATE TABLE {t}" for t in memory_tables),
         *restores[1],
-        "would reset each retention ledger entry written after the cut of its table's group "
-        "(governance 2026-06-01T11:54:00.000Z, memory 2026-06-01T11:54:00.000Z, content "
-        "2026-06-01T11:54:00.000Z), so the workers apply it again",
+        "would reset each retention ledger entry written after the cut of the group its "
+        "table was restored from (governance 2026-06-01T11:54:00.000Z, memory "
+        "2026-06-01T11:54:00.000Z, content 2026-06-01T11:54:00.000Z), so the workers apply "
+        "it again",
         "would send, for each refreshable view: SYSTEM START VIEW loom.<view> (SYSTEM START "
         "REPLICATED VIEW on a Replicated or Shared database)",
         "next: loom reconcile --restored clickhouse --point governance=2026-06-01T11:50:00.000Z "

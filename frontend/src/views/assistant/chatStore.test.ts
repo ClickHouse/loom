@@ -1,20 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../lib/errors";
 import { humanizeError } from "../../lib/errorWords";
+import { useDock } from "../../lib/assistantDock";
 import {
   NO_READ_WORDS,
   ask,
+  choose,
   endAnnouncement,
   latestStep,
   nextStepWords,
   readSteps,
   refusalReason,
   resetChat,
+  retry,
+  sendsChosen,
+  setChosen,
   turnFailure,
   useChat,
   type Turn,
 } from "./chatStore";
 import { stepsOf } from "../../api/assistantChat";
+import { decisionLines, historyCitations, servedHistoryCitations } from "../../test/decisionLines";
+
+// The decision lines every client shows (null in a frontend-only checkout, which has no
+// tests tree).
+const lines = await decisionLines();
+
+// Every panel ask's `loom` object asks for the correction turn and lets the answer ask
+// which reading is meant, beside any set it sends.
+const LOOM = { citation_retry: true, clarify: true };
 
 describe("an answer's completion", () => {
   beforeEach(() => {
@@ -71,6 +85,196 @@ describe("an answer's completion", () => {
   it("leaves none from a server that sends none, or one without its time", async () => {
     expect((await answered())?.completion).toBeUndefined();
     expect((await answered(done({ cost_usd: 0.01, cost_status: "reported" })))?.completion).toBeUndefined();
+  });
+
+  it("appends each chart to its turn in order, and sets the charts left out", async () => {
+    const body = [
+      { id: "msg-1", choices: [{ delta: { content: "Twelve in January." } }] },
+      { object: "loom.text_done", id: "msg-1", choices: [] },
+      ...["By month", "By week"].map((title) => ({
+        object: "loom.chart",
+        id: "msg-1",
+        choices: [],
+        chart: {
+          title,
+          mark: "bar",
+          x: "month",
+          y: "count",
+          color: null,
+          receipt: "sha256:ab12/40",
+          points: 2,
+          lower_bound: false,
+          spec: {},
+        },
+      })),
+      {
+        object: "loom.citations",
+        id: "msg-1",
+        choices: [],
+        citations: [],
+        support: "none",
+        charts_dropped: [{ title: "By region", reason: "too_many_series" }],
+      },
+    ]
+      .map((e) => `data: ${JSON.stringify(e)}\n\n`)
+      .join("");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(`${body}data: [DONE]\n\n`, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+      ),
+    );
+    ask("How many?", "team");
+    await vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
+    const turn = useChat.getState().turns.at(-1);
+    expect(turn?.charts?.map((c) => c.title)).toEqual(["By month", "By week"]);
+    expect(turn?.chartsDropped).toEqual([{ title: "By region", reason: "too_many_series" }]);
+    // A server that sends no charts leaves the turn without them.
+    const plain = await answered();
+    expect(plain).not.toHaveProperty("charts");
+    expect(plain).not.toHaveProperty("chartsDropped");
+  });
+
+  it.skipIf(lines === null)("keeps the decisions and change histories its citations carry", async () => {
+    if (lines === null) return;
+    const citations = servedHistoryCitations(lines);
+    const body = [
+      { id: "msg-1", choices: [{ delta: { content: citations.map((c) => c.text).join(" ") } }] },
+      {
+        object: "loom.citations",
+        id: "msg-1",
+        choices: [],
+        citations,
+        support: "supported",
+        decision_history: [lines.history],
+      },
+    ]
+      .map((e) => `data: ${JSON.stringify(e)}\n\n`)
+      .join("");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(`${body}data: [DONE]\n\n`, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+      ),
+    );
+    ask("Who owns the launch?", "team");
+    await vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
+    const turn = useChat.getState().turns.at(-1);
+    expect(turn?.decisionHistory).toEqual([
+      { versions: lines.history.versions.map(({ citation, line }) => ({ citation, line })) },
+    ]);
+    expect(turn?.citations?.map((c) => c.decision)).toEqual(historyCitations(lines).map((c) => c.decision));
+    // A server that sends none leaves the turn without one.
+    expect(await answered()).not.toHaveProperty("decisionHistory");
+  });
+});
+
+describe("a clarification", () => {
+  const CHOICES = {
+    question: "Which environment do you mean?",
+    choices: [
+      { label: "Production", value: "How many deploys failed in production last week?" },
+      { label: "Staging", value: "How many deploys failed in staging last week?" },
+    ],
+    recommended: 0,
+  };
+  const TEXT = "Which environment do you mean?\n\n1. Production (recommended)\n2. Staging";
+  let bodies: Array<{ messages: { role: string; content: string }[]; loom?: object }> = [];
+
+  beforeEach(() => {
+    resetChat(null);
+    bodies = [];
+    useDock.setState({ open: true, draft: "" });
+    localStorage.setItem("loom_token_v1", "session-token");
+    // The first answer asks which environment is meant; each one after answers.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        const asked = bodies.length === 1;
+        const body = [
+          { id: "msg-1", choices: [{ delta: { content: asked ? TEXT : "Two failed." } }] },
+          {
+            object: "loom.citations",
+            id: "msg-1",
+            choices: [],
+            citations: [],
+            support: asked ? "none" : "supported",
+            ...(asked ? { clarification: CHOICES } : {}),
+          },
+        ]
+          .map((e) => `data: ${JSON.stringify(e)}\n\n`)
+          .join("");
+        return new Response(`${body}data: [DONE]\n\n`, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }),
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  const ended = () => vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
+
+  it("lands on its turn, with the numbered text kept as the answer the history sends", async () => {
+    ask("How many deploys failed last week?", "team");
+    await ended();
+    const turn = useChat.getState().turns.at(-1);
+    expect(turn?.clarification).toEqual(CHOICES);
+    expect(turn?.answer).toBe(TEXT);
+    // Ended in the open panel as the newest turn: its recommended choice takes the focus.
+    expect(useChat.getState().choosing).toBe(turn?.id);
+  });
+
+  it("sends a typed question with clarify true and a choice with clarify false", async () => {
+    ask("How many deploys failed last week?", "team");
+    await ended();
+    const turnId = useChat.getState().turns[0].id;
+    choose(turnId, CHOICES.choices[1].value, "team");
+    await ended();
+    expect(bodies.map((b) => b.loom)).toEqual([LOOM, { ...LOOM, clarify: false }]);
+    // The choice asks as a new turn, and the history holds the choices the answer offered.
+    const turns = useChat.getState().turns;
+    expect(turns.map((t) => t.question)).toEqual([
+      "How many deploys failed last week?",
+      "How many deploys failed in staging last week?",
+    ]);
+    expect(turns[1].picked).toBe(true);
+    expect(bodies[1].messages.at(-2)).toEqual({ role: "assistant", content: TEXT, speaker: "assistant" });
+    // The older turn's choices are spent: choosing again asks nothing.
+    choose(turnId, CHOICES.choices[0].value, "team");
+    expect(useChat.getState().answering).toBe(false);
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("moves no focus for a clarification that ended with the panel closed", async () => {
+    useDock.setState({ open: false });
+    ask("How many deploys failed last week?", "team");
+    await ended();
+    expect(useChat.getState().turns.at(-1)?.clarification).toEqual(CHOICES);
+    expect(useChat.getState().choosing).toBeNull();
+  });
+
+  it("asks a turn a choice asked again with clarify false, so it stays answered", async () => {
+    ask("How many deploys failed last week?", "team");
+    await ended();
+    choose(useChat.getState().turns[0].id, CHOICES.choices[1].value, "team");
+    await ended();
+    retry(useChat.getState().turns[1].id, "team");
+    await ended();
+    expect(bodies.map((b) => b.loom)).toEqual([LOOM, { ...LOOM, clarify: false }, { ...LOOM, clarify: false }]);
+    // Asked again in its place, still a picked turn.
+    const turns = useChat.getState().turns;
+    expect(turns.map((t) => t.question)).toEqual([
+      "How many deploys failed last week?",
+      "How many deploys failed in staging last week?",
+    ]);
+    expect(turns[1].picked).toBe(true);
   });
 });
 
@@ -181,7 +385,9 @@ describe("turnFailure", () => {
       },
       "r-1",
     );
-    expect(turnFailure(tool, false)).toBe("A search or the model failed; try again in a minute. Request id r-1.");
+    expect(turnFailure(tool, false, "docs")).toBe(
+      "A search or the model failed; try again in a minute. Request id r-1.",
+    );
     const subject = failed(
       403,
       {
@@ -192,7 +398,7 @@ describe("turnFailure", () => {
       },
       "r-2",
     );
-    expect(turnFailure(subject, true)).toBe("You don't have access to these sources. Request id r-2.");
+    expect(turnFailure(subject, true, "docs")).toBe("You don't have access to these sources. Request id r-2.");
   });
 
   it("is the next step alone when the response carried no request id", () => {
@@ -201,10 +407,12 @@ describe("turnFailure", () => {
       reason: "running",
       next_step: "This question is already being answered; use that answer.",
     };
-    expect(turnFailure(failed(409, detail, "r-4"), true)).toBe(
+    expect(turnFailure(failed(409, detail, "r-4"), true, "docs")).toBe(
       "This question is already being answered; use that answer. Request id r-4.",
     );
-    expect(turnFailure(failed(409, detail), true)).toBe("This question is already being answered; use that answer.");
+    expect(turnFailure(failed(409, detail), true, "docs")).toBe(
+      "This question is already being answered; use that answer.",
+    );
   });
 
   it("tells a person without read on the namespace to ask its admins, as a turn line", () => {
@@ -219,7 +427,7 @@ describe("turnFailure", () => {
       "r-3",
     );
     expect(nextStepWords(noRead)).toBe(`${NO_READ_WORDS} Request id r-3.`);
-    expect(turnFailure(noRead, true)).toBe(
+    expect(turnFailure(noRead, true, "docs")).toBe(
       "You can't read this namespace; ask one of its admins for access. Request id r-3.",
     );
     expect(refusalReason(noRead)).toBeNull();
@@ -237,14 +445,163 @@ describe("turnFailure", () => {
     );
     expired.sessionEnded = true;
     expect(nextStepWords(expired)).toBeNull();
-    expect(turnFailure(expired, true)).toBe("Your session ended — sign in again.");
+    expect(turnFailure(expired, true, "docs")).toBe("Your session ended — sign in again.");
   });
 
   it("keeps the dashboard's words where Loom sent no next step", () => {
     const older = failed(503, { code: "ASSISTANT_UPSTREAM_FAILED", message: "the model failed" });
     expect(nextStepWords(older)).toBeNull();
-    expect(turnFailure(older, true)).toBe(humanizeError(older, { read: true }));
+    expect(turnFailure(older, true, "docs")).toBe(humanizeError(older, { read: true }));
     const ended = new ApiError({ status: 0, code: "STREAM_ENDED", message: "cut", requestId: "r-5" });
-    expect(turnFailure(ended, false)).toBe("The answer stopped before it finished. Your question is kept.");
+    expect(turnFailure(ended, false, "docs")).toBe("The answer stopped before it finished. Your question is kept.");
+  });
+});
+
+describe("a refusal of too many namespaces", () => {
+  it("says the limit after the next step and before the request id", () => {
+    const e = failed(
+      422,
+      {
+        code: "VALIDATION_FAILED",
+        reason: "namespaces_over_limit",
+        limit: 16,
+        next_step: "The request names too many namespaces.",
+      },
+      "r-9",
+    );
+    expect(turnFailure(e, true, "docs")).toBe(
+      "The request names too many namespaces. Up to 16 namespaces, this namespace included. Request id r-9.",
+    );
+    // A collection asked in is named a collection.
+    expect(turnFailure(e, true, "col-ab12")).toBe(
+      "The request names too many namespaces. Up to 16 namespaces, this collection included. Request id r-9.",
+    );
+    expect(nextStepWords(e, "Up to 16 namespaces, this namespace included.")).toBe(
+      "The request names too many namespaces. Up to 16 namespaces, this namespace included. Request id r-9.",
+    );
+    expect(nextStepWords(failed(422, e.detail), "Up to 16 namespaces, this namespace included.")).toBe(
+      "The request names too many namespaces. Up to 16 namespaces, this namespace included.",
+    );
+  });
+
+  it("adds nothing to a stored default over the limit, whose next step names it", () => {
+    const step = "This namespace's default answer set is longer than the limit of 16; an admin must shorten it.";
+    const e = failed(
+      422,
+      { code: "VALIDATION_FAILED", reason: "default_namespaces_over_limit", limit: 16, next_step: step },
+      "r-9",
+    );
+    expect(turnFailure(e, true, "docs")).toBe(`${step} Request id r-9.`);
+  });
+});
+
+describe("the namespaces an ask sends", () => {
+  let bodies: Record<string, unknown>[];
+  // What the answer's last event says it read; null sends no set, as a server a release behind.
+  let echo: Record<string, unknown> | null;
+
+  const answered = () => {
+    const events = [
+      { id: "m", choices: [{ delta: { content: "Done." } }] },
+      { object: "loom.citations", id: "m", choices: [], citations: [], support: "none", ...echo },
+    ];
+    const body = `${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")}data: [DONE]\n\n`;
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  const asked = async (namespace = "team") => {
+    ask("What is new?", namespace);
+    await vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
+    return bodies[bodies.length - 1];
+  };
+  const lastTurn = () => useChat.getState().turns.at(-1);
+
+  beforeEach(() => {
+    bodies = [];
+    echo = { namespaces_read: ["team"], namespaces_unread_count: 0 };
+    resetChat(null);
+    useChat.setState({ homeOnly: false });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return answered();
+      }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends no set while nothing is chosen, so the server reads the default set", async () => {
+    expect((await asked()).loom).toEqual(LOOM);
+  });
+
+  it("sends the choice for its home, and [] for the home alone", async () => {
+    setChosen("team", ["docs-public"]);
+    expect((await asked()).loom).toEqual({ ...LOOM, namespaces: ["docs-public"] });
+    setChosen("team", []);
+    expect((await asked()).loom).toEqual({ ...LOOM, namespaces: [] });
+  });
+
+  it("sends no set chosen for another home", async () => {
+    setChosen("other", ["docs-public"]);
+    expect((await asked()).loom).toEqual(LOOM);
+  });
+
+  it("sends no set for an ask made where no Reads chip shows, whatever is chosen", async () => {
+    setChosen("team", ["docs-public"]);
+    ask("What is new?", "team", undefined, null, { defaultSet: true });
+    await vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
+    expect(bodies.at(-1)?.loom).toEqual(LOOM);
+    expect(useChat.getState().chosen).toEqual({ home: "team", names: ["docs-public"] });
+  });
+
+  it("keeps how many namespaces of its set the answer left out, and none when it read them all", async () => {
+    setChosen("team", ["docs-public", "docs-restricted"]);
+    echo = { namespaces_read: ["team", "docs-public"], namespaces_unread_count: 1 };
+    await asked();
+    expect(lastTurn()?.unreadCount).toBe(1);
+    expect(lastTurn()?.homeOnly).toBeUndefined();
+    echo = { namespaces_read: ["team", "docs-public"], namespaces_unread_count: 0 };
+    await asked();
+    expect(lastTurn()?.unreadCount).toBeUndefined();
+  });
+
+  it("falls back to the home for the tab when a set was sent and none came back", async () => {
+    setChosen("team", ["docs-public"]);
+    echo = null;
+    await asked();
+    expect(lastTurn()?.homeOnly).toBe(true);
+    expect(useChat.getState().homeOnly).toBe(true);
+  });
+
+  it("ends the fallback once an answer says what it read", async () => {
+    setChosen("team", ["docs-public"]);
+    echo = null;
+    await asked();
+    expect(useChat.getState().homeOnly).toBe(true);
+    // The picker then sends no set; an answer of this release says what it read.
+    setChosen("team", null);
+    echo = { namespaces_read: ["team", "docs-public"], namespaces_unread_count: 0 };
+    await asked();
+    expect(useChat.getState().homeOnly).toBe(false);
+  });
+
+  it("reads no fallback into an answer to an ask that sent no set", async () => {
+    echo = null;
+    await asked();
+    expect(lastTurn()?.homeOnly).toBeUndefined();
+    expect(useChat.getState().homeOnly).toBe(false);
+  });
+});
+
+describe("sendsChosen", () => {
+  it("holds for the same names in the same order on the same home, and for no set on both sides", () => {
+    const set = { home: "team", names: ["a", "b"] };
+    expect(sendsChosen(set, "team", ["a", "b"])).toBe(true);
+    expect(sendsChosen(set, "team", ["b", "a"])).toBe(false);
+    expect(sendsChosen(set, "team", ["a"])).toBe(false);
+    expect(sendsChosen(set, "other", ["a", "b"])).toBe(false);
+    expect(sendsChosen(set, "team", null)).toBe(false);
+    expect(sendsChosen(null, "team", [])).toBe(false);
+    expect(sendsChosen(null, "team", null)).toBe(true);
   });
 });

@@ -56,6 +56,7 @@ beforeEach(() => signIn("admin"));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("SpeakerSuppressions", () => {
@@ -115,6 +116,75 @@ describe("SpeakerSuppressions", () => {
       "a person (1 email, 2 accounts, 1 name) · from erasure 9b0e4c1d on Nov 20, 2025 · " +
         "31 turns kept out of 2 documents and 3 comments out of change history",
     );
+  });
+
+  // Fails when the documents kept out whole are not counted, or a limited entry does not
+  // say what it keeps out.
+  it("counts the documents an entry keeps out whole and says what a limited entry keeps out", async () => {
+    const limited = {
+      ...OTHER,
+      documents_held_out: 2,
+      limited_to_added_rows: true,
+      limited_line: "This entry keeps the person out only of the documents added to its erasure.",
+    };
+    vi.mocked(listSuppressions).mockResolvedValueOnce({ entries: [ANA, limited], next_cursor: null });
+    render(<SpeakerSuppressions onErasure={vi.fn()} />);
+    await screen.findByText(OTHER.entry_id);
+    const [first, second] = rows();
+    expect(first).not.toHaveTextContent("kept out whole");
+    expect(second).toHaveTextContent(
+      "31 turns kept out of 4 documents since Nov 20, 2025, last Dec 9, 2025; 2 documents kept out whole",
+    );
+    expect(second).toHaveTextContent(limited.limited_line);
+  });
+
+  // Fails when a count the server could not read shows as no documents kept out whole.
+  it("says when the documents an entry keeps out whole could not be counted", async () => {
+    vi.mocked(listSuppressions).mockResolvedValueOnce({
+      entries: [
+        { ...ANA, documents_held_out: null },
+        { ...OTHER, documents_held_out: 0 },
+      ],
+      next_cursor: null,
+    });
+    render(<SpeakerSuppressions onErasure={vi.fn()} />);
+    await screen.findByText(OTHER.entry_id);
+    const [unread, none] = rows();
+    expect(unread).toHaveTextContent(
+      "last Dec 9, 2025; documents kept out whole not counted (the count could not be read)",
+    );
+    expect(none).not.toHaveTextContent("kept out whole");
+  });
+
+  // Fails when the list's let-back sends the entry id as the confirmation or does not read
+  // the list again after.
+  it("lets one document back in from an entry, confirmed with the link typed", async () => {
+    vi.mocked(listSuppressions).mockResolvedValueOnce({ entries: [ANA], next_cursor: null });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ detail: { code: "UNKNOWN_OP", message: "" } }), { status: 404 })),
+    );
+    render(<SpeakerSuppressions onErasure={vi.fn()} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: `Let a document back in for entry ${ANA.entry_id}` }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Let one document back in to ns1?" });
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "The document's link or address" }),
+      "wiki:page:9",
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check" }));
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Let it back in" }));
+    await waitFor(() =>
+      expect(removeSuppression).toHaveBeenCalledWith(
+        { org: "dev", namespace: "ns1" },
+        ANA.entry_id,
+        "wiki:page:9",
+        "wiki:page:9",
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(listSuppressions).toHaveBeenCalledTimes(2);
   });
 
   it("finds one person's entry by email, and says when none matches", async () => {

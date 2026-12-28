@@ -410,6 +410,6 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     # null when the namespace delivers no entry or delivery is off.
     vocabulary_manifest: VocabularyManifest | None = None
     # Request options served differently from how they were asked: the
-    # `include_per_item` entry, with how many mirrored documents the caller may read
-    # that the knowledge section and the memory stack left out.
+    # `include_per_item` entry, counting what the pack left out and naming the caller's
+    # own profile sections with per-item entries it served.
     applied: list[Applied] = Field(default_factory=list)

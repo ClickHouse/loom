@@ -112,6 +112,25 @@ async def _reconcile(repo: Any, cfg: Any, head: str) -> Any:
     return result
 
 
+async def _drain(repo: Any, cfg: Any, head: str) -> Any:
+    """One ingest pass's drain leg for the entry, with the whole pass to spend."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, PassBudget, RepoPass
+
+    result = CodeIngestResult()
+    plan = RepoPass(cfg, repo, head, head, False, walk=True)
+    await ingest_pass._drain_leg(plan, result, PassBudget(0.0, 1e12))
+    return result
+
+
+async def _owes(repo: Any, cfg: Any, head: str) -> bool:
+    """Whether a pass's drain leg visits the entry, by the read that decides it."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import RepoPass
+
+    return await ingest_pass._owes_drain(RepoPass(cfg, repo, head, head, False, walk=True))
+
+
 async def _helper_id(repo: Any, cfg: Any) -> str:
     (row,) = await repo.symbols_by_name(cfg.org, cfg.namespace, "DB::helper")
     return str(row["symbol_id"])
@@ -268,9 +287,8 @@ async def test_the_heals_dependents_keep_the_cap_and_queue_the_overflow(
     state = await repo.all_state(cfg.org, cfg.namespace)
     assert json.loads(state["reconcile"]["detail"])["dependents_pending"] == 2
 
-    # the next reconcile drains the queue ahead of its own heal
-    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
-    drained = await _reconcile(repo, cfg, head)
+    # the next pass's drain leg takes the queue
+    drained = await _drain(repo, cfg, head)
     assert drained.dependents_drained == 2
     for path in callers:
         assert await _edges_to(repo, cfg, path, helper) == []
@@ -569,7 +587,7 @@ async def test_repointing_a_reexport_matches_a_clean_index_and_survives_a_revert
     assert (queued.dependents_reingested, queued.dependents_queued) == (0, 1)
     assert (await dependents.read_pending(repo, cfg.org, cfg.namespace))[0] == [caller]
     assert await _importer_edges(repo, cfg, caller, "b") == expected
-    drained = await _reconcile(repo, cfg, revert)
+    drained = await _drain(repo, cfg, revert)
     assert drained.dependents_drained == 1
     assert (await dependents.read_pending(repo, cfg.org, cfg.namespace))[0] == []
     assert await _importer_edges(repo, cfg, caller, "a") == original
@@ -741,15 +759,15 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
 ) -> None:
     from dataclasses import replace
 
-    from server.code.app.index import dependents, ingest_pass
-    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.app.index import dependents
+    from server.code.app.index.pass_budget import git_text_source
     from server.settings import settings
 
     repo, cfg, work, embedder = env
     monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
     monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 1)
     monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
-    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 1)
+    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 1)
     files = _reexport_files("ts", "a")
     body = files.pop("src/app.ts")
     callers = [f"src/app{i}.ts" for i in range(4)]
@@ -767,23 +785,92 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
         await _index(repo, clean, embedder, head, list(files))
     result = await _reconcile(repo, cfg, head)
     assert (result.dependents_reingested, result.dependents_queued) == (1, 1)
-    assert (await _reconcile(repo, cfg, head)).dependents_drained == 1
+    assert await _owes(repo, cfg, head), "the queued path sends the entry to the drain leg"
+    assert (await _drain(repo, cfg, head)).dependents_drained == 1
 
     async def interrupted(*_a: Any, **_kw: Any) -> None:
         raise _Killed
 
     with monkeypatch.context() as m:
         m.setattr(dependents, "reextract_paths", interrupted)
-        m.setattr(settings, "code_reconcile_enabled", False)
         with pytest.raises(_Killed):
-            await ingest_pass._drain_pending_unscheduled(repo, cfg, head, CodeIngestResult())
+            await _drain(repo, cfg, head)
     for _ in range(2):
-        assert (await _reconcile(repo, cfg, head)).dependents_drained == 1
-    assert (await _reconcile_detail(repo, cfg))["dependents_scans"] == 0
-    assert (await _reconcile(repo, cfg, head)).dependents_drained == 0
+        assert (await _drain(repo, cfg, head)).dependents_drained == 1
+    paths, detail = await dependents.read_pending(repo, cfg.org, cfg.namespace)
+    assert paths == [] and not detail["scans"], "no path or lookup left queued"
+    assert not await _owes(repo, cfg, head), "the drained entry leaves the drain leg"
+    assert (await _drain(repo, cfg, head)).dependents_drained == 0
     for path in callers:
         expected = await _importer_edges(repo, clean, path, "b")
         assert await _importer_edges(repo, cfg, path, "b") == expected
+
+
+async def _graph(repo: Any, cfg: Any, paths: list[str]) -> dict[str, Any]:
+    """Each path's live edges and declined sites, without write times or the revision of an
+    unchanged row."""
+    fields = (*_EDGE_FIELDS[:-1], "from_symbol_id")
+    graph = {}
+    for path in paths:
+        rows = await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+        declined = await _declined(repo, cfg, path)
+        graph[path] = (
+            {tuple(row[key] for key in fields) for row in rows},
+            {site[:3] for site in declined},
+        )
+    return graph
+
+
+async def test_a_step_too_big_for_its_record_leaves_the_edges_its_lookups_would(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same change runs through saved lookups in one namespace and, with no room for a
+    lookup in the record, through a lap in another. Once each is drained, every file's edges
+    and declined sites match a clean index at the head."""
+    from dataclasses import replace
+
+    from server.code.app.index import dependents
+    from server.code.app.index.pass_budget import git_text_source
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 0)
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    files = _reexport_files("ts", "a")
+    body = files.pop("src/app.ts")
+    callers = [f"src/app{i}.ts" for i in range(4)]
+    files.update(dict.fromkeys(callers, body))
+    first = _commit(work, files)
+    lookups, lap = cfg, replace(cfg, namespace=f"{cfg.namespace}-lap")
+    with git_text_source(cfg.git_dir, first):
+        for scope in (lookups, lap):
+            await _index(repo, scope, embedder, first, list(files))
+
+    files["src/lib/index.ts"] = _reexport_files("ts", "b")["src/lib/index.ts"]
+    head = _commit(work, files)
+    clean = replace(cfg, namespace=f"{cfg.namespace}-clean")
+    with git_text_source(cfg.git_dir, head):
+        await _index(repo, clean, embedder, head, list(files))
+    await _reconcile(repo, lookups, head)
+    _, saved = await dependents.read_pending(repo, lookups.org, lookups.namespace)
+    assert saved["scans"] and saved["rederive"] is None
+    with monkeypatch.context() as m:
+        m.setattr(dependents, "_SCAN_BYTES", 200)  # no room for a lookup
+        await _reconcile(repo, lap, head)
+    _, lapped = await dependents.read_pending(repo, lap.org, lap.namespace)
+    assert not lapped["scans"] and lapped["rederive"] is not None
+    for scope in (lookups, lap):
+        for _ in range(len(files) + 2):
+            if not await _owes(repo, scope, head):
+                break
+            await _drain(repo, scope, head)
+        assert not await _owes(repo, scope, head), "drained"
+    expected = await _graph(repo, clean, list(files))
+    for path in callers:  # each caller calls b's save, so the graphs compared hold the change
+        await _importer_edges(repo, lap, path, "b")
+    assert await _graph(repo, lookups, list(files)) == expected
+    assert await _graph(repo, lap, list(files)) == expected
 
 
 async def test_a_full_closure_read_repairs_the_remaining_callers(
@@ -807,3 +894,62 @@ async def test_a_full_closure_read_repairs_the_remaining_callers(
         (edge,) = await _edges_to(repo, cfg, path, helper)
         assert _text(edge["indexed_commit"]) == head
         assert await _declined(repo, cfg, path) == []
+
+
+async def _refusal_rows(repo: Any, cfg: Any) -> list[dict[str, Any]]:
+    """Every column of the entry's `code_ingest_refusals` rows, the newest version of each path."""
+    rows = await repo._ch.query_all(
+        "SELECT org, namespace, path, blob_sha, tombstoned_at IS NOT NULL AS retired, version"
+        " FROM loom.code_ingest_refusals FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} ORDER BY path",
+        {"org": cfg.org, "ns": cfg.namespace},
+    )
+    return [{**r, "blob_sha": _text(r["blob_sha"])} for r in rows]
+
+
+async def test_a_refused_backfill_is_recorded_left_out_and_retired_with_its_path(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A binary at the head with no row is backfilled, refused and recorded with its blob;
+    the next measure leaves it out, and the row retires once the head drops the path."""
+    from server.code.app.index import reconcile
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    backfills: list[list[str]] = []
+    real_backfill = reconcile.backfill_missing
+
+    async def backfill(repo: Any, cfg: Any, head: str, missing: Any, **k: Any) -> Any:
+        backfills.append(list(missing))
+        return await real_backfill(repo, cfg, head, missing, **k)
+
+    monkeypatch.setattr(reconcile, "backfill_missing", backfill)
+    head = _commit(work, {"src/lib.cpp": _LIB, "src/logo.bin": b"\x89PNG\r\n\x1a\n\x00\x01\x02"})
+    await _index(repo, cfg, embedder, head, ["src/lib.cpp"])
+    blob = _git(work, "rev-parse", f"{head}:src/logo.bin")
+
+    await _reconcile(repo, cfg, head)
+    (row,) = await _refusal_rows(repo, cfg)
+    assert row["version"] > 0
+    assert {k: v for k, v in row.items() if k != "version"} == {
+        "org": cfg.org,
+        "namespace": cfg.namespace,
+        "path": "src/logo.bin",
+        "blob_sha": blob,
+        "retired": 0,
+    }
+    assert await repo.ingest_refusals(cfg.org, cfg.namespace) == {"src/logo.bin": blob}
+    detail = await _reconcile_detail(repo, cfg)
+    assert (detail["missing"], detail["backfilled"]) == (0, 0) and "unindexable" not in detail
+
+    await _reconcile(repo, cfg, head)
+    assert backfills == [["src/logo.bin"], []], "the second measure leaves the refused path out"
+
+    _git(work, "rm", "-q", "src/logo.bin")
+    _git(work, "commit", "-qm", "drop logo")
+    await _reconcile(repo, cfg, _git(work, "rev-parse", "HEAD"))
+    (retired,) = await _refusal_rows(repo, cfg)
+    assert {**retired, "version": row["version"]} == {**row, "retired": 1}
+    assert retired["version"] > row["version"]
+    assert await repo.ingest_refusals(cfg.org, cfg.namespace) == {}

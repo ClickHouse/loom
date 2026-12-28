@@ -46,6 +46,7 @@ import { sourceAddBody } from "../lib/knowledgeSources";
 import { requireApplied } from "../lib/notApplied";
 import type { ProfileAnswer, ProfilePreview, SourceProfile } from "../lib/sourceProfile";
 import type { SourceDerivation } from "../lib/sourceDerivation";
+import type { MiningOptionsChange } from "../lib/decisionMining";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
 
@@ -64,8 +65,11 @@ export interface KnowledgeSourceUpdateChanges {
   remove_items?: Record<string, unknown>[];
   remove_links?: string[];
   include?: string[];
-  /** A shared source only: turn decision mining on or off. */
+  /** A source shown to every reader of its namespace: turn decision mining on or off. */
   mine_decisions?: boolean;
+  /** The same source's mining options: only a field sent changes, and one named in `reset`
+   *  goes back to the deployment's default. */
+  mining?: MiningOptionsChange;
   /** A slack source adding channels or widening its backfill window: the person posted the
    *  notice in each channel. Without it the server checks the change and answers the notice
    *  and the channels to post it in, writing nothing. */
@@ -145,6 +149,9 @@ export interface KnowledgeSourceUpdateChanges {
    *  pages the links of the source's items are quoted from, each limit (null takes the
    *  deployment's) and the key patterns; `{hosts: []}` turns it off. */
   unfurl?: KnowledgeSourceUnfurlChange;
+  /** A namespace admin's disclosure setting, sent with no other change: whether a holder
+   *  of the declassify role may publish rows drawn from the source's items. */
+  disclosure?: SourceDisclosure;
 }
 
 export interface KnowledgeSourceUnfurlChange {
@@ -154,6 +161,10 @@ export interface KnowledgeSourceUnfurlChange {
   max_chars?: number | null;
   key_patterns?: string[];
 }
+
+/** Who may publish rows drawn from a source's items past their lists: a holder of the
+ *  collection's declassify role, or nobody. */
+export type SourceDisclosure = "declassify_role" | "off";
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
  *  deployment default. */

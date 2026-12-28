@@ -29,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.integration._resources import ch_target, unique_org
 from tests.integration._tracker_contract_db import _TYPES, _create
 
@@ -239,7 +240,6 @@ async def tracker_store_binding(
 ) -> AsyncIterator[Binding]:
     """A registered binding of two tracker namespaces on the external database, with
     auth off; every replica reads bindings on Loom's store."""
-    from server.auth import machines
     from server.auth.context import current_auth, set_current_auth
     from server.core.ch import get_client, set_query_tag
     from server.settings import settings
@@ -276,7 +276,7 @@ async def tracker_store_binding(
         )
         ch_client.command(f"GRANT SELECT ON {b.database}.* TO {user}")
         _loom_rows(ch_client, b.org, b.read_ns, now)
-        monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+        monkeypatch.setattr(instances, "fleet_state", every_replica_current)
         monkeypatch.setattr(settings, "auth_required", False)
         monkeypatch.setattr(settings, "tracker_live_serve", True)
         monkeypatch.setattr(settings, "tracker_self_service_enabled", True)

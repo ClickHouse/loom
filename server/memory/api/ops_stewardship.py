@@ -55,7 +55,7 @@ stewardship_list = Operation(
 
 stewardship_get = Operation(
     name="stewardship.get",
-    maturity="experimental",
+    contract=1,
     input_model=StewardshipGetInput,
     output_model=StewardshipGetOutput,
     handler=handle_stewardship_get,

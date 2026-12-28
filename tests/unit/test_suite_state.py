@@ -131,6 +131,19 @@ def test_a_config_key_or_value_out_of_shape_is_refused(config: dict[str, str], n
         suite_state.check_config(config)
 
 
+def test_a_tier_is_ci_or_release_and_a_release_names_its_judge() -> None:
+    suite_state.check_config({"model": "m", "tier": "ci"})
+    suite_state.check_config({"model": "m", "tier": "release", "judge": "jf1:" + "0" * 32})
+    # `judge` on a set that is not release-tier is any value within the bound
+    suite_state.check_config({"model": "m", "judge": "rubric v2"})
+    for judge in ("", "jf1:XYZ", "jf1:" + "A" * 32, "jf1:" + "0" * 31, "jf1:" + "0" * 33):
+        config = {"model": "m", "tier": "release"} | ({"judge": judge} if judge else {})
+        with pytest.raises(ValidationError, match="`judge`"):
+            suite_state.check_config(config)
+    with pytest.raises(ValidationError, match="`tier`"):
+        suite_state.check_config({"model": "m", "tier": "nightly"})
+
+
 def test_outcomes_name_each_case_once() -> None:
     suite_state.check_case_ids(["a", "b"])
     with pytest.raises(ValidationError, match="'a'.*twice"):

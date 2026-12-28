@@ -13,6 +13,7 @@ from loom_chat_app import adapters, audience, config, intake, logs, metrics, sto
 from loom_chat_app.adapters.base import Adapter
 from loom_chat_app.callback import CallbackServer
 from loom_chat_app.config import ChatAppConfig, ConfigError
+from loom_chat_app.feedback import Feedback
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient, LoomFailure
 from loom_chat_app.readiness import Readiness, stop_within
@@ -129,7 +130,16 @@ async def _serve(
     callback_served = asyncio.create_task(callback.run()) if callback is not None else None
     checking = asyncio.create_task(readiness.run(stop))
     events = asyncio.create_task(
-        intake.run(adapter, turns, scheduler.wake, automations=automations)
+        intake.run(
+            adapter,
+            turns,
+            scheduler.wake,
+            automations=automations,
+            edit_window_s=cfg.ui.edit_window_s,
+            on_stop=runner.progress.on_stop,
+            on_home=runner.home.on_event,
+            on_action=Feedback(runner).on_event,
+        )
     )
     scheduling = asyncio.create_task(scheduler.run())
     stopped = asyncio.create_task(stop.wait())

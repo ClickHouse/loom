@@ -10,6 +10,7 @@ import {
   type WorklistKind,
   type WorklistNotListed,
 } from "../../../api";
+import { answerLabelWords } from "../../../api/answerFeedback";
 import { reviewQuery as reviewDraftQuery } from "../../../api/documentDrafts";
 import { listTasks } from "../../../api/tasks";
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
@@ -19,6 +20,7 @@ import { DegradedNotes } from "../../../components/ui/DegradedNotes";
 import { ListTime } from "../../../components/ui/ListTime";
 import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
+import { ORIGIN_WORDS } from "../../../lib/decisionWords";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
 import { useAbortableEffect } from "../../../lib/hooks";
@@ -34,10 +36,20 @@ import { OPEN_STATUSES } from "../../../lib/tasks";
 import { stateWord } from "../../../lib/trust";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import {
+  ASKED_TO_PUBLISH,
+  ASKS_TO_PUBLISH,
+  DECLINED,
+  ITEMS_GONE,
+  KEPT_FOR_PEOPLE_WHO_LEFT,
+  keptCount,
   LIST_ALL,
   listAllName,
   NOTHING_IN_WHAT_WAS_READ,
   openSuiteName,
+  PERSON_LEFT,
+  PUBLICATION_DECLINED,
+  PUBLICATION_REQUESTS,
+  READS_FOR_NOBODY,
   REST_UNREAD,
   RETRY,
   retryName,
@@ -63,8 +75,9 @@ import { useCardSection } from "./section";
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
  * the queue's Reports tab at the report, a drafted answer opens its Learnings tab at the
- * candidate and any other learning the tab, a duplicate opens the Duplicates tab, a meeting
- * or chat decision opens the Meetings and chat tab at the decision, a skill draft opens
+ * candidate and any other learning the tab, a duplicate opens the Duplicates tab, a decision
+ * opens the Decisions tab at the decision and a departed owner's entry the tab filtered to
+ * the decisions whose owner left, a skill draft opens
  * its skill's page on Changes, a suite whose draft cases
  * wait opens on Regression suites, a correction opens its record on the queue's
  * Corrections tab, a possibly stale section opens its document in the Library at the
@@ -115,12 +128,10 @@ const DISPUTE_STATE: Record<string, string> = {
   confirmed: "Disagreement confirmed",
 };
 
-/** Where a meeting or chat decision was taken, in the Meetings and chat tab's words; an
- *  origin a later server answers shows as its own word. */
-const DISCUSSION_ORIGIN: Record<string, string> = {
-  meeting: "From a meeting",
-  chat: "From a Slack conversation",
-};
+/** What a decision waits for: its origin in the Decisions tab's words, or the review kind
+ *  the worklist names (a proposed revision, a people lead) in its own words. */
+const decisionState = (state: string): string =>
+  Object.hasOwn(ORIGIN_WORDS, state) ? ORIGIN_WORDS[state as keyof typeof ORIGIN_WORDS].badge : kindWords(state);
 
 /** What happened to the document a fact cites, in words; a state a later server answers
  *  shows as its own words. */
@@ -154,7 +165,7 @@ export function auditRef(ref: string): { source: string; extractor: string } | n
 const correctionQuery = (id: string) => ({ tab: "corrections", correction: id });
 
 const KINDS: Record<string, KindSpec> = {
-  // A Slack channel a source's follow item found that waits for its notice, or a read one
+  // A chat channel a source's follow item found that waits for its notice, or a read one
   // that waits for the notice that names decision mining: the Library's document sources,
   // where an admin confirms it in the source's details.
   channel_pending_notice: {
@@ -167,7 +178,7 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: (state) => (state === MINING_PENDING_NOTICE ? MINING_GROUP : "Waiting for its notice"),
     fact: (e) => `source ${e.target_key}`,
   },
-  // A public Slack channel a source's propose item offered: the same place, where an admin
+  // A public chat channel a source's propose item offered: the same place, where an admin
   // confirms it, then a person adds the app.
   channel_proposed: {
     label: "Channels proposed by name",
@@ -222,14 +233,28 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: (state) => (Object.hasOwn(DISPUTE_STATE, state) ? DISPUTE_STATE[state] : kindWords(state)),
   },
   discussion_decision: {
-    label: "Meeting and chat decisions",
-    // The Meetings and chat tab pinned to the decision's key, whatever its date.
+    label: "Decisions to review",
+    // The Decisions tab pinned to the decision's key, whatever its date.
     link: (e) => ({
       view: "admin:review_queue",
       query: { tab: "meetings_chat", key: e.target_key },
       name: `Open the decision ${e.label} in the Review queue`,
     }),
-    stateWords: (state) => (Object.hasOwn(DISCUSSION_ORIGIN, state) ? DISCUSSION_ORIGIN[state] : kindWords(state)),
+    stateWords: decisionState,
+  },
+  // A person who left with open decisions they own, named by the entry's label: the
+  // Decisions tab filtered to every decision whose owner left.
+  decision_owner_inactive: {
+    label: "Decisions whose owner left",
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "meetings_chat", kind: "owner_inactive" },
+      name: `Open the decisions whose owner left, ${e.label} among them, in the Review queue`,
+    }),
+    name: (e) => e.label,
+    stateWords: () => "Owner left",
+    fact: (e) =>
+      e.open_count === undefined ? null : `${fmtInt(e.open_count)} open decision${e.open_count === 1 ? "" : "s"}`,
   },
   // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
   duplicate: { label: "Duplicates", opens: "duplicate" },
@@ -250,6 +275,36 @@ const KINDS: Record<string, KindSpec> = {
     },
     stateWords: (state) => (Object.hasOwn(AUDIT_STATE, state) ? AUDIT_STATE[state] : kindWords(state)),
   },
+  // Rows a run derived that stay hidden behind the namespaces it read, or one run's
+  // Declared complete writes: the Review queue's Labelled outputs tab, where the caller
+  // declassifies them or marks the run reviewed.
+  labelled_output: {
+    label: "Labelled outputs",
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "labelled" },
+      name: `Open the labelled outputs of ${e.ref ? `run ${e.ref}` : "no run"} in ${e.target_key} in the Review queue`,
+    }),
+    name: (e) => (e.ref ? `run ${e.ref}` : "no run"),
+    fact: (e) => `${e.target_kind === "declared_complete" ? "declared complete" : "labelled rows"} in ${e.target_key}`,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
+  // A memory whose label carries an item that left Loom, shown by its id after who it is
+  // kept for (no one for a labelled memory): it reads for nobody, so no drawer opens it,
+  // and the card offers no delete; `loom worklist` prints the command that deletes it.
+  label_item_gone: {
+    label: ITEMS_GONE,
+    stateWords: (state) => sentenceCase(state),
+    fact: () => READS_FOR_NOBODY,
+  },
+  // A memory kept here for a person who left, shown by its id after the person, the
+  // person's first one with the count of the person's memories: as above, nothing opens it
+  // and `loom worklist` prints the command that deletes it.
+  kept_person_inactive: {
+    label: KEPT_FOR_PEOPLE_WHO_LEFT,
+    stateWords: () => PERSON_LEFT,
+    fact: (e) => (e.open_count === undefined ? null : keptCount(e.open_count)),
+  },
   learning: {
     label: "Learnings",
     // The Learnings tab, which lists every producer's candidates; only a drafted answer's
@@ -261,6 +316,17 @@ const KINDS: Record<string, KindSpec> = {
     }),
     // The state is the producer, in the Learnings tab's words.
     stateWords: learningSource,
+  },
+  live_operation: {
+    label: "Proposed operations",
+    // The Definitions tab, whose Proposed operations section shows each one with the
+    // golden parameters its approval adds.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "definitions" },
+      name: `Open the proposed operation ${e.label} in the Review queue`,
+    }),
+    stateWords: () => WAITING_FOR_REVIEW,
   },
   names_replaced: {
     label: "Names something from a replaced decision",
@@ -283,6 +349,27 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: () => WAITING_FOR_REVIEW,
   },
   proposal: { label: "Proposals", opens: "proposal" },
+  // A person's request to publish a memory kept for them, naming the caller: the Review
+  // queue's Labelled outputs tab on its Requests list, which publishes or declines it.
+  publication_requested: {
+    label: PUBLICATION_REQUESTS,
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "labelled", labelled_view: "requests" },
+      name: `Open the publication request of ${e.label} in the Review queue`,
+    }),
+    name: (e) => e.label,
+    fact: () => ASKS_TO_PUBLISH,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
+  // The caller's request a holder declined, named by its target; the memory's drawer shows
+  // it, which the entry, holding the memory's id and not its key, cannot open.
+  publication_declined: {
+    label: PUBLICATION_DECLINED,
+    name: (e) => e.label,
+    fact: () => ASKED_TO_PUBLISH,
+    stateWords: () => DECLINED,
+  },
   // A question an agent asked a person: the Tasks page at it, in its inbox, where a writer
   // answers it.
   question: {
@@ -311,6 +398,19 @@ const KINDS: Record<string, KindSpec> = {
     // The Reports tab's words for a report's kind and state.
     labelWords: reportKindLabel,
     stateWords: reportStateLabel,
+  },
+  answer_report: {
+    label: "Answer reports",
+    // The Reports tab's Answers view at the answer, where an admin reads the note and
+    // closes the report. Its key is the answer's run id.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "reports", reports_view: "answers", answer_run: e.target_key },
+      // The name holds the link's visible text, the label in words.
+      name: `Open the ${answerLabelWords(e.label).toLowerCase()} label on this answer in the Review queue`,
+    }),
+    labelWords: answerLabelWords,
+    stateWords: () => "Waiting for an admin",
   },
   review: {
     label: "Reviews",
@@ -623,7 +723,7 @@ function LastCorrection({ read, admin }: { read: LastCorrectionRead; admin: bool
         {admin ? "No correction has run." : "You have opened no correction."}
       </p>
     );
-  const outcome = outcomeWords(row);
+  const outcome = outcomeWords(row, true);
   const applied = row.applied_items ?? 0;
   return (
     <p className="text-xs text-text-muted tabular" data-last-correction>
@@ -1095,7 +1195,7 @@ function EntryRow({
       <p className="text-xs text-text-muted tabular">
         {fact !== null && `${fact} · `}
         {spec?.stateWords?.(entry.state) ?? kindWords(entry.state)}
-        {named !== undefined && !!entry.label && ` · ${entry.label}`} · waiting since{" "}
+        {named !== undefined && !!entry.label && named !== entry.label && ` · ${entry.label}`} · waiting since{" "}
         <ListTime time={entry.waiting_since} />
       </p>
     </li>

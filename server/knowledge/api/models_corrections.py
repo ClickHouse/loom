@@ -295,6 +295,13 @@ class CorrectionPlanExisting(BaseModel):
     version: int = 0
     version_text: str = ""
     content_sha256: str = ""
+    source_class: str = Field(
+        default="",
+        description="The class the row's text is read by: the class the row stores, or"
+        " `imported` for a row that stores none or a class Loom does not know. Over MCP the"
+        " value, graph and steps of a row copied from outside Loom (`imported` or"
+        " `external`) are fenced as data.",
+    )
     graph: Annotated[dict[str, Any] | None, CONTENT] = Field(
         default=None, description="procedure: the graph the procedure serves now."
     )
@@ -480,8 +487,11 @@ class CorrectionReportLine(BaseModel):
         default="",
         description="open: item_refused (an item that lists the report is not applied),"
         " under_test (the procedure revision is not accepted yet), revision_replaced (the"
-        " procedure serves another graph), the report's own refusal code such as"
-        " target_gone, not_served_revision or awaits_promotion, or resolve_failed.",
+        " procedure serves another graph), not_served_revision (the target or an added"
+        " row was written again since the accept, so readers are served another revision"
+        " than the published one, or a procedure write refuses the procedure's row), the"
+        " report's own refusal code such as target_gone or awaits_promotion, or"
+        " resolve_failed.",
     )
     item: str = Field(default="", description="open, item_refused: the item not applied.")
 

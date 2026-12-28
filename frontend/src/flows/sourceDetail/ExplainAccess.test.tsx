@@ -65,7 +65,7 @@ let inspected: KnowledgeSourceDetail;
 const fetchMock = vi.fn(async (path: string, _init: { body: string; signal?: AbortSignal }) => {
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (path === "/v1/knowledge.source.inspect") return json(inspected);
-  if (path !== EXPLAIN) return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+  if (path !== EXPLAIN) return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   const next = (await answers.shift()) ?? { reads: false, codes: [] };
   return Array.isArray(next) ? json({ detail: next[1] }, next[0]) : json(next);
 });

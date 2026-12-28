@@ -4,6 +4,7 @@ reader."""
 
 from __future__ import annotations
 
+from collections import Counter
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,6 +17,7 @@ from tests.unit._fake_credentials import (
     PRIVATE_KEY_BLOCK,
     PRIVATE_KEY_LINES,
 )
+from tests.unit.session_reach_fakes import every_session
 
 _PLAIN = "We moved the standup to Thursday mornings and the deploy plan is unchanged."
 
@@ -630,9 +632,9 @@ def _hit(key: str, excerpt: str, rank: float) -> SearchHit:
     )
 
 
-def test_the_chunk_leg_serves_no_chunk_that_reads_as_a_credential() -> None:
-    from server.memory.app.retrieval.chunks import _served
-
+def _one_credential_chunk() -> tuple[list[SearchHit], list[dict[str, Any]]]:
+    """Three chunk hits and their texts: the first holds a credential, the other two the
+    same plain text."""
     hits = [
         _hit("chunk:s:0", "[user] here is the", 0.9),  # the excerpt is trimmed; the text is not
         _hit("chunk:s:1", _PLAIN, 0.8),
@@ -643,9 +645,16 @@ def test_the_chunk_leg_serves_no_chunk_that_reads_as_a_credential() -> None:
         {"memory_key": "chunk:s:1", "content_full": _PLAIN},
         {"memory_key": "chunk:s:2", "content_full": _PLAIN},
     ]
-    assert [h.memory_key for h in _served(hits, rows, 5)] == ["chunk:s:1", "chunk:s:2"]
+    return hits, rows
+
+
+def test_the_chunk_leg_serves_no_chunk_that_reads_as_a_credential() -> None:
+    from server.memory.app.retrieval.chunks import _served
+
+    hits, rows = _one_credential_chunk()
+    assert [h.memory_key for h in _served("o", hits, rows, 5)] == ["chunk:s:1", "chunk:s:2"]
     # A held-back chunk does not take one of the `n` places.
-    assert [h.memory_key for h in _served(hits, rows, 1)] == ["chunk:s:1"]
+    assert [h.memory_key for h in _served("o", hits, rows, 1)] == ["chunk:s:1"]
 
 
 def test_a_chunk_key_with_a_credential_version_is_held_back() -> None:
@@ -659,7 +668,29 @@ def test_a_chunk_key_with_a_credential_version_is_held_back() -> None:
         {"memory_key": "chunk:s:0", "content_full": f"[user] notes and the key {OPENAI_KEY}"},
         {"memory_key": "chunk:s:1", "content_full": _PLAIN},
     ]
-    assert [h.memory_key for h in _served(hits, rows, 5)] == ["chunk:s:1"]
+    assert [h.memory_key for h in _served("o", hits, rows, 5)] == ["chunk:s:1"]
+
+
+def test_a_second_search_reads_no_chunk_text_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each chunk text is read once per org, whichever hits and searches carry it, and its
+    verdict still holds the chunk back on the next search."""
+    from server.memory.app.retrieval import chunks
+
+    read: list[str] = []
+    reads_high = chunks.reads_high
+
+    def counted(text: str) -> bool:
+        read.append(text)
+        return reads_high(text)
+
+    monkeypatch.setattr(chunks, "reads_high", counted)
+    hits, rows = _one_credential_chunk()
+    for org in ("o", "o", "p"):
+        assert [h.memory_key for h in chunks._served(org, hits, rows, 5)] == [
+            "chunk:s:1",
+            "chunk:s:2",
+        ]
+    assert Counter(read) == dict.fromkeys({r["content_full"] for r in rows}, 2)  # once per org
 
 
 @pytest.mark.asyncio
@@ -745,7 +776,9 @@ async def test_a_credential_source_never_enters_a_digest(monkeypatch: pytest.Mon
         user_id=source.user_id,
         session_id=source.session_id,
     )
-    state = SimpleNamespace(written=[{"memory_id": source.memory_id, "version": source.version}])
+    state = SimpleNamespace(
+        written=[{"memory_id": source.memory_id, "version": source.version}], apart=frozenset()
+    )
     await session_summary._write_session_summary(inp, state)
     vector.assert_not_awaited()
     ch.insert.assert_not_awaited()
@@ -768,9 +801,10 @@ async def test_literal_completion_counts_a_credential_turn_but_never_shows_it(
         ]
 
     monkeypatch.setattr(le, "fetch_turns_with_literal", fetch)
+    monkeypatch.setattr(le, "session_reach", every_session)
     search = SimpleNamespace(org="o", namespace="n")
     hits = await le.literal_complete(
-        search, "How many times did I mention 'Stripe'?", [], max_hits=10
+        search, "How many times did I mention 'Stripe'?", [], max_hits=10, held_out=True
     )
     assert [h.content_excerpt for h in hits] == ["[user @ 2026-01-01 08:00] Stripe is down"]
     assert le.LAST_LITERAL_STATEMENTS.get() == 2
@@ -812,6 +846,7 @@ async def test_the_deep_evidence_pass_opens_no_turn_that_reads_as_a_credential()
         hits=[SimpleNamespace(memory_key="m1", _row_identity=("a", "u", "-"))],
         max_chars_per_memory=1000,
         max_chars_total=5000,
+        held_out=True,
         ch=_LinkedTurnsCH([f"deploy key {OPENAI_KEY}", _PLAIN]),
     )
     assert [t.content for t in turns] == [_PLAIN]
@@ -824,7 +859,7 @@ async def test_the_when_evidence_pass_recalls_no_turn_that_reads_as_a_credential
     import server.memory.app.recall as recall
     from server.memory.app import ask_when_evidence as awe
 
-    async def fake_recall(_: Any) -> SimpleNamespace:
+    async def fake_recall(_: Any, **_named: Any) -> SimpleNamespace:
         return SimpleNamespace(
             turns=[
                 SimpleNamespace(role="user", observed_at="2026-01-02", content=_PLAIN),
@@ -836,6 +871,6 @@ async def test_the_when_evidence_pass_recalls_no_turn_that_reads_as_a_credential
 
     monkeypatch.setattr(recall, "handle_memory_recall", fake_recall)
     turns = await awe._recall_turns(
-        {"org": "o", "namespace": "n", "agent": "*", "query": "standup"}
+        {"org": "o", "namespace": "n", "agent": "*", "query": "standup"}, held_out=True
     )
     assert [t.content for t in turns] == [_PLAIN]

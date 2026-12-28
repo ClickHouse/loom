@@ -384,10 +384,10 @@ def _queue_key(org: str, row: Any) -> dict[str, Any]:
 
 async def _unlink(org: str, row: Any, *other_ids: str) -> bool:
     """Remove `other_ids` from `row`'s flags; a row left with none is active again."""
-    from server.memory.app.conflicts import judged_write
+    from server.memory.app.conflicts import holds_content, judged_write
 
     sha = str(row.content_sha256 or "")
-    changed, version = judged_write(sha)
+    _, version = judged_write(sha)
     gone = set(other_ids)
 
     def update(r: Any) -> dict[str, Any]:
@@ -398,22 +398,25 @@ async def _unlink(org: str, row: Any, *other_ids: str) -> bool:
         return cols
 
     def skip(r: Any) -> bool:
+        # A clear reads no text: the flags of a row redacted since go too.
         return (
             r.pinned
             or not gone & {str(x) for x in r.conflict_with}
-            or (changed is not None and changed(r))
+            or bool(sha and not holds_content(r, sha))
         )
 
     written: list[dict[str, Any]] = []
-    await memory_repo.write_versions_by_ids(
-        org,
-        [str(row.memory_id)],
-        update,
-        namespace=row.namespace,
-        skip=skip,
-        strong=True,
-        on_written=written.extend,
-        judged=True,
+    await protection_gate.rejudged_apart(
+        lambda held: memory_repo.write_versions_by_ids(
+            org,
+            [str(row.memory_id)],
+            update,
+            namespace=row.namespace,
+            skip=lambda r: skip(r) or held(r),
+            strong=True,
+            on_written=written.extend,
+            judged=True,
+        )
     )
     # The write mirrors only a hiding status; search penalises on the vector row's.
     active = [r for r in written if r.get("status") == "active"]
@@ -770,9 +773,9 @@ async def resolve_row(
             counts.skipped_changed += 1  # a key is busy: the row stays owed
             return None
     if judged_alone(row):
-        # A definition, requirement, hypothesis or experiment is judged against no row
-        # under another key: the resolver never judges one, however it was queued (its
-        # dead flags are released above, as for any row).
+        # A definition, requirement, hypothesis, experiment or proven query is judged
+        # against no row under another key: the resolver never judges one, however it was
+        # queued (its dead flags are released above, as for any row).
         await queue.stamp_judged(q)
         return None
     # An undecided row disputes nothing: with no flag it is owed nothing (N-1 marked it),

@@ -14,7 +14,7 @@ from starlette.responses import Response
 from server.assistant.app import agent, ledger_facts, runtime, tools
 from server.assistant.domain.repeat import hit_ids, repeat_key, sent_key, unseen, widen_key
 from server.operations.registry import OPERATIONS_BY_NAME
-from tests.unit._assistant_script import Turn, run_answer, tool_call
+from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
 
 SEARCH = "loom_knowledge_search"
 # The width a `knowledge.search` naming none searches at.
@@ -96,7 +96,7 @@ def test_a_wider_search_returns_only_the_hits_not_returned(
     async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
         return {"results": _hits(args.get("top_k", 5))}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     native = tools.Tools("acme", "acme-handbook", "t", "r")
 
     async def scenario() -> None:
@@ -133,7 +133,7 @@ def test_a_search_at_its_default_width_repeats_one_naming_none(
         sent.append(args)
         return {"results": _hits(DEFAULT_WIDTH)}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     native = tools.Tools("acme", "acme-handbook", "t", "r")
 
     async def scenario() -> None:
@@ -160,7 +160,7 @@ def test_a_wider_search_sent_with_a_narrower_one_returns_only_the_hits_not_retur
     async def affordable(*_: Any) -> None:
         return None
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(runtime, "_afford", affordable)
     native = tools.Tools("acme", "acme-handbook", "t", "r")
 
@@ -189,7 +189,7 @@ def test_a_repeat_is_neither_sent_nor_counted(monkeypatch: pytest.MonkeyPatch) -
         sent.append(args)
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     native = tools.Tools("acme", "acme-handbook", "t", "r")
 
     async def scenario() -> None:
@@ -215,7 +215,7 @@ def test_a_refused_call_sent_again_repeats_its_refusal(monkeypatch: pytest.Monke
         sent.append(args)
         return tools.Refusal(body, "")
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     native = tools.Tools("acme", "acme-handbook", "t", "r")
     call = {"query": "q", "kinds": ["nope"]}
 
@@ -250,7 +250,7 @@ def test_the_correction_of_a_refused_call_is_sent(
             return tools.Refusal(body, "")
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     native = tools.Tools("acme", "acme-handbook", "t", "r")
     call, corrected = {"query": "deploy freeze", **refused}, {"query": "deploy freeze"}
     assert repeat_key("knowledge.search", call) == repeat_key("knowledge.search", corrected)
@@ -284,7 +284,7 @@ def test_the_same_call_twice_in_one_turn_runs_once(monkeypatch: pytest.MonkeyPat
         "How do we roll back?",
         turns=[Turn(calls=[twice, twice]), "Nothing stored in Loom answers this."],
         tools_answer=answer,
-        live=True,
+        progress=True,
     )
     assert [a.get("query") for a in sent].count("rollback") == 1
     assert answer_.state is not None

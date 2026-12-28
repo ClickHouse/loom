@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -53,7 +54,14 @@ NEEDS: dict[str, list[str]] = {
         "approved_sha256",
         "peer_approved_sha256",
     ],
-    "memory.set": ["memory_key", "value", "memory_type", "if_match_sha256", "sensitivity"],
+    "memory.set": [
+        "memory_key",
+        "value",
+        "memory_type",
+        "if_match_sha256",
+        "sensitivity",
+        "labels",
+    ],
     "memory.get": ["memory_key"],
     "memory.promote": ["memory_key", "approved_sha256", "rationale"],
     "memory.definitions.list": [],
@@ -353,10 +361,15 @@ def heeded(run: Any, op: str, got: dict[str, Any]) -> dict[str, Any]:
     """The answer of a search whose every field the server read. One that names a field
     the search sent in `ignored_args` stops the stage `unavailable`: the server did not
     make the search the case asks for."""
-    ignored = sorted(set(got.get("ignored_args") or []) & set(NEEDS[op]))
+    unheeded(run, op, got.get("ignored_args") or [])
+    return got
+
+
+def unheeded(run: Any, op: str, names: Iterable[str]) -> None:
+    """Stop the stage `unavailable` when `names` holds a field the search of `op` needs."""
+    ignored = sorted(set(names) & set(NEEDS[op]))
     if ignored:
         raise run.Stop("unavailable", f"{op}: the server ignored {', '.join(ignored)}")
-    return got
 
 
 async def searched(run: Any, case: dict[str, Any], want: str) -> dict[str, Any]:
@@ -374,6 +387,9 @@ async def searched(run: Any, case: dict[str, Any], want: str) -> dict[str, Any]:
     async def read() -> dict[str, Any]:
         first = heeded(run, SEARCH, (await run.search(question)).data)
         answer = await run.send(READER, ACROSS, query=question, **ACROSS_FIELDS)
+        # The SDK raises when the server names a field `search.query` sent as not
+        # applied: that search stops the stage `unavailable` too, not `failed`.
+        unheeded(run, ACROSS, answer.not_applied)
         second = heeded(run, ACROSS, run.accepted(answer, f"{ACROSS} as {READER}"))
         return {SEARCH: first, ACROSS: second}
 
@@ -481,7 +497,9 @@ async def setup(run: Any) -> None:
     case = run.fixture[FIXTURE_FILES[0]]
     published = case["claims"]["published"]
     key = published["key"]
-    row, held = await write(run, CURATOR, published)
+    # The curator, a service account, has read nothing yet: the claim is content from
+    # outside Loom (`labels: []`), which a bot's write that read nothing declares.
+    row, held = await write(run, CURATOR, published, labels=[])
     if not run.check("published_definition_written", held, "" if held else LATE):
         raise run.Stop("failed", "the row does not hold the first definition")
     read = await run.definition_until(REVIEWER, row["content_sha256"], key=key)

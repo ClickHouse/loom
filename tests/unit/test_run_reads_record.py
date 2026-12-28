@@ -7,8 +7,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import time
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,9 +29,20 @@ from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeTooLargeError
 from server.core.request_work import Served
 from server.identity.app import account_admin
-from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.api.models_bulk import MemoryBulkGetOutput
+from server.memory.api.models_conflicts import ConflictsListOutput
+from server.memory.api.models_context import ContextPackOutput
+from server.memory.api.models_crud import MemoryGetOutput, MemoryListOutput
+from server.memory.api.models_evidence_transfer import MemoryExportEvidenceOutput
+from server.memory.api.models_for_file import MemoryForFileOutput
+from server.memory.api.models_profile import ProfileRenderOutput
+from server.memory.api.models_proposals import MemoryProposalsOutput
 from server.memory.api.models_search import MemorySearchOutput
+from server.memory.api.models_session_brief import SessionBriefGetOutput, SessionBriefListOutput
+from server.memory.api.models_suggestions import MemorySuggestionsOutput
+from server.memory.api.models_temporal import MemoryBacklinksOutput
 from server.memory.app import read_receipts, run_reads
+from server.memory.domain.labels import MirrorRead
 from server.memory.domain.run_reads import READS_MAX
 from server.memory.store.rows import MemoryRow
 from server.observability import metrics, run_context
@@ -408,6 +420,39 @@ async def test_a_label_reads_one_statement_for_each_level_of_the_chain(store: _C
     assert all("kind = 'begin'" not in sql and "DISTINCT" not in sql for sql, _ in store.reads)
 
 
+@pytest.mark.parametrize("chain", [False, True])
+async def test_a_marked_read_with_no_chain_sends_its_two_statements_at_once(
+    monkeypatch: pytest.MonkeyPatch, chain: bool
+) -> None:
+    """Fails when a marked read that follows no chain waits for its rows before it sends
+    its marker read: every conversation turn of a person waits two round trips where one
+    does. With a chain the markers wait for the keys the chain read finds. Both read the
+    same keys, and a marker marks the read either way."""
+    started: list[str] = []
+    both = asyncio.Event()
+
+    async def sent(name: str) -> None:
+        started.append(name)
+        if len(started) == 2:
+            both.set()
+        if not chain:
+            await asyncio.wait_for(both.wait(), timeout=5)
+
+    async def read_level(org: str, keys: Any, limit: int, since: Any) -> list[Any]:
+        await sent("rows")
+        return []
+
+    async def incomplete_of(org: str, keys: Any, limit: int, since: Any) -> set[Any]:
+        await sent("markers")
+        assert list(keys) == ["run:r1", "wid:tok:t1"]
+        return {("run:r1", "incomplete")}
+
+    reads = SimpleNamespace(read_level=read_level, incomplete_of=incomplete_of)
+    monkeypatch.setattr(run_reads, "_reads", lambda: reads)
+    got = await run_reads.marked_reads(ORG, "run:r1", chain=chain, extra_keys=("wid:tok:t1",))
+    assert got.incomplete and started == ["rows", "markers"]
+
+
 async def test_a_marker_written_before_a_restart_reads_back_incomplete(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -598,6 +643,42 @@ async def test_a_stale_heartbeat_read_is_read_again_before_the_gate_answers(
         lambda: [{"schema_version": run_reads.store.MIGRATION - 1}],
     )
     assert await run_reads.gate() == "lost"
+
+
+async def test_reads_may_have_recorded_no_items_until_a_margin_past_the_newest_old_beat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the beat of a process below the item migration is read on every write, or
+    is judged without the margin such a process may still serve past it: the latest time
+    a read may have recorded no items is that beat and the margin, kept `FLEET_CACHE_S`,
+    and a beat that cannot be read raises, kept for no later call."""
+    margin = timedelta(seconds=run_reads._unrecorded_margin_s())
+    ages_s = [300, 10]
+    asked: list[int] = []
+
+    async def read_below(client: Any, migration: int) -> tuple[int, bool]:
+        asked.append(migration)
+        if not ages_s:
+            raise RuntimeError("store down")
+        return ages_s.pop(0) * 1000, False
+
+    real, shift = time.monotonic, [0.0]
+    now = datetime(2026, 1, 1, 12)
+    monkeypatch.setattr(run_reads.instances, "read_below", read_below)
+    monkeypatch.setattr(run_reads, "get_client", lambda: object())
+    monkeypatch.setattr(run_reads, "naive_utc_now_ms", lambda: now)
+    monkeypatch.setattr(run_reads.time, "monotonic", lambda: real() + shift[0])
+    assert await run_reads.unrecorded_until() == now - timedelta(seconds=300) + margin
+    shift[0] = 20.0
+    assert await run_reads.unrecorded_until() == now - timedelta(seconds=300) + margin, "kept"
+    assert asked == [run_reads.label_scope.PER_ITEM_MIGRATION]
+    shift[0] += run_reads.instances.FLEET_CACHE_S
+    assert await run_reads.unrecorded_until() == now - timedelta(seconds=10) + margin, "newer"
+    shift[0] += run_reads.instances.FLEET_CACHE_S
+    for _ in range(2):
+        with pytest.raises(run_reads.RunReadsUnavailable):
+            await run_reads.unrecorded_until()
+    assert len(asked) == 4, "a read that failed is kept for no later call"
 
 
 async def test_with_the_gate_lost_a_bot_gets_the_fleet_refusal_and_a_person_nothing_written(
@@ -1176,6 +1257,91 @@ async def test_a_write_whose_record_fails_is_served_once_and_its_run_marked(
     assert written == ["k1", "k2"] and said == [] and len(store.inserts) == 1
 
 
+@pytest.mark.usefixtures("transport")
+@pytest.mark.parametrize(
+    "name",
+    ["org.register_ontology", "namespace.set_inherited_ontology", "org.set_inherited_ontology"],
+)
+async def test_a_dry_run_of_a_write_whose_record_fails_is_refused_as_a_read(
+    store: _CH, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A dry run stores only its audit row and answers where the change reaches, so it is
+    a read: a writing bot whose record fails is refused, and so is a person whose marker
+    fails too, where the same call sent to write is served."""
+    said = _refusals(monkeypatch)
+
+    async def handler(input: Any) -> dict[str, Any]:
+        request_work.note_served("team")
+        return {"reach": {"namespaces": 1}}
+
+    op = dataclasses.replace(OPERATIONS_BY_NAME[name], handler=handler)
+    body = SimpleNamespace(org=ORG, namespace="team", dry_run=True)
+    store.fail_records = True
+    with pytest.raises(RunLabelUnavailableError):
+        await _handled(op, _bot(), body)
+    assert said == ["store_unavailable"] and store.inserts == []
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s-1")
+    store.fail_markers = True
+    with pytest.raises(RunLabelUnavailableError) as refused:
+        await _handled(op, _person(), body)
+    assert refused.value.extra["cause"] == "store"
+    body.dry_run = False
+    assert await _handled(op, _bot(), body) == {"reach": {"namespaces": 1}}
+    assert await _handled(op, _person(), body) == {"reach": {"namespaces": 1}}
+    assert said == ["store_unavailable", "store"] and store.inserts == []
+
+
+async def _dry_run_recording(op: Any, dry_run: bool) -> run_reads.Recording:
+    rec = await run_reads.recording(
+        op, _bot(), ORG, SimpleNamespace(org=ORG, dry_run=dry_run), None
+    )
+    assert rec is not None
+    return rec
+
+
+async def test_a_bots_replayed_dry_run_whose_record_fails_is_refused_as_a_read(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored dry-run answer replayed under the resend's run is a read as its first call
+    was: the bot is refused when the record fails, where a replayed write is served with
+    its run marked."""
+    said = _refusals(monkeypatch)
+    op = OPERATIONS_BY_NAME["org.register_ontology"]
+    answer = {"reach": {"namespaces": 1}}
+    store.fail_records = True
+    rec = await _dry_run_recording(op, True)
+    with pytest.raises(RunLabelUnavailableError) as refused:
+        await run_reads.record_replay(rec, op, None, answer, [], ["team"], [])
+    assert refused.value.extra["cause"] == "store_unavailable"
+    assert said == ["store_unavailable"] and store.inserts == []
+    rec = await _dry_run_recording(op, False)
+    await run_reads.record_replay(rec, op, None, answer, [], ["team"], [])
+    assert [(r["run_key"], r["kind"]) for r in store.rows()] == [("tok:jti-1::", "incomplete")]
+    assert said == ["store_unavailable"]
+
+
+async def test_a_bots_dry_run_too_large_to_read_is_asked_to_narrow(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dry run whose answer holds more items than the record reads is a read: a bot that
+    can write is told to ask for fewer, 422 `SCOPE_TOO_LARGE`, where the same answer to a
+    write is served with its run marked."""
+    said = _refusals(monkeypatch)
+    monkeypatch.setattr(run_reads, "ANSWER_NODES_MAX", 3)
+    op = OPERATIONS_BY_NAME["org.register_ontology"]
+    answer = {"reach": {"copied": {"names": [{"namespace": "a"}, {"namespace": "b"}]}}}
+    rec = await _dry_run_recording(op, True)
+    with pytest.raises(ScopeTooLargeError) as refused:
+        await run_reads.record_reply(rec, op, None, _served(), answer)
+    assert (refused.value.status_code, refused.value.code) == (422, "SCOPE_TOO_LARGE")
+    assert refused.value.extra["reason"] == "answer_too_large"
+    assert said == ["answer_too_large"] and store.inserts == []
+    rec = await _dry_run_recording(op, False)
+    await run_reads.record_reply(rec, op, None, _served(), answer)
+    assert [(r["run_key"], r["kind"]) for r in store.rows()] == [("tok:jti-1::", "incomplete")]
+    assert said == ["answer_too_large"]
+
+
 # The run instruments `_init_run_instruments` sets, restored after a test that makes its own.
 _RUN_INSTRUMENTS = (
     "_run_progress_parts",
@@ -1500,6 +1666,100 @@ async def test_a_reply_whose_answer_holds_no_row_records_no_shadows_sets(store: 
     assert _recorded(store) == [("r1", 0), ("team", 0)] and FALLBACKS == ["shadow"]
 
 
+async def test_a_profile_render_records_the_sections_it_served_alone(store: _CH) -> None:
+    # The render notes each section it serves: one that served none records the namespace
+    # it read alone, so a profile read under `none` records no set that carries items.
+    SETS["team~derived"] = ((41, ("r1#0",)), (42, ("r2#0",)))
+    admitted = {"team~derived": (41, 42)}
+    render = OPERATIONS_BY_NAME["profile.render"]
+    empty = ProfileRenderOutput(rendered="", section_count=0, total_chars=0)
+    await _record(_bot(), _noted(admitted=admitted), op=render, answer=empty)
+    assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+    one = ProfileRenderOutput(rendered="x", section_count=1, total_chars=1, labels=["kept"])
+    await _record(
+        _bot(), _noted(("team~derived", 42, []), admitted=admitted), op=render, answer=one
+    )
+    assert _recorded(store) == [("r2", 0), ("team", 0)] and FALLBACKS == []
+
+
+# A bulk read for another time answers an entry for every key asked.
+_MISSED_AT = MemoryBulkGetOutput(
+    results={"absent": MemoryGetOutput(found=False)}, missing=["absent"]
+)
+
+
+@pytest.mark.parametrize(
+    ("op", "answer"),
+    [
+        ("memory.list", MemoryListOutput(entries=[], truncated=False)),
+        ("memory.bulk_get", MemoryBulkGetOutput(missing=["absent"])),
+        ("memory.bulk_get", _MISSED_AT),
+        ("memory.export_evidence", MemoryExportEvidenceOutput()),
+        ("memory.for_file", MemoryForFileOutput(path="src/app.py", total=0, hits=[])),
+        ("session.brief_get", SessionBriefGetOutput(found=False)),
+        (
+            "context.pack",
+            ContextPackOutput(rendered="", sections={}, section_count=0, token_budget=800),
+        ),
+        ("profile.render", ProfileRenderOutput(rendered="", section_count=0, total_chars=0)),
+        ("memory.backlinks", MemoryBacklinksOutput(memory_key="absent")),
+        ("session.brief_list", SessionBriefListOutput()),
+        ("memory.proposals", MemoryProposalsOutput()),
+        ("memory.proposals", MemoryProposalsOutput(total=2, expiring_3d=1)),
+        ("conflicts.list", ConflictsListOutput(rows=[])),
+        ("conflicts.list", ConflictsListOutput(rows=[], total=3, open_conflicts=2)),
+        ("conflicts.list", ConflictsListOutput(rows=[], keys=["held"])),
+        ("memory.suggestions", MemorySuggestionsOutput(total=1, hidden=1)),
+    ],
+    ids=[
+        "list",
+        "bulk_get",
+        "bulk_get_at",
+        "export",
+        "for_file",
+        "brief_get",
+        "pack",
+        "profile",
+        "backlinks",
+        "brief_list",
+        "proposals",
+        "proposals_count",
+        "conflicts",
+        "conflicts_count",
+        "conflicts_keys",
+        "suggestions",
+    ],
+)
+async def test_an_answer_that_holds_no_row_records_no_shadows_sets(
+    store: _CH, op: str, answer: Any
+) -> None:
+    """Fails when an empty list page, a bulk read whose keys all answer missing (for
+    another time too), an empty export page, or an empty answer of a read a coding agent
+    makes on its own (a file's read, a brief or the brief list, a pack, a profile, what
+    points at a key, the proposals, conflicts or link suggestions page, or their counts or
+    keys alone) records the sets its label scope admits: under `own` and the bulk default
+    those include the per-item sets read on the caller's own rows, so the run's next write
+    would carry items it was served no row of."""
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    await _record(
+        _bot(), _noted(admitted={"team~derived": (41,)}), op=OPERATIONS_BY_NAME[op], answer=answer
+    )
+    assert _recorded(store) == [("team", 0)] and FALLBACKS == []
+
+
+async def test_a_bulk_read_for_another_time_that_serves_a_key_records_the_shadows_sets(
+    store: _CH,
+) -> None:
+    """A version one of its entries serves, which its handler did not note, may be the
+    shadow's: every set read there is recorded."""
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    found = {"absent": MemoryGetOutput(found=False), "held": MemoryGetOutput(found=True)}
+    answer = MemoryBulkGetOutput(results=found, missing=["absent"])
+    bulk = OPERATIONS_BY_NAME["memory.bulk_get"]
+    await _record(_bot(), _noted(admitted={"team~derived": (41,)}), op=bulk, answer=answer)
+    assert _recorded(store) == [("r1", 0), ("team", 0)] and FALLBACKS == ["shadow"]
+
+
 async def test_a_get_miss_that_names_the_user_of_a_shadow_row_records_its_set(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1713,7 +1973,7 @@ async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_rea
         "wid:tok:jti-2",
         datetime(2026, 1, 2, 3, 4, 5),
     )
-    assert got.items_incomplete and not got.incomplete
+    assert got.items_lost == {"wid:tok:jti-2"} and not got.incomplete
     # Both reads bind the start of the writer identity window.
     level, marker = (p for sql, p in store.params if "DISTINCT" in sql or "GROUP BY" in sql)
     assert level["since"] == marker["since"]
@@ -1766,17 +2026,28 @@ async def test_a_session_runs_reads_join_the_entries_but_record_only_as_a_run_of
 
 
 async def test_each_mirror_read_is_answered_with_the_run_that_read_it(store: _CH) -> None:
-    """A read row of a mirror, the session run's included, is kept with its run key, so a
-    write tells a run that read a mirror without recording an item of it; a read row of
-    any other namespace is not."""
+    """A read row of a mirror, the session run's included, is kept with its run key and
+    its first read, in naive UTC under either authority, so a write tells a run that read
+    a mirror without recording an item of it, or when a read may have recorded none; a
+    read row of any other namespace is not."""
     mirror = "acl-" + "ab" * 12
+    first = datetime(2026, 1, 2, 3, 4, 5)
     for key, names in (("run:r1", (mirror, "team")), ("run:s-1", (mirror,))):
         store.levels[key] = [
-            {"run_key": key, "kind": "read", "namespace": ns, "incarnation": 0, "audience": ""}
+            {
+                "run_key": key,
+                "kind": "read",
+                "namespace": ns,
+                "incarnation": 0,
+                "audience": "",
+                "first_at": first.replace(tzinfo=UTC) if key == "run:s-1" else first,
+            }
             for ns in names
         ]
     got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))
-    assert got.mirror_reads == frozenset({("run:r1", mirror), ("run:s-1", mirror)})
+    assert got.mirror_reads == frozenset(
+        {MirrorRead("run:r1", mirror, first), MirrorRead("run:s-1", mirror, first)}
+    )
 
 
 def _level_rows(kind: str, n: int) -> list[dict[str, Any]]:
@@ -1809,6 +2080,22 @@ async def test_item_entries_and_namespace_rows_are_bounded_apart(store: _CH) -> 
     assert got.truncated and not got.items_truncated and len(got.items) == 1
 
 
+async def test_a_truncated_level_still_collects_its_parents_items_and_markers(store: _CH) -> None:
+    store.levels["run:r1"] = [
+        _parent("run:r1", "run:r2"),
+        *_level_rows("item", READS_MAX + 1),
+    ]
+    store.levels["run:r2"] = [
+        {**row, "run_key": "run:r2"}
+        for row in _level_rows("item_incomplete", 1) + _level_rows("item", 1)
+    ]
+    got = await run_reads.label_reads(ORG, "run:r1")
+    assert got.items_truncated and not got.truncated
+    assert len(got.items) == READS_MAX + 1 and got.items[-1].key == "run:r2"
+    assert got.items_lost == {"run:r2"}
+    assert len(store.reads) == 2
+
+
 async def test_item_markers_are_bounded_with_the_item_entries(store: _CH) -> None:
     """A level bounds its item markers with its item entries, as both stores' statements
     do: a write's label read (no marker read of its own) finds the marker, and the
@@ -1818,5 +2105,5 @@ async def test_item_markers_are_bounded_with_the_item_entries(store: _CH) -> Non
         marker + _level_rows("item", READS_MAX) + _level_rows("read", READS_MAX)
     )
     got = await run_reads.label_reads(ORG, "run:r1")
-    assert got.items_incomplete and got.items_truncated and not got.truncated
+    assert got.items_lost == {"run:r1"} and got.items_truncated and not got.truncated
     assert len(got.items) == READS_MAX - 1 and len(got.entries) == READS_MAX

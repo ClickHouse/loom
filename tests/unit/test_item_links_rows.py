@@ -2,7 +2,7 @@
 canonical addresses, the writer's identity, and a round trip through clickhouse-local
 where every column of each row reads back as built and each view's copy holds its
 source row's columns (two end rows per link, the alias keyed by owner, a facet value
-keyed by item)."""
+keyed by item, which leaves out the item head's label columns)."""
 
 from __future__ import annotations
 
@@ -160,6 +160,8 @@ FULL_LINK = dataclasses.replace(
 _UNQUOTED = {"output_format_json_quote_64bit_integers": 0}
 # The columns an end row has of its own; it copies the rest from its link.
 _END_OWN = ("end_key", "direction", "other_key", "end_address", "other_address")
+# The columns a facet row copies from its item head (`ItemRef.label_columns`).
+_LABEL_COLUMNS = tuple(ITEM.label_columns())
 
 
 def _as_read(table: str, row: Mapping[str, Any]) -> dict[str, Any]:
@@ -234,4 +236,9 @@ async def test_every_column_reads_back_and_each_view_copies_its_row(tmp_path: Pa
     ]
     # a view target holds its source's columns in another order: the same row
     assert await _final(ch, ALIAS_OWNERS_TABLE) == await _final(ch, ALIAS_TABLE)
-    assert await _final(ch, FACET_ITEMS_TABLE) == await _final(ch, FACET_TABLE)
+    # but for the label columns, which the item-keyed facet copy does not hold: a reader of
+    # it is checked on the items it describes (`label_scope.UNLABELLED_TABLES`)
+    assert await _final(ch, FACET_ITEMS_TABLE) == [
+        {c: v for c, v in row.items() if c not in _LABEL_COLUMNS}
+        for row in await _final(ch, FACET_TABLE)
+    ]

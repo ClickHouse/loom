@@ -60,7 +60,7 @@ import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
 import { SpeakerSuppressions, WORDS_KEPT_OUT_ID } from "./SpeakerSuppressions";
 import { SourcePurges } from "./SourcePurges";
 import { useOpReason } from "../../lib/useOpReason";
-import { speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
+import { count, speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
 import { actorText } from "./auditGroups";
 
 const ERASURE_STATE: Record<string, BadgeState> = { completed: "success", failed: "danger" };
@@ -497,7 +497,7 @@ function ScopeDialog({
   const busy = sent !== null;
   const [userId, setUserId] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const exportFile = useExportFile(LONG_CALL_MS);
+  const exportFile = useExportFile();
   // Closed by the gate, the dialog dismisses its open confirm, so nothing is sent below it.
   const gone = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -960,11 +960,15 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
   const namespaces = speakerScopeNamespaces(status.scope_value ?? "");
   const elsewhere = !orgAdmin && !(namespaces.length === 1 && namespaces[0] === identity.namespace);
   const n = (v: number | null | undefined) => v ?? 0;
+  const removed = n(status.decisions_person_removed);
   const counts = [
     `${n(status.documents_rewritten).toLocaleString()} documents rewritten`,
     `${n(status.turns_removed).toLocaleString()} turns removed`,
     `${n(status.titles_rewritten).toLocaleString()} titles rewritten`,
     `${n(status.decisions_purged).toLocaleString()} decisions deleted`,
+    ...(removed > 0
+      ? [count(removed, "decision kept with this person removed", "decisions kept with this person removed")]
+      : []),
   ].join(" · ");
   const outside = n(status.decisions_outside_scope);
   // The copies it recorded for a later preview: null from a receipt that records none, and
@@ -1109,6 +1113,8 @@ function DerivedCounts({ status }: { status: ErasureStatus }) {
   const scrubbed = derivedText(status.derived_scrubbed);
   const outside = status.derived_outside_scope ?? 0;
   const held = status.held_derived ?? [];
+  // An older server names every one and answers no total.
+  const heldMore = (status.held_derived_total ?? held.length) - held.length;
   const behind = (status.mirror_lines ?? []).filter((m) => (m.derived ?? 0) > 0);
   return (
     <>
@@ -1124,6 +1130,7 @@ function DerivedCounts({ status }: { status: ErasureStatus }) {
       {held.length > 0 && (
         <MetaRow label="Derived, waiting on holds">
           {held.map((h) => `${h.namespace}/${h.source_uri}`).join(", ")}
+          {heldMore > 0 && `, and ${heldMore.toLocaleString()} more`}
         </MetaRow>
       )}
       {behind.length > 0 && (

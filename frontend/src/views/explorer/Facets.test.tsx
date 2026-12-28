@@ -5,16 +5,9 @@ import type { EntityTypes } from "../../api";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { cleanup, render, screen, waitFor } from "../../test/rtl";
-import {
-  COUNTS_UNREAD,
-  COUNTS_UNSUPPORTED,
-  Facets,
-  NO_TYPES,
-  TYPE_COUNT_TIP,
-  typePicksLine,
-  type FacetsProps,
-} from "./Facets";
+import { COUNTS_UNREAD, COUNTS_UNSUPPORTED, Facets, TYPE_COUNT_TIP, typePicksLine, type FacetsProps } from "./Facets";
 import { emptyFilters } from "./model";
+import { NO_TYPES } from "./useEntityTypes";
 
 // The Entity type facet: closed at first and read on its first open, its accepted types in
 // tree order with about how many entities each holds, at most 8 picks, and a line saying

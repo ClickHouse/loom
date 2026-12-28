@@ -38,6 +38,10 @@ NOT_DECISION_ROWS: dict[str, str] = {
     "server.erasure.api.models_speaker.SpeakerQuotingDecision": (
         "a decision quoting the person in an admin's speaker erasure preview, a write op's plan"
     ),
+    "server.identity.api.models._SnapshotLabelledRow": (
+        "a snapshot row with its item entries, exported for namespace.restore; trust fields "
+        "are computed at read and are never stored or restored"
+    ),
     "server.identity.api.models._SnapshotMemoryRow": (
         "stored columns exported for namespace.restore; trust fields are computed at read "
         "and are never stored or restored"
@@ -187,3 +191,16 @@ def test_an_optional_model_carries_them_too():
 
     found = reachable([_Op()])
     assert all(f in found[_name(_Hit)][0].model_fields for f in TRUST_FIELDS)
+
+
+def test_a_decision_row_leaves_out_a_folded_count_of_0_and_empty_people_fields():
+    """Fails when a decision row serves `lineage_folded` at 0, drops it above 0, or no
+    longer leaves out the people fields that hold nothing."""
+    from server.memory.api.models_decision import DecisionRow
+
+    row = DecisionRow(memory_id="m1", memory_key="decision:k", namespace="ns")
+    assert {"lineage_folded", "owner", "owner_basis"}.isdisjoint(row.model_dump())
+    row.lineage_folded, row.owner = 3, "Ana Ruiz"
+    served = row.model_dump()
+    assert (served["lineage_folded"], served["owner"]) == (3, "Ana Ruiz")
+    assert "owner_basis" not in served

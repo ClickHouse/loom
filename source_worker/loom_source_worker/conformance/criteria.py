@@ -217,9 +217,9 @@ async def _expired_cursor(bench: Bench, first: Page) -> str:
     """With `expired_epoch`, whose first call answers a resumed listing that its cursor
     expired: a reader resumed there from the first page's checkpoint starts its listing
     over rather than raise. It ends no page complete unless what it listed holds every
-    recorded id, and reports nothing gone; a fresh walk of that epoch lists the recorded
-    ids. Only a spec that declares how its upstream says a cursor expired has fixtures
-    with the epoch."""
+    recorded id, and reports none of them gone; a fresh walk of that epoch lists the
+    recorded ids. Only a spec that declares how its upstream says a cursor expired has
+    fixtures with the epoch."""
     epoch = bench.expect.expired_epoch
     if epoch is None:
         return ""
@@ -230,7 +230,9 @@ async def _expired_cursor(bench: Bench, first: Page) -> str:
     except ReaderError:
         return "expired_cursor"
     cut_short = not set(ids_of(resumed)) >= wanted
-    if any(page.gone for page in resumed) or (cut_short and any(p.complete for p in resumed)):
+    if any(wanted.intersection(p.gone) for p in resumed) or (
+        cut_short and any(p.complete for p in resumed)
+    ):
         return "expired_cursor"
     fresh = await walk(bench, await bench.reader(epoch))
     return "" if set(ids_of(fresh)) == wanted else "expired_cursor"
@@ -288,8 +290,9 @@ async def _concurrent(bench: Bench) -> str:
     changes since the listing's end, from `after`. Every id both epochs hold is listed
     exactly once across the first page and the rest (`resume_skipped`,
     `resume_repeated`), each insert and edit by the rest or the changes
-    (`concurrent_missed`), and no page reports a document gone that `after` holds, nor a
-    deleted one unless the spec claims `removal_evidence` (`resume_gone`)."""
+    (`concurrent_missed`), and no page reports a document gone that `after` holds
+    (`resume_gone`). A deleted document, or a tombstone of an earlier removal, may be
+    reported gone: whether the turn acts on that is what `removal_evidence` proves."""
     writes = bench.expect.concurrent
     if writes is None:
         return ""
@@ -310,9 +313,8 @@ async def _concurrent(bench: Bench) -> str:
         return "resume_repeated"
     if not {*writes.inserted, *writes.edited} <= set(ids_of(rest + changes)):
         return "concurrent_missed"
-    gone = {one for page in first + rest + changes for one in page.gone}
-    claims_removal = "removal_evidence" in bench.subject.conformance.words
-    return "resume_gone" if gone - deleted or (gone and not claims_removal) else ""
+    held = both.union(writes.inserted, writes.edited)
+    return "resume_gone" if any(held.intersection(p.gone) for p in first + rest + changes) else ""
 
 
 async def _revisions(bench: Bench) -> str:

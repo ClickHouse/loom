@@ -108,6 +108,8 @@ async def _recall(ch: RecordingCH, c: dict[str, Any]) -> None:
         agent="bot" if c["filters"] else None,
         user_id="alice" if c["user_id"] else None,
         thread_id="s1" if c["user_id"] else None,
+        # The class memory.ask's dated-turn recall leaves out under its hold.
+        exclude_class="external" if c["filters"] else None,
     )
     relevance = c["order"] == "relevance"
     scoring = L.Scoring(tokens=["deploy", "window"], idfs=[1.2, 0.7], avgdl=12.0)
@@ -200,6 +202,15 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     now = datetime(2026, 1, 1, tzinfo=UTC)
     await uf._fold_batch(ch, uf.UsageFoldConfig(), uf.UsageFoldResult(), (now, ORG, NS, "m1"))
+    # The conversation embedding repair walk: a first page, and one past its cursor.
+    from server.knowledge.store import conversations as conversation_repo
+
+    since = datetime(2026, 1, 1)
+    window = {"since": since, "until": datetime(2026, 1, 2), "limit": 9}
+    edge = conversation_repo.WalkedTurn(since, "", "", "", "", "")
+    first = await conversation_repo.turns_to_embed(edge, **window, ch=ch)
+    after = conversation_repo.WalkedTurn(since, ORG, NS, "t1", "a1", "m1")
+    await conversation_repo.turns_to_embed(first[-1] if first else after, **window, ch=ch)
 
 
 # The usage fold's cut always answers one row.
@@ -377,6 +388,19 @@ async def _observe_extract(ch: RecordingCH, c: dict[str, Any]) -> None:
     }
     await ox._load_session_observations(session, ox.ObserveExtractConfig(), ch)
     await ox._load_session_context(session, ch=ch)
+
+
+async def _capture_inbox(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The capture inbox's reads and its delete: the sweep's aged entries and depth, the
+    entries of one session that crystallize lands, and the landed entries."""
+    from server.memory.store import capture_inbox
+
+    await capture_inbox.aged(datetime(2026, 1, 1), limit=10, per_org=5, skip=["held-org"], ch=ch)
+    await capture_inbox.of_session(
+        org=ORG, namespace=NS, agent="bot", user_id="alice", session_id="s1", limit=10, ch=ch
+    )
+    await capture_inbox.depth(["held-org"], ch=ch)
+    await capture_inbox.delete(["entry-1"], ch=ch)
 
 
 async def _resolver_cluster(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -654,9 +678,11 @@ _PURGE_ROWS = rows_by_substring(
 
 async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The privacy purge of documents: step 0's reads, every delete of a whole purge or one
-    below a revision, the read of the pre-copy's marker, the residue counts and the read of
-    unfinished mutations. The vector request writes nothing here (no namespace has an
-    index); the memory index's case renders the purge window's write."""
+    below a revision, the read of the pre-copy's marker, the residue counts, the read of
+    unfinished mutations and, for a whole purge, the read of the records at a change's
+    closing owner, which only such an address sends. The vector request writes nothing
+    here (no namespace has an index); the memory index's case renders the purge window's
+    write."""
     from server.knowledge.store import document_purge as P
 
     uri = "doc://a"
@@ -670,6 +696,8 @@ async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await P.purge_documents(ORG, NS, [uri], vectors="window", **floors, ch=ch)
     await P.residue_by_uri(ORG, NS, [uri], **floors, ch=ch)
     await P.unfinished_mutations(postings=True, ch=ch)
+    if c["whole"]:
+        await P._closing_records(ORG, NS, ["code:closing/github://o/n/pull/5"], ch)
 
 
 async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -778,10 +806,15 @@ _DECISION_PURGE_ROWS = rows_by_substring(
 
 def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """A retired row's sort key for the first read of the retired rows, so the read of
-    their heads is rendered too, and a triple a row links, so the read of the links of
-    what it carries is."""
+    their heads is rendered too, a key link for a page of key links, so the read of the
+    rows of its key is, and a triple a row links, so the read of the links of what it
+    carries is."""
     if "status = 'superseded'" in sql and "FINAL" not in sql:
         return [{"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}]
+    if "ORDER BY subject, relation, object, memory_key" in sql:
+        return [{"subject": "alice", "relation": "know", "object": "bob", "memory_key": "k1"}]
+    if "ORDER BY entity_a, entity_b, memory_key" in sql:
+        return [{"entity_a": "alice", "entity_b": "bob", "memory_key": "k1"}]
     if "SELECT DISTINCT subject, relation, object" in sql:
         return [{"subject": "alice", "relation": "know", "object": "bob"}]
     return []
@@ -791,13 +824,15 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The relink pass's statements: the namespaces holding links, a slice of row links
     with the count of those without their row's key (a leg's first slice, a later one,
     and the same rows read again), the insert that keys a slice, a page of key links
-    with the rows that lack a link (the first page, one after a key link and one inside
-    a key link, every key link and those seen since a time), the rest of what a page's
-    rows lack, the rows linking a fact at another value (every row, and those written
-    since a time), the rows retired behind another and their heads, the links and
-    values of a page's rows, and the write path's judgement of a page's rows as the
-    relink reads it, with heads in two steps: the triples and pairs a row holds by its
-    key's link, the links of what a row carries, and the rows along a retirement."""
+    (the first page, one after a key link and one inside a key link, every key link and
+    those seen since a time) and the rows of its keys that lack a link, the rest of what
+    a page's rows lack, a page of the row ids the links name and one of the sort keys
+    written since a time, the rows linking a fact at another value (of given ids, and of
+    given sort keys written since a time), the rows retired behind another and their
+    heads, the links and values of a page's rows, and the write path's judgement of a
+    page's rows as the relink reads it, with heads in two steps: the triples and pairs a
+    row holds by its key's link, the links of what a row carries, and the rows along a
+    retirement."""
     from datetime import datetime
     from types import SimpleNamespace
 
@@ -820,10 +855,14 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10, since=None)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10, since=since)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10, since=None)
-        await store.rows_linking_another_value(ch, tables, **scope, after="", limit=10, since=None)
-        await store.rows_linking_another_value(
-            ch, tables, **scope, after=row, limit=10, since=since
+        await store.link_page(ch, tables, **scope, after="", limit=10, links=200)
+        await store.link_page(ch, tables, **scope, after=row, limit=10, links=200)
+        await store.rows_linking_another_value(ch, tables, **scope, rows=[row])
+        await store.written_rows_linking_another_value(
+            ch, tables, **scope, keys=[("bot", "u1", "s1", "k1")], since=since
         )
+    await store.written_keys(ch, **scope, after=(), limit=10, since=since)
+    await store.written_keys(ch, **scope, after=("bot", "u1", "s1", "k1"), limit=10, since=since)
     await store.unlinked_of_rows(ch, store.PAIRS, **scope, rows=[row])
     await store.retired_page(ch, **scope, after=(), limit=10, since=None)
     await store.retired_page(ch, **scope, after=("bot", "u1", "s1", "k1"), limit=10, since=since)
@@ -839,10 +878,16 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The keyed reads of a key's live vectors before an unembedded row retires them: the
-    whole rows a copy needs, or only the sort key a bare tombstone keeps."""
-    from server.memory.store.embeddings import retire_vectors_for_keys
+    whole rows a copy needs, or only the sort key a bare tombstone keeps. And the read of a
+    copy that retires nothing, which need not be sequentially consistent."""
+    from server.memory.store.embeddings import (
+        reemit_embedding_rows_for_keys,
+        retire_vectors_for_keys,
+    )
 
-    await retire_vectors_for_keys([((ORG, NS, "a", "-", "-", "k1"), 7)], ch=ch, bare=c["bare"])
+    key = (ORG, NS, "a", "-", "-", "k1")
+    await retire_vectors_for_keys([(key, 7)], ch=ch, bare=c["bare"])
+    await reemit_embedding_rows_for_keys([(key, {"expires_at": None})], ch=ch)
 
 
 async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1037,6 +1082,8 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The absent share's base: the source's documents, an email thread once.
+    await sources.count_assigned_documents(ORG, NS, item.source_id, ch=ch)
     # The source list's count of withheld copies: several sources' copies in one
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(
@@ -1061,7 +1108,7 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.documents_at(
         ORG,
         NS,
-        [f"source-doc:{item.source_id}:" + c * 64 for c in "ab"],
+        [f"source-doc:{item.source_id}:" + digit * 64 for digit in "ab"],
         ch=ch,
     )
     # The copy age scan: every org's active assigned sources, from the start and from a
@@ -1142,9 +1189,14 @@ async def _refusal_publication(ch: RecordingCH, c: dict[str, Any]) -> None:
     key = (ORG, NS, "alice")
     await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")])
     await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")], erasure_only=True)
+    # A landing of captures also reads the erasures requested since their acceptance.
+    with refusals.landing_captures(datetime(2026, 1, 1, 12, 0, 0, 250000)):
+        await refusals._matches_clickhouse(ch, key, [inspect("a removed passage")])
     long = " ".join(f"word{i}" for i in range(12))
     await refusals._matches_clickhouse(ch, key, [inspect(long)])
     await refusals._matches_clickhouse(ch, key, [inspect(long)], erasure_only=True)
+    # the whole texts of a page of deleted rows, looked up in one statement
+    await refusals.refused_whole_texts(ch, ORG, NS, [("alice", "a removed passage")])
     await refusals._delete_old_vector(
         ch,
         {
@@ -1215,6 +1267,21 @@ async def _transfer_ledger(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await instance_transfers.open_absorbs(ch=ch)
     await instance_transfers.leftovers(10, ch=ch)
     await steps_ledgers._end_ledger_transfers(["t"], ch)
+
+
+async def _label_item_upkeep(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The label item upkeep's reads: the orgs, a page of item-carrying label sets after a
+    key, the stored states of a page, a page of the stored gone sets after a key, a shadow's
+    gone sets, and the heads that carry them."""
+    from server.memory.store import label_item_upkeep as store
+
+    shadow = f"{NS}~derived"
+    await store.orgs(refused=[ORG])
+    await store.carried_sets(ORG, (shadow, 7), store.PAGE)
+    await store.states(ORG, [(shadow, 7), (shadow, 9)])
+    await store.stored_gone(ORG, (shadow, 7), store.STORED_MAX)
+    await store.gone_in(ORG, shadow)
+    await store.rows_carrying(ORG, shadow, [7, 9])
 
 
 def cases() -> list[Case]:
@@ -1373,11 +1440,23 @@ def cases() -> list[Case]:
         Case("boot.moved_away", "server.core.moved_away", _moved_away, {}),
         Case("deployment_status", "server.core.absorbs_here", _deployment_status, {}),
         Case("transfer_ledger", "server.identity.store.instance_transfers", _transfer_ledger, {}),
+        Case(
+            "workers.label_item_upkeep",
+            "server.memory.store.label_item_upkeep",
+            _label_item_upkeep,
+            {},
+        ),
         Case("workers.period_keys", "server.memory.app.period_digest", _period_keys, {}),
         Case(
             "workers.observe_extract",
             "server.memory.workers.observe_extract",
             _observe_extract,
+            {},
+        ),
+        Case(
+            "workers.capture_inbox",
+            "server.memory.store.capture_inbox",
+            _capture_inbox,
             {},
         ),
         Case(

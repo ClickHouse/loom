@@ -1246,10 +1246,13 @@ whose input names no namespace, such as `erasure.export`, records the namespace 
 item it serves. A stored answer replayed for an `Idempotency-Key` is recorded the same
 way, under the resend's run and token, before it is served: the namespaces its first
 call's handler noted, which the stored answer keeps, each one that call was admitted on,
-and the one the call addressed, else those its items name. The record is one waited insert that every ClickHouse replica can read
-(`loom.run_reads`, or its Postgres twin under the Postgres authority). It is kept so a
-run's writes are labelled with what the run read
-([labelling a write from its run](#labelling-a-write-from-its-run)).
+and the one the call addressed, else those its items name. A call that served an item
+whose namespace could not be read stores no answer unless it writes (a write's dry run
+does not), so its resend runs again and marks its run incomplete again; a content write's
+answer is stored all the same, since running its resend would write a second time. The
+record is one waited insert that every ClickHouse replica can read (`loom.run_reads`, or
+its Postgres twin under the Postgres authority). It is kept so a run's writes are labelled
+with what the run read ([labelling a write from its run](#labelling-a-write-from-its-run)).
 
 - **The run.** A request's reads go under the run its `X-Loom-Run-Id` header names, else
   under its MCP session's run, when that run belongs to the caller's run family: the
@@ -1279,25 +1282,26 @@ run's writes are labelled with what the run read
   read-only bot records nothing, unless it was registered with `--companion-writer` naming
   the bot that writes what it reads.
 - **When the record cannot be stored.** A bot that can write is refused, 503
-  `BACKEND_UNAVAILABLE` with reason `run_label_unavailable` and a `cause`, and nothing the
-  read found reaches it; retry after `Retry-After`. An answer that holds more items than
-  Loom reads to record its namespaces would be refused on every resend, so it refuses a
-  bot that can write with 422 `SCOPE_TOO_LARGE`, reason `answer_too_large`: ask for fewer
-  items. A person's read is served once the run
-  is marked incomplete, with a plain insert that lands while the replicas' quorum is lost.
-  A person is refused as well when no marker lands either (cause `store`), or when the
-  run the request names cannot be read (cause `store_unavailable`): Loom cannot then tell
-  whose run it is, so it can neither record nor mark it. What does not depend on the
-  answer, the run the request names and which releases serve, is decided before the call
-  runs, so a call that writes and returns content (`memory.set`, `task.create`) is
-  refused only before it writes. Once it has written, its record not stored marks the
-  run incomplete, a bot's too, and the reply is served: a client never resends a write
-  that landed. When no marker lands either, the write is still served, and the run's
-  record lacks its reads with no marker saying so. Each call served after its record
-  failed to store is counted by cause and by whether its run was marked
-  ([`loom.run.reads_incomplete`](../operations/monitoring.md#watch), `outcome` `marked` or
-  `unmarked`). Every other content call is a read here, an audited one
-  (`knowledge.synthesize`) and one above the viewer role (`erasure.export`) included.
+  `BACKEND_UNAVAILABLE` with reason `run_label_unavailable` and a `cause`, and nothing
+  the read found reaches it; retry after `Retry-After`. An answer that holds more items
+  than Loom reads to record its namespaces would be refused on every resend, so it
+  refuses a bot that can write with 422 `SCOPE_TOO_LARGE`, reason `answer_too_large`:
+  ask for fewer items. A person's read is served once the run is marked incomplete, with
+  a plain insert that lands while the replicas' quorum is lost. A person is refused as
+  well when no marker lands either (cause `store`), or when the run the request names
+  cannot be read (cause `store_unavailable`): Loom cannot then tell whose run it is, so
+  it can neither record nor mark it. What does not depend on the answer, the run the
+  request names and which releases serve, is decided before the call runs, so a call
+  that writes and returns content (`memory.set`, `task.create`) is refused only before
+  it writes. Once it has written, its record not stored marks the run incomplete, a
+  bot's too, and the reply is served: a client never resends a write that landed. When
+  no marker lands either, the write is still served, and the run's record lacks its
+  reads with no marker saying so. Each call served after its record failed to store is
+  counted by cause and by whether its run was marked
+  ([`loom.run.reads_incomplete`](../operations/monitoring.md#watch), `outcome` `marked`
+  or `unmarked`). Every other content call is a read here, an audited one
+  (`knowledge.synthesize`), one above the viewer role (`erasure.export`) and a write's
+  dry run (`dry_run=true`, which makes none of the write's changes) included.
 - **Parent runs.** `run.begin` takes `parent_run`, the run this run continues: the reads
   its record holds count as this run's too. The parent must belong to the caller's run
   family (or be the run of a bot that names the caller as its companion writer), and it
@@ -1324,14 +1328,18 @@ run's writes are labelled with what the run read
   longest `LOOM_LABELS_TOKEN_RUN_WINDOW_S` can be, when that is sooner. Under the Postgres
   authority the retention sweep deletes expired rows.
 - **Erasure.** A namespace erasure deletes the runs' reads of that namespace, a user
-  erasure the reads the user made or that were made for them, and a session erasure the
-  reads of that namespace's session, by the namespace each request named as its own,
-  whatever namespace it read. Each reader's read of a namespace is a row of its own, so
-  erasing one reader leaves the run's record of another's read of the same namespace. A
-  process remembers the reads it recorded, so a reply that repeats them writes nothing,
-  until the namespace's next erasure or, for a user or session erasure, until it hears
-  of it on the grant watermark (`LOOM_ACL_WATERMARK_POLL_SECONDS`); a process that
-  cannot read the watermark remembers them for at most five minutes.
+  erasure the reads the user made or that were made for them, a session erasure the reads
+  of that namespace's session, by the namespace each request named as its own, whatever
+  namespace it read, and a person erasure the reads of its namespaces that name the person
+  by an address or chat member id that is no Loom account, and those of a run's begin,
+  parent and marker rows that name the person, found by the namespace their request named
+  as its own ([person erasure](../architecture/speaker-erasure.md)). Each reader's read of a
+  namespace is a row of its own, so erasing one reader leaves the run's record of
+  another's read of the same namespace. A process remembers the reads it recorded, so a
+  reply that repeats them writes nothing, until it hears on the grant watermark
+  (`LOOM_ACL_WATERMARK_POLL_SECONDS`) of an erasure that deleted runs' reads, a
+  namespace's, a user's, a session's or a person's; a process that cannot read the
+  watermark remembers them for at most five minutes.
 
 Nothing is recorded, and nothing refused, until every live replica runs the release that
 added the record; until then a process that cannot read which releases serve records
@@ -1358,10 +1366,11 @@ write declares ([labels](../architecture/labels.md#computing-a-writes-label)):
   and named in the write's audit row (`token_run_excluded`). A person's write (their own
   token, a personal agent's, a public client's) reads its run only in a namespace or
   collection whose admin turned on `label_person_writes` (`namespace.register`,
-  `collection.settings_set`); there a run that lost reads
-  refuses the write 503 `derivation_pending` until the person writes from a new run, and a
-  personal agent's write that sends no run, `derived_from_run`, `derived_from` or `labels`
-  is refused 422 `derivation_required` with `setting: label_person_writes`.
+  `collection.settings_set`); there a run that lost reads, continues one or cites one in
+  `derived_from_run` refuses the write 503 `derivation_pending` until the person writes
+  from a new run that neither continues nor cites such a run, and a personal agent's write
+  that sends no run, `derived_from_run`, `derived_from` or `labels` is refused 422
+  `derivation_required` with `setting: label_person_writes`.
 - **One person.** A bot's write for the audience `user:<person>`, or from reads made for
   it, is that person's: its label carries the person's entry, it stores the person as its
   `user_id` (another named user is refused 422 `person_entry_user`, as is a working-memory
@@ -1392,14 +1401,10 @@ empty is stored and answers `label_checked: true`. A write whose label names a n
 is stored in the target's derived shadow, served only to a reader of every namespace it
 names, under the target's name; its answer lists them in `input_namespaces`
 ([labels](../architecture/labels.md#storing-a-labelled-write)). A bot's write that
-declares nothing after a run that read nothing is stored unchecked on `memory.set` and
-`working_memory.set` (`label_checked: false`) and refused 422 `derivation_required` on
-`memory.pin`, `knowledge.upsert`, `working_memory.append` and `working_memory.replace`. A
-bot's write that declares `labels: []` after its run read another namespace is refused 422
-`derivation_required` on every op. Until every live replica records runs' reads, and while
-an older release serves again, a bot's write that declares nothing after a run that read
-nothing is stored unchecked on every op. A record, grant or item that cannot be read
-refuses the write 503 `derivation_pending`; retry after `Retry-After`.
+declares nothing after a run that read nothing, or that declares `labels: []` after its run
+read another namespace, is refused 422 `derivation_required` on every op and stores
+nothing. A record, grant or item that cannot be read refuses the write 503
+`derivation_pending`; retry after `Retry-After`.
 
 ## What a run read
 
@@ -1705,8 +1710,10 @@ the text the run read.
 
 - **`served`** holds a memory's value or a skill's body in `value`, a document's
   passages in `passages`, each whole as stored, also where a `memory.ask` gave the model
-  a cut of it, the stored version, when it was recorded, and `since`:
-  `current` when the item is unchanged, `changed`, or `deleted`.
+  a cut of it, but for the values of a field class hidden from the request, which read
+  `masked` ([field classes](../architecture/sharing.md#field-classes)), the stored
+  version, when it was recorded, and `since`: `current` when the item is unchanged,
+  `changed`, or `deleted`.
 - **`match`** is `hash`, `version` or `nearest_version` when the history holds the
   revision, and `none` when it does not: the revision was not retained, was removed, or
   is withheld from this read. `served` is then absent, and nothing tells those cases

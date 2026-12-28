@@ -861,49 +861,51 @@ def _facet_rows(
 ) -> list[tuple[str, str, dict[str, Any]]]:
     """A row per facet rule, without the fields at their default, so a field a later
     build adds changes no row, and the row of each stored rule of a kind this build does
-    not read whose position has to move. The rules keep their order, and the unread ones
-    theirs and their place among the rules read: a stored rule stays after the unread
-    rules it followed and before those it preceded, unless the change puts it after a
-    stored rule that followed them, and a new rule joins the stored rule after it, or the
-    end. An unread rule keeps its stored position, and so its row, unless a rule before
-    it takes that position."""
+    not read whose position has to move.
+
+    The rules keep their order, and the unread rules keep theirs and their place among
+    the rules read. A stored rule follows as many unread rules as it did when stored, or
+    as many as the stored rule before it follows, when the change put it after that one;
+    a new rule follows as many as the next stored rule does, or every unread rule when
+    none comes after it. The rows are then numbered in that order: an unread rule keeps
+    its stored position, and so its row, unless a rule before it took that position."""
+    # (row id, value, stored position) of each unread rule, in stored order
     unread = sorted(
-        (stored.unread_facets if stored else {}).items(), key=lambda kv: int(kv[1]["position"])
+        (
+            (row_id, value, int(value["position"]))
+            for row_id, value in (stored.unread_facets if stored else {}).items()
+        ),
+        key=lambda u: u[2],
     )
-    stops = [int(v["position"]) for _, v in unread]
+    stops = [stop for _, _, stop in unread]
     known = stored.facet_positions if stored else {}
-    # How many unread rules come before each stored rule: as stored, never fewer than
-    # before the stored rule ahead of it; None for a new rule.
-    unread_before: list[int | None] = []
-    floor = 0
+    # How many unread rules each rule follows; never fewer than the rule before it.
+    ahead: list[int] = []
+    new = 0  # the new rules since the last stored one, which follow as many as the next
     for r in rules:
-        if r.id in known:
-            floor = max(floor, bisect_left(stops, known[r.id]))
-        unread_before.append(floor if r.id in known else None)
-    # The slot each rule takes among the unread rules: a new rule the next stored
-    # rule's, or the last.
-    slots: list[int] = []
-    after = len(unread)
-    for n in reversed(unread_before):
-        after = after if n is None else n
-        slots.append(after)
-    slots.reverse()
+        if r.id not in known:
+            new += 1
+            continue
+        n = max(ahead[-1] if ahead else 0, bisect_left(stops, known[r.id]))
+        ahead += [n] * (new + 1)
+        new = 0
+    ahead += [len(unread)] * new
+    # Every rule after the unread rules it follows, with no stored position.
+    joint: list[tuple[str, Mapping[str, Any], int | None]] = []
+    taken = 0  # the unread rules placed
+    for r, n in zip(rules, ahead, strict=True):
+        joint += unread[taken:n]
+        taken = n
+        joint.append((facet_row_id(r.id), r.model_dump(mode="json", exclude_defaults=True), None))
+    joint += unread[taken:]
     out: list[tuple[str, str, dict[str, Any]]] = []
-    at = -1
-    for _, is_unread, i in sorted(
-        [(n, 0, i) for i, n in enumerate(slots)] + [(j, 1, j) for j in range(len(unread))]
-    ):
-        if is_unread and stops[i] > at:
-            at = stops[i]  # its row stays as stored
+    at = -1  # the last position taken
+    for row_id, value, stop in joint:
+        if stop is not None and stop > at:
+            at = stop  # its row stays as stored
             continue
         at += 1
-        if is_unread:
-            row_id, value = unread[i]
-            out.append((FACET_KIND, row_id, {**value, "position": at}))
-        else:
-            r = rules[i]
-            value = r.model_dump(mode="json", exclude_defaults=True)
-            out.append((FACET_KIND, facet_row_id(r.id), {**value, "position": at}))
+        out.append((FACET_KIND, row_id, {**value, "position": at}))
     return out
 
 

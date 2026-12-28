@@ -102,12 +102,17 @@ async def test_ledger_run_credits_the_fact_it_relied_on(monkeypatch: pytest.Monk
             return {"found": True, "memory_key": body["memory_key"], "value": "x", "version": 1}
         if op == "run.complete":
             return {"run_id": body["run_id"], "status": body.get("status")}
+        if op == "memory.set":
+            # A server that applied the write's `labels` says so in `label_checked`.
+            return {"memory_key": body["memory_key"], "label_checked": True}
         return {"memory_key": body.get("memory_key", "")}
 
     calls = serve(monkeypatch, handler)
     example = load("ledger_run")
     out = await example.run_task(org="dev", namespace="examples")
     assert out["run_id"] == "run-1"
+    # The seed is the example's own fact, read through no Loom call.
+    assert next(b for op, b in calls if op == "memory.set")["labels"] == []
     assert out["memories_used"] == [example.DEPLOY_KEY]
     complete = next(b for op, b in calls if op == "run.complete")
     assert complete["memories_used"] == [example.DEPLOY_KEY]

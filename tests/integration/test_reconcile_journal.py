@@ -7,9 +7,9 @@ while another org's row of the same key is left as it is; a bounded `memory.clea
 tombstones only the rows written before it; a redaction of a version the restore made the
 live head again is listed, not applied; a user's erasure runs again in-process and its
 residue census counts nothing left; and a dry run of a revocation, a clear and an erasure
-leaves every table of the org as it was. Under the Postgres authority, on a database of the test's own, the outbox
-rows the journal lacks are appended under the drainer's lease, and the grant's Postgres head
-takes the revocation as an update guarded by its version.
+leaves every table of the org as it was. Under the Postgres authority, on a database of
+the test's own, the outbox rows the journal lacks are appended under the drainer's lease,
+and the grant's Postgres head takes the revocation as an update guarded by its version.
 
 The journal is a bucket store whose objects are held in memory (`tests/fixtures/governance`),
 signed and sealed as on a bucket.
@@ -111,6 +111,26 @@ def _erasure(org: str, erasure_id: str, user_id: str) -> dict[str, Any]:
     return {**row, "org": org, "namespace": ""}
 
 
+def _receipt(org: str, erasure_id: str) -> dict[str, Any]:
+    """A completion record of that erasure, as its saga writes it, less `copies_reached`,
+    which no replay reads."""
+    done = ERASED_AT + timedelta(minutes=1)
+    body = {
+        "erasure_id": erasure_id,
+        "scope_type": "user_id",
+        "requester": "dpo@example.com",
+        "urgency": "urgent",
+        "requested_at": ERASED_AT.isoformat(timespec="milliseconds"),
+        "completed_at": done.isoformat(timespec="milliseconds"),
+        "steps_completed": ["memory.tombstone"],
+        "residue": 0,
+        "mirror_marked": False,
+    }
+    record_id = governance_journal.stable_record_id("erasure.receipt", erasure_id)
+    row = outbox_row(done, body=body, kind="erasure.receipt", record_id=record_id)
+    return {**row, "org": org, "namespace": ""}
+
+
 def _counts(ch_client: Any, org: str) -> dict[str, int]:
     """The rows of `org`, every version counted, in each table with an `org` column."""
     tables = ch_client.query(
@@ -177,9 +197,12 @@ def _statuses(run: JournalRun) -> list[str]:
 
 @pytest.fixture
 def clickhouse_only(monkeypatch: pytest.MonkeyPatch, ch_target_required: None) -> Iterator[None]:
-    """This process under the ClickHouse authority, with a journal store, whatever the
-    server under test runs."""
-    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    """A deployment under the ClickHouse authority, with a journal store. Under the Postgres
+    authority the heads of grants and of memory are in Postgres, so a replay of a restored
+    ClickHouse skips their records and runs no census; the `postgres_authority` case covers
+    that authority."""
+    if pg.enabled():
+        pytest.skip("ClickHouse-only: the `postgres_authority` case covers the Postgres authority")
     monkeypatch.setattr(settings, "governance_journal_store", "bucket")
     yield
 
@@ -285,15 +308,17 @@ def _clear(org: str, cleared_at: datetime) -> dict[str, Any]:
 async def test_an_erasure_runs_again_and_its_census_finds_nothing_left(
     clickhouse_only: None, ch: CHClient, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On a ClickHouse-only deployment the restore took back an erasure: its record runs it
-    again, which takes the user's rows the backup held and leaves another user's, and the
-    residue census, bounded at the second the erasure was recorded in, counts none."""
+    """On a ClickHouse-only deployment the restore took back a completed erasure: its record
+    and receipt run it again, which takes the user's rows the backup held and leaves another
+    user's, and the residue census, bounded at the second the erasure was recorded in,
+    counts none."""
     await get_client().connect()
     org = unique_org("reconcile-erase")
     _write_memory(ch_client, org, "theirs", POINT - timedelta(hours=1), user_id="ada")
     _write_memory(ch_client, org, "kept", POINT - timedelta(hours=1))
     erasure_id = str(uuid.uuid4())
-    st = await _journal([_erasure(org, erasure_id, "ada")], monkeypatch)
+    records = [_erasure(org, erasure_id, "ada"), _receipt(org, erasure_id)]
+    st = await _journal(records, monkeypatch)
     run = await _replayed(st, "clickhouse", apply=True, ch=ch)
     assert _statuses(run) == ["applied"]
     assert await run.census() == 0
@@ -306,8 +331,10 @@ async def test_a_dry_run_leaves_every_table_the_apply_writes_as_it_was(
 ) -> None:
     """A dry run of a grant revocation, a bounded clear and a user's erasure lists each and
     leaves the rows of every table of the org as they were, counted version by version; the
-    apply then writes the grant's version, the clear's tombstones and the erasure's ledger
-    rows."""
+    apply then revokes the grant, tombstones the cleared memory and writes the erasure's
+    ledger rows. What the apply wrote to a replacing table is read folded: a merge between
+    the two counts folds a new version into the row it replaces, so the count of stored
+    versions need not grow."""
     await get_client().connect()
     org = unique_org("reconcile-dry")
     grant = _grant(org)
@@ -321,11 +348,13 @@ async def test_a_dry_run_leaves_every_table_the_apply_writes_as_it_was(
     dry = await _replayed(st, "clickhouse", apply=False, ch=ch)
     assert _statuses(dry) == ["would apply"] * 3
     assert _counts(ch_client, org) == before
+    assert _grant_row(ch_client, org)["status"] == "active"
+    assert _live_memory(ch_client, org) == [("reader", "old")]
 
     assert _statuses(await _replayed(st, "clickhouse", apply=True, ch=ch)) == ["applied"] * 3
-    after = _counts(ch_client, org)
-    grew = {t for t, n in after.items() if n > before.get(t, 0)}
-    assert {"namespace_grants", "memory", "erasure_requests"} <= grew
+    assert _grant_row(ch_client, org)["status"] == "revoked"
+    assert _live_memory(ch_client, org) == []
+    assert _counts(ch_client, org).get("erasure_requests", 0) > before.get("erasure_requests", 0)
 
 
 @pytest.fixture

@@ -76,3 +76,15 @@ def test_a_call_sends_no_namespace_unless_given_and_the_actors_as_a_list() -> No
     assert body["namespace"] == "team" and body["since"] == at.isoformat()
     assert body["item"] == {"kind": "document", "key": "doc-1"}
     assert not {"until", "cursor", "person", "bot"} & set(body)
+
+
+def test_the_run_filter_is_sent_on_the_first_page_and_never_as_the_identity_key() -> None:
+    """`run` lists one run's receipts; `run_id` is the identity key, which no filter
+    names."""
+
+    async def walk(agent: Agent) -> None:
+        async for _ in agent.audit.reads(run="run-1"):
+            pass
+
+    (body,) = _served([_page([], None)], walk)
+    assert body["run"] == "run-1" and "run_id" not in body

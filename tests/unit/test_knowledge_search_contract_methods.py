@@ -28,6 +28,7 @@ from tests.unit.test_vector_index_read import (
     _scanned,
     _state,
     clock,  # noqa: F401 — the monotonic clock the graph's state is read by
+    replicas,  # noqa: F401 — the one replica, which holds the graphs `_state` names
 )
 
 # What says which path ranked the leg; every other field is the method's to keep.

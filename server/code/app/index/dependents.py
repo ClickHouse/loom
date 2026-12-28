@@ -12,8 +12,8 @@ closes that hole per commit, bounded:
                      what this commit changed —
                      (a) live declined sites naming a symbol added or removed,
                      (b) live edges into a symbol tombstoned this commit,
-                     (c) imports of a Python or TypeScript/JavaScript module
-                         whose re-exports can change without a symbol change,
+                     (c) imports of Python, TypeScript/JavaScript or Java files whose
+                         re-exports or method modifiers can change without a symbol change,
                      (d) live repo-wide (0.6) edges into a name that now has
                          several definitions — they must fall back to a miss.
                      The commit's own paths qualify too:
@@ -21,7 +21,10 @@ closes that hole per commit, bounded:
                      table the same commit is still changing.
                      Capped per commit; the overflow waits in code_index_state
                      as paths in `dependents_pending` or reverse lookups in
-                     `dependents_scans`. Reconciliation drains both.
+                     `dependents_scans`. A step whose lookups do not fit that
+                     record starts a lap over every live path instead
+                     (`dependents_rederive`). Each ingest pass drains them,
+                     before its walk.
     re-extraction    ingest_file(edges_only=True) at the same commit: content
                      unchanged, so chunks/symbols/file row are untouched and
                      only edges + declined sites are re-derived and key-diffed
@@ -41,12 +44,11 @@ tests/unit/test_code_ingest_dependents.py exercise it without a database.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from uuid import uuid4
@@ -56,11 +58,15 @@ from server.code.domain.extract.edges_treesitter import (
     REPO_WIDE_CONFIDENCE,
     candidates_for_call,
 )
+from server.code.domain.extract.jvm_imports import java_binding_path
 from server.code.domain.extract.lang_typescript import IMPORT_EXTS
+from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import (
     DEPENDENTS_OWED_KEY,
     DEPENDENTS_PENDING_KEY,
+    DEPENDENTS_REDERIVE_KEY,
     DEPENDENTS_SCANS_KEY,
+    IndexState,
 )
 from server.code.store.index import CodeRepo, build_row
 from server.core import leases
@@ -76,9 +82,12 @@ logger = logging.getLogger("loom.code_index.dependents")
 _BINDING_EXTS = (*PYTHON_EXTS, *IMPORT_EXTS)
 
 PENDING_KEY = DEPENDENTS_PENDING_KEY
-# Bound the detail every namespace state reader can receive. An overfull
-# record leaves the commit owed until the drain frees space.
+# Bound the detail every namespace state reader can receive. A step whose lookups do not fit
+# starts a lap over every live path instead (`_start_lap`).
 _SCAN_BYTES = 2 * 1024 * 1024
+# A lap's progress (`Lap`), in a row of its own: the scan record's writers in the previous
+# build rewrite that record whole with the fields they know.
+REDERIVE_KEY = DEPENDENTS_REDERIVE_KEY
 # The reconcile's record of the symbols its writers are about to change (path ->
 # `[name, symbol_id]` pairs as they were before the write), kept until the dependents
 # step over them has run. Once a write lands its path is no longer stale, so this record
@@ -86,6 +95,23 @@ _SCAN_BYTES = 2 * 1024 * 1024
 # queue's writers, this build's and the previous one's, rewrite `PENDING_KEY` whole from
 # what they read before they worked.
 OWED_KEY = DEPENDENTS_OWED_KEY
+
+
+@dataclass(frozen=True)
+class Lap:
+    """A re-derive of every live path's edges, in path order, which a step starts when the
+    scan record cannot hold its lookups (`REDERIVE_KEY`). Before it wraps it reads past
+    `after` to the last path; it then wraps to the first path when `until` is set and reads
+    up to `until`, where it ends. `head` is the revision of the step that last started or
+    widened it, `since` when it began. `lookup_next` says which an empty path queue stages
+    next while lookups are saved too: a lookup's page, or the lap's."""
+
+    head: str
+    since: int
+    after: str = ""
+    until: str = ""
+    wrapped: bool = False
+    lookup_next: bool = False
 
 
 @dataclass
@@ -116,7 +142,9 @@ class CommitDelta:
 
     @property
     def binding_paths(self) -> list[str]:
-        return sorted(p for p in self.touched_paths if p.endswith(_BINDING_EXTS))
+        paths = {p for p in self.touched_paths if p.endswith(_BINDING_EXTS)}
+        paths.update(owner for p in self.touched_paths if (owner := java_binding_path(p)))
+        return sorted(paths)
 
 
 @dataclass
@@ -138,7 +166,7 @@ class DependentsResult:
     queued: int = 0  # overflow written to dependents_pending this commit
     enqueued: bool = False  # the overflow was merged into the queue; pending_total is its size
     pending_total: int = 0  # size of the queue after this commit
-    scans: int = 0  # reverse lookups with paths still to read
+    scans: int = 0  # saved lookups and retries, and the lap if one runs (`_queued`)
     edges_new: int = 0
     edges_tombstoned: int = 0
     misses_new: int = 0
@@ -230,10 +258,39 @@ async def read_pending(repo: Any, org: str, ns: str) -> tuple[list[str], dict[st
     detail["scans"] = [
         Scan(kind, tuple(keys), after) for kind, keys, after in scans.get("scans", [])
     ]
+    # A previous build's record can hold a checkpoint (`resume`) beside its lookups. The
+    # lookups drain as they are, every rewrite of the record leaves the checkpoint out, and
+    # `settle_owed` drops it once no step is owed.
     detail["since"] = scans.get("since")
     detail["resume"] = scans.get("resume")
+    detail["rederive"] = lap_in(state)
     paths = [str(p) for p in (detail.get("paths") or []) if p]
     return paths, detail
+
+
+def lap_in(state: Mapping[str, Any]) -> Lap | None:
+    """The lap a namespace's state rows (`all_state`) hold, or None when none runs."""
+    row = state.get(REDERIVE_KEY) or {}
+    if str(row.get("value") or "") in ("", "0"):
+        return None
+    try:
+        data = dict(json.loads(str(row.get("detail") or "{}")))
+    except ValueError:
+        data = {}  # a whole lap from the first path reads every path the row could hold
+    return Lap(
+        head=str(data.get("head") or ""),
+        since=int(data.get("since") or 0),
+        after=str(data.get("after") or ""),
+        until=str(data.get("until") or ""),
+        wrapped=bool(data.get("wrapped")),
+        lookup_next=bool(data.get("lookup_next")),
+    )
+
+
+def _queued(detail: dict[str, Any]) -> int:
+    """The saved lookups and retries in `detail` (`read_pending`), and the lap if one
+    runs."""
+    return len(detail["scans"]) + (detail["rederive"] is not None)
 
 
 def _reserve(scan: Scan) -> int:
@@ -258,39 +315,59 @@ def _earliest(scans: list[Scan]) -> list[Scan]:
 
 
 def _admit_scans(
-    head: str, detail: dict[str, Any], pages: list[Page], unqueued: set[str]
-) -> tuple[list[Scan], tuple[str, int] | None]:
-    """Checkpoint a prefix when one commit needs more than a whole record.
-    A different revision or set of targets must start at the first lookup."""
-
-    def fingerprint() -> str:
-        digest = hashlib.sha256(head.encode())
-        for page in pages:
-            digest.update(json.dumps((page.scan.kind, page.scan.keys)).encode())
-        return digest.hexdigest()
-
-    resume = detail["resume"]
-    start = resume[1] if resume and resume[0] == fingerprint() else 0
+    detail: dict[str, Any], pages: list[Page], unqueued: set[str]
+) -> list[Scan] | None:
+    """The record's cursors with the step's lookups saved beside them, or None when the
+    record has no room for all of them."""
     cursors = {(scan.kind, scan.keys): scan for scan in detail["scans"]}
     # Reserve 64 KiB of the 2 MiB record for failed paths. Even a small
-    # record needs room for the timestamp and checkpoint.
+    # record needs room for the timestamp.
     used = max(160, _SCAN_BYTES // 32) + sum(_scan_cost(scan) for scan in cursors.values())
-    for i in range(start, len(pages)):
-        scan = pages[i].resume(unqueued)
+    for page in pages:
+        scan = page.resume(unqueued)
         if scan is None:
             continue
         key = scan.kind, scan.keys
         previous = cursors.get(key)
         # A second edit can invalidate an earlier path again.
-        if previous and previous.after <= scan.after:
+        if previous is not None and previous.after <= scan.after:
             continue
         used += _scan_cost(scan) - (_scan_cost(previous) if previous else 0)
         if used > _SCAN_BYTES:
-            if i == start:
-                raise RuntimeError("dependents scan queue full, retry after drain")
-            return list(cursors.values()), (fingerprint(), i)
+            return None
         cursors[key] = scan
-    return list(cursors.values()), None
+    return list(cursors.values())
+
+
+async def _start_lap(repo: Any, org: str, ns: str, head: str, lap: Lap | None) -> None:
+    """Start a lap for the step at `head`, or widen the running `lap` to one whole lap from
+    where it is: every live path then has its edges re-derived after the step's writes, and
+    a lap that steps keep widening still reaches each path once a lap."""
+    at = lap.after if lap else ""
+    logger.info(
+        "code_ingest: dependents of %s in %s/%s do not fit their record: a lap re-derives "
+        "every live path from %r",
+        head[:12],
+        org,
+        ns,
+        at,
+    )
+    started = Lap(
+        head=head,
+        since=lap.since if lap else int(time.time()),
+        after=at,
+        until=at,
+        lookup_next=lap.lookup_next if lap else False,
+    )
+    await _write_lap(repo, org, ns, started)
+
+
+async def _write_lap(repo: Any, org: str, ns: str, lap: Lap | None) -> None:
+    """Rewrite the lap's row; None clears it."""
+    if lap is None:
+        await repo.rewrite_state(org, ns, REDERIVE_KEY, "", detail="")
+        return
+    await repo.rewrite_state(org, ns, REDERIVE_KEY, "1", detail=json.dumps(asdict(lap)))
 
 
 async def _write_scans(
@@ -299,19 +376,17 @@ async def _write_scans(
     ns: str,
     scans: list[Scan],
     since: int | None,
-    resume: tuple[str, int] | None,
 ) -> None:
     # Older workers replace PENDING_KEY whole. Their drains leave this row alone.
     detail = json.dumps(
         {
             "since": (since or int(time.time())) if scans else None,
             "scans": [(scan.kind, scan.keys, scan.after) for scan in scans],
-            "resume": resume,
         }
     )
     reserve = sum(_reserve(scan) for scan in scans)
     if len(detail) + reserve > _SCAN_BYTES:  # json.dumps escapes non-ASCII
-        raise RuntimeError("dependents scan queue full, retry after drain")
+        raise RuntimeError("dependents scan record write passes its size limit")
     await repo.rewrite_state(org, ns, DEPENDENTS_SCANS_KEY, str(len(scans)), detail=detail)
 
 
@@ -363,6 +438,13 @@ def owed_revision(state: Mapping[str, Any]) -> str:
     return str(_owed_detail(state).get("sha") or "")
 
 
+def owed_head(state: IndexState, head: str = "") -> str:
+    """The revision a retry of the owed step runs at: the record's, or the indexed head for
+    a record without one, so a retry matches the commit walk even after the mirror moved
+    on. `head` before the first index, which the status passes as ""."""
+    return owed_revision(state) or state_value(state, "git_head") or head
+
+
 def _owed_detail(state: Mapping[str, Any]) -> dict[str, Any]:
     row = state.get(OWED_KEY) or {}
     try:
@@ -381,13 +463,23 @@ async def owe(repo: Any, org: str, ns: str, owed: Mapping[str, Any], *, sha: str
 
 async def settle_owed(repo: Any, org: str, ns: str, resolved: Mapping[str, Any]) -> None:
     """Drop from the record the paths whose dependents step has run over `resolved`. A
-    path the row owes under another record stays for the reconcile that wrote it."""
-    await _rewrite_owed(
+    path the row owes under another record stays for the reconcile that wrote it. Once no
+    path is owed, a checkpoint the previous build left in the scan record goes too: a step
+    that reads every lookup whole completes without rewriting the record, and that build
+    would skip the lookups the checkpoint lists in a later step at the same revision over
+    the same paths."""
+    record, state = await _rewrite_owed(
         repo,
         org,
         ns,
         lambda record: {p: keys for p, keys in record.items() if resolved.get(p) != keys},
     )
+    scans = json.loads(str((state.get(DEPENDENTS_SCANS_KEY) or {}).get("detail") or "{}"))
+    if not record and scans.get("resume"):
+        async with _record_claim(org, ns, PENDING_KEY):
+            _paths, detail = await read_pending(repo, org, ns)
+            if detail["resume"]:
+                await _write_scans(repo, org, ns, detail["scans"], detail["since"])
 
 
 @asynccontextmanager
@@ -408,7 +500,8 @@ async def _rewrite_owed(
     change: Callable[[dict[str, Any]], dict[str, Any]],
     *,
     sha: str = "",
-) -> None:
+) -> tuple[dict[str, Any], Mapping[str, Any]]:
+    """Rewrite the record; returns it and the state rows it was read from."""
     async with _record_claim(org, ns, OWED_KEY):
         with own_write_reads():  # the previous holder's row may sit on another replica
             state = await repo.all_state(org, ns)
@@ -419,6 +512,7 @@ async def _rewrite_owed(
         if revision:
             detail["sha"] = revision
         await repo.rewrite_state(org, ns, OWED_KEY, str(len(record)), detail=json.dumps(detail))
+    return record, state
 
 
 async def enqueue_pending(
@@ -431,13 +525,17 @@ async def enqueue_pending(
     pending_max: int,
     pages: list[Page],
 ) -> tuple[int, int, int]:
-    """Keep earlier entries. A full queue leaves a cursor at the first unqueued path."""
+    """Keep earlier entries. A full queue leaves a cursor at the first unqueued path. The
+    step's lookups (`pages`) are saved beside the record's; a record with no room for all of
+    them gives way to a lap for the step at `head` (`_start_lap`), which reads every path of
+    theirs, and of the lookups and retries saved before, so the record keeps none."""
     async with _record_claim(org, ns, PENDING_KEY):
         existing, detail = await read_pending(repo, org, ns)
         extra = sorted(set(overflow) - set(existing))
-        # Let an outstanding scan refill the queue before more commits do.
+        # Let saved lookups and a lap refill the queue before more commits do: a step's
+        # paths then wait as lookups, which the drain stages in turn with the lap's pages.
         scans: list[Scan] = detail["scans"]
-        room = 0 if scans else max(0, pending_max - len(existing))
+        room = 0 if scans or detail["rederive"] else max(0, pending_max - len(existing))
         queued, unqueued = extra[:room], set(extra[room:])
         # A path already in the drain may need a second repair at this head.
         # Change the batch id even when no path was added.
@@ -450,13 +548,16 @@ async def enqueue_pending(
                 head=head,
                 dropped_total=int(detail.get("dropped_total") or 0),
             )
-        if pages and (detail["resume"] or any(page.resume(unqueued) for page in pages)):
-            scans, resume = _admit_scans(head, detail, pages, unqueued)
-            await _write_scans(repo, org, ns, scans, detail["since"], resume)
-            if resume:
-                # The owed record supplies the next batch after the drain.
-                raise RuntimeError("dependents scan queue full, retry after drain")
-        return len(queued), len(existing) + len(queued), len(scans)
+        lapping = detail["rederive"] is not None
+        if any(page.resume(unqueued) for page in pages):
+            admitted = _admit_scans(detail, pages, unqueued)
+            if admitted is None:
+                # The lap first: a crash before the record's rewrite leaves both to drain.
+                await _start_lap(repo, org, ns, head, detail["rederive"])
+                lapping = True
+            scans = [] if admitted is None else admitted
+            await _write_scans(repo, org, ns, scans, detail["since"])
+        return len(queued), len(existing) + len(queued), len(scans) + lapping
 
 
 # ---------------------------------------------------------------------------
@@ -535,18 +636,23 @@ async def _batch_sources(
     out: DependentsResult,
 ) -> dict[str, bytes]:
     """The batch's sources at `commit_sha`; an absent path, or one over
-    `code_ingest_max_file_bytes` (which re-derives nothing), is counted skipped."""
+    `code_ingest_max_file_bytes` (which re-derives nothing), is counted skipped. Each read
+    starts a git process, so at most a round's worth run at once, and one at a time when
+    `code_ingest_round_files` is 0 and the whole drain is one batch."""
     from server.code.app.index.gitrepo import BlobTooLarge
+    from server.code.app.index.round_reads import round_size
     from server.settings import settings
 
     cap = settings.code_ingest_max_file_bytes
+    reading = asyncio.Semaphore(round_size() or 1)
 
     async def _read(path: str) -> bytes | None:
-        try:
-            source: bytes | None = await show_file(git_dir, commit_sha, path, max_bytes=cap)
-        except BlobTooLarge:
-            return None
-        return source
+        async with reading:
+            try:
+                source: bytes | None = await show_file(git_dir, commit_sha, path, max_bytes=cap)
+            except BlobTooLarge:
+                return None
+            return source
 
     got = await asyncio.gather(*(_read(p) for p in batch))
     sources = {}
@@ -686,6 +792,10 @@ async def run_for_commit(
         edge_rows = []
         miss_tombstones = []
         for m, t in zip(resolvable, targets, strict=True):
+            # Leave Java sites for the bounded re-extraction below. Only the parser
+            # can check the imported class and choose the overload.
+            if dependents_enabled and str(m["path"]).endswith(".java"):
+                continue
             edge_rows.append(
                 build_row(
                     "code_edges",
@@ -790,7 +900,56 @@ class DrainResult:
     skipped: int = 0
     errors: int = 0
     remaining: int = 0
-    scans: int = 0
+    scans: int = 0  # saved lookups and retries, and the lap if one runs (`_queued`)
+    # the drain moved nothing on: it re-extracted or skipped no path and left no fewer
+    # lookups than it found, as a target past the read ceiling or a failing retry does
+    held: bool = False
+
+
+def _lap_turn(detail: dict[str, Any]) -> bool:
+    """Whether an empty path queue stages the lap's next page rather than a saved lookup's:
+    the two go in turn while both remain, so a retry that keeps failing cannot hold the lap
+    and the lap cannot hold a later step's lookups for the rest of its run."""
+    lap: Lap | None = detail["rederive"]
+    return lap is not None and not (detail["scans"] and lap.lookup_next)
+
+
+async def _stage_lap(
+    repo: Any, org: str, ns: str, head: str, lap: Lap
+) -> tuple[list[str], dict[str, Any]]:
+    """Publish the lap's next page of live paths to the path queue, then move the lap past
+    it, wrap it to the first path, or clear it at its end. The page is read outside the
+    claim, as `_stage_scan` reads a lookup's, and published only if the queue is still empty
+    and the lap has not moved."""
+    from server.settings import settings
+
+    size = max(1, min(PAGE_PATHS, settings.code_ingest_dependents_pending_max))
+    with own_write_reads():
+        page = await repo.live_paths_page(org, ns, lap.after, size + 1)
+    if lap.wrapped:
+        page = [path for path in page if path <= lap.until]
+    staged = page[:size]
+    if len(page) > size:
+        moved: Lap | None = replace(lap, after=staged[-1], lookup_next=True)
+    elif lap.until and not lap.wrapped:
+        moved = replace(lap, after="", wrapped=True, lookup_next=True)
+    else:
+        moved = None
+    async with _record_claim(org, ns, PENDING_KEY):
+        paths, detail = await read_pending(repo, org, ns)
+        if paths or detail["rederive"] != lap:
+            return paths, detail
+        if staged:
+            await write_pending(
+                repo,
+                org,
+                ns,
+                staged,
+                head=head,
+                dropped_total=int(detail.get("dropped_total") or 0),
+            )
+        await _write_lap(repo, org, ns, moved)
+        return await read_pending(repo, org, ns)
 
 
 async def _stage_scan(
@@ -824,7 +983,9 @@ async def _stage_scan(
             )
         cursors = [cursor for page in pages if (cursor := page.resume(set()))]
         rest = _earliest([*scans[1:], *cursors])
-        await _write_scans(repo, org, ns, rest, detail["since"], detail["resume"])
+        await _write_scans(repo, org, ns, rest, detail["since"])
+        if (lap := detail["rederive"]) is not None and lap.lookup_next:
+            await _write_lap(repo, org, ns, replace(lap, lookup_next=False))
         return await read_pending(repo, org, ns)
 
 
@@ -842,16 +1003,22 @@ async def drain_pending(
     load_rules: Any = None,
     stop_after: float | None = None,
 ) -> DrainResult:
-    """Re-extract up to `budget` queued paths at `head` and write the rest
-    back. Reconciliation shares its budget with stale-path healing.
-    Bootstrap drains before indexing the next slice."""
+    """Re-extract up to `budget` queued paths at `head` and write the rest back. A drain
+    that starts on an empty path queue first stages the next page of a saved lookup or of
+    the lap (`_lap_turn`); `drain_staged` drains again while either remains."""
     paths, detail = await read_pending(repo, org, ns)
-    out = DrainResult(remaining=len(paths), scans=len(detail["scans"]))
+    out = DrainResult(remaining=len(paths), scans=_queued(detail))
+    before = out.scans
     if budget <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
         return out
     if not paths and out.scans:
-        paths, detail = await _stage_scan(repo, org, ns, head, detail)
-        out.scans = len(detail["scans"])
+        if lap_turn := _lap_turn(detail):
+            paths, detail = await _stage_lap(repo, org, ns, head, detail["rederive"])
+        else:
+            paths, detail = await _stage_scan(repo, org, ns, head, detail)
+        out.scans = _queued(detail)
+        # A lap page moves the lap on, wraps it or ends it, even with no path on it.
+        out.held = not (paths or lap_turn) and out.scans >= before
     if not paths:
         return out
     denylist = await load_rules() if load_rules is not None else None
@@ -872,19 +1039,17 @@ async def drain_pending(
     out.files, out.skipped, out.errors = res.reingested, res.skipped, res.errors
     async with _record_claim(org, ns, PENDING_KEY):
         current, latest = await read_pending(repo, org, ns)
-        out.scans = len(latest["scans"])
+        out.scans = _queued(latest)
         if current != paths or latest.get("batch") != detail.get("batch"):
             out.remaining = len(current)
             return out
         rest = sorted(res.deferred_paths) + rest
         if res.failed_paths and out.scans:
-            # A broken file must yield to the next lookup. Save its retry
+            # A broken file must yield to the next lookup or lap page. Save its retry
             # first so a crash before clearing the path queue cannot lose it.
             retry = Scan("retry", tuple(sorted(res.failed_paths)))
             if retry not in latest["scans"]:
-                await _write_scans(
-                    repo, org, ns, [*latest["scans"], retry], latest["since"], latest["resume"]
-                )
+                await _write_scans(repo, org, ns, [*latest["scans"], retry], latest["since"])
                 out.scans += 1
         else:
             rest.extend(sorted(res.failed_paths))
@@ -897,4 +1062,53 @@ async def drain_pending(
             dropped_total=int(detail.get("dropped_total") or 0),
         )
     out.remaining = len(rest)
+    out.held = not (out.files or out.skipped) and out.scans >= before
     return out
+
+
+async def drain_staged(
+    repo: Any,
+    org: str,
+    ns: str,
+    *,
+    head: str,
+    git_dir: str,
+    budget: int,
+    show_file: Any,
+    ingest_file: Any,
+    embedding_model: str,
+    load_rules: Any = None,
+    stop_after: float | None = None,
+    rounds: int | None = None,
+) -> int:
+    """`drain_pending` until `budget` paths are spent, `stop_after` passes or `rounds`
+    drains ran, again only while a drain emptied the path queue and lookups or a lap remain,
+    and until as many drains as those remain were held (`DrainResult.held`), so a target
+    past the read ceiling or a retry that fails again is tried at most once for each lookup
+    remaining, not once per path of the budget. Every path a drain tried spends the budget,
+    skipped or failed too, and a drain that tried none, such as one whose page held no
+    paths, spends one. Returns the paths re-extracted."""
+    drained = done = held = 0
+    while budget > 0 and (rounds is None or done < rounds):
+        if stop_after is not None and time.monotonic() >= stop_after:
+            break
+        result = await drain_pending(
+            repo,
+            org,
+            ns,
+            head=head,
+            git_dir=git_dir,
+            budget=budget,
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model=embedding_model,
+            load_rules=load_rules,
+            stop_after=stop_after,
+        )
+        drained += result.files
+        budget -= max(1, result.files + result.skipped + result.errors)
+        done += 1
+        held += result.held
+        if result.remaining or not result.scans or held >= result.scans:
+            break
+    return drained

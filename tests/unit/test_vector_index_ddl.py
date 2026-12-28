@@ -1,7 +1,9 @@
-"""The vector index of loom.chunk_vectors is rendered for the width a deployment stores.
+"""The vector index of loom.chunk_vectors, and of each later document graph table, is
+rendered for the width a deployment stores.
 
 A defect these fail on: an index left at the migration's 3,072 on a deployment that
-stores another width (ClickHouse then refuses every insert), a quantization that does
+stores another width (ClickHouse then refuses every insert), a graph table the runner
+does not render, a quantization that does
 not follow the width, a runner that edits the migration file (its checksum is recorded),
 or a flag sent with the statement that no supported ClickHouse needs. CH-free.
 """
@@ -24,7 +26,9 @@ MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 
 def _migration() -> Path:
-    (path,) = MIGRATIONS.glob("*_chunk_vectors.sql")
+    """The migration that creates `loom.chunk_vectors`: `NNN_chunk_vectors.sql`, not the
+    memory chunk index's `NNN_memory_chunk_vectors.sql`."""
+    (path,) = MIGRATIONS.glob("[0-9][0-9][0-9]_chunk_vectors.sql")
     return path
 
 
@@ -71,6 +75,23 @@ def test_the_index_takes_the_stored_width(width: int) -> None:
     assert vid.rewrite_statement(sql, 3072) == _create()
 
 
+def test_each_staging_table_takes_the_stored_width() -> None:
+    """A build moves a staging partition into its index table with `REPLACE PARTITION`,
+    which ClickHouse refuses unless both tables declare the same index: the runner
+    renders each staging table's index at the deployment's width and its quantization,
+    as it renders the index table's."""
+    (path,) = MIGRATIONS.glob("*_vector_staging_tables.sql")
+    creates = split_statements(path.read_text())
+    assert len(creates) == 2 and all(vid.declares_index(stmt) for stmt in creates)
+    for stmt in creates:
+        assert _declared(vid.rewrite_statement(stmt, 1024)) == vid.index_type(1024)
+    ch = _Recorder()
+    migrate._apply_file(ch, path, dry=False, coded=True, codec_dim=1024)  # type: ignore[arg-type]
+    sent = [sql for sql, _ in ch.sent]
+    assert [_declared(sql) for sql in sent] == [vid.index_type(1024)] * 2
+    assert all("'cosineDistance', 1024, 'i8'," in sql for sql in sent)
+
+
 def test_a_plain_deployment_takes_the_configured_width(monkeypatch: pytest.MonkeyPatch) -> None:
     """With plain vector tables the runner resolves no codec width: the index takes
     LOOM_EMBEDDING_DIM, the width such a deployment's vectors have."""
@@ -79,6 +100,21 @@ def test_a_plain_deployment_takes_the_configured_width(monkeypatch: pytest.Monke
     monkeypatch.setattr(settings, "embedding_dim", 768)
     sql, _ = _applied()
     assert _declared(sql) == vid.index_type(768)
+
+
+@pytest.mark.parametrize("width", [768, 1536])
+def test_every_later_graph_table_takes_the_stored_width(width: int) -> None:
+    """The migration that creates the other document graph tables writes each one's
+    index for a 3,072-wide vector, as the first table's: the runner renders every one of
+    them for the width the deployment stores, since `INDEX_TABLES` names each."""
+    (path,) = MIGRATIONS.glob("*_chunk_vector_tables.sql")
+    ch = _Recorder()
+    migrate._apply_file(ch, path, dry=False, coded=True, codec_dim=width)  # type: ignore[arg-type]
+    created = {re.findall(r"loom\.(\w+)", sql)[0]: sql for sql, _ in ch.sent}
+    assert set(created) == {"chunk_vectors_2", "chunk_vectors_3", "chunk_vectors_4"}
+    for table, sql in created.items():
+        assert table in vid.INDEX_TABLES and _declared(sql) == vid.index_type(width), table
+        assert vid.rewrite_statement(sql, 3072) in split_statements(path.read_text())
 
 
 def test_the_quantization_follows_the_width_table() -> None:

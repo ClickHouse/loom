@@ -21,7 +21,10 @@ transcript by reason (`dropped`); the blocks a turn's written pages left out are
 by type in the sync state's `skipped_blocks`, replaced each turn. The child pages a read
 page holds are recorded in the sync state and listed on every later turn, so a child page
 is a document of its own; a child found during a turn is synced in the same turn. How a
-known child is forgotten is told at `_Turn.known`.
+known child is forgotten is told at `_Turn.known`. In a connected turn, a page a central
+copy covers is neither converted nor written (`source_covering`), but its blocks are read
+for its child pages once a revision (`_covered_children`), so a child the central copy
+does not hold is still synced.
 
 A listed page or a known child that is in the trash is left out of the listing, so
 a full turn's lookup retires its document. A listed page, database or data source
@@ -51,12 +54,12 @@ from server.clients import notion
 from server.clients._checked_access import Credential
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import sha256_text
-from server.knowledge.app import native_write
+from server.knowledge.app import mirror_readiness, native_write, source_covering
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion_unshare as unshare
-from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import convert, failures, kinds
+from server.knowledge.domain import convert, failures
 from server.knowledge.domain.kinds import notion as kind
+from server.knowledge.domain.kinds.base import NativeDocument
 from server.knowledge.domain.source_passes import LISTED_ITEMS
 from server.knowledge.domain.sources import (
     KnowledgeSource,
@@ -86,6 +89,9 @@ SETTLE_S = 90.0  # not a setting: a margin on the store's stamp resolution and c
 _MAX_BLOCK_HOPS = 4  # not a setting: a bound on one lookup's requests
 # The metadata and sync-state key of the blocks left out, by type.
 SKIPPED_BLOCKS = "skipped_blocks"
+# The sync-state key of a connected turn's covered pages whose child pages were read, by
+# page id: the revision read (`_Turn.covered`).
+COVERED_PAGES = "covered_pages"
 # The metadata key of what else a copy dropped, by reason (`kinds.notion.page_document`).
 DROPPED = "dropped"
 # The mark on a stored copy whose revision has no turn map (`stored_pages`).
@@ -127,6 +133,10 @@ class _Turn:
     # Known children the store refused (403) this turn: unread, but still in scope, so
     # the pages under them are not taken for moved.
     refused: set[str] = field(default_factory=set)
+    # The pages a central copy covers whose child pages were read, by page id: the
+    # revision read. Such a page has no stored copy to compare, so this keeps its blocks
+    # from being read again until it changes (`_covered_children`).
+    covered: dict[str, str] = field(default_factory=dict)
 
     def add(self, page: dict[str, Any]) -> None:
         item = page_item(page)
@@ -158,17 +168,7 @@ async def _turn(
         bool(detail.get("full")) or not sync.valid_stamp(stamp) or sync.full_due(detail)
     )
     sync.start_waits(result, detail)
-    try:
-        token = await source_ops.credential_for(
-            src,
-            deadline=run.budget.stop_after,
-        )
-    except (ValidationError, TimeoutError):
-        result.fail("credential_invalid", "the source connection is unavailable")
-        return result
-    if not token:
-        # Fail closed: a credential that no longer opens is never read as "no auth".
-        result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
+    if (token := await sync.open_credential(src, result, run)) is None:
         return result
     if workspace:
         from server.knowledge.app import source_sync_notion_workspace  # it imports this module
@@ -196,6 +196,17 @@ async def _turn(
         _drop_out_of_scope(t)
         # A known child that waits is not listed while the store refuses it.
         result.waits = {k: v for k, v in result.waits.items() if k in t.ids or k in t.known}
+    if source_covering.current() is not None:
+        # A record of a covered page listed at another revision, or (on a trusted listing)
+        # not listed at all, no longer says anything.
+        listed = {f["id"]: f["modifiedTime"] for f in t.items}
+        before = detail.get(COVERED_PAGES)
+        t.covered = {
+            k: v
+            for k, v in (before if isinstance(before, dict) else {}).items()
+            if (revision := listed.get(k)) == v or (revision is None and not trusted)
+        }
+        result.kind_state[COVERED_PAGES] = t.covered
     # The stamp trails the listing by 150 s, the shared minute plus the settle margin,
     # so a database page read within the margin is listed again by the next turn.
     newest = max((f["modifiedTime"] for f in t.items), default="")
@@ -204,6 +215,10 @@ async def _turn(
     # re-reads delays no edit, and a cut turn leaves the oldest pages for the next.
     t.items = sync.newest_first(t.items)
     t.items.sort(key=lambda f: not _changed(f, stored.get(f["id"]), src))
+    # A connected turn decides which listed pages a central copy covers, a page at a time.
+    await source_covering.prefetch(
+        (sync.bound_source_uri(src, sync.source_uri_of(f)) for f in t.items), credential=token
+    )
     for f in t.items:  # a child found while syncing is appended and handled too
         if not await _sync_page(t, f, stored.get(f["id"]), run):
             break
@@ -536,8 +551,22 @@ async def _sync_page(
     uri = sync.bound_source_uri(t.src, sync.source_uri_of(f))
     fetch_and_write = functools.partial(_fetch_and_write, t, f, uri)
     refetch = refetch_unchanged(f, prior, uri)
+    # Covered, it is read for its child pages once a revision.
+    read_covered = (
+        None
+        if t.covered.get(f["id"]) == f["modifiedTime"]
+        else functools.partial(_covered_children, t, f)
+    )
     if not await sync.sync_item(
-        t.src, f, uri, prior, run, t.result, fetch_and_write, refetch=refetch
+        t.src,
+        f,
+        uri,
+        prior,
+        run,
+        t.result,
+        fetch_and_write,
+        refetch=refetch,
+        read_covered=read_covered,
     ):
         return False
     # A rate limit or a refused token while listing the page's new children.
@@ -563,6 +592,34 @@ async def _fetch_and_write(t: _Turn, f: dict[str, Any], uri: str) -> str:
     return outcome
 
 
+async def _covered_children(t: _Turn, f: dict[str, Any]) -> str:
+    """Read the blocks of a page a central copy covers for its child pages alone
+    (`sync.sync_item`'s `read_covered`): the page is neither converted nor written, and
+    its children are recorded and listed in this turn as a fetched page's are, so one the
+    central copy does not hold is still synced. Its revision is recorded once read, or
+    once its blocks are refused or past their bound, which keeps the children it held as
+    a given-up page does; any other failure waits as a fetched page's does (`sync.wait`,
+    `waiting`), so the page keeps its children while it waits and once its read is given
+    up. `stop` once a rate limit or a refused token ended the turn, or the wait stops it."""
+    try:
+        blocks = await notion.page_blocks(t.token, f["id"], max_requests=MAX_BLOCK_REQUESTS)
+    except notion.TooLarge:
+        blocks = None
+    except notion.VendorError as e:
+        if notion.ends_turn(e):
+            fail_turn(t.result, e)
+            return "stop"
+        if not e.refused:
+            return sync.wait(f, t.result, sync.vendor_reason(e), sync.client_error(e))
+        blocks = None
+    t.covered[f["id"]] = f["modifiedTime"]
+    if blocks is not None:
+        whole = not convert.unreadable_blocks(blocks)
+        found = _record_children(t, f["id"], convert.child_page_ids(blocks), {}, whole=whole)
+        await _add_new_children(t, found)
+    return ""
+
+
 @dataclass(frozen=True, slots=True)
 class PageRead:
     """One page's blocks as read and converted (`convert.page_markdown_spans`)."""
@@ -582,10 +639,13 @@ async def read_page(
 ) -> PageRead | str:
     """Read one page's blocks and convert them (`convert.page_markdown_spans` with
     `layout`); else the outcome `sync.sync_item` takes (`given_up`, `waiting`, or `stop`
-    once a rate limit or a refused token ended the turn)."""
+    once a rate limit or a refused token ended the turn). Mirror readiness that the
+    checkout finds not green raises `mirror_readiness.NotServing`, the turn's wait."""
     try:
         blocks = await notion.page_blocks(token, f["id"], max_requests=MAX_BLOCK_REQUESTS)
         content, spans, skipped = convert.page_markdown_spans(blocks, layout=layout)
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, which the checkout read (`sync._sync_turn`)
     except notion.TooLarge:
         return sync.give_up(f, result, "too_large")
     except notion.VendorError as e:
@@ -638,7 +698,7 @@ async def _write(
     src: KnowledgeSource,
     result: sync.TurnResult,
     f: dict[str, Any],
-    doc: kinds.NativeDocument,
+    doc: NativeDocument,
     skipped: dict[str, int],
     read_at: datetime,
 ) -> str:
@@ -655,6 +715,8 @@ async def _write(
         written = await native_write.write_native(src, doc, extra_metadata=metadata)
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, result, e)
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, which the commit guard read (`sync._sync_turn`)
     except ValidationError as e:
         # The write refuses this page whatever the pass: it will not go through.
         code = e.to_detail().get("code") or "invalid"

@@ -662,6 +662,25 @@ def test_loom_search_hits_drop_the_metadata_the_model_never_acts_on() -> None:
     assert lean_search_result(PAYLOAD, {"explain": True}, "alice") is PAYLOAD
 
 
+@pytest.mark.parametrize(
+    ("named", "kept"),
+    [("imported", True), ("external", True), ("mirrored", True), ("asserted", False), ("", False)],
+)
+def test_a_loom_search_hit_keeps_the_class_its_text_is_read_as_copied_by(
+    named: str, kept: bool
+) -> None:
+    """A lean memory hit keeps its `source_class` when a read takes that class as copied
+    text (`provenance.names_copied`), one this build does not know included, so the
+    structured half is fenced as the text block is. Fails when such a hit loses its class
+    or a hit of Loom's own text keeps one."""
+    from server.transport.lean_results import lean_search_result
+
+    payload = copy.deepcopy(PAYLOAD)
+    payload["memory"]["results"][0]["source_class"] = named
+    hit = lean_search_result(payload, {}, "alice")["memory"]["results"][0]
+    assert hit.get("source_class") == (named if kept else None)
+
+
 def test_a_loom_search_hit_names_its_writer_only_when_it_has_one() -> None:
     """A row no user wrote carries the placeholder `-`, which names nobody: the lean hit
     leaves it out and keeps a named writer, and `explain=true`, the same shape with a
@@ -795,30 +814,40 @@ def test_an_assistant_call_is_measured_with_every_null(monkeypatch: pytest.Monke
     assert lean_results.sent_form(MemoryGetOutput, {}) is None
 
 
-def test_what_an_mcp_reply_adds_from_the_request_is_measured_beside_the_answer() -> None:
+@pytest.mark.parametrize(
+    ("name", "answers"), [("knowledge.search", True), ("knowledge.get", False)]
+)
+def test_what_an_mcp_reply_adds_from_the_request_is_measured_beside_the_answer(
+    name: str, answers: bool
+) -> None:
     """`mcp_outcome.reply_adds`, which a handler that fits its own answer measures beside it
     (`ReplyBudget.sent_adds`), adds what `gates.handled` and `_success_response` add from
-    the request: the `include_per_item` entry of a read the request counted, the audience
-    echoed and the keys the op does not read."""
+    the request: the `include_per_item` entry of a read the request counted, for an op
+    whose answer carries it (`content.PER_ITEM_ENTRY`), as the gate bound the call, the
+    audience echoed and the keys the op does not read."""
     from types import SimpleNamespace
 
     from server.auth import reach
     from server.core import per_item_scope
     from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
 
-    op = OPERATIONS_BY_NAME["knowledge.get"]
-    arguments = {"source_uri": "docs/a.md", "not_an_argument": 1}
+    op = OPERATIONS_BY_NAME[name]
+    arguments = {"query": "q", "not_an_argument": 1}
     call = SimpleNamespace(op=op, arguments=arguments, listing=lambda: None, source=None)
-    scope = per_item_scope.PerItemScope(
-        per_item_scope.Items.NONE, per_item_scope.Rows.NONE, counts=True, requested=False
-    )
     audience = reach.Reach(org="acme", audience=reach.parse_audience("group:g"))
-    with per_item_scope.bound(scope), reach.bound(audience):
-        per_item_scope.note_left_out(["copy-1"])
-        entry = per_item_scope.applied_entry()
-        added = mcp_outcome.reply_adds(call)({"found": True})
-    assert entry is not None and added["applied"] == [entry.model_dump(mode="json")]
-    assert added["audience"] == "group:g" and added["ignored_args"] == ["not_an_argument"]
+    gates.per_item(op, None, SimpleNamespace(include_per_item=False), transport="mcp")
+    try:
+        with reach.bound(audience):
+            per_item_scope.note_left_out(["copy-1"])
+            entry = per_item_scope.applied_entry()
+            added = mcp_outcome.reply_adds(call)({"found": True})
+    finally:
+        per_item_scope.clear()
+    assert entry is not None
+    assert added.get("applied") == ([entry.model_dump(mode="json")] if answers else None)
+    assert added["audience"] == "group:g"
+    assert "not_an_argument" in added["ignored_args"]
 
 
 def _searched_memory() -> Coverage:
@@ -1480,8 +1509,8 @@ def test_a_search_lists_the_live_items_it_serves_after_its_documents(
 
 
 def test_a_hit_that_carries_no_label_is_listed_unknown() -> None:
-    """A hit of an answer a build that does not label stored has no `_meta`: the result
-    label lists it `unknown`, never a default audience."""
+    """A hit of an answer stored by a build that does not label documents has no `_meta`:
+    the result label lists it `unknown`, never a default audience."""
     from server.transport import result_labels
 
     hit = _document_hit()
@@ -1896,3 +1925,8 @@ def test_private_notes_and_live_rows_keep_a_section_from_stating_a_label_not_the
         ("https://wiki.example.com/on-call", "personal"),
     ]
     assert meta["ifc"]["unlabelled"] == 1
+
+
+def test_an_empty_declaration_list_survives_beside_a_file_with_no_listing() -> None:
+    payload = {"files": [{"path": "one.py", "declarations": []}, {"path": "two.py"}]}
+    assert lean(payload) == payload

@@ -13,7 +13,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from tests.integration import _mirrored_copy
+from tests.integration import _copy_vectors, _mirrored_copy
 from tests.integration._consolidation import process_stores
 from tests.integration._eventually import overrides_adopted
 from tests.integration._resources import auth_on, unique_org
@@ -99,8 +99,9 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             access_json=access,
         )
         await ch.insert("loom.documents", [row])
-        await ch.insert(
-            "loom.chunks",
+        # Stored as a write stores it, the copy row first: a namespace's vector search
+        # ranks the copy.
+        await _copy_vectors.stored(
             [
                 {
                     "org": org,
@@ -115,7 +116,7 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
                     "embedding": vector,
                     "tags": list(tags),
                 }
-            ],
+            ]
         )
         if pg.enabled():
             await pg_documents.commit([row], over={}, targets={address: 1}, chunked={address})
@@ -372,12 +373,14 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             assert listed_copy["tags"] == [] and not listed_copy["has_blob"]
             assert len((await listing(owner, uri_prefix=["", "gdrive:"]))["rows"]) == 1
             projected = await listing(owner, fields=["title"], uri_prefix=["gdrive:"])
-            # A document's text owner rides whatever `fields` names.
+            # A document's source class and text owner ride whatever `fields` names; the
+            # class of a document that stores none reads `imported`.
             assert projected["rows"] == [
                 {
                     "namespace": namespace,
                     "source_uri": public_uri,
                     "title": "Checked search",
+                    "source_class": "imported",
                     "text_owner": listed_copy["text_owner"],
                 }
             ]

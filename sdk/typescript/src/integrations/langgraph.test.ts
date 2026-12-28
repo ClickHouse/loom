@@ -24,8 +24,9 @@ function family() {
   return { root, state };
 }
 
-// A stubbed server that keeps memories by key, so a write can be read back.
-function harness(opts: { reply?: Reply; root?: SessionProtection } = {}) {
+// A stubbed server that keeps memories by key, so a write can be read back. `refusal`: what
+// each memory.set that sends no `labels` is refused with.
+function harness(opts: { reply?: Reply; root?: SessionProtection; refusal?: Row } = {}) {
   const calls: Array<{ op: string; body: Row }> = [];
   const rows = new Map<string, Row>();
   const ranked: Array<[string, number]> = [];
@@ -33,6 +34,9 @@ function harness(opts: { reply?: Reply; root?: SessionProtection } = {}) {
     const op = url.split("/v1/")[1];
     const body = JSON.parse(init.body as string) as Row;
     calls.push({ op, body });
+    if (opts.refusal && op === "memory.set" && !("labels" in body)) {
+      return new Response(JSON.stringify({ detail: opts.refusal }), { status: 422 });
+    }
     const key = body.memory_key as string;
     let out: Row;
     if (opts.reply) out = opts.reply(op, body);
@@ -65,7 +69,8 @@ function harness(opts: { reply?: Reply; root?: SessionProtection } = {}) {
       };
     } else if (op === "memory.set") {
       rows.set(key, { found: true, value: body.value, created_at: "2026-03-01T10:00:00Z" });
-      out = { version: 1 };
+      // A server that labels writes answers whether it applied the labels a write sends.
+      out = { version: 1, ...("labels" in body ? { label_checked: true } : {}) };
     } else if (op === "memory.delete") out = { tombstoned: rows.delete(key), version: 2 };
     else out = rows.get(key) ?? { found: false };
     return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json" } });
@@ -101,6 +106,18 @@ describe("LoomStore (LangGraph.js adapter)", () => {
       wait_for_verdict: true,
     });
     expect(calls[0].body).not.toHaveProperty("ttl_seconds");
+  });
+
+  it("declares a put as from outside Loom once the agent's run is refused for reading nothing", async () => {
+    const refusal = { code: "VALIDATION_FAILED", reason: "derivation_required", namespaces: [] };
+    const { agent, calls } = harness({ refusal });
+    const store = new LoomStore(agent);
+    await store.put(["users", "alice"], "prefs", { seat: "aisle" });
+    expect((await store.get(["users", "alice"], "prefs"))?.value).toEqual({ seat: "aisle" });
+    const sets = calls.filter((c) => c.op === "memory.set").map((c) => c.body);
+    expect(sets).toHaveLength(2);
+    expect(sets[0]).not.toHaveProperty("labels");
+    expect(sets[1]).toMatchObject({ memory_key: "lg/users/alice/prefs", value: { seat: "aisle" }, labels: [] });
   });
 
   it("round-trips put, get and delete, with Date timestamps", async () => {

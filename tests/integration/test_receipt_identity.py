@@ -43,7 +43,7 @@ def one_process_fleet(monkeypatch: pytest.MonkeyPatch) -> None:
         return True
 
     monkeypatch.setattr(machines, "fleet_at", current)
-    monkeypatch.setattr(machines, "fleet_at_cached", current)
+    monkeypatch.setattr(instances, "fleet_at_cached", current)
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
 

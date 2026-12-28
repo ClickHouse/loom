@@ -414,7 +414,7 @@ def test_peer_and_admin_approval_of_a_writer_draft(space: Space, ch_client: Any)
     viewer = space.person("viewer@example.test", "viewer")
     first = space.save(author, folder(name))
     target = dict(name=name, revision=1, approved_sha256=first["content_sha256"])
-    read = dict(name=name, revision=1, history=True, include_reviews=True)
+    read = dict(name=name, revision=1, include_reviews=True)
     assert space.ok("skill.get", peer, **read)["can_approve"]
     for token in (author, viewer, space.token("sa:reviewbot")):
         refused = space.post("skill.review", token, action="approve", **target)
@@ -423,6 +423,7 @@ def test_peer_and_admin_approval_of_a_writer_draft(space: Space, ch_client: Any)
         approved = space.ok("skill.review", peer, action="approve", **target)
         assert not approved["admin_approved"] and not approved["published"]
     draft = space.ok("skill.get", author, **read)
+    assert not draft["history"]
     assert len(draft["approvals"]) == 1
     assert "not reviewed" not in draft["notice"]
     assert not draft["can_publish_approved"]
@@ -437,6 +438,12 @@ def test_peer_and_admin_approval_of_a_writer_draft(space: Space, ch_client: Any)
     assert draft["can_publish_approved"]
     assert not draft.get("no_publisher")
     assert {r["admin"] for r in draft["approvals"]} == {False, True}
+    assert not draft["history"]
+    full = space.ok("skill.get", author, history=True, **read)
+    assert full["history"] and full["approvals"] == draft["approvals"]
+    assert full["can_publish_approved"]
+    assert not space.ok("skill.get", author, name=name, revision=1, history=True)["approvals"]
+    assert not space.ok("skill.get", viewer, **read)["found"]
     for _ in range(2):
         assert space.ok("skill.review", author, action="publish", **target)["published"]
     live = space.ok("skill.get", viewer, name=name, include_reviews=True)
@@ -446,6 +453,8 @@ def test_peer_and_admin_approval_of_a_writer_draft(space: Space, ch_client: Any)
     assert log["actor"] == "human:author@example.test"
     later = space.save(author, folder(name, "Updated instructions"), expected_revision=1)
     assert space.post("skill.review", author, action="publish", **target).status_code == 409
+    fresh = space.ok("skill.get", author, name=name, revision=2, include_reviews=True)
+    assert not fresh["approvals"] and not fresh["can_publish_approved"]
     next_target = dict(name=name, revision=2, approved_sha256=later["content_sha256"])
     assert space.post("skill.review", author, action="publish", **next_target).status_code == 403
     assert space.ok("skill.get", viewer, name=name)["revision"] == 1

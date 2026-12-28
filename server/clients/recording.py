@@ -23,7 +23,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import re
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -41,11 +43,15 @@ from server.clients._vendor import (
     TooLarge,
     VendorError,
     bearer_get,
+    body_code,
     exchange_token,
     get_capped,
     stream_capped,
 )
 from server.core.datetimes import parse_iso_aware
+from server.core.log_every import LogEvery
+
+log = logging.getLogger(__name__)
 
 _ZOOM_TOKEN_URL = "https://zoom.us/oauth/token"
 _ZOOM_URL = "https://api.zoom.us/v2"
@@ -95,6 +101,14 @@ MEDIA_FILE_TYPES: Mapping[str, tuple[str, str]] = {
     "M4A": ("audio", "audio/mp4"),
     "MP4": ("video", "video/mp4"),
 }
+# The error code Zoom's API reference gives a 404 of "get meeting recordings" for a meeting
+# with no recording: "There is no recording for this meeting."
+NO_RECORDING = 3301
+# A sweep can meet an answer that is no evidence for every transcript it asks about (a host
+# Zoom no longer knows). Each source's are counted by status and code into lines of their
+# own: the first at once, then at most one a minute, and what is still held when the
+# source's store check or follow slice ends (`flush_no_evidence`).
+_NO_EVIDENCE: defaultdict[str, LogEvery] = defaultdict(lambda: LogEvery(60.0))
 
 
 @dataclass(frozen=True)
@@ -346,6 +360,12 @@ async def _user_pages(
     return rows, True
 
 
+def recordings_pages(meetings: int) -> int:
+    """The pages of a dated recordings listing (`user_recordings`) that hold `meetings`,
+    and one more, which tells whether the listing goes on past them."""
+    return -(-meetings // RECORDINGS_PAGE) + 1
+
+
 async def user_recordings(
     token: str, user: str, *, start: date, end: date, max_pages: int, trash: bool = False
 ) -> Listing:
@@ -421,31 +441,90 @@ def uuid_path(uuid: str) -> str:
     return quote(once, safe="") if uuid.startswith("/") or "//" in uuid else once
 
 
+async def _recording(token: str, uuid: str) -> dict[str, Any]:
+    """The store's "get meeting recordings" answer about one meeting instance."""
+    return await bearer_get(
+        get_client(), f"{_ZOOM_URL}/meetings/{uuid_path(uuid)}/recordings", token, "recording"
+    )
+
+
 async def zoom_recording(token: str, uuid: str) -> dict[str, Any] | None:
     """One meeting instance's recording (`share_url`, `recording_files`), or None
     when the instance was not recorded."""
     try:
-        return await bearer_get(
-            get_client(), f"{_ZOOM_URL}/meetings/{uuid_path(uuid)}/recordings", token, "recording"
-        )
+        return await _recording(token, uuid)
     except NotFound:
         return None
 
 
-async def recording_state(token: str, uuid: str, *, media: bool = False) -> str:
-    """`present` (a completed transcript file, or with `media` an audio or video file
-    too), `no_transcript` (none), or `not_found` (the store answered 404). Every other
-    answer raises (RateLimited, CredentialRefused, VendorError)."""
-    found = await zoom_recording(token, uuid)
-    if found is None:
+def recording_answer(
+    status: int, code: int | None, found: Mapping[str, Any] | None, *, media: bool = False
+) -> str:
+    """How Loom reads the store's answer to "get meeting recordings" (`status`, the body's
+    integer `code`, a success's recording `found`) for a copy read from the recording's
+    transcript, or with `media` from its audio or video too, by the store's API reference:
+
+    - `present`: a success listing a completed file of those types with no `deleted_time`.
+    - `deleted`: a success whose files of those types, or every file when it lists none of
+      them, all carry a `deleted_time`, "the time when the recording was deleted".
+    - `no_transcript`: any other success that names no code.
+    - `not_found`: a 404 with code 3301, "There is no recording for this meeting".
+    - `unknown`: any other answer. A 404 with code 1001 or a 400 with code 1010 says the
+      user is not the account's, and a success with code 200 says "You do not have the
+      right permissions": nothing of the recording. An answer the reference does not list
+      says nothing either.
+    """
+    if status == 404 and code == NO_RECORDING:
         return "not_found"
+    if found is None or code is not None or not 200 <= status < 300:
+        return "unknown"
     wanted = {"TRANSCRIPT", *MEDIA_FILE_TYPES} if media else {"TRANSCRIPT"}
     files = [f for f in found.get("recording_files") or [] if isinstance(f, dict)]
-    if any(
-        f.get("file_type") in wanted and f.get("status", "completed") == "completed" for f in files
-    ):
+    held = [f for f in files if f.get("file_type") in wanted]
+    if any(not f.get("deleted_time") and f.get("status", "completed") == "completed" for f in held):
         return "present"
+    marked = held or files
+    if marked and all(f.get("deleted_time") for f in marked):
+        return "deleted"
     return "no_transcript"
+
+
+async def recording_state(token: str, uuid: str, *, source: str, media: bool = False) -> str:
+    """`recording_answer` of the store's answer about one instance's recording; an answer
+    it reads as `unknown` is counted for the log under `source`, the asking source's key. A
+    rate limit, a refused credential (401, 403), a server error and no answer raise
+    (RateLimited, CredentialRefused, VendorError)."""
+    found: dict[str, Any] | None
+    try:
+        found = await _recording(token, uuid)
+    except (RateLimited, CredentialRefused):
+        raise
+    except VendorError as e:
+        if not e.refused:
+            raise
+        status, code, found = e.status, e.error_code, None
+    else:
+        status, code = 200, body_code(found)
+    answer = recording_answer(status, code, found, media=media)
+    if answer == "unknown":
+        _log_no_evidence(source, _NO_EVIDENCE[source].count(f"status {status} code {code}"))
+    return answer
+
+
+def flush_no_evidence(source: str) -> None:
+    """Log the answers about `source`'s recordings that were no evidence since its last
+    line, as its store check or follow slice ends: none is held past the slice."""
+    if (held := _NO_EVIDENCE.pop(source, None)) is not None:
+        _log_no_evidence(source, held.flush())
+
+
+def _log_no_evidence(source: str, since: Counter[str] | None) -> None:
+    if since:
+        log.warning(
+            "zoom recording: %s: answers that are no evidence since the last line: %s",
+            source,
+            ", ".join(f"{kind} x{n}" for kind, n in since.items()),
+        )
 
 
 async def zoom_participants(token: str, uuid: str) -> list[dict[str, Any]]:
@@ -635,6 +714,7 @@ __all__ = [
     "MAX_PARTICIPANTS",
     "MEDIA_FILE_TYPES",
     "MEETING_TRANSCRIPT_SCOPES",
+    "NO_RECORDING",
     "ORIGIN",
     "PARTICIPANTS_SCOPE_NAMED",
     "PARTICIPANT_SCOPES",
@@ -663,13 +743,17 @@ __all__ = [
     "UserListing",
     "VendorError",
     "ZoomToken",
+    "body_code",
     "credential_key",
+    "flush_no_evidence",
     "get_user",
     "lacking",
     "list_users",
     "meeting_transcript",
     "meeting_transcript_state",
+    "recording_answer",
     "recording_state",
+    "recordings_pages",
     "stream_file",
     "summary",
     "user_recordings",

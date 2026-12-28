@@ -158,7 +158,7 @@ def test_code_ask_files_a_cached_copys_citations_in_the_trunk_its_caller_reads(
     monkeypatch.setattr(handler, "CodeRepo", lambda: None)
     monkeypatch.setattr(handler, "_ask_llm", no_llm)
     monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
-    monkeypatch.setattr(handler, "_head_before", head_before)
+    monkeypatch.setattr(handler, "head_before", head_before)
     monkeypatch.setattr(handler, "record_code_ask_cache", lambda **_kw: None)
     monkeypatch.setattr(handler, "schedule_code_trace", lambda **_kw: None)
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: None)

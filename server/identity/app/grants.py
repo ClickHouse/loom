@@ -98,15 +98,17 @@ async def adopt_namespace(
     """Install `new_admin` as admin on a namespace with no active admin grant
     (the recovery path for an orphaned namespace). Returns the grant time, or
     None, writing nothing, when the namespace still has an active admin. A
-    collection is never adopted: only grants open one, and a platform admin
-    already reaches it. `public` adopts nothing: it is a reserved subject."""
+    collection is never adopted: only grants open one, and an org admin gives them
+    with `grants.create`. `public` adopts nothing: it is a reserved subject."""
     from server.auth.sharing import is_collection
     from server.core.ch import get_client
 
     if is_public(new_admin):
         raise public_reserved(f"{_PUBLIC_IS_RESERVED}: name the person who adopts the namespace")
     if is_collection(namespace):
-        raise ValidationError("a collection is not adopted; a platform admin can grant on it")
+        raise ValidationError(
+            "a collection is not adopted; an org admin of the org grants on it with grants.create"
+        )
     ch = get_client()
     if await grants_repo.count_active_admins(org, namespace, ch=ch) > 0:
         return None
@@ -291,12 +293,14 @@ def grants_create_audit_subject(
     if not is_public(input.subject):
         return subject
     preview = response.get("preview") or {}
+    # The row is written for a served call alone: a dry run answers its hash, and a
+    # confirm is served only with one.
     answered = preview.get("preview_sha256") or input.preview_sha256
     return {
         **subject,
         "subject": PUBLIC,
         "dry_run": not response.get("granted"),
-        "preview_hmac": public_previews.keyed(answered) if answered else "",
+        "preview_hmac": public_previews.keyed(answered),
         "previewed": _opened(response.get("previewed")),
         "applied": _opened(response.get("applied")),
     }
@@ -635,8 +639,10 @@ async def handle_grants_pending_for_me(
     (`_decidable`). The caller is the request's principal (all spellings); their
     own requests are not approvals. For a token with a role map, a delegation token
     included, the statement reads only the namespaces its map names at admin, the only
-    ones the gate admits it to as their admin."""
-    from server.auth.aliases import subject_aliases
+    ones the gate admits it to as their admin. A row under the reserved subject `public`
+    is the public principal's: neither the caller's admin grant nor their own request
+    (`aliases.grant_spellings`)."""
+    from server.auth.aliases import grant_spellings, subject_aliases
 
     auth = current_auth()
     if auth is None or not auth.subject:
@@ -650,7 +656,8 @@ async def handle_grants_pending_for_me(
     )
     if within == []:
         return GrantsPendingForMeOutput(rows=[])
-    subjects = await subject_aliases(input.org, auth.subject)
+    tied = await subject_aliases(input.org, auth.subject)
+    subjects = grant_spellings(auth.subject, tied)
     flat_admin = auth.has_role(Role.ADMIN) and not auth.has_ns_roles()
     claim = _claim_names(auth, input.org) if flat_admin else []
     rows = await _decidable(
@@ -701,19 +708,19 @@ async def _decidable(
     every one): those in the namespaces its subject administers, and those on the
     namespaces with no admin that `claim` reaches (`_claim_names`). Each is kept only
     where the gate admits the caller as the namespace's admin, the check `grants.approve`
-    makes (`_admitted`). The subject's admin grant does not stand for the token, which
-    may hold less: a delegated token holds no more than its creator holds now, and a
-    role map no more than it names. On a restricted namespace the gate also needs the
-    token's own role at admin, which a `writer` sign-in lacks, and it refuses a namespace
-    whose default label the request does not hold (`namespace_labels.filter_reach`): a
-    request there that `grants.approve` would refuse the caller is not listed to it. A
-    request on a namespace with no admin waits on whoever the gate admits as its admin
-    (the org's admins, whom `namespace.adopt` also admits, and a flat admin token whose
-    claim covers it), so a restricted namespace, which no org authority or claim of `*`
-    reaches, is never named to them. The gate runs after the read, so windows are read
-    until `limit` rows pass, the rows run out or `_MAX_WINDOWS` were read; then one more
-    read takes the requests in the subject's own namespaces from where the windows
-    stopped, through the gate too."""
+    makes (`_admitted`, with `Operation.administers_access`). The subject's admin grant
+    does not stand for the token, which may hold less: a delegated token holds no more
+    than its creator holds now, and a role map no more than it names. On a restricted
+    namespace the gate also needs the token's own role at admin, which a `writer` sign-in
+    lacks, and it refuses a namespace whose default label the request does not hold
+    (`namespace_labels.filter_reach`): a request there that `grants.approve` would refuse
+    the caller is not listed to it. A request on a namespace with no admin waits on
+    whoever the gate admits as its admin (the org's admins, whom `namespace.adopt` also
+    admits, and a flat admin token whose claim covers it), so one on a restricted
+    namespace is listed to an org admin of the org alone. The gate runs after the read,
+    so windows are read until `limit` rows pass, the rows run out or `_MAX_WINDOWS` were
+    read; then one more read takes the requests in the subject's own namespaces from
+    where the windows stopped, through the gate too."""
     from server.auth import authz
 
     gate = authz.CachedGate(auth, org)
@@ -737,22 +744,21 @@ async def _admitted(
     gate: CachedGate, verdicts: dict[str, bool], rows: list[PendingGrant], room: int
 ) -> list[PendingGrant]:
     """The first `room` of `rows` on a namespace where `gate` admits the caller as its
-    admin, each namespace asked once a poll (`verdicts` keeps the answers). The gate hands
+    admin the way `grants.approve` asks it (`Operation.administers_access`), each
+    namespace asked once a poll (`verdicts` keeps the answers). The gate hands
     every check the caller's grants, and a delegated token's creator's, from the cached
     grant maps, and one registry read answers the rows' platform admin checks of whether
     a namespace is a repository."""
-    from server.auth import fail_closed
     from server.auth.directory import repositories_read_once
 
     kept: list[PendingGrant] = []
     with repositories_read_once(sorted({r.namespace for r in rows} - verdicts.keys())):
         for r in rows:
             if r.namespace not in verdicts:
-                # A refusal for want of a read marks the request the server's.
-                fail_closed.reset()
-                verdicts[r.namespace] = await gate.admits(r.namespace, Role.ADMIN)
-                if not verdicts[r.namespace]:
-                    fail_closed.refused_unverified()
+                # A refusal for want of a read marks the request the server's (the gate's).
+                verdicts[r.namespace] = await gate.admits(
+                    r.namespace, Role.ADMIN, administers_access=True
+                )
             if verdicts[r.namespace]:
                 kept.append(r)
                 if len(kept) >= room:
@@ -770,12 +776,12 @@ async def _live_grant_rows(
     accounts naming it (`aliases.spellings`). The public principal's rows are its own:
     a revoke of `public` takes them alone, and a revoke of a person tied to the spelling
     `public` leaves them."""
-    from server.auth.aliases import spellings, verified_tie
+    from server.auth.aliases import grant_spellings, spellings, verified_tie
 
     if is_public(subject):
         return await _rows_under(org, namespace, [PUBLIC]), False
     verified, held = await verified_tie(org, subject)
-    verified = [s for s in verified if not is_public(s)]
+    verified = grant_spellings(subject, verified)
     # A verified account holding the address is the person (by its verified email,
     # or a handle that is the address): an unverified account naming it too is
     # someone else, whose rows and tokens stay.
@@ -786,9 +792,8 @@ async def _live_grant_rows(
     if await grants_repo.stored_spellings(org, namespace, verified, rows="all"):
         return [], unheld  # revoked already: a retry takes nothing more
     seen = {s.lower() for s in verified}
-    others = [
-        s for s in await spellings(org, subject) if s.lower() not in seen and not is_public(s)
-    ]
+    reached = grant_spellings(subject, await spellings(org, subject))
+    others = [s for s in reached if s.lower() not in seen]
     return await _rows_under(org, namespace, others), unheld
 
 

@@ -31,6 +31,7 @@ from server.memory.app import labels
 from server.memory.app import write as memory_write
 from server.memory.app.set_commit import _SetWrite
 from server.memory.app.write import _set_build_memory_row
+from server.memory.app.write_notes import Noted
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.domain.labels import LabelSet, Pair
 from server.memory.store import search_document_row
@@ -320,6 +321,7 @@ async def test_a_labelled_write_that_merges_into_a_target_row_adds_nothing_to_it
         new_sha="h",
         memory_id="new",
         stored_apart=label is not None,
+        noted=Noted([], None),
     )
     result = SimpleNamespace(existing_memory_id="m1", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, result, [])  # type: ignore[arg-type]
@@ -758,7 +760,7 @@ async def test_a_memory_set_stores_its_label_state_only_right_before_its_row(
     assert recorded == []
 
     def write(label: LabelSet | None, **kw: Any) -> Any:
-        return SimpleNamespace(input=_body(label, **kw), label=label)
+        return SimpleNamespace(input=_body(label, **kw), label=label, pair=None)
 
     await memory_write._store_label_state(write(LABELLED, dry_run=True))
     await memory_write._store_label_state(write(None))
@@ -774,7 +776,7 @@ async def test_a_memory_set_stores_its_label_state_only_right_before_its_row(
 def stored(monkeypatch: pytest.MonkeyPatch) -> tuple[MemoryStore, list[str]]:
     """memory.set over the in-process `loom.memory`, ClickHouse-only, and what it stores in
     order: `label state` for each `labels.record_write`, then each table it inserts into.
-    The blacklist holds one pattern, `secret`, for `c`."""
+    The blacklist holds one pattern, `secret`, for `c`, and no label set carries items."""
     store, events = MemoryStore(), []
     wire_memory_store(monkeypatch, store)
     monkeypatch.setattr(memory_write.pg, "enabled", lambda: False)
@@ -800,8 +802,12 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> tuple[MemoryStore, list[str]]:
     async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
         events.append("label state")
 
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()
+
     monkeypatch.setattr(store, "insert", inserted)
     monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(labels, "items_of_set", no_items)
     return store, events
 
 

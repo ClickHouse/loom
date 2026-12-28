@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { repositoryText } from "../test/opNames";
-import { KINDS_PER_READ, readReviewWork, REVIEW_KINDS, reviewBadge } from "./reviewWork";
+import { KINDS_PER_READ, readReviewWork, REVIEW_KINDS, reviewBadge, settles } from "./reviewWork";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -89,6 +89,24 @@ describe("readReviewWork", () => {
     expect(reviewBadge(work, "writer")).toBe(1);
   });
 
+  // Fails if the read stops asking for the answer reports, an admin's badge leaves them out,
+  // or a role the server does not show them takes them as none waiting.
+  it("counts the answer reports into an admin's badge, and leaves them hidden below admin", async () => {
+    const fetchMock = answer({
+      kinds: [
+        { kind: "report", total: 1, settle_role: "admin" },
+        { kind: "answer_report", total: 2, settle_role: "admin" },
+      ],
+    });
+    const work = await readReviewWork({ org: "acme", namespace: "team" });
+    expect(sent(fetchMock).flatMap((b) => b.kinds)).toContain("answer_report");
+    expect(work.counts.answer_report).toEqual({ n: 2, capped: false, settleRole: "admin" });
+    expect(reviewBadge(work, "admin")).toBe(3);
+    expect(reviewBadge(work, "writer")).toBe(0);
+    answer({ not_listed: [{ kind: "answer_report", cause: "role" }] });
+    expect((await readReviewWork({ org: "acme", namespace: "team" })).hidden).toEqual(["answer_report"]);
+  });
+
   // Fails if the badge leaves out the memories agents ask to change, which a writer decides.
   it("counted for a writer: the changes agents ask for", async () => {
     const fetchMock = answer({ kinds: [{ kind: "change_request", total: 2, settle_role: "writer" }] });
@@ -154,5 +172,34 @@ describe("reviewBadge", () => {
     expect(reviewBadge(work, "writer")).toBe(2);
     expect(reviewBadge(work, "viewer")).toBe(0);
     expect(reviewBadge(work, null)).toBe(0);
+  });
+
+  // Fails if a settling role of "none", which is the rank of a token with no role and no
+  // role an op asks for, is read as one every role reaches.
+  it("counts a kind settled by `none` for nobody", () => {
+    const odd = { counts: { odd: { n: 4, capped: false, settleRole: "none" } }, hidden: [], unknown: [] };
+    for (const role of ["admin", "writer", "viewer", "none", null] as const) {
+      expect(reviewBadge(odd, role), String(role)).toBe(0);
+      expect(settles(role, "none"), String(role)).toBe(false);
+    }
+    expect(settles("admin", "admin")).toBe(true);
+  });
+
+  // Fails if a departed owner of open decisions is left out of the count read, or counted
+  // apart from the worklist's order.
+  it("counts a departed owner's decisions after the decisions that wait, each once", () => {
+    const at = REVIEW_KINDS.indexOf("discussion_decision");
+    expect(REVIEW_KINDS[at + 1]).toBe("decision_owner_inactive");
+    expect(new Set(REVIEW_KINDS).size).toBe(REVIEW_KINDS.length);
+    const decisions = {
+      counts: {
+        discussion_decision: { n: 1, capped: false, settleRole: "writer" },
+        decision_owner_inactive: { n: 1, capped: false, settleRole: "writer" },
+      },
+      hidden: [],
+      unknown: [],
+    };
+    expect(reviewBadge(decisions, "writer")).toBe(2);
+    expect(reviewBadge(decisions, "viewer")).toBe(0);
   });
 });

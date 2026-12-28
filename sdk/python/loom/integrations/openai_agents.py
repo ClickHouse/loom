@@ -136,6 +136,16 @@ class LoomSession:
     session retains constructor and callback contributors across client rebinding;
     native user/session ids only route history. Native reads and additions are
     automatic work; explicit pop/clear keep observing without capture suppression.
+
+    Every read of the items is a read the client makes on its own
+    (``Agent.automatic_read``), which sends the client's ``automatic_per_item``
+    (``loom.per_item``): an item that carries per-item content, one Loom kept or
+    labelled, comes back at ``True``, and at ``"own"`` when the client's token wrote it.
+    So do the reads behind ``pop_item`` and ``clear_session``, which at ``"own"`` pop or
+    clear only the token's own such items and at ``False`` none.
+    An addition after a read of per-item content in the run raises ``ValidationError``
+    (422 ``per_item_append``) and stores nothing: ``memory.append_batch`` keeps no entry
+    apart from the readers of the namespace.
     """
 
     def __init__(
@@ -179,15 +189,18 @@ class LoomSession:
         seen: set[str] = set()
         offset = 0
         while True:
-            page = await self._agent.memory.list(
-                prefix=self._prefix,
-                memory_type="episodic",
-                limit=_PAGE,
-                offset=offset,
-                fields=["memory_key", "value", "value_truncated"],
+            page = await self._agent.automatic_read(
+                "memory.list",
+                {
+                    "prefix": self._prefix,
+                    "memory_type": "episodic",
+                    "limit": _PAGE,
+                    "offset": offset,
+                    "fields": ["memory_key", "value", "value_truncated"],
+                },
                 **self._scope(),
             )
-            entries = page["entries"]
+            entries: list[MemoryListEntry] = page["entries"]
             # The server may cap a viewer's page or filter stale projected rows.
             offset += max(1, len(entries))
             for row in entries:
@@ -204,8 +217,10 @@ class LoomSession:
         """A row's item: the listed value, or the whole one by key when the list cut it
         (or, for a row Loom labels sensitive, sent none)."""
         if row.get("value_truncated") or row.get("value") is None:
-            full = await self._agent.memory.get(str(row["memory_key"]), **self._scope())
-            if full is None or full.get("value") is None:
+            full = await self._agent.automatic_read(
+                "memory.get", {"memory_key": str(row["memory_key"])}, **self._scope()
+            )
+            if not full.get("found") or full.get("value") is None:
                 raise LoomError("Session item is unavailable; retry reading history")
             return _item(full["value"])
         return _item(row["value"])

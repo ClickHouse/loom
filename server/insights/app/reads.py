@@ -20,7 +20,7 @@ from typing import Any
 
 from server.auth import aliases, authz, context, machines, sharing
 from server.auth.directory import ClassificationUnavailable, directory, repositories_read_once
-from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
 from server.core.ch import get_client
 from server.core.ch_params import none_of
@@ -104,14 +104,10 @@ async def _admin_on(org: str, namespace: str) -> bool:
 async def _refused(gate: authz.CachedGate, names: Sequence[str], role: Role) -> set[str]:
     """Those of `names` the gate refuses the caller at `role`, as it decides a named
     namespace (`row_in_scope`, `_admin_on`), from grant maps read once each. A refusal
-    whose read failed marks the request the server's: its view is narrower than the
-    caller's reach."""
-    reset()
+    whose read failed marks the request the server's (`authz.CachedGate`): its view is
+    narrower than the caller's reach."""
     with repositories_read_once(names):
-        refused = {ns for ns in names if not await gate.admits(ns, role)}
-    if refused:
-        refused_unverified()
-    return refused
+        return {ns for ns in names if not await gate.admits(ns, role)}
 
 
 def _write_claim(auth: AuthInfo, org: str) -> list[str] | None:
@@ -235,8 +231,8 @@ async def reads_scope(org: str, namespace: str | None) -> receipts.ReadsScope | 
 
 async def receipt_filters(input: AuditReadsInput) -> tuple[str, dict[str, Any]]:
     """The call's filters as bound terms. A person matches under every spelling the
-    directory ties to it, as the user erasure matches it; a directory that cannot be read
-    raises, so the read never guesses."""
+    directory ties to it; a directory that cannot be read raises, so the read never
+    guesses."""
     person = (
         sorted({s.lower() for s in await aliases.spellings(input.org, input.person)})
         if input.person
@@ -249,13 +245,19 @@ async def receipt_filters(input: AuditReadsInput) -> tuple[str, dict[str, Any]]:
         source_id=input.source_id,
         item=(input.item.kind, input.item.key) if input.item else None,
         request_id=input.request_id,
+        run_id=input.run,
     )
 
 
 def _filters_as_given(input: AuditReadsInput) -> dict[str, Any]:
-    return input.model_dump(
+    """The filters a continuation's digest binds. `run` joins them only when sent, so a
+    cursor of a call without it digests alike on a build that does not know the field."""
+    filters = input.model_dump(
         mode="json", include={"actor", "bot", "person", "source_id", "item", "request_id"}
     )
+    if input.run is not None:
+        filters["run"] = input.run
+    return filters
 
 
 def _cursor_scope(

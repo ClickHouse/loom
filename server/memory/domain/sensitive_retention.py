@@ -49,6 +49,15 @@ def sensitive_retention(
     return new_expires, new_on, changed
 
 
+def lapsed(sensitivity: str, expires_at: datetime | None, now: datetime) -> bool:
+    """Whether a row of `sensitivity` whose expiry is `expires_at` is past its retention
+    at `now` (naive UTC): a `high` row past its expiry, which `memory.get_by_id` answers
+    as missing."""
+    return (
+        sensitivity == "high" and expires_at is not None and expires_at.replace(tzinfo=None) <= now
+    )
+
+
 def _later(a: datetime, b: datetime) -> bool:
     """a > b on the wall clock, tolerant of one side being tz-naive (UTC)."""
     if (a.tzinfo is None) != (b.tzinfo is None):

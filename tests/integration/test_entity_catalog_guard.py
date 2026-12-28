@@ -312,7 +312,7 @@ async def test_a_catalogue_no_approved_spec_declares_retires_and_then_purges_its
     )
     back = iso_utc_ms(parse_iso_aware(removed.removed_at) - timedelta(days=2))
     moved = removed.model_copy(update={"removed_at": back})
-    await entity_catalog_state.write_state(stub.org, NS, key, moved)
+    await entity_catalog_state.write_catalog_state(stub.org, NS, key, moved)
     monkeypatch.setattr(settings, "knowledge_entity_catalog_history_days", 1)
     await stub.run()
     assert stub.records() == []

@@ -14,7 +14,7 @@ from server.core.errors import VectorInputTooLargeError
 from server.embedding.bound import bounded_embed
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import identity as identity_app
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, type_check
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import (
@@ -83,10 +83,14 @@ async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[st
 
 
 def _computes(input: MemorySearchInput) -> bool:
-    """False under `reviewed_only` or a date window: a computed row is no memory row, and
-    one placed in the window would hold a checked row's place until the last guard
-    dropped it."""
-    return not getattr(input, "reviewed_only", False) and not date_window.asked(input)
+    """False under `reviewed_only`, a date window or an entity type: a computed row is no
+    memory row, and one placed in the window would hold a checked row's place until the
+    last guard dropped it."""
+    return (
+        not getattr(input, "reviewed_only", False)
+        and not date_window.asked(input)
+        and not type_check.asked(input)
+    )
 
 
 def aggregate_refused(input: MemorySearchInput) -> bool:
@@ -291,14 +295,32 @@ async def _floor_and_computed_evidence(
     and the support count."""
     input = ctx.input
     _clock = ctx.clock
-    # The noise floor runs last, on the fused and assembled window.
+    # A parked page uses this search's scores and filters. It cannot
+    # recover a dropped row or the body of a weak match on the next read.
+    floor = _noise_floor(input, run.ns_calibration)
+    mode = _floor_mode(input)
+    chosen = input.min_similarity is not None
+    window = final_hits
     final_hits = _apply_min_similarity_floor(
-        final_hits,
-        _noise_floor(input, run.ns_calibration),
-        top_k=int(input.top_k),
-        mode=_floor_mode(input),
-        chosen=input.min_similarity is not None,
+        window, floor, top_k=int(input.top_k), mode=mode, chosen=chosen
     )
+    # A rejected key can draw from the ranked remainder without a page request.
+    if (
+        getattr(input, "paging", False) or ctx.actual_work.get("identifier_pinned")
+    ) and ctx.page_tail:
+        # A weak predecessor can outrank its successor. Give it the
+        # same history check as that successor before discarding it.
+        if mode == "drop" and not chosen and input.include_superseded:
+            kept = {id(h) for h in final_hits}
+            ctx.page_tail[:0] = [h for h in window if h.superseded_by and id(h) not in kept]
+        ctx.page_tail = _apply_min_similarity_floor(
+            ctx.page_tail,
+            floor,
+            top_k=len(ctx.page_tail),
+            mode=mode,
+            chosen=chosen,
+            beside=final_hits,
+        )
     # Computed-evidence injection: a computed scalar rides results[] as the
     # first row, before the abstain/calibration block so confidence accounts
     # for it. Two legs in precedence order:

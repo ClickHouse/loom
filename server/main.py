@@ -124,11 +124,14 @@ async def _shutdown_drains(lease: Any, supervisor: Any, emitter: Any) -> None:
         # The publication lanes end their passes and give up their slots.
         await pg_lanes.stop()
         await boot.drain_writes()
-        # The judge emits a cost event and posts scores: it stops before the
-        # emitter and the score queue drain, and both before the HTTP clients close.
+        # The judges emit cost events and the retrieval judge posts scores: they stop
+        # before the emitter and the score queue drain, and both before the HTTP clients
+        # close.
+        from server.assistant.app import answer_judge
         from server.observability import langfuse_scores, retrieval_judge
 
         await retrieval_judge.stop()
+        await answer_judge.stop()
         await langfuse_scores.drain(timeout_s=5.0)
         # Counted from the drains' start, so the emitter and the clients below
         # still close in the budget.
@@ -281,8 +284,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     emitter = get_emitter()
     await emitter.start()
-
     await boot.ensure_default_namespace()
+    await boot.configure_org_directory()
 
     from server.workers import child as _workers_child
 
@@ -341,6 +344,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     )
     # Each process evaluates its own ClickHouse and migrations gates before its first probe.
     await _readiness.run_startup_gates()
+    await boot.log_mirror_readiness()
     boot.build_embedder()
     pg_lanes.start()  # Postgres mode: this process's share of the publication lanes
     if lease.held:
@@ -601,6 +605,10 @@ mcp_server_card.attach(app)
 
 from server.transport.retirement import RetirementMiddleware  # noqa: E402
 
+# Added second to last, so only the retirement middleware, which opens no span, wraps it:
+# in a request no server span holds (the health poll, a sign-in route's tenancy check), no
+# span starts a trace without declaring its origin.
+app.add_middleware(_otel.UnenvelopedRequests)
 app.add_middleware(RetirementMiddleware)
 
 from server.auth import login as _login  # noqa: E402

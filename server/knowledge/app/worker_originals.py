@@ -17,10 +17,10 @@ put of a transcript in Loom's JSON form (`put_transcript`) is converted here too
 
 Every copy is written by `source_worker_turns.write_copy`, as a text put's is, with the
 pages its links point to quoted after its text under the source's unfurl option, and a
-transcript after the speaker suppression and the attribution opt-out
-(`discussion_writes.suppressed_for_write`). A transcript's copy keeps no original: the
-file holds the turns and the names the suppression and the opt-out took out. Nothing
-here logs an address, a name or a title: only ids and codes.
+transcript, as an issue thread's record (`worker_threads`), after the speaker
+suppression and the attribution opt-out (`write_discussion`). A transcript's copy keeps
+no original: the file holds the turns and the names the suppression and the opt-out took
+out. Nothing here logs an address, a name or a title: only ids and codes.
 """
 
 from __future__ import annotations
@@ -28,11 +28,11 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
-from server.auth import machines
-from server.core import admission
+from server.core import admission, instances
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import codes_only
@@ -187,10 +187,36 @@ async def _placed(
     ingested_format: str,
 ) -> tuple[turns.Turn, turns.Copy] | Answer:
     """Where a put of an original or a transcript writes its copy, and the copy but for
-    its text, writing nothing: `unchanged` for an address the exclusion list names, then
-    `access_missing`, then `unchanged` for an upload the source's retention or first-run
-    window keeps out (`kept_by_controls`). The turn is `put_home`'s, with its mirror for a
-    list."""
+    its text, writing nothing: as `admit` answers, then `copy_of`."""
+    admitted = await admit(turn, input, checked, now, fmt=fmt)
+    if isinstance(admitted, Answer):
+        return admitted
+    return admitted.turn, await copy_of(admitted, input, checked, ingested_format=ingested_format)
+
+
+class Admitted(NamedTuple):
+    """A put its source lets in: its turn (`put_home`'s, with its mirror for a list), its
+    copy's address and home, and the list the copy stores."""
+
+    turn: turns.Turn
+    uri: str
+    home: str
+    access: access_list.AccessList | None
+
+
+async def admit(
+    turn: turns.Turn,
+    input: KnowledgeSourceWorkerPutInput,
+    checked: turns.Upload,
+    now: datetime,
+    *,
+    fmt: str,
+) -> Admitted | Answer:
+    """Where a put of an original, a transcript or an issue thread's record
+    (`worker_threads`) writes its copy, reading nothing of its payload and writing
+    nothing: `unchanged` for an address the exclusion list names, then `access_missing`,
+    then `unchanged` for an upload the source's retention or first-run window keeps out
+    (`kept_by_controls`)."""
     src = turn.src
     uri = copy_uri(src, input.document_id)
     if await turns.excluded(turn, assigned_uri(src.source_id, input.document_id)):
@@ -203,29 +229,42 @@ async def _placed(
     # As a put answers it: a copy past retention is left to the governance pass. A
     # mirrored source takes no retention, so nothing reads its mirror outside the scope.
     if retention_governed(src) and await turns.kept_by_controls(
-        turn, checked.date, held=await turns.holds_copy(src, home, uri, input.moved_from)
+        turn,
+        checked.date,
+        copy_held=functools.partial(turns.holds_copy, src, home, uri, input.moved_from),
     ):
         await turns.admitted(turn, uri)
         return Answer(status="unchanged", source_uri=uri, format=fmt)
+    return Admitted(turn, uri, home, access)
+
+
+async def copy_of(
+    admitted: Admitted,
+    input: KnowledgeSourceWorkerPutInput,
+    checked: turns.Upload,
+    *,
+    ingested_format: str,
+) -> turns.Copy:
+    """The copy an admitted put writes, but for its text: its title, tags and metadata
+    from `checked` (`upload_fields`)."""
     tags, metadata = turns.upload_fields(
-        turn,
+        admitted.turn,
         input,
         checked,
-        uri,
-        await catalog_tags.wanted_for(turn.src),
+        admitted.uri,
+        await catalog_tags.wanted_for(admitted.turn.src),
         ingested_format=ingested_format,
     )
-    copy = turns.Copy(
-        uri=uri,
-        home=home,
+    return turns.Copy(
+        uri=admitted.uri,
+        home=admitted.home,
         title=checked.title,
         text="",
         revision=input.revision,
         tags=tags,
         metadata=metadata,
-        access=access,
+        access=admitted.access,
     )
-    return turn, copy
 
 
 async def _refresh(
@@ -275,7 +314,7 @@ async def _refresh(
     sections = Sections.from_json(live.unfurl_json, live.content)
     own = sections.item_text(live.content) if sections is not None else live.content
     address = assigned_uri(src.source_id, input.document_id)
-    if (kept := await _keep_out(plan, address, own)).held:
+    if (kept := await _keep_out(turn, copy, address, own)).held:
         return _answer("unchanged", plan, source_uri=copy.uri)
     stored = json_object(live.metadata)
     reading = {key: stored[key] for key in turns.READING_KEYS if key in stored}
@@ -294,7 +333,7 @@ async def _refresh(
     return _written(plan, status)
 
 
-def _written(plan: Plan, status: turns.CopyStatus) -> Answer:
+def _written(plan: Plan, status: turns.CopyStatus | Literal["too_large"]) -> Answer:
     """A put's answer for what `write_copy` did."""
     uri = plan.copy.uri if status in ("stored", "unchanged") else ""
     return _answer(status, plan, source_uri=uri)
@@ -319,7 +358,7 @@ async def _unserved(plan: Plan, input: KnowledgeSourceWorkerPutInput) -> _Served
     fmt, size = plan.fmt, input.size_bytes
     try:
         if plan.kind == "media":
-            if not await machines.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
+            if not await instances.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
                 return _Served(_answer("no_extractor", plan))
             route = await extractors.media_route(fmt, input.media_type)
             if route is None:
@@ -520,7 +559,7 @@ async def _extract_document(
     if len(rendered.content.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
         return _answer("too_large", plan)
     address = assigned_uri(src.source_id, input.document_id)
-    if (kept := await _keep_out(plan, address, rendered.content)).held:
+    if (kept := await _keep_out(plan.turn, copy, address, rendered.content)).held:
         return _answer("unchanged", plan, source_uri=copy.uri)
     hidden = hidden_text.HiddenMarks(rendered.spans, artifact.attrs.get("hidden_checked") is True)
     # How much of the file the text holds, as a sync's extracted copy records it, so a
@@ -549,12 +588,11 @@ async def _stored(plan: Plan, upload: dict[str, Any]) -> blobs.Stored | Answer:
     return _answer("upload_required", plan) if stored is None else stored
 
 
-async def _keep_out(plan: Plan, address: str, text: str) -> turns.KeepOut:
+async def _keep_out(turn: turns.Turn, copy: turns.Copy, address: str, text: str) -> turns.KeepOut:
     """A person erasure's keep-out read for this version under the copy's title, its
     document at the namespace address `address` (`turns.keep_out`, which retires a copy it
     holds): a put whose version it holds answers `unchanged` and its document leaves the
     turn's record, as a text put's does."""
-    turn, copy = plan.turn, plan.copy
     kept = await turns.keep_out(turn, address, copy.uri, copy.title, text)
     if kept.held:
         await turns.admitted(turn, copy.uri)
@@ -702,14 +740,10 @@ async def _write_converted(
     declared: write_labels.Declared,
     now: datetime,
 ) -> Answer:
-    """A converted transcript written as the copy: after the speaker suppression and the
-    attribution opt-out (`discussion_writes.suppressed_for_write`; a rule that cannot be
-    read answers 503 and the worker sends the document again later), with its turn map
-    and no original."""
+    """A converted transcript written as the copy, with its turn map and no original
+    (`write_discussion`)."""
     note_budget_shape("transcript")
-    turn, copy = plan.turn, plan.copy
-    if len(converted.text.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
-        return _answer("too_large", plan)
+    copy = plan.copy
     meta = ItemMeta(
         item_id=input.document_id,
         address=copy.uri,
@@ -719,31 +753,57 @@ async def _write_converted(
         starts_at=converted.turn_map.item_time,
     )
     item = DiscussionItem(meta, copy.title, converted.text, converted.turn_map, {})
+    return _written(plan, await write_discussion(plan.turn, copy, item, declared, now))
+
+
+async def write_discussion(
+    turn: turns.Turn,
+    copy: turns.Copy,
+    item: DiscussionItem,
+    declared: write_labels.Declared,
+    now: datetime,
+    *,
+    op: str = turns.WORKER_PUT,
+    unfurl_by: Callable[[], float] | None = None,
+) -> turns.CopyStatus | Literal["too_large"]:
+    """`item`, a transcript, an issue thread or an email thread's part with its turn map,
+    written by `op` as `copy`, the source's copy of the document `item` names (a part's
+    own id): `too_large` past the live text bound, then, after the speaker suppression
+    and the attribution opt-out (`discussion_writes.suppressed_for_write`; a rule that
+    cannot be read answers 503 and the worker sends the document again later),
+    `unchanged` for a version a person erasure's keep-out holds, then as `write_copy`
+    answers, its pages fetched under a put batch's deadline (`unfurl_by`)."""
+    if len(item.text.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
+        return "too_large"
     try:
         suppressed = await discussion_writes.suppressed_for_write(turn.src, item)
     except _RULES_UNREAD_ERRORS as e:
         raise BackendUnavailableError(RULES_UNREAD) from e
     written = suppressed.result.item
-    address = assigned_uri(turn.src.source_id, input.document_id)
-    if (kept := await _keep_out(plan, address, written.text)).held:
-        return _answer("unchanged", plan, source_uri=copy.uri)
+    address = assigned_uri(turn.src.source_id, item.meta.item_id)
+    if (kept := await _keep_out(turn, copy, address, written.text)).held:
+        return "unchanged"
     status = await turns.write_copy(
-        await turns.turn_writer(turn, declared, now),
+        await turns.turn_writer(turn, declared, now, op=op, unfurl_by=unfurl_by),
         copy._replace(text=written.text),
         quoting=(address, kept.erased),
         turn_map=written.turn_map,
     )
     if status == "stored":
         await discussion_writes.after_written(turn.src, copy.uri, suppressed)
-    return _written(plan, status)
+    return status
 
 
 __all__ = [
     "RULES_UNREAD",
+    "Admitted",
     "Plan",
+    "admit",
+    "copy_of",
     "original_home",
     "probe",
     "put",
     "put_original",
     "put_transcript",
+    "write_discussion",
 ]

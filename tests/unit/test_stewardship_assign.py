@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 import server.auth.bearer as bearer
 import server.transport._common as transport_common
+from server.auth import revocation
 from server.core import label_scope, pg
 from server.core.datetimes import as_aware_utc
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
@@ -48,6 +49,8 @@ SHA = "a" * 64
 STAMP = {"assigned_at"}
 # The store's insert, kept before a fixture puts the in-memory table in its place.
 INSERT_EVENT = store.insert_event
+# The revocation check, kept before the `world` fixture puts its set in its place.
+REVOKED_ANY_CASE = revocation.revoked_outright_any_case
 
 
 def _identity_key(row: dict[str, Any]) -> tuple[str, ...]:
@@ -72,7 +75,10 @@ def _label_head(
     `label_heads_by_identity_keys` reads it: its identity, version and label columns,
     and its deletion with `include_tombstoned`, never its value."""
     fields = _LABEL_HEAD + (("tombstoned_at",) if include_tombstoned else ())
-    return dict(zip(_IDENTITY, key, strict=True)) | {c: row.get(c) for c in fields}
+    values = dict(zip(_IDENTITY, key, strict=True)) | {c: row.get(c) for c in fields}
+    if include_tombstoned:
+        values["expired"] = row.get("expired", False)
+    return values
 
 
 class _World:
@@ -505,6 +511,27 @@ async def test_assign_refuses_a_revoked_steward(world: _World) -> None:
     assert refused.value.message == f"{ANA} cannot sign in; name another steward"
 
 
+async def test_a_steward_scim_revoked_with_a_capital_sigma_is_refused_until_released(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SCIM's revocation of `Σ-team` in this process's snapshot refuses the steward, stored
+    lower-cased as `σ-team`, and reports it revoked; SCIM's release admits it again."""
+    monkeypatch.setattr(revocation, "revoked_outright_any_case", REVOKED_ANY_CASE)
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset())
+    monkeypatch.setattr(revocation, "_revoked_folded", frozenset())
+    monkeypatch.setattr(revocation, "_revoked_before", {})
+    monkeypatch.setattr(revocation, "_recent", [])
+    world.roles["σ-team"] = Role.WRITER
+    standing = app._Standing(ORG, {"σ-team": Role.WRITER}, frozenset())
+    revocation._apply_locally(revocation.SCIM_PREFIX + "Σ-team", None)
+    with pytest.raises(ValidationError, match="σ-team cannot sign in"):
+        await _assign(steward="Σ-team", review_every_days=90)
+    assert standing.problem("σ-team") == "steward_revoked"
+    revocation._apply_locally(revocation.SCIM_PREFIX + "Σ-team", 2_000_000_000)  # released
+    assert standing.problem("σ-team") is None
+    assert (await _assign(steward="Σ-team", review_every_days=90)).changed
+
+
 async def test_assign_names_a_live_group_and_refuses_an_empty_or_unknown_one(world: _World) -> None:
     world.groups["empty"] = []
     for group in ("group:empty", "group:unknown"):
@@ -925,7 +952,7 @@ class Postgres:
         self.published = 8
         self.ch = RecordingCH().on("FROM loom.memory FINAL", self._rows)
         monkeypatch.setattr(pg, "enabled", lambda: True)
-        monkeypatch.setattr(pg_memory, "heads_by_keys", self._heads_by_keys)
+        monkeypatch.setattr(pg_memory, "served_key_heads", self._served_key_heads)
         monkeypatch.setattr(pg_memory, "barrier", self._nothing_behind)
         monkeypatch.setattr(pg_memory, "label_heads_by_identity_keys", self._label_heads)
         monkeypatch.setattr(app, "live_revisions", self._live_revisions)
@@ -940,6 +967,9 @@ class Postgres:
     def _row(self) -> dict[str, Any]:
         return {
             "memory_key": self.key,
+            "namespace": next(
+                (k[1] for k, h in self.heads.items() if h["version"] == self.published), NS
+            ),
             "id": "00000000-0000-0000-0000-0000000000a1",
             "version": self.published,
             "sensitivity": "low",
@@ -952,6 +982,26 @@ class Postgres:
             "source_class": "asserted",
             "updated_at": datetime(2026, 1, 1),
             "status": "active",
+        }
+
+    async def _served_key_heads(
+        self,
+        org: str,
+        ids: Sequence[tuple[str, ...]],
+        *,
+        label: label_scope.LabelScope,
+        include_tombstoned: bool,
+        **_: Any,
+    ) -> dict[tuple[str, ...], dict[str, Any]]:
+        """The live head the test caller can read under either name of the key."""
+        assert not include_tombstoned
+        return {
+            k[2:]: {**head, "memory_id": self._row()["id"], "org": org, "memory_key": k[-1]}
+            for k, head in self.heads.items()
+            if k[0] == org
+            and k[2:] in ids
+            and head.get("tombstoned_at") is None
+            and label_scope.admits(head, label)
         }
 
     async def _heads_by_keys(

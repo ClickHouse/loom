@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.knowledge.domain.drafts import OpenDraft
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND, LIVE_OPERATION_DRAFT_KIND
 
 # The roles a kind may be listed at, lowest first; a caller lists a kind whose role is
 # not above its own.
@@ -59,13 +59,16 @@ ENTITY_SUGGESTION = "entity_suggestion"
 # The kind of the agents' document drafts waiting for a person, listed by the knowledge
 # plane.
 DOCUMENT_DRAFT = "document_draft"
-# The kind of the meeting and chat decisions no person confirmed yet, listed as
+# The kind of the decisions of meetings and threads no person confirmed yet, listed as
 # `decision.review_queue` lists them by default.
 DISCUSSION_DECISION = "discussion_decision"
+# The kind of the open decisions whose owner's account was deactivated or removed
+# (`server.memory.app.decision_owners`): one entry a person and namespace.
+DECISION_OWNER_INACTIVE = "decision_owner_inactive"
 # The kind of the rows stored as a duplicate of another live row.
 DUPLICATE = "duplicate"
 # The kind of the candidates a seeder proposed for promotion, but the curator's drafted
-# answers, which are a kind of their own.
+# answers and the proposed live operations, which are kinds of their own.
 LEARNING = "learning"
 # The kind of the pending link and kind suggestions the suggestion pass made
 # (`server.memory.app.link_suggestions`).
@@ -82,6 +85,30 @@ CHANNEL_PROPOSED = "channel_proposed"
 # The kind of the source extractor versions whose links serve as leads until their audit
 # passes, listed by the knowledge plane: one entry a version.
 EXTRACTOR_AUDIT_DUE = "extractor_audit_due"
+# The kind of the labels people gave assistant answers that wait for the home namespace's
+# admins, listed by the assistant plane: one entry a run and labeler.
+ANSWER_REPORT = "answer_report"
+
+# The kind of a run's labelled rows, or its Declared complete writes, in a target that asks
+# for review (`declassify_review`), listed by `server.memory.app.labelled_list`: one entry
+# a run and target. Its target kind is `labelled_rows` or `declared_complete`, its target
+# key the target and its ref the run.
+LABELLED_OUTPUT = "labelled_output"
+# The kinds of the publication requests of kept rows, listed by
+# `server.memory.app.publish_requests`: one entry a request, its target kind
+# `publication_request`, its target key the row's memory id and its ref the request. A
+# holder's open requests to the namespace (`publication_requested`), and a person's
+# declined requests of rows kept in it (`publication_declined`).
+PUBLICATION_REQUESTED = "publication_requested"
+PUBLICATION_DECLINED = "publication_declined"
+# The kinds of the rows that read for nobody, listed by `server.memory.app.items_gone` to
+# the people who may delete them, each settled by `memory.delete_unreadable`: a row whose
+# label carries an item that left Loom (`label_item_gone`), one entry a row, its target
+# kind `memory` and its target key and ref the row's id; and a row kept for a person who
+# left (`kept_person_inactive`), one entry a row named the same way, the person's first
+# entry counting the person's rows in `open_count`.
+LABEL_ITEM_GONE = "label_item_gone"
+KEPT_PERSON_INACTIVE = "kept_person_inactive"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -223,6 +250,19 @@ KINDS: tuple[Kind, ...] = (
         listing_role="admin",
     ),
     Kind(
+        kind=ANSWER_REPORT,
+        reason=(
+            "A person labelled an assistant answer wrong, partly correct or unsure and wrote a "
+            "note. A namespace admin reads the label in Review queue, Reports, Answers, opens "
+            "the reports of the items the answer cited, and closes it; only an admin who "
+            "reads every namespace the answer read reads the note and closes it."
+        ),
+        settle_op="assistant.feedback.close",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind="stale_verification",
         reason=(
             "The row's verification went stale: its content changed after someone "
@@ -250,16 +290,36 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=DISCUSSION_DECISION,
         reason=(
-            "A decision mined from a meeting or a chat conversation in the last 30 days waits "
-            "for a person: readers are served it as unconfirmed. A writer of the namespace "
-            "confirms it, corrects it or marks it wrong, and a person who took part in the "
-            "conversation confirms it with read access. The count can hold a decision a "
-            "review confirmed moments ago."
+            "A decision of the last 30 days waits for a person: a later statement proposed a "
+            "revision of it, it was mined from a source and no person confirmed it (readers "
+            "are served it as unconfirmed), or no person confirmed its owner or decision "
+            "maker. A writer of the namespace confirms it, corrects it, marks it wrong or "
+            "accepts or declines its revision, and a person who took part in the item it "
+            "was mined from confirms it with read access. The count can hold a decision a "
+            "review settled moments ago."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.
         settle_role="writer",
         row=False,
+    ),
+    Kind(
+        kind=DECISION_OWNER_INACTIVE,
+        reason=(
+            "Open decisions whose owner's account was deactivated or removed wait for a new "
+            "owner: one entry per person and namespace, with the count, whatever the "
+            "decisions' dates, naming the oldest of them. A writer of the namespace reviews "
+            "each one with decision.review. A decision stops counting once its own row "
+            "names another owner, or once it is superseded, rejected, deleted, expired or "
+            "past its stated validity, or its outcome is known; a decision of the same key "
+            "another writer records is a row of its own and leaves it counted."
+        ),
+        settle_op="decision.review",
+        # Above the op's viewer role, which admits a participant for its own conversations.
+        settle_role="writer",
+        row=False,
+        # Listed to the role that settles it: a reader below it is not shown who left.
+        listing_role="writer",
     ),
     Kind(
         kind="proposal",
@@ -336,6 +396,19 @@ KINDS: tuple[Kind, ...] = (
             "The curator drafted an answer to a repeated question or to a missing-knowledge "
             "report from a shared document. It is a candidate, not a fact, and no reader "
             "is served it until an admin accepts or rejects it."
+        ),
+        settle_op="learnings.review",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=LIVE_OPERATION_DRAFT_KIND,
+        reason=(
+            "People ran one statement shape on a live source often enough that Loom "
+            "proposes it as a named operation of the source. No reader can call it until "
+            "an admin approves it into the source's spec, which runs its golden check, or "
+            "rejects it."
         ),
         settle_op="learnings.review",
         settle_role="admin",
@@ -448,6 +521,74 @@ KINDS: tuple[Kind, ...] = (
         listing_role="writer",
     ),
     Kind(
+        kind=LABELLED_OUTPUT,
+        reason=(
+            "A run wrote rows labelled with this namespace, or declared rows complete, into "
+            "a target that asks for review. A holder of the label's declassify role "
+            "declassifies labelled rows; the target's admins or declassify-role holders mark "
+            "a declared-complete run reviewed."
+        ),
+        settle_op="governance.declassify",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=PUBLICATION_REQUESTED,
+        reason=(
+            "A person whose memory was kept for them asks you to publish it to this "
+            "namespace, which you could. Open the memory to preview and publish it, or "
+            "decline the request."
+        ),
+        settle_op="memory.publish_decline",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=PUBLICATION_DECLINED,
+        reason=(
+            "A request to publish a memory kept for you was declined. Ask again, to the same "
+            "namespace or another, from the memory's drawer."
+        ),
+        settle_op="memory.publish_request",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=LABEL_ITEM_GONE,
+        reason=(
+            "A memory whose label carries an item that left Loom: its document was deleted, "
+            "or its source or mirror removed, so no list admits it and nobody reads the "
+            "memory. A memory kept for you is listed to you; a labelled memory, one kept for "
+            "a writer that names no person, and one kept for a person who left, to the "
+            "namespace's admins. Delete it with "
+            "memory.delete_unreadable, which reads none of its content; it reads again once "
+            "the item is shared again with a list that admits its readers."
+        ),
+        settle_op="memory.delete_unreadable",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=KEPT_PERSON_INACTIVE,
+        reason=(
+            "A memory kept in this namespace for a person whose account was deactivated or "
+            "removed, which nobody else reads: one entry per memory, named by its id, the "
+            "person's first entry with the count of the person's memories. An admin of the "
+            "namespace deletes each with memory.delete_unreadable, reading none of its "
+            "content."
+        ),
+        settle_op="memory.delete_unreadable",
+        # Above the op's viewer role: only an admin deletes another person's kept memory.
+        settle_role="admin",
+        row=False,
+        # Listed to the role that settles it: a reader below it is not shown who left.
+        listing_role="admin",
+    ),
+    Kind(
         kind=NAMES_REPLACED,
         reason=(
             "The memory names something a replaced or set-aside decision was about. Read the "
@@ -461,10 +602,13 @@ KINDS: tuple[Kind, ...] = (
 )
 
 # The kinds that count a caller below admin less than an admin: only its own corrections
-# and questions, and no drafted definition among the learnings, as `learnings.list` shows
-# none below admin. A stored count is an admin's read, so `finding_history.shown_worklist`
-# shows it to an admin alone.
-NARROWED_BELOW_ADMIN: frozenset[str] = frozenset({"correction", LEARNING, "question"})
+# and questions, no drafted definition among the learnings, as `learnings.list` shows
+# none below admin, only the labelled outputs whose declassify role it holds, and only the
+# memories kept for it among those whose items left. A stored
+# count is an admin's read, so `finding_history.shown_worklist` shows it to an admin alone.
+NARROWED_BELOW_ADMIN: frozenset[str] = frozenset(
+    {"correction", LABEL_ITEM_GONE, LABELLED_OUTPUT, LEARNING, "question"}
+)
 
 # What the served count holds, said once on every answer.
 SERVED_COVERS = (
@@ -610,14 +754,17 @@ class Listed:
 @dataclass(frozen=True)
 class Entry:
     """One waiting thing that is not a memory row. It holds no value or text of the
-    thing it names, and no count but an entity kind's open suggestions."""
+    thing it names, and no count but an entity kind's open suggestions or a decision
+    kind's open decisions, in `open_count`."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
     # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `extractor` (a source extractor
-    # version; its key is `<source>/<id>@<version>`) or `entity_kind` (its key is the
-    # kind).
+    # version; its key is `<source>/<id>@<version>`), `live_source` (its key is the live
+    # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
+    # its key is the run id), or `labelled_rows` or `declared_complete` (its key is the
+    # target).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.
@@ -658,7 +805,10 @@ class Entry:
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None
-    # Under `ENTITY_SUGGESTION`, the kind's open suggestions; None under every other kind.
+    # Under `ENTITY_SUGGESTION`, the kind's open suggestions; under
+    # `DECISION_OWNER_INACTIVE`, the person's open decisions; under `KEPT_PERSON_INACTIVE`,
+    # on the person's first entry, the rows kept for the person; None under every other
+    # kind and on the person's other entries.
     open_count: int | None = None
 
 

@@ -194,6 +194,9 @@ _ALLOWLISTED = "an allowlisted Org/repo, refused by pattern with its position"
 EXCEPTIONS = {
     "CodeRepoAddInput.repo": _REGISTERS,
     "CodeRepoRemoteBranchesInput.repo": _REGISTERS,
+    "CodeRepoUpdateInput.repo": (
+        "refused when named (REMOVE_AND_ADD) with a text that holds no part of it: never read"
+    ),
     "TrackerSourceNamespaceSpec.repos": _ALLOWLISTED,
     "TrackerSourceInspectInput.repos": _ALLOWLISTED,
     "ConversationSearchInput.repo": (
@@ -206,6 +209,7 @@ UNTYPED_OPTIONS = {
     "tracker-feed configure": _TRACKER,
     "tracker-feed sync": _TRACKER,
     "tracker-feed documents": _TRACKER,
+    "tracker-feed retention": "a configured owner/name, refused without its value",
 }
 
 

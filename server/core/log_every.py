@@ -22,8 +22,12 @@ class LogEvery:
         """Count one event of `kind`; the counts since the last line when a line is due
         now, else None."""
         self._since[kind] += 1
-        now = time.monotonic()
-        if self.logged_at is not None and now - self.logged_at < self.every_s:
+        if self.logged_at is not None and time.monotonic() - self.logged_at < self.every_s:
             return None
-        since, self._since, self.logged_at = self._since, Counter(), now
+        return self.flush()
+
+    def flush(self) -> Counter[str]:
+        """The counts since the last line, for a line written now whatever the interval:
+        a caller that stops counting logs what is still held."""
+        since, self._since, self.logged_at = self._since, Counter(), time.monotonic()
         return since

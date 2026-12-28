@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from server.knowledge.api.models_sources import KnowledgeSourceCheckInput
+from server.knowledge.app import catalog_admin
 from server.knowledge.app import sources as app
 from tests.unit.github_issues_fake import INSTALLATION, FakeGitHub, credential
 from tests.unit.test_knowledge_source_github import (
@@ -80,6 +81,23 @@ def test_an_add_answers_the_same_lines_and_check_names_them_again(
     checked = _check()
     assert checked.reachable and [c.name for c in checked.checks] == STEPS
     assert {c.outcome for c in checked.checks} == {"passed"}
+
+
+# Fails when the check's mode line reads an empty card, so it names index while the
+# card's terms forbid copies.
+def test_check_names_the_mode_the_card_s_terms_leave(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(key)))
+    forbidden = json.dumps({"storage": "forbidden", "bounded_days": None, "note": ""})
+
+    async def stored_card(src: Any) -> dict[str, Any]:
+        return {"terms_override": forbidden}
+
+    monkeypatch.setattr(catalog_admin, "stored_card", stored_card)
+    mode = _check().checks[-1]
+    assert (mode.name, mode.outcome) == ("mode", "attention")
+    assert mode.detail != INDEX and "below index" in mode.detail
 
 
 def test_an_installation_that_may_write_issues_is_refused_at_its_permissions_line(

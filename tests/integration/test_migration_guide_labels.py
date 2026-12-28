@@ -1,6 +1,5 @@
-"""The labels examples of docs/guides/migrate-agent-framework.md (`stage_one`, `stage_two`,
-`publish_unlabelled`) run as shipped by bot x of `label_world`, on a client built with
-`require_write_labels`.
+"""The labels examples of docs/guides/migrate-agent-framework.md (`stage_one`, `stage_two`)
+run as shipped by bot x of `label_world`, on a client built with `require_write_labels`.
 
 Stage one reads the restricted namespace `r1` under its run and writes its ledger into the
 company-wide `c`, labelled with `r1`. Stage two, a new client, begins its run under stage
@@ -16,7 +15,6 @@ label. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -44,7 +42,7 @@ SUMMARY = "Summary: the export retry policy pages the data team after the third 
 
 
 @pytest_asyncio.fixture
-async def seeded(world: World) -> AsyncIterator[World]:
+async def seeded(world: World) -> World:
     """The world with one document in `r1` the query finds, written by a writer of `r1`."""
     from server.auth.jwt import mint_token
 
@@ -68,7 +66,7 @@ async def seeded(world: World) -> AsyncIterator[World]:
         "/v1/knowledge.add", json=doc, headers={"Authorization": f"Bearer {owner}"}
     )
     assert r.status_code == 200, r.text[:300]
-    yield world
+    return world
 
 
 def _agent(world: World, transport: httpx.AsyncBaseTransport | None = None) -> Agent:
@@ -139,8 +137,11 @@ async def test_an_empty_label_after_a_read_is_refused(seeded: World) -> None:
     async with _agent(seeded) as agent:
         run_id = (await agent.client.run.begin({"goal": "publish"}))["run_id"]
         await agent.client.knowledge.search({"namespace": "r1", "query": QUERY}, run_id=run_id)
+        # An empty label declares content from outside Loom, which this run is not.
         with pytest.raises(ValidationError) as refused:
-            await example.publish_unlabelled(agent, SUMMARY_URI, SUMMARY, run_id=run_id)
+            await agent.client.knowledge.upsert(
+                {"source_uri": SUMMARY_URI, "content": SUMMARY, "labels": []}, run_id=run_id
+            )
         got = await agent.client.knowledge.get({"source_uri": SUMMARY_URI})
     err = refused.value
     assert err.status == 422

@@ -3,7 +3,6 @@ counts `list` names: what each run sends, prints and exits with, against a fake 
 
 from __future__ import annotations
 
-import argparse
 import json
 import shlex
 from typing import Any
@@ -11,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.cli import knowledge_source as cli
+from tests.unit.knowledge_source_cli import run_source
 
 HASH = "c3" * 32
 ASSIGN = ["assign", "--namespace", "docs", "--org", "acme", "--name", "notes"]
@@ -34,19 +34,13 @@ PREVIEW = {
 }
 
 
-def _run(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser()
-    cli.register_knowledge_source_cli(parser.add_subparsers())
-    args = parser.parse_args(["source", *argv, "--server-url", "http://x", "--token", "t"])
-    return int(args.func(args))
-
-
 class _Server:
     """Answers `post_op` as a server would: an assignment refused with `refusal` when one
     is set, and a preview answered `PREVIEW`. Keeps each request."""
 
     def __init__(self, refusal: dict[str, Any] | None = None) -> None:
         self.refusal = refusal
+        self.answer: dict[str, Any] = {"switch": "widen"}
         self.requests: list[tuple[str, dict[str, Any]]] = []
 
     def __call__(self, url: str, op: str, request: dict[str, Any], *_: Any) -> Any:
@@ -55,7 +49,7 @@ class _Server:
             return 200, dict(PREVIEW)
         if self.refusal is not None:
             return 409, {"detail": self.refusal}
-        return 200, {"name": "notes", "source_id": PREVIEW["source_id"], "switch": "widen"}
+        return 200, {"name": "notes", "source_id": PREVIEW["source_id"], **self.answer}
 
 
 @pytest.fixture
@@ -65,19 +59,20 @@ def server(monkeypatch: pytest.MonkeyPatch) -> _Server:
     return fake
 
 
+@pytest.mark.parametrize("switch", [[], ["--mining"], ["--no-mining"]])
 def test_a_widening_without_its_hash_prints_the_preview_and_the_confirming_command(
-    server: _Server, capsys: pytest.CaptureFixture[str]
+    server: _Server, capsys: pytest.CaptureFixture[str], switch: list[str]
 ) -> None:
     """Fails when a widening refused `preview_required` exits other than 2, prints the
     refusal before what it widens, does not print the preview as JSON, or prints a
-    confirming command that does not send the same flags and the preview's hash. The one
-    assignment sent was refused, so nothing is written."""
+    confirming command that does not send the same flags, the mining switch included, and
+    the preview's hash. The one assignment sent was refused, so nothing is written."""
     server.refusal = {
         "code": "PRECONDITION_FAILED",
         "message": "widening needs a preview",
         "reason": "preview_required",
     }
-    assert _run([*ASSIGN, "--access", "namespace"]) == 2
+    assert run_source([*ASSIGN, "--access", "namespace", *switch]) == 2
     out, err = capsys.readouterr()
     assert [op for op, _ in server.requests] == [
         "knowledge.source.worker_assign",
@@ -99,6 +94,22 @@ def test_a_widening_without_its_hash_prints_the_preview_and_the_confirming_comma
     assert words[words.index("--preview-sha256") + 1] == HASH
     assert words[words.index("--access") + 1] == "namespace"
     assert words[words.index("--item") + 1] == "page-1"
+    assert [w for w in words if w in ("--mining", "--no-mining")] == switch
+
+
+@pytest.mark.parametrize("ignored", [False, True])
+def test_a_first_assignment_prints_the_switch_only_when_the_server_stored_it(
+    server: _Server, capsys: pytest.CaptureFixture[str], ignored: bool
+) -> None:
+    """Fails when the call that makes the source does not print the switch `--mining`
+    sent, or when an older server that names `mine_decisions` in `ignored_args`, and so
+    stored no switch, gets that line beside its not-applied one or exits other than 1."""
+    server.answer = {"created": True, "ignored_args": ["mine_decisions"] if ignored else []}
+    assert run_source([*ASSIGN, "--mining"]) == (1 if ignored else 0)
+    assert server.requests[0][1]["mine_decisions"] is True
+    err = capsys.readouterr().err
+    assert ("Decision mining: on (set by you)" in err) is not ignored
+    assert ("mine_decisions" in err) is ignored
 
 
 def test_a_changed_preview_says_to_preview_again_and_exits_2(
@@ -111,7 +122,7 @@ def test_a_changed_preview_says_to_preview_again_and_exits_2(
         "message": "changed",
         "reason": "preview_changed",
     }
-    assert _run([*ASSIGN, "--access", "namespace", "--preview-sha256", HASH]) == 2
+    assert run_source([*ASSIGN, "--access", "namespace", "--preview-sha256", HASH]) == 2
     assert server.requests[0][1]["preview_sha256"] == HASH
     assert len(server.requests) == 1
     assert capsys.readouterr().err.strip() == (
@@ -124,7 +135,7 @@ def test_another_refusal_prints_its_line_and_exits_1(
 ) -> None:
     """Fails when a refusal other than a widening's is read as one."""
     server.refusal = {"code": "SOURCE_RETIRING", "message": "still being retired"}
-    assert _run([*ASSIGN, "--access", "mirrored"]) == 1
+    assert run_source([*ASSIGN, "--access", "mirrored"]) == 1
     assert len(server.requests) == 1
     assert "SOURCE_RETIRING" in capsys.readouterr().err
 
@@ -134,12 +145,12 @@ def test_a_dry_run_prints_the_switch_and_its_hash(
 ) -> None:
     """Fails when a dry run of a widening does not name it, its counts and its hash, or
     does not exit 0; and when an assign without --access sends one."""
-    assert _run([*ASSIGN, "--access", "namespace", "--dry-run"]) == 0
+    assert run_source([*ASSIGN, "--access", "namespace", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "This widens who reads the copies" in out
     assert f"preview_sha256: {HASH}" in out
     assert "--preview-sha256" in out and "Nothing was written." in out
-    assert _run([*ASSIGN, "--dry-run"]) == 0
+    assert run_source([*ASSIGN, "--dry-run"]) == 0
     assert "access" not in server.requests[-1][1]
 
 
@@ -149,17 +160,17 @@ def test_the_identity_options_are_sent_only_when_given(
     """Fails when `--identity-stream` or `--identity-kind` is not sent to the assignment
     and its preview, when an assign without them sends either (an assigned source keeps
     its own), or when a confirming command drops them."""
-    assert _run([*ASSIGN, "--identity-stream", "--identity-kind", "staff"]) == 0
+    assert run_source([*ASSIGN, "--identity-stream", "--identity-kind", "staff"]) == 0
     assert server.requests[-1][1]["identity_stream"] is True
     assert server.requests[-1][1]["identity_kind"] == "staff"
-    assert _run([*ASSIGN, "--no-identity-stream", "--dry-run"]) == 0
+    assert run_source([*ASSIGN, "--no-identity-stream", "--dry-run"]) == 0
     assert server.requests[-1][0] == "knowledge.source.worker_assign_preview"
     assert server.requests[-1][1]["identity_stream"] is False
     assert "identity_kind" not in server.requests[-1][1]
-    assert _run(ASSIGN) == 0
+    assert run_source(ASSIGN) == 0
     assert {"identity_stream", "identity_kind"}.isdisjoint(server.requests[-1][1])
     capsys.readouterr()
-    assert _run([*ASSIGN, "--access", "namespace", "--identity-stream", "--dry-run"]) == 0
+    assert run_source([*ASSIGN, "--access", "namespace", "--identity-stream", "--dry-run"]) == 0
     (confirm,) = [
         line for line in capsys.readouterr().out.splitlines() if line.startswith("To confirm: ")
     ]
@@ -172,10 +183,10 @@ def test_the_owner_fields_are_sent_only_when_given(
     """Fails when a run without --owner-webhook or --derived sends either, which would
     clear what the source's card holds, when one with them sends other values, or when
     the confirming command a dry run prints leaves them out."""
-    assert _run([*ASSIGN, "--dry-run"]) == 0
+    assert run_source([*ASSIGN, "--dry-run"]) == 0
     assert not {"owner_webhook", "derived"} & set(server.requests[-1][1])
     sent = [*ASSIGN, "--owner-webhook", "", "--derived", "true", "--access", "namespace"]
-    assert _run([*sent, "--dry-run"]) == 0
+    assert run_source([*sent, "--dry-run"]) == 0
     assert (server.requests[-1][1]["owner_webhook"], server.requests[-1][1]["derived"]) == (
         "",
         True,

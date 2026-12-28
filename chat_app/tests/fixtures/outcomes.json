@@ -40,6 +40,16 @@
     "status": 503
   },
   {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "This namespace's default answer set is longer than the limit of 16; an admin must shorten it.",
+    "outcome": "misconfigured",
+    "reason": "default_namespaces_over_limit",
+    "retry_after_s": null,
+    "row": "default_namespaces",
+    "status": 422
+  },
+  {
     "code": "MODEL_CALLS_DISABLED",
     "in_stream": false,
     "next_step": "Answers are switched off right now.",

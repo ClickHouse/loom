@@ -82,22 +82,23 @@ namespace the caller cannot read.
   namespaces the caller reads, at most 100 of them, the search's own limit; past it,
   `query.namespaces_unsearched` counts the ones left out. The query is the item's title
   and body, the caller's text and frames, at most 4,000 characters. The search keeps to
-  the families' source kinds and, with an item, to documents created no later than it.
-  It sends no literal pass, no query rewrite, no reranker, no preference and no
-  similarity floor, folds copies, keeps one hit per document and asks for twice the items
-  requested and one, at most `search_top_k_max`. The hits stay in their order when they
-  are items of a requested family in the binding's containers, other than the query item.
-  Each item's `why` is `["search"]` and its `distance` null; its `score` is 1 / (60 + its
+  the families' source kinds and, with an item, to documents created no later than it. It
+  sends no literal pass, no query rewrite, no reranker, no preference and no similarity
+  floor, folds copies, keeps one hit per document and asks for twice the items requested
+  and one, at most `search_top_k_max`. The hits stay in their order when they are items
+  of a requested family in the binding's containers, other than the query item. Each
+  item's `why` is `["search"]` and its `distance` null; its `score` is 1 / (60 + its
   rank), the score of the candidate at that rank of one tracker leg. In the fan-out of a
   repository that links this binding and another tracker, it compares with the other
   tracker's candidates that one leg found, and a candidate several legs found can
-  outscore it. `search_score` is the hit's own score. The one leg is `search`, and
-  `query.store` is `loom`. With an issue number, the record is read beside the search as
-  on any binding: each item's `relation` is what the tracker graph records between the
-  query item and it, and `query.record` is that read's status. A search that fails, that
-  its deadline cuts or that skips the knowledge section, or whose items cannot then be
-  read, answers `legs.search: tracker_unavailable` with `tracker_unavailable: true`,
-  never an empty result.
+  outscore it. `search_score` is the hit's own score. The one leg is `search`, which runs
+  whatever `legs` names (a request with `legs: ["vector"]` is answered from Loom's search
+  too), and `query.store` is `loom`. With an issue number, the record is read beside the
+  search as on any binding: each item's `relation` is what the tracker graph records
+  between the query item and it, and `query.record` is that read's status. A search that
+  fails, that its deadline cuts or that skips the knowledge section, or whose items
+  cannot then be read, answers `legs.search: tracker_unavailable` with
+  `tracker_unavailable: true`, never an empty result.
   `incident` is in no family: a request that names it is answered over the others, and
   `query.not_served` lists `incident`.
 
@@ -163,8 +164,9 @@ The answer carries the spec the binding stores, with every default written out:
 `tracker.source.add` refuses a spec with more read namespaces than
 `knowledge_search_max_namespaces`, a mirror, code store or derived namespace, a kind that is
 no source kind or keeps no numbered items (only `github` item addresses end in a number), an
-address outside its kind's, a relation no read namespace registers, and a relation a read
-namespace registers as a derived rule, each with `BAD_STORE_SPEC`.
+address outside its kind's, a decision relation (such as `supersedes`, which only decision
+lineage writes), a relation no read namespace registers, and a relation a read namespace
+registers as a derived rule, each with `BAD_STORE_SPEC`.
 A namespace the caller does not administer answers 403 `AUTH_INSUFFICIENT`, in the words a
 namespace that does not exist gets. A spec of the wrong shape, such as a template that does
 not end with `{number}`, a namespace named twice, an unknown column or table, or two edge
@@ -218,7 +220,8 @@ none is masked. Each tracker op then answers as for a tracker that cannot serve,
 class as far as a note's bound holds them. `knowledge.get`, `knowledge.search` and
 `knowledge.list` serve those items masked, and a grant on the namespace that lists the
 class reads the binding. A class of a read namespace the request does not read refuses
-nothing; declarations or grants that cannot be read refuse the read.
+nothing; declarations or grants that cannot be read refuse the read, and so does a class
+hidden where a role could not be read, with no `field_class_not_granted` note.
 
 A run's record of its reads counts a reply as served from every read namespace and
 readable shadow the caller's scope reads, with every label a row of it may carry, so a
@@ -231,9 +234,13 @@ write the run makes afterwards is labelled from them.
 - **The tracker's own similarity legs.** No worker embeds a binding on Loom's store, and a
   search of item text by the tracker's own legs would scan every item's body: no lexical,
   frame, mention or vector leg reads it, and `tracker.similar` answers from Loom's search.
-  A duplicate check's lexical and frames legs and its error names find nothing on it, a
-  bisect reads no vocabulary and no cause statements from it, and a review brief and a
-  symbol history list no open issue that names a function.
+  A duplicate check's lexical and frames legs and its error names find nothing on it, and
+  its vector leg admits the binding as a read does and answers `not_computed`: it embeds
+  no draft and no item, and reads no vector. A duplicate check asks what the request reads
+  of the binding before its legs, so a request the binding refuses is answered
+  `tracker_unavailable: true` with every leg `tracker_unavailable`, whatever its draft
+  holds. A bisect reads no vocabulary and no cause statements from it, and a review brief
+  and a symbol history list no open issue that names a function.
 - **Credential and mapping operations.** `tracker.source.inspect` and a
   `tracker.source.set_mapping` with neither `store` nor `store_spec` refuse a binding on
   Loom's store with `NOT_EXTERNAL`. Its mapping changes once it is
@@ -259,7 +266,10 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   host document id, so their id follows their address, it refuses 422
   `IDS_FOLLOW_ADDRESSES` and names the count in `ids_follow_addresses`; a sync of their
   source records the ids, or `allow_address_ids: true` accepts them. A dry run answers the
-  filled spec and the count. Any other call refuses `allow_address_ids` with `BAD_INPUT`.
+  filled spec and the count. A `mapping` sent with `store: loom` or a `store_spec` refuses
+  `BAD_INPUT`, `null` included: the binding keeps its mapping for the switch back. Any
+  other call refuses `allow_address_ids` with `BAD_INPUT`, and a call after which the
+  binding reads its external database refuses `store_spec` the same way.
 - **Back to the external database.** `store: external` probes the database the binding
   keeps, with its stored credential, before it switches. An omitted `mapping` keeps the
   stored one; `mapping: null` returns to Loom's views. A binding added on Loom's store
@@ -269,9 +279,12 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   switch back then signs in with it.
 - **What the binding keeps.** Its registry row keeps the other store's settings: on Loom's
   store the external connection, credential and mapping, on the external database the
-  spec. Switching back needs only `store`. On Loom's store the row holds the `repos` and
-  audience containers as Loom's addresses spell them, lower-cased where the kind
-  lower-cases its addresses, as an add on Loom's store does, and keeps the external
+  spec. Switching back needs only `store`. A switch deletes neither the vectors the tracker
+  computed over the external database nor the embedding worker's cursors: no duplicate
+  check reads them while the binding reads Loom's store, and the worker goes on from its
+  cursors once the binding reads the database again. On Loom's store the row holds the
+  `repos` and audience containers as Loom's addresses spell them, lower-cased where the
+  kind lower-cases its addresses, as an add on Loom's store does, and keeps the external
   database's spelling beside them for the switch back. An audience set meanwhile is kept in
   both spellings: a container the namespace already names, as a container or a repository,
   keeps the database's spelling even when sent as the listing spells it, and a new one is

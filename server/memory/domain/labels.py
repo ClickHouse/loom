@@ -20,26 +20,31 @@ the namespaces the removal rules dropped, or the refusal when no label can be co
 A key has one current version across a target and its shadow: `pair_of` splits a key's
 live versions under both names into the one a request is served and the rest, and a
 revision stores the `union` of the label it replaces and its own, held to the width limit
-where it widens the label (`widened`).
+where it widens the label (`widened`). A person's kept version of a key stands beside that
+shared version: the person is served the newer of the two, every other reader the shared
+one, and no write beside it removes it.
 
 A worker derives only from rows `derivable` keeps, and a derived row with text of its own
 carries their removals (`removals_of`).
 
 A read that serves a mirrored document is recorded as item entries (`ItemEntry`) under each
 run that holds it and under the reader's writer identity; `item_evidence` keeps those that
-attribute a write.
+attribute a write. A mirror's namespace entry never joins a label of a write that stores
+content: the items carry what it read, and `decide` settles how such a write is stored
+(`Rule`, `Resolved`): for the target's readers that every item's list admits, in its
+person's own scope, for its writer alone, or refused.
 """
 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
-from server.core import label_scope, naming, set_ids
+from server.core import label_scope, naming
 from server.core.errors import LabelledCopyRefusedError
 from server.core.label_scope import (
     PERSON_ENTRY_PREFIX,
@@ -51,6 +56,7 @@ from server.core.label_scope import (
 )
 from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.label_scope import person_of as person_of
+from server.core.per_item_scope import Rows
 from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, bot_of
 
 WriterRule = Literal["bot", "person"]
@@ -184,8 +190,14 @@ def token_run_key(p: Principal, audience: str) -> str:
 # --- Computing a write's label ------------------------------------------------------------
 
 Declaration = Literal["", "external", "implicit", "complete"]
+# `items_unrecorded`: a write whose mirrors only item entries can carry, while not every
+# live replica records them (`compute`); the app answers it as the fleet gate does.
 RefusalReason = Literal[
-    "derived_from_mirror", "label_too_wide", "derivation_required", "derivation_pending"
+    "derived_from_mirror",
+    "label_too_wide",
+    "derivation_required",
+    "derivation_pending",
+    "items_unrecorded",
 ]
 
 
@@ -194,16 +206,16 @@ class Evidence:
     """What a write's label is computed from, each as label entries ('<ns>#<inc>', or a
     person entry whole): the request run and its parent chain (`run`, only when the run is
     in the writer's family, `run_present`; a person's only where the target labels people's
-    writes), whether a run of it lost reads (`run_incomplete`), and the audiences its reads
-    were made for (`run_audiences`, with those of a cited run of the writer's own family); a
-    bot's token run for the write's delegator and audience (`token_run`); a cited run
-    (`cited_run`, accepted when `cited`), and the audiences of one a companion writer cites
-    (`cited_audiences`); the entries the readable `derived_from` items contribute; the
-    declared `labels` (`declared`, sent when `labels_given`, `[]` included), of which
-    `unread` are those of namespaces the writer does not read; whether that `[]` is an
-    ingest op's own, given only when no run of the write recorded a read (`implicit`); the
-    audience the write is made for (`request_audience`); and `derived_from_complete`
-    (`complete`)."""
+    writes), whether a run of it or the cited run lost reads (`run_incomplete`), and the
+    audiences its reads were made for (`run_audiences`, with those of a cited run of the
+    writer's own family); a bot's token run for the write's delegator and audience
+    (`token_run`); a cited run (`cited_run`, accepted when `cited`), and the audiences of one
+    a companion writer cites (`cited_audiences`); the entries the readable `derived_from`
+    items contribute; the declared `labels` (`declared`, sent when `labels_given`, `[]`
+    included), of which `unread` are those of namespaces the writer does not read; whether
+    that `[]` is an ingest op's own, given only when no run of the write recorded a read
+    (`implicit`); the audience the write is made for (`request_audience`); and
+    `derived_from_complete` (`complete`)."""
 
     run: tuple[str, ...] = ()
     run_recorded: bool = False
@@ -262,45 +274,221 @@ class ItemEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class MirrorRead:
+    """A read row of an access mirror a run record holds: the key that holds it, the
+    mirror, and its first read."""
+
+    key: str
+    mirror: str
+    first_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class ItemEvidence:
-    """The per-item reads that attribute a write (`entries`), whether a key they were
-    gathered under lost item reads (`incomplete`), each mirror a run read with no item
-    entry of it under that run (`mirror_without_items`: a read a build that records no
-    items served), and whether a level held more item entries than were read
-    (`truncated`)."""
+    """The per-item reads that attribute a write (`entries`), and what holds it because
+    reads it may draw on were not all recorded. A run's hold, the cited run's included,
+    lasts as long as the run's record: a run key lost item reads (`incomplete`), or the run
+    read a mirror its record may hold no item of (`mirror_without_items`). The writer
+    identity's lapses as its reads leave `labels_token_run_window_s`: its key lost item
+    reads (`identity_incomplete`), or a bot's token run read a mirror by `unrecorded_until`,
+    the latest a read may have recorded no items, while that time is within the window
+    (`token_unrecorded`). Then whether a level held more item entries than were read
+    (`truncated`), the items of what the write's `derived_from` cites, read by the writer
+    as it writes (`cited`): a mirrored copy, and the items a cited row's label carries, and
+    whether every live replica records item entries (`recorded`): only then do they stand
+    in for the mirrors the write's runs read (`compute`'s `items_recorded`), and only then
+    is a mirror named."""
 
     entries: tuple[ItemEntry, ...] = ()
     incomplete: bool = False
     mirror_without_items: tuple[str, ...] = ()
+    identity_incomplete: bool = False
+    token_unrecorded: tuple[str, ...] = ()
+    unrecorded_until: datetime = datetime.min
     truncated: bool = False
+    cited: tuple[ItemRef, ...] = ()
+    recorded: bool = False
 
 
 def item_evidence(
     items: Iterable[ItemEntry],
-    mirror_reads: Iterable[tuple[str, str]],
+    mirror_reads: Iterable[MirrorRead],
     *,
-    incomplete: bool,
+    lost: Collection[str],
     writer_key: str,
     context: tuple[str, str] | None,
+    recorded: bool,
+    token_reads: Iterable[MirrorRead],
+    unrecorded_until: datetime,
+    since: datetime,
     truncated: bool = False,
 ) -> ItemEvidence:
-    """The item evidence of a write's item entries and of `mirror_reads`, the `(run key,
-    mirror)` of each read row of a mirror its run records hold. An entry under the writer
-    identity key `writer_key` attributes only when its (delegator, audience) is `context`,
-    the write's own, for a writer that keeps contexts apart (None for any other); an entry
-    under a run attributes whatever its context. A mirror a run read is without items
-    unless a kept entry of it is recorded under that run: the item a read records goes
-    under the run that holds its read row, so one read in another run, or under the writer
-    identity key alone, says nothing of what that run read. `truncated`: whether a level of
-    those reads held more item entries than it returned."""
+    """The item evidence of a write's item entries, of `lost`, the keys that lost item
+    reads, of `mirror_reads`, each read row of a mirror its runs' and its cited run's
+    records hold, and of `token_reads`, those of a bot's token run. An entry under
+    `writer_key` attributes only when its (delegator, audience) is `context`, the write's
+    own, for a writer that keeps contexts apart (None for any other); an entry under a run
+    attributes whatever its context. A run's mirror read has its items only when a kept
+    entry of that mirror is recorded under its key, which holds the items of each read of
+    it, and it was first made after `unrecorded_until`: an entry recorded since says
+    nothing of a read made by then, whose items may have gone unrecorded. A token run's
+    items go under `writer_key`, whose entries count only from `since`, the start of
+    `labels_token_run_window_s`: its read first made by `unrecorded_until` may stand for a
+    read within the window that recorded no items while that time is within it, and one
+    made after recorded every item of it the window holds. `recorded`: whether every live
+    replica records item entries; until then no read has one, and the mirrors read are
+    left to the label rules (`compute`). `truncated`: whether a level of those reads held
+    more item entries than it returned."""
     kept = tuple(
         e
         for e in items
         if context is None or e.key != writer_key or (e.delegator, e.audience) == context
     )
+    incomplete = any(key != writer_key for key in lost)
+    identity_incomplete = writer_key in lost
+    if not recorded:
+        return ItemEvidence(
+            kept, incomplete, identity_incomplete=identity_incomplete, truncated=truncated
+        )
     held = {(e.key, e.item.mirror) for e in kept}
-    bare = {mirror for key, mirror in mirror_reads if (key, mirror) not in held}
-    return ItemEvidence(kept, incomplete, tuple(sorted(bare)), truncated)
+    bare = {
+        r.mirror
+        for r in mirror_reads
+        if r.first_at <= unrecorded_until or (r.key, r.mirror) not in held
+    }
+    unrecorded: set[str] = set()
+    if unrecorded_until >= since:
+        unrecorded = {r.mirror for r in token_reads if r.first_at <= unrecorded_until}
+    return ItemEvidence(
+        kept,
+        incomplete,
+        tuple(sorted(bare)),
+        identity_incomplete=identity_incomplete,
+        token_unrecorded=tuple(sorted(unrecorded)),
+        unrecorded_until=unrecorded_until,
+        truncated=truncated,
+        recorded=True,
+    )
+
+
+# --- The outcome of a write drawn from per-item reads ---------------------------------------
+
+# What a write asks for content drawn from per-item reads (`per_item_outcome`): settled by
+# the rules (`auto`), stored for the target's readers that every item's list admits
+# (`labelled`), or kept in the writing person's own scope (`kept`).
+Outcome = Literal["auto", "labelled", "kept"]
+# What such a write became: no item attributed it (`none`), `labelled`, `kept`, `withheld`
+# (a writer with no person past the width: stored for that writer alone), or `refused`.
+Settled = Literal["none", "labelled", "kept", "withheld", "refused"]
+# Why a write was not stored for every reader of its target.
+WithheldReason = Literal["derived_from_mirror", "per_item_label_too_wide"]
+# A way forward such an answer offers: an admin's change of a setting, or a dashboard link
+# (publish the kept row, or ask the people who could publish it).
+Route = Literal[
+    "isolates_contexts", "label_person_writes", "publish_in_dashboard", "request_publication"
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    """What settles a write's outcome beside its items and its person: what it asks for,
+    whether its target labels people's writes, whether it revises its own person's kept
+    row, and the widths past which a label carries items no more (`max_items`) and a write
+    is refused (`kept_max`)."""
+
+    requested: Outcome
+    label_person_writes: bool
+    revising_kept: bool
+    max_items: int
+    kept_max: int
+
+
+@dataclass(frozen=True, slots=True)
+class Resolved:
+    """How a write drawn from per-item reads was settled: the outcome, the items its label
+    carries, its person ('' for none), why it may not be stored for every reader
+    (`reason`; None for a write no item attributes and for a refusal), why the outcome it
+    asked for was not served (`applied`: '' or `no_person`), whether the readers' check
+    settled it (`by_readers`), how many readers of the target the items' lists leave out
+    (`outside`, None when not counted), where a kept or withheld row is stored (`kept_in`:
+    its target and user), the ways forward its answer offers (`routes`), whether the
+    answer may name the items (`names_items`: every item's list admits the caller), and
+    the (memory id, key) of the shared version a kept row left as it was
+    (`shared_unchanged`; None for none)."""
+
+    outcome: Settled
+    items: tuple[ItemRef, ...] = ()
+    person: str = ""
+    reason: WithheldReason | None = None
+    applied: str = ""
+    by_readers: bool = False
+    outside: int | None = None
+    kept_in: tuple[str, str] | None = None
+    routes: tuple[Route, ...] = ()
+    names_items: bool = False
+    shared_unchanged: tuple[str, str] | None = None
+
+
+NOT_ATTRIBUTED: Final = Resolved("none")
+
+
+@dataclass(frozen=True, slots=True)
+class RevisedRow:
+    """The row a write revises or copies: the items its label carries, whether its label
+    holds a kept entry and that entry's person, and its target (`home`)."""
+
+    items: tuple[ItemRef, ...]
+    kept: bool
+    person: str
+    home: str
+
+
+def _settled(items: Sequence[ItemRef], person: str, rule: Rule) -> Resolved | None:
+    """The outcome every row above the readers' row of `decide` gives, first that holds;
+    None when none does."""
+    n = len(items)
+    if n > rule.kept_max:
+        return Resolved("refused", tuple(items), person)
+    if rule.requested == "kept" and person:
+        return Resolved("kept", tuple(items), person, "derived_from_mirror")
+    if n > rule.max_items:
+        outcome: Settled = "kept" if person else "withheld"
+        return Resolved(outcome, tuple(items), person, "per_item_label_too_wide")
+    if not person:
+        applied = "no_person" if rule.requested == "kept" else ""
+        return Resolved("labelled", tuple(items), "", "derived_from_mirror", applied)
+    if rule.revising_kept and rule.requested != "labelled":
+        return Resolved("kept", tuple(items), person, "derived_from_mirror")
+    if rule.requested == "labelled" or (rule.label_person_writes and rule.requested == "auto"):
+        return Resolved("labelled", tuple(items), person, "derived_from_mirror")
+    return None
+
+
+def needs_readers(items: Sequence[ItemRef], person: str, rule: Rule) -> bool:
+    """Whether `decide` reaches its readers' row for `items`: only then are the target's
+    readers read and checked against every item's list."""
+    return _settled(items, person, rule) is None
+
+
+def decide(
+    items: Sequence[ItemRef], person: str, rule: Rule, *, readers_admitted: bool | None
+) -> Resolved:
+    """The outcome of a write whose label carries `items`, first row that holds: refused
+    past `kept_max`; kept when its person asks for it; past `max_items` kept, or withheld
+    for a writer with no person; labelled for a writer with no person (a `kept` request
+    is served `labelled`, `applied` saying why); kept for a revision of its person's own
+    kept row unless `labelled` is asked; labelled when asked, or when the target labels
+    people's writes and nothing is asked; labelled when every reader of the target is
+    admitted by every item's list (`readers_admitted`, read only here); else kept. A
+    write with no item is not attributed."""
+    if not items:
+        return NOT_ATTRIBUTED
+    settled = _settled(items, person, rule)
+    if settled is not None:
+        return settled
+    if readers_admitted:
+        return Resolved("labelled", tuple(items), person, "derived_from_mirror", by_readers=True)
+    return Resolved("kept", tuple(items), person, "derived_from_mirror", by_readers=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,13 +510,15 @@ class LabelSet:
     ('<ns>#<inc>:<rule>') of what the removal rules dropped, the writer rule and kind
     (`NOT_COMPUTED` for a label no write computed), the declaration it rests on
     (`external` for content from outside Loom, `implicit` for an ingest write whose runs
-    recorded no read, `complete` for one built from its declarations alone), whether it
-    was computed (`checked`; false with `unchecked_reason` when the write is stored without
-    one), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`).
+    recorded no read, `complete` for one built from its declarations alone), whether a
+    write computed it (`checked`; false for a stored label that a server-internal write
+    keeps), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`).
     The write's audit row keeps those, the namespaces only the bot's token run read, left
     out because its run recorded reads (`token_run_excluded`), those its runs read that a
     declared-complete label leaves out (`excluded_reads`), and the bot a public client's
-    delegation reads for (`act`)."""
+    delegation reads for (`act`). A label of a write drawn from per-item reads also carries
+    their items, the id of their interned set (`item_set_id`, 0 for none) and how the write
+    was settled (`resolved`, None when the write itself read no item)."""
 
     entries: tuple[str, ...]
     reach_removed: tuple[str, ...]
@@ -336,17 +526,33 @@ class LabelSet:
     writer_kind: WriterKind | Literal[""]
     declaration: Declaration = ""
     checked: bool = True
-    unchecked_reason: str = ""
     derived_from_run: str = ""
     derived_from: tuple[str, ...] = ()
     token_run_excluded: tuple[str, ...] = ()
     excluded_reads: tuple[str, ...] = ()
     act: str = ""
+    items: tuple[ItemRef, ...] = ()
+    item_set_id: int = 0
+    resolved: Resolved | None = None
 
     @property
     def label_set_id(self) -> int:
-        """The id of the entries (`set_ids.set_id`); 0 when there is none."""
-        return set_ids.set_id(self.entries)
+        """The id of the label (`label_scope.label_identity`): of its entries, with its
+        item set's id beside them when it carries items; 0 when it holds neither."""
+        return label_scope.label_identity(self.entries, self.item_set_id)
+
+    @property
+    def attributed(self) -> bool:
+        """Whether this write's own per-item reads settled the label (`resolved`): its item
+        set is stored first when the label is (`labels.record_write`). A label read from a
+        stored row names a set stored already."""
+        return self.resolved is not None
+
+    @property
+    def stored_apart(self) -> bool:
+        """Whether a row of this label is stored in its target's derived shadow: it names
+        an entry or carries items."""
+        return bool(self.entries or self.item_set_id)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -356,8 +562,16 @@ class LabelSet:
 
     @property
     def person(self) -> str:
-        """The person of the label's person entry, whose row it is ('' for none)."""
-        return next((person_of(e) for e in self.entries if is_person_entry(e)), "")
+        """The person of the label's person entry, whose row it is ('' for none). A writer
+        identity's kept entry names no person."""
+        return next(
+            (
+                person_of(e)
+                for e in self.entries
+                if is_person_entry(e) and not label_scope.is_writer_entry(e)
+            ),
+            "",
+        )
 
     def to_json(self) -> dict[str, Any]:
         """The label as a JSON object, for a write that stores it later (`from_json`)."""
@@ -402,14 +616,22 @@ def compute(
     *,
     max_namespaces: int,
     family: str,
+    item_mirrors: frozenset[str] | None = None,
+    items_recorded: bool = False,
 ) -> LabelSet | Refusal:
     """A write's label, or the first refusal that applies: a person's write from a run
-    that lost reads, or a personal agent's that declares nothing, into a target that
-    labels people's writes; a mirror in what it read; a label that names more than
-    `max_namespaces` namespaces after the removals, or more than one person; a bot's write
-    that declares no derivation (or declares content from outside Loom after reading
-    some). `family` is the writer's run family, which a person entry of a bot's write
-    names."""
+    that lost reads, that continues one or that cites one, or a personal agent's that
+    declares nothing, into a target that labels people's writes; a mirror in what it read
+    or declared; a label that names more than `max_namespaces` namespaces after the
+    removals, or more than one person; a bot's write that declares no derivation (or
+    declares content from outside Loom after reading some). A write that carries per-item
+    entries (`item_mirrors`, the mirrors of the items its `derived_from` cites; None for an
+    op that carries none) leaves out the access mirrors its runs read, whose items its item
+    entries carry (`decide`), and refuses only a mirror its `labels` declare or its
+    `derived_from` names with no item of it; until every live replica records item entries
+    (`items_recorded`) no read has one, so a write that gathers mirrors, none of them
+    refused so, is refused `items_unrecorded`. `family` is the writer's run family, which
+    a person entry of a bot's write names."""
     if ev.complete:
         # Declared complete (the app admitted only a bot registered to declare): its
         # declarations alone; what its runs read is audited, never added.
@@ -438,10 +660,19 @@ def compute(
     gathered = {e for e in gathered if not is_person_entry(e)}
     if len({person_of(e) for e in persons}) > 1:
         return Refusal("label_too_wide", tuple(sorted(persons)), cause="persons")
-    # A mirror's items each have their own readers: never removed, never stored.
-    mirrors = sorted({entry_namespace(e) for e in gathered if entry_namespace(e) in t.mirrors})
+    # A mirror's items each have their own readers: a write's item entries carry those its
+    # runs read, while a whole mirror its `labels` declare, or one its `derived_from` names
+    # with no item, cannot be carried.
+    mirrors = {entry_namespace(e) for e in gathered if entry_namespace(e) in t.mirrors}
+    if item_mirrors is not None:
+        cited = {entry_namespace(e) for e in ev.derived_from} - item_mirrors
+        whole = mirrors & ({entry_namespace(e) for e in ev.declared} | cited)
+        if mirrors and not whole and not items_recorded:
+            return Refusal("items_unrecorded", tuple(sorted(mirrors)))
+        mirrors = whole
     if mirrors:
-        return Refusal("derived_from_mirror", tuple(mirrors))
+        return Refusal("derived_from_mirror", tuple(sorted(mirrors)))
+    gathered = {e for e in gathered if entry_namespace(e) not in t.mirrors}
     entries, removed = _removals(gathered, t, rule, frozenset(ev.unread))
     # A person entry is never removed, and counts as one namespace.
     if (wide := widened([*entries, *persons], (), max_namespaces)) is not None:
@@ -590,7 +821,8 @@ RowLabel = tuple[tuple[str, ...], tuple[str, ...]]
 UNLABELLED: Final[RowLabel] = ((), ())
 
 
-def _column(row: Any, name: str, default: Any = None) -> Any:
+def column(row: Any, name: str, default: Any = None) -> Any:
+    """A stored row's column: a mapping's key, or an object's attribute."""
     return row.get(name, default) if isinstance(row, Mapping) else getattr(row, name, default)
 
 
@@ -598,9 +830,16 @@ def row_label(row: Any) -> RowLabel:
     """The label a stored row carries (a mapping or an object with the columns as
     attributes): `((), ())` for a row of a target that dropped no namespace."""
     return (
-        tuple(sorted({str(e) for e in _column(row, "input_namespaces") or ()})),
-        tuple(sorted({str(e) for e in _column(row, "reach_removed") or ()})),
+        tuple(sorted({str(e) for e in column(row, "input_namespaces") or ()})),
+        tuple(sorted({str(e) for e in column(row, "reach_removed") or ()})),
     )
+
+
+def kept_person(entries: Iterable[str]) -> str:
+    """The person of a label's kept entry, lower-cased: '' for a label with none and for a
+    writer identity's, which names no person."""
+    kept = next((e for e in entries if label_scope.is_kept_entry(e)), "")
+    return "" if not kept or label_scope.is_writer_entry(kept) else label_scope.person_of(kept)
 
 
 def joined(*labels: RowLabel) -> RowLabel:
@@ -617,43 +856,128 @@ class Pair[R]:
     `served` is the newest version the request's label scope admits, under either name
     (after a rollback both names may hold a live version), or None; `hidden` the versions
     it does not admit; `live` every live version. A write compares against `served`
-    alone, and a hidden version is never compared, inherited, counted or named."""
+    alone, and a hidden version is never compared, inherited, counted or named.
+
+    The key's kept side is its versions whose label holds a kept entry (`on_kept_side`):
+    a person's own version of a shared key. `kept` is the newest of them the request is
+    served, and `shared` the newest other one, so a person is served whichever is newer
+    while every other reader reads the shared one. `kept_side` holds every live kept-side
+    version, served or not: no write and no delete removes one in passing."""
 
     served: R | None
     hidden: tuple[R, ...]
     live: tuple[R, ...]
+    kept: R | None = None
+    shared: R | None = None
+    kept_side: tuple[R, ...] = ()
 
-    def others(self, namespace: str) -> tuple[R, ...]:
+    @property
+    def serves_kept(self) -> bool:
+        """Whether the version the request is served is a kept one."""
+        return self.served is not None and self.served is self.kept
+
+    def others(self, namespace: str, *, kept: bool = False) -> tuple[R, ...]:
         """Every live version under another name than `namespace`, the name a keyed write
         stored its row under or a delete removed its served version from: what goes with
-        that row (a version under the same name is the one the row replaces)."""
-        return tuple(r for r in self.live if _column(r, "namespace") != namespace)
+        that row (a version under the same name is the one the row replaces). None for a
+        `kept` write or delete, which leaves the shared version as it was, and never a
+        kept-side version, which stays its person's whatever is written beside it."""
+        if kept:
+            return ()
+        return tuple(
+            r
+            for r in self.live
+            if column(r, "namespace") != namespace and not _among(r, self.kept_side)
+        )
+
+    def kept_version(self, row: R) -> bool:
+        """Whether `row`, one of the pair's own, is on the kept side."""
+        return _among(row, self.kept_side)
+
+    def unserved(self) -> tuple[R, ...]:
+        """The hidden versions a delete served none removes: never a kept-side one."""
+        return tuple(r for r in self.hidden if not _among(r, self.kept_side))
 
     def admitted(self, rows: Sequence[R]) -> tuple[R, ...]:
         """The versions of `rows`, the pair's own, that the request's label scope admits:
         a write judges each it would remove as it judges the version it is served."""
-        return tuple(r for r in rows if not any(r is h for h in self.hidden))
+        return tuple(r for r in rows if not _among(r, self.hidden))
+
+
+def _among[R](row: R, rows: Sequence[R]) -> bool:
+    return any(row is r for r in rows)
+
+
+def on_kept_side(row: Any, scope: LabelScope) -> bool:
+    """Whether `row` is a kept version (`holds_kept`), decided by its label set id: one
+    `scope.kept` holds for its shadow, whoever reads it. A pair reader makes `scope.kept`
+    whole for the heads it splits first (`labels.with_capped_kept`), so this answers as
+    `holds_kept` over the row's own entries does."""
+    label = int(column(row, "label_set_id", 0) or 0)
+    return bool(label) and label in scope.kept.get(str(column(row, "namespace") or ""), ())
 
 
 def pair_of[R](
-    rows: Sequence[R], scope: LabelScope, *, own_actor: str = "", table: str = ""
+    rows: Sequence[R],
+    scope: LabelScope,
+    *,
+    own_actor: str = "",
+    table: str = "",
+    person: str = "",
+    per_item: Rows = Rows.ADMITTED,
 ) -> Pair[R]:
-    """Split a key's live versions by `label_scope.admits`: the served one is the admitted
-    version with the highest `version`. `own_actor` and `table` admit the writer's own
-    versions on a table whose rows carry their writer (`label_scope.OWN_ACTOR_COLUMNS`),
-    for a write that revises or deletes them."""
+    """Split a key's live versions by `label_scope.admits` under `per_item`: the served
+    one is the admitted version with the highest `version`. `own_actor` and `table` admit
+    the writer's own versions on a table whose rows carry their writer
+    (`label_scope.OWN_ACTOR_COLUMNS`), for a write that revises or deletes them. A kept
+    version (`on_kept_side`) is served only under a `per_item` mode other than `none`, and
+    to a request with a `person` only when it is that person's (another person's kept
+    version is no writer's own); admitted or not, it is never among `others`."""
     admitted: list[R] = []
     hidden: list[R] = []
+    kept_side: list[R] = []
     for row in rows:
-        ok = label_scope.admits(row, scope, own_actor=own_actor, table=table)
+        ok = label_scope.admits(row, scope, own_actor=own_actor, table=table, per_item=per_item)
+        if on_kept_side(row, scope):
+            kept_side.append(row)
+            ok = ok and per_item != Rows.NONE and _kept_for(row, person)
         (admitted if ok else hidden).append(row)
-    served = max(admitted, key=lambda r: int(_column(r, "version", 0) or 0), default=None)
-    return Pair(served=served, hidden=tuple(hidden), live=tuple(rows))
+    return Pair(
+        served=_newest(admitted),
+        hidden=tuple(hidden),
+        live=tuple(rows),
+        kept=_newest(r for r in admitted if _among(r, kept_side)),
+        shared=_newest(r for r in admitted if not _among(r, kept_side)),
+        kept_side=tuple(kept_side),
+    )
+
+
+def _newest[R](rows: Iterable[R]) -> R | None:
+    """The version of `rows` with the highest `version`; None for none."""
+    return max(rows, key=lambda r: int(column(r, "version", 0) or 0), default=None)
+
+
+def _kept_for(row: Any, person: str) -> bool:
+    """Whether a kept version may be served to a request of `person` ('' for none, which
+    leaves the judgement to the label scope): its kept entry names that person, or a
+    writer identity, which the scope admits to that writer alone."""
+    if not person:
+        return True
+    kept = [e for e in row_label(row)[0] if label_scope.is_kept_entry(e)]
+    return any(label_scope.is_writer_entry(e) or person_of(e) == person.lower() for e in kept)
 
 
 def labelled(label: RowLabel) -> bool:
     """Whether a row of `label` carries a label entry or a removal."""
     return bool(label[0] or label[1])
+
+
+def holds_kept(row: Any) -> bool:
+    """Whether a stored row is a kept version (`label_scope.holds_kept` over its label's
+    entries, which a row carries): it sits beside the key's shared version and never
+    replaces it, nor is replaced by it. A row's label set is of those entries, so a pair
+    reader's `on_kept_side` answers the same."""
+    return label_scope.holds_kept(row_label(row)[0])
 
 
 def union(replaced: RowLabel, new: LabelSet) -> LabelSet:
@@ -756,3 +1080,33 @@ def remap_entries(entries: Iterable[str], holders: Mapping[str, str]) -> tuple[s
         moved = holders.get(f"{namespace}#{incarnation}")
         out.add(f"{moved}:{rule}" if moved and rule else moved or entry)
     return tuple(sorted(out))
+
+
+# The kinds of row a declassification rewrites, one per labelled table it holds a writer
+# for: a memory row, a working-memory block and a document.
+ItemKind = Literal["memory", "working_memory", "document"]
+# The longest title a declassification's or a labelled list's answer carries.
+TITLE_MAX: Final = 200  # not a setting: the answer's bound, which the statements cut titles to
+
+
+def declassified(
+    entries: Sequence[str],
+    removed: Sequence[str],
+    drop: Collection[str],
+    *,
+    drop_items: bool = False,
+) -> RowLabel:
+    """A row's label with the namespaces of `drop` (`<namespace>#<incarnation>` entries)
+    taken out: each label entry `drop` holds, and each removal whose holder
+    (`<namespace>#<incarnation>` of `<namespace>#<incarnation>:<rule>`) it holds. A person
+    entry is never dropped, and an entry of another incarnation stays. With `drop_items`
+    (a disclosure), the kept entry its items made the row's goes too: the caller stores
+    the label without its item set."""
+    kept = {
+        e
+        for e in entries
+        if (is_person_entry(e) or e not in drop)
+        and not (drop_items and label_scope.is_kept_entry(e))
+    }
+    left = {r for r in removed if r.rpartition(":")[0] not in drop}
+    return tuple(sorted(kept)), tuple(sorted(left))

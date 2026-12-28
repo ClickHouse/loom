@@ -1,8 +1,9 @@
 """The reads a person erasure judges and counts derived rows by, run as real SQL on
 clickhouse-local: the unredacted versions of many memories and the revisions of many
-documents below their bounds, a page at a time (or their numbers alone), the census of an erased key bound to
-the version that ended its judged head, the wait rows of held derived documents, and the
-rows whose label set carries one of the person's items.
+documents below their bounds, a page at a time (or their numbers alone), the census of
+an erased key bound to the version that ended its judged head, the wait rows of held
+derived documents, counted and named, and the rows whose label set carries one of the
+person's items.
 
 A defect these fail on: a redacted version judged again, a document revision read at or
 past its bound, an older copy of a revision read instead of its newest, a key's bound
@@ -179,22 +180,60 @@ VALUES
   ('acme', 'eng', '{ERASURE}', 'zoom://acme/planning', '', 'speaker', '', [7], 2,
    'waiting', 1, []),
   ('acme', 'wiki', '{OTHER}', 'wiki://acme/d', '', 'speaker_derived', '', [7], 0,
-   'waiting', 1, ['revision:1'])
+   'waiting', 1, ['revision:1']),
+  ('acme', 'wiki', '{ERASURE}', 'wiki://acme/e', '', 'speaker_derived', '', [7], 0,
+   'waiting', 1, ['revision:1', 'per_item:mirror-x']),
+  ('acme', 'wiki', '{ERASURE}', 'wiki://acme/f', '', 'speaker_derived', '', [7], 0,
+   'waiting', 1, ['revision:1']),
+  ('acme', 'wiki', '{ERASURE}', 'wiki://acme/f', '', 'speaker_derived', '', [7], 0,
+   'done', 2, ['revision:1']),
+  ('acme', 'wiki', '{ERASURE}', 'wiki://acme/g', '', 'speaker_derived', '', [7], 0,
+   'waiting', 1, ['revision:4'])
 """
 
 
-async def test_the_wait_rows_of_derived_documents_are_read_by_erasure(tmp_path: Path) -> None:
-    """The erasure ids bound are UUIDs and filter the column, not a text alias of it."""
+async def test_the_wait_rows_of_derived_documents_are_counted_and_named_by_erasure(
+    tmp_path: Path,
+) -> None:
+    """The erasure ids bound are UUIDs and filter the column, not a text alias of it. A
+    row is counted at its latest version, in one group by its state, its kept mark and its
+    per-item key, never a scrub's, another scope type's or another erasure's; the waiting
+    ones are named by address, `limit` at most, never a per-item one or one done."""
     ch = KeptCH(tmp_path, ddl("erasure_hold_waits"), _WAITS)
-    rows = await hold_waits.derived_waits(ORG, [ERASURE], ch=ch)  # type: ignore[arg-type]
+    groups = await hold_waits.derived_wait_counts(
+        ORG,
+        [ERASURE],
+        kept="kept",
+        per_item="per_item:",
+        ch=ch,  # type: ignore[arg-type]
+    )
     assert [
-        (r["erasure_id"], r["source_uri"], r["scope_type"], r["state"], r["decision_keys"])
-        for r in rows
+        (g["erasure_id"], g["namespace"], bool(g["done"]), bool(g["kept"]), g["per_item"], g["n"])
+        for g in groups
     ] == [
-        (ERASURE, "wiki://acme/a", "speaker_derived", "waiting", ["revision:3"]),
-        (ERASURE, "wiki://acme/b", "speaker_derived", "done", ["kept", "revision:2"]),
-        (ERASURE, "wiki://acme/c", "speaker_derived_scrub", "waiting", ["revision:1"]),
+        (ERASURE, "wiki", False, False, "", 2),
+        (ERASURE, "wiki", False, False, "per_item:mirror-x", 1),
+        (ERASURE, "wiki", True, False, "", 1),
+        (ERASURE, "wiki", True, True, "", 1),
     ]
+    first = await hold_waits.derived_waiting(
+        ORG,
+        ERASURE,
+        ["wiki", "eng"],
+        per_item="per_item:",
+        limit=1,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert first == [("wiki", "wiki://acme/a")]
+    every = await hold_waits.derived_waiting(
+        ORG,
+        ERASURE,
+        ["wiki", "eng"],
+        per_item="per_item:",
+        limit=10,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert every == [("wiki", "wiki://acme/a"), ("wiki", "wiki://acme/g")]
 
 
 def _labelled(org: str, key: MemoryKey, version: int, label_set_id: int) -> str:

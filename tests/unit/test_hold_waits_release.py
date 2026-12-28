@@ -1,7 +1,8 @@
 """The release leg's run of an erasure's waiting documents (`hold_waits.run_released`),
 against fakes: a released document runs its erasure's runner and its row is made `done`
 with one audit row (one insert per call), a document a hold still covers is not run, a
-runner's ReleaseLeft or failure leaves rows waiting, the index is rebuilt once per call, a
+runner's ReleaseLeft or failure leaves rows waiting, the index is rebuilt once per call,
+also for vectors only the index's staging table holds, which the count after it reads, a
 stop leaves later pages waiting, and done rows past 90 days are deleted with every version
 at or below the `done` one."""
 
@@ -388,7 +389,331 @@ def test_a_users_runner_asks_for_a_rebuild_by_the_users_vectors_only(
     asyncio.run(
         hold_waits._run_user_docs(ORG, NS, ["doc://a"], erasure_id=E1, rows=[{"user_id": "ana"}])
     )
-    assert asked == ["ana"]
+    assert asked == ["ana", "ana"]  # before the steps, and after them
+
+
+class _StagedOnly:
+    """Answers a read of the index's staging table with `rows` and any other with none,
+    keeping the tables read in order."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.tables: list[str] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        staged = " FROM loom.chunk_vectors_staging " in sql
+        self.tables.append("staging" if staged else "index")
+        return self.rows if staged else []
+
+
+def test_a_released_documents_vectors_only_the_staging_table_holds_ask_for_the_rebuild(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A build that refilled the staging table after an erasure's drop holds a released
+    document's vectors there while the index table holds none: the runner asks for the
+    rebuild, which drops both tables. Fails when the runner reads the index table alone:
+    no rebuild is asked for, and the build's swap moves the vectors into the index."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import census, steps_held
+
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, "doc://a"),))
+    ch = _StagedOnly([{"1": 1}])
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def residue(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {"doc://a": 0}
+
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "_default_client", lambda: ch)
+    monkeypatch.setattr(saga_steps, "authority_steps", lambda _steps: [])
+    monkeypatch.setattr(census, "document_residue", residue)
+    with hold_waits.index_due() as due:
+        asyncio.run(hold_waits._run_namespace_docs(ORG, NS, ["doc://a"], erasure_id=E1, rows=[]))
+    assert due == {NS}
+    assert ch.tables == ["staging"]
+
+
+def test_the_count_after_a_rebuild_counts_a_vector_left_in_the_staging_table() -> None:
+    """A released document's vector the rebuild left in the staging table keeps its row
+    waiting, as one left in the index table does: the count reads both, the staging table
+    first. Fails when it reads the index table alone."""
+    ch = _StagedOnly([{"source_uri": "doc://a", "n": 2}])
+    left = asyncio.run(store.released_vectors_left(ORG, NS, ["doc://a", "doc://b"], ch=ch))  # type: ignore[arg-type]
+    assert left == {"doc://a": 2}
+    assert ch.tables == ["staging", "index"]
+
+
+class _Race:
+    """A release beside a build of NS that is filling its staging table: the chunks and the
+    two vector tables, by address and writer, and one fill statement that read the chunks
+    of `reading` before the release ran and writes their rows into the staging table when
+    it commits, whatever was deleted since. The build's swap moves the staging rows into
+    the index table unless the build began again; the erasure's rebuild drops both tables
+    and begins it again. Answers the release's reads of the two tables, and fails them
+    while `down`, which the runner's steps set to `down_after`."""
+
+    def __init__(self, uri: str, writer: str) -> None:
+        self.chunks = {uri: writer}
+        self.reading = {uri: writer}
+        self.staging: dict[str, str] = {}
+        self.index: dict[str, str] = {}
+        self.began_again = False
+        self.down = self.down_after = False
+        self.rebuilds: list[str] = []
+        self.written: list[dict[str, Any]] = []
+
+    def commit(self) -> None:
+        self.staging.update(self.reading)
+        self.reading = {}
+
+    def swap(self) -> None:
+        if not self.began_again:
+            self.index.update(self.staging)
+            self.staging = {}
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        if self.down:
+            raise ConnectionError("ClickHouse unreachable")
+        p = params or {}
+        table = self.staging if " FROM loom.chunk_vectors_staging " in sql else self.index
+        uid = p["uid"] if " AND user_id = {uid:String}" in sql else None
+        hits = [u for u in p["uris"] if u in table and uid in (None, table[u])]
+        if sql.startswith("SELECT 1 "):
+            return [{"1": 1}] if hits else []
+        return [{"source_uri": u, "n": 1} for u in hits]
+
+
+def _race(monkeypatch: pytest.MonkeyPatch, scope_type: str, user_id: str) -> _Race:
+    """A `_Race` over one waiting row of `doc://a`, run by the real runner of `scope_type`:
+    its steps delete the chunks (`chunks.supersede`), then wait out the fill statements of
+    the index build (`chunk_ivf.recentre`), in which the fill commits."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import census, steps_held
+
+    uri = "doc://a"
+    race = _Race(uri, "ana")
+    row = {**_row(uri, scope_type=scope_type), "user_id": user_id}
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, uri),))
+
+    async def held_set(_org: str, _ns: str) -> HeldSet:
+        return HeldSet(sources={}, docs={})
+
+    async def free_rows(_org: str, _ns: str, _limit: int) -> list[dict[str, Any]]:
+        return [dict(row)]
+
+    async def write(rows: Sequence[dict[str, Any]], **_k: Any) -> None:
+        race.written.extend(rows)
+
+    async def nothing(*_a: Any, **_k: Any) -> Any:
+        return {}
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def delete_chunks(_org: str, _scope: Any) -> int:
+        return 1 if race.chunks.pop(uri, None) else 0
+
+    async def recentre(_org: str, _scope: Any) -> int:
+        race.commit()  # the fill statement ends within the wait the step takes first
+        race.down = race.down_after
+        return 0
+
+    async def residue(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {uri: int(uri in race.chunks)}
+
+    async def spellings(_org: str, user: str) -> list[str]:
+        return [user]
+
+    async def rebuild(_org: str, names: Sequence[str], **_k: Any) -> int:
+        race.rebuilds.extend(names)
+        race.staging.clear()
+        race.index.clear()
+        race.began_again = True
+        return 1
+
+    steps = [("chunks.supersede", delete_chunks), ("chunk_ivf.recentre", recentre)]
+    monkeypatch.setattr(hold_waits.legal_holds, "held_set", held_set)
+    monkeypatch.setattr(store, "free_waiting_rows", free_rows)
+    monkeypatch.setattr(store, "write", write)
+    monkeypatch.setattr(store, "expired_done_keys", nothing)
+    monkeypatch.setattr(store, "delete_done", nothing)
+    monkeypatch.setattr(store, "_default_client", lambda: race)
+    monkeypatch.setattr(hold_waits.audit, "emit_many", nothing)
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "_default_client", lambda: race)
+    monkeypatch.setattr(saga_steps, "authority_steps", lambda _s: steps)
+    monkeypatch.setattr(saga_steps, "forget_copy_by_ns", nothing)
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(saga_steps, "rebuild_document_index", rebuild)
+    monkeypatch.setattr(census, "document_residue", residue)
+    return race
+
+
+@pytest.mark.parametrize(("scope_type", "user_id"), [("namespace", "-"), ("user_id", "ana")])
+def test_a_fill_that_read_a_released_documents_chunks_leaves_no_vector_for_the_swap(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, user_id: str
+) -> None:
+    """A build's fill statement reads a released document's chunks; the runner finds no
+    vector of the document in either table; its steps delete the chunks; the statement
+    commits the document's rows into the staging table while `chunk_ivf.recentre` waits it
+    out, and the build's swap would move them into the index table. The runner reads both
+    tables again after its steps, finds the staging rows and asks for the rebuild, which
+    drops them and begins the build again, so the swap moves nothing. Fails when the read
+    before the steps decides alone: no rebuild is asked for, the row is done, and the swap
+    leaves the erased document's vectors in the index table."""
+    race = _race(monkeypatch, scope_type, user_id)
+    assert asyncio.run(hold_waits.run_released(ORG, NS)) == (1, False)
+    race.swap()
+    assert [r["state"] for r in race.written] == ["done"]
+    assert "doc://a" not in race.index and "doc://a" not in race.staging
+    assert race.rebuilds == [NS]
+
+
+def test_a_failed_read_after_the_steps_leaves_the_row_waiting_for_a_run_that_finds_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read after the steps fails: the row stays waiting and nothing is rebuilt. The
+    next run of the row, whose steps delete nothing new, finds the staging rows by its
+    first read and rebuilds."""
+    race = _race(monkeypatch, "namespace", "-")
+    race.down_after = True
+    assert asyncio.run(hold_waits.run_released(ORG, NS)) == (0, True)
+    assert race.written == [] and race.rebuilds == []
+    assert "doc://a" in race.staging
+    race.down = race.down_after = False
+    assert asyncio.run(hold_waits.run_released(ORG, NS)) == (1, False)
+    assert race.rebuilds == [NS] and "doc://a" not in race.staging
+
+
+@pytest.mark.parametrize("pg_authority", [False, True])
+@pytest.mark.parametrize("user_id", ["", "ana"])
+def test_a_runners_steps_wait_out_the_index_fills_after_deleting_the_chunks(
+    monkeypatch: pytest.MonkeyPatch, user_id: str, pg_authority: bool
+) -> None:
+    """What the runner's read after its steps relies on: of the steps a runner runs
+    (`_document_steps`), `chunk_ivf.recentre` runs after `chunks.supersede` under either
+    authority, and, before it deletes anything, waits out the fill statements of the
+    document index's builds, of the namespace for a namespace's runner and of the org for
+    a user's (the copy back-fill's wait passes here). Fails when the order changes or the
+    step stops waiting: a fill that read the chunks could commit after the second read."""
+    from server.core import pg
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+
+    class Waited(Exception):
+        pass
+
+    ran: list[Any] = []
+    name = "USER_STEPS" if user_id else "NAMESPACE_STEPS"
+    registered = getattr(saga_steps, name)
+    real = dict(registered)["chunk_ivf.recentre"]
+
+    def record(step: str) -> Any:
+        async def run(_org: str, _scope: Any) -> int:
+            ran.append(step)
+            return 0
+
+        return run
+
+    async def wait_out_fill(spec: Any, org: str, names: Any, _sleep: Any) -> None:
+        ran.append(("wait", spec, org, None if names is None else list(names)))
+        raise Waited
+
+    async def no_copy_wait(*_a: Any, **_k: Any) -> None:
+        return None
+
+    steps = tuple((n, real if n == "chunk_ivf.recentre" else record(n)) for n, _ in registered)
+    monkeypatch.setattr(saga_steps, name, steps)
+    monkeypatch.setattr(saga_steps, "wait_out_fill", wait_out_fill)
+    monkeypatch.setattr(saga_steps, "wait_out_copy_fill", no_copy_wait)
+    monkeypatch.setattr(pg, "enabled", lambda: pg_authority)
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, "doc://a"),))
+    with pytest.raises(Waited):
+        asyncio.run(hold_waits._document_steps(ORG, NS, f, erasure_id=E1, user_id=user_id))
+    assert "chunks.supersede" in ran
+    assert ran[-1] == ("wait", DOCUMENT_INDEX, ORG, None if user_id else [NS])
+
+
+@pytest.mark.parametrize(("docs", "due"), [(((NS, "doc://a"),), {NS}), ((), set())])
+def test_steps_that_fail_after_a_read_with_no_vector_ask_for_the_rebuild(
+    monkeypatch: pytest.MonkeyPatch, docs: tuple[tuple[str, str], ...], due: set[str]
+) -> None:
+    """A failed step may have deleted chunks a fill statement still writes the vectors of,
+    and a label-reached erasure's rerun no longer finds the documents: the block asks for
+    the rebuild with no second read. Not when every document of the page was held again,
+    so the steps erased none."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import steps_held
+
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=docs)
+    reads: list[list[str]] = []
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def no_vectors(_org: str, _ns: str, uris: Sequence[str], **_k: Any) -> bool:
+        reads.append(list(uris))
+        return False
+
+    async def fails(_org: str, _scope: Any) -> int:
+        raise RuntimeError("a step failed")
+
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "released_have_vectors", no_vectors)
+    monkeypatch.setattr(saga_steps, "authority_steps", lambda _s: [("chunks.supersede", fails)])
+    run = hold_waits._run_docs(ORG, NS, ["doc://a"], erasure_id=E1, user_id="")
+    with hold_waits.index_due() as noted, pytest.raises(RuntimeError, match="a step failed"):
+        asyncio.run(run)
+    assert noted == due
+    assert reads == [["doc://a"]]
+
+
+def test_a_second_read_that_fails_after_the_steps_asks_for_the_rebuild(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A label-reached erasure's page (`run_page` inside its `index_due` block) whose steps
+    deleted the documents and whose read after them failed: the error passes through and
+    the block asks for the rebuild, since the step's rerun no longer finds the documents.
+    Fails when only a failed step asks for it: the block asks for none, and a fill that
+    read the chunks leaves their vectors for the build's swap."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import steps_held
+    from server.knowledge.domain.legal_holds import HoldsUnreadable
+
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, "doc://a"),))
+    reads: list[list[str]] = []
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def unreadable_after(_org: str, _ns: str, uris: Sequence[str], **_k: Any) -> bool:
+        reads.append(list(uris))
+        if len(reads) > 1:
+            raise HoldsUnreadable("ConnectionError")
+        return False
+
+    async def deleted(_org: str, _scope: Any) -> int:
+        return 1
+
+    async def no_copy(*_a: Any, **_k: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "released_have_vectors", unreadable_after)
+    monkeypatch.setattr(saga_steps, "authority_steps", lambda _s: [("chunks.supersede", deleted)])
+    monkeypatch.setattr(saga_steps, "forget_copy_by_ns", no_copy)
+    run = hold_waits.run_page(ORG, NS, ["doc://a"], erasure_id=E1)
+    with hold_waits.index_due() as noted, pytest.raises(HoldsUnreadable):
+        asyncio.run(run)
+    assert noted == {NS}
+    assert reads == [["doc://a"], ["doc://a"]]
 
 
 def test_a_users_runner_rewrites_the_users_name_after_the_documents_step(
@@ -586,14 +911,16 @@ def test_a_release_removes_from_the_pre_copy_before_it_reads_the_residue(
     monkeypatch.setattr(census, "document_residue", residue)
     run = hold_waits._run_docs(ORG, NS, ["doc://a"], erasure_id=E1, user_id="")
     if fails:
-        with pytest.raises(RuntimeError, match="no long session"):
+        with hold_waits.index_due() as due, pytest.raises(RuntimeError, match="no long session"):
             asyncio.run(run)
         assert order == ["forget"]
+        assert due == {NS}  # steps that stopped part way ask for the rebuild
         return
-    with pytest.raises(hold_waits.ReleaseLeft) as left:
+    with hold_waits.index_due() as due, pytest.raises(hold_waits.ReleaseLeft) as left:
         asyncio.run(run)
     assert left.value.left == ("doc://a",)
     assert order == ["forget", "residue"]
+    assert due == set()
 
 
 def test_a_stop_at_already_passed_runs_nothing(w: World) -> None:

@@ -5,6 +5,8 @@ caller alone nothing changes."""
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -12,13 +14,14 @@ from typing import Any
 import pytest
 
 from server.auth import reach
-from server.core.errors import AuthInsufficientError
+from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.identity.domain.read_scope import (
     AUDIENCE_SCOPED_OPS,
     WHOLE_NAMESPACE,
     ReadFilters,
     clear_request_read_filters,
     honours_read_scope,
+    nested_call_served,
     request_read_filters,
 )
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -65,10 +68,10 @@ def test_a_call_naming_a_user_s_rows_is_refused(fields: dict[str, Any]) -> None:
     assert refused.value.extra["reason"] == "audience_user_rows"
 
 
-def test_an_op_that_cannot_keep_to_the_scope_is_refused() -> None:
-    op = OPERATIONS_BY_NAME["knowledge.reports.list"]
+@pytest.mark.parametrize("name", ["knowledge.reports.list", "assistant.feedback.list"])
+def test_an_op_that_cannot_keep_to_the_scope_is_refused(name: str) -> None:
     with pytest.raises(AuthInsufficientError) as refused:
-        _call(op)
+        _call(OPERATIONS_BY_NAME[name])
     assert refused.value.extra["reason"] == "audience_unsupported"
 
 
@@ -109,3 +112,30 @@ def test_the_assistant_passes_the_scope_to_keep_the_audience_itself() -> None:
     """The assistant's answer token carries the audience to every read it makes, so the
     scope gate leaves the audience to it rather than refusing the op."""
     assert _call(OPERATIONS_BY_NAME["assistant.ask"]).user_id == "-"
+
+
+@pytest.mark.parametrize("bound", [_group(), reach.Reach(org=ORG)], ids=["audience", "alone"])
+@pytest.mark.parametrize(
+    "auth",
+    [principal("viewer"), principal("viewer", read_scope="own_user", read_user_id="alice")],
+    ids=["namespace-token", "pinned-token"],
+)
+def test_a_nested_call_is_served_as_its_direct_call_would_be(bound: reach.Reach, auth: Any) -> None:
+    """Under the read scope the gate bound for a `live.query` call, `nested_call_served`
+    answers for a call a handler makes on the caller's behalf what the read-scope step
+    answers for the same op called directly with no user, session or scope: every op, but
+    one that keeps the audience itself. The gate refuses `live.query` to a pinned token,
+    after it bound the token's scope, and the rule holds for that scope too."""
+    body = SimpleNamespace(read_scope=None, user_id=None, session_id=None)
+    with reach.bound(bound):
+        with contextlib.suppress(AuthInsufficientError):
+            gates.read_scope(OPERATIONS_BY_NAME["live.query"], auth, body)
+        for op in OPERATIONS_BY_NAME.values():
+            if op.name in gates._KEEPS_AUDIENCE_ITSELF:
+                continue
+            try:
+                contextvars.copy_context().run(gates.read_scope, op, auth, body)
+                direct = True
+            except (AuthInsufficientError, IdentityIncompleteError):
+                direct = False
+            assert nested_call_served(op.name, auth, audience=reach.narrowed()) is direct, op.name

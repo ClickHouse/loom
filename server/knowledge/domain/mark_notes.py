@@ -632,6 +632,13 @@ REFUSALS: dict[str, str] = {
         "it. Read it again (knowledge.get), redo your edit on it and send it without "
         "expected_revision."
     ),
+    # A guarded write whose revision is the one a read serves, at an address whose head
+    # ClickHouse does not hold (`write_outcome.Settled.unpublished`).
+    "conflict_unpublished": (
+        "Not written: {uri} has a newer version that a read of the document does not "
+        "serve until an operator's reconcile publishes or deletes it. Reading it again "
+        "and sending this write again changes nothing until then."
+    ),
     # A text write to a repository's document by anyone but the mirror (423).
     "mirrored_from_repository": (
         "{uri} is mirrored from {repo_path} in {repo}; edit that file and commit (if you are "
@@ -886,7 +893,7 @@ REFUSALS: dict[str, str] = {
     # The same, attesting a mail source's mailbox or acknowledging its wide credential.
     "attestation_person_only": (
         "Only a person admin can attest a mailbox or acknowledge a wide credential, over "
-        "HTTP, with `--attest-mailbox ADDRESS PURPOSE OWNER` or "
+        "HTTP, with `--attest-mailbox MAILBOX PURPOSE OWNER` or "
         "`--acknowledge-wide-credential`: on `loom knowledge source update --namespace <ns> "
         "--name <source>` for a registered source, and on `loom knowledge source assign` or "
         "in the dashboard (Add a source, then a worker subject's connection, then Mailbox or "

@@ -34,7 +34,7 @@ from server.auth import (
 )
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthUnavailable, TokenError, verify_token
-from server.core import ch
+from server.core import ch, instances
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.observability import metrics
 from server.settings import settings
@@ -160,7 +160,7 @@ def bed(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> Bed:
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(machines, "get", get)
     monkeypatch.setattr(machines, "live_roles", live_roles)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(consent, "_by_key", by_key)
     monkeypatch.setattr(consent, "creator_account_active", account_active)
     monkeypatch.setattr(consent.audit, "emit", emit)
@@ -863,7 +863,7 @@ def test_until_every_replica_binds_them_a_bound_token_answers_503_and_spends_not
     async def fleet_at_cached(migration: int) -> bool:
         return fleet["binds"] or migration != consent.CONSENT_AUDIENCES_MIGRATION
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     bed.consent = replace(bed.consent, audiences=("group:eng",))
     code = bed.code()
     for r in (_exchange(bed, _grant(bed)), _redeem(bed, code)):
@@ -989,7 +989,7 @@ def members(bed: Bed, monkeypatch: pytest.MonkeyPatch) -> Members:
             )
         }
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(login, "resolve_identity_for_email", resolve)
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     monkeypatch.setattr(aliases, "aliases_of", aliases_of)

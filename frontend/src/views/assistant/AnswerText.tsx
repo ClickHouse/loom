@@ -149,9 +149,9 @@ function renderBlocks(text: string, cite?: CitationRenderer, plain?: TextRendere
 }
 
 /** A citation marker as an answer writes it (`[memory:<key>@v<version>]`, `[doc:<uri> §
- *  <section>]`, `[help:<page> § <section>]`, `[code:<path>:<line>]`): the one pattern the
- *  answer's text, the search card's numbers and the Sources rows read. */
-export const CITATION = /\[(?:memory|doc|help|code):[^\]\n]+\]/;
+ *  <section>]`, `[help:<page> § <section>]`, `[code:<path>:<line>]`, `[live:<digest>]`):
+ *  the one pattern the answer's text, the search card's numbers and the Sources rows read. */
+export const CITATION = /\[(?:memory|doc|help|code|live):[^\]\n]+\]/;
 
 /** A marker with its whitespace collapsed: how a citation's text and a marker in an
  *  answer's text are matched. */

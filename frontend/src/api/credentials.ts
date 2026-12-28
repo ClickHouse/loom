@@ -52,7 +52,7 @@ export interface FeedReference {
   last_run: string;
 }
 
-export type CredentialRoot = "sealing" | "sealing_previous" | "jwt" | "jwt_previous" | "none";
+export type CredentialRoot = "sealing" | "sealing_previous" | "none";
 
 export interface CredentialEntry {
   credential_id: string;

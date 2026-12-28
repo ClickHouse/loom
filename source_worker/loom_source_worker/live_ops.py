@@ -40,7 +40,16 @@ from ._syntax import loads_once, utf8_size
 from .credential_store import CredentialRecord
 from .direct_backend import CredentialStore, DirectBackend
 from .live_profiles import LiveOpEntry, LiveProfile
-from .mapping import PARAM, ColumnType, HttpCall, LiveOp, ToolCall, definition_digest, fill_typed
+from .mapping import (
+    PARAM,
+    ColumnType,
+    HttpCall,
+    LiveOp,
+    PathSpec,
+    ToolCall,
+    definition_digest,
+    fill_typed,
+)
 from .mapping_read import (
     at,
     found,
@@ -232,8 +241,8 @@ _CUT: Final = _Cut()
 
 def _json_cell(value: Any, bound: int | None) -> str | _Cut | None:
     """`value` as a `json` cell: its compact JSON text, whatever its type, so a string
-    and the object its text spells stay apart. None for no value or one no reply can
-    carry, and `_CUT` for text past `bound` characters."""
+    and the object its text spells stay apart. None for no value, a JSON null included,
+    or one no reply can carry, and `_CUT` for text past `bound` characters."""
     if value is None:
         return None
     text = _json_text(value)
@@ -260,7 +269,7 @@ def _cell(value: Any, kind: ColumnType) -> Scalar | _Cut:
     return None
 
 
-def _column_value(element: Any, path: Any) -> Any:
+def _column_value(element: Any, path: PathSpec) -> Any:
     """The value at a column's path, None where the element holds none."""
     try:
         return found(element, path)

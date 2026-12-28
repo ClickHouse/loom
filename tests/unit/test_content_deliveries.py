@@ -619,8 +619,8 @@ def vectors(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Vectors:
         world.log.append("heads" if lock else "unlocked heads")
         return await heads(keys)
 
-    async def no_targets(rows: Any) -> dict[str, Any]:
-        return {}
+    async def no_targets(rows: Any) -> vector_index.Targets:
+        return vector_index.Targets({})
 
     async def index_rows(rows: Any, targets: Any, **_: Any) -> None:
         world.log.append("index")

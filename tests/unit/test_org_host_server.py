@@ -472,7 +472,7 @@ def namespaces(monkeypatch: pytest.MonkeyPatch) -> _Namespaces:
         return identity
 
     monkeypatch.setattr(login, "verify_password_off_loop", verify)
-    monkeypatch.setattr(login, "_with_restricted_grants", as_is)
+    monkeypatch.setattr(login, "_with_org_admin", as_is)
     return fake
 
 
@@ -937,7 +937,7 @@ CENSUS = {
     "server/identity/app/dashboard_routes.py:_from_own_origin": "a",
     "server/identity/app/dashboard_routes.py:dashboard_page": "c",
     "server/identity/app/mail.py:link_base": "c",
-    "server/identity/app/orgs.py:_claim_url": "c",
+    "server/identity/app/orgs.py:claim_url": "c",
     "server/insights/app/security_canary.py:_precheck": "d",
     "server/insights/app/security_canary.py:_round": "c",
     "server/observability/problems.py:_exposure_problems": "d",

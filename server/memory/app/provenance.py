@@ -10,8 +10,8 @@ from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
-from server.auth.machines import fleet_at_cached
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
+from server.core.instances import fleet_at_cached
 from server.memory.domain import trust
 from server.memory.domain.protection import AGENT, pin_mark
 from server.memory.domain.protection import vouched as _vouched

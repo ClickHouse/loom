@@ -35,7 +35,7 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _NAMED = re.compile(r"(?P<name>[^<>]*)<(?P<email>[^<>]*)>")  # `Name <email>`
 _ADDRESS = re.compile(r"[^\s@<>\"]+@[^\s@<>\"]+")
 _MASK = "•••"
-_NO_MATCH = DocMatch((), (), "", (), ())
+_NO_MATCH = DocMatch(turn_ids=(), labels=(), basis="", participants=(), turn_hashes=())
 
 
 @dataclass(frozen=True, slots=True)

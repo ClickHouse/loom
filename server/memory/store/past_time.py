@@ -26,7 +26,7 @@ statements above, which do read with `FINAL`.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -507,7 +507,9 @@ async def _authority_heads(
     shadows the request reads, inside `scope`, the one a read by key serves, as the heads
     leg keeps it (`_HEAD_BY_KEY`)."""
     label = await label_scope.scope(org, [namespace])
-    found = await pg_memory.served_key_heads(org, ids, label=label, scope=scope)
+    found = await pg_memory.served_key_heads(
+        org, ids, label=label, scope=scope, include_tombstoned=True
+    )
     out: dict[KeyId, Head] = {}
     for key, raw in found.items():
         row = _hydrate(raw)
@@ -854,12 +856,14 @@ async def heads_behind(
     up_to: KeyId | None,
     since_s: int,
     margin_s: int,
+    keeps: Callable[[Mapping[str, Any]], bool] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[KeyId, Head]:
     """The heads of `query`'s scope whose key the history holds no row of, in key order
     after `after` and up to `up_to`, at most `HEADS_BEHIND_MAX` of them: what a write
     cut off between the head and its history row leaves. `scope_reduction` names keys
-    from the history alone, so it names none of these.
+    from the history alone, so it names none of these. With `keeps`, only the heads
+    whose row it keeps, by the row's namespace, label set and writer.
 
     A deleted head is left out, and so are a head first written later than the settle
     window after the bound, as the reduction leaves its partition out, and the keys of
@@ -884,7 +888,8 @@ async def heads_behind(
         params |= dict(zip(("e_agent", "e_user", "e_session", "e_key"), up_to, strict=True))
     sql = f"""
         SELECT {_KEY_COLS}, version AS newest, created_at AS first_write,
-               tombstoned_at AS head_tombstoned_at, expires_at AS head_expires_at
+               tombstoned_at AS head_tombstoned_at, expires_at AS head_expires_at,
+               namespace, label_set_id, actor
         FROM loom.memory FINAL
         PREWHERE org = {{org:String}} AND /*key*/
         WHERE tombstoned_at IS NULL AND /*label*/{where}{_UNFENCED}
@@ -898,7 +903,8 @@ async def heads_behind(
         SETTINGS use_index_for_in_with_subqueries = 0
         """
     sql = await label_scope.filled(sql, params, org=query.org, targets=[query.namespace])
-    return {_key_id(r): _head(r) for r in await ch.query_all(sql, params)}
+    rows = await ch.query_all(sql, params)
+    return {_key_id(r): _head(r) for r in rows if keeps is None or keeps(r)}
 
 
 async def ledger_and_sizes(

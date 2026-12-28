@@ -611,9 +611,9 @@ async def served_condition(
     params: dict[str, Any], *, org: str, namespaces: list[str]
 ) -> str | None:
     """The namespace condition of a read of communities for the current request, its values
-    bound in `params`; None when the request reads the graph of one of `namespaces` not at
-    all (`graph_support.withheld`), since a community names entities of the namespace's
-    whole graph."""
+    bound in `params`; None when the graph of any of `namespaces` is withheld from the
+    request (`graph_support.withheld`): a community names entities of its namespace's
+    whole graph, so none is read."""
     if await graph_support.withheld(org, namespaces):
         return None
     return await label_scope.where(params, org=org, targets=namespaces)

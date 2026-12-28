@@ -11,9 +11,12 @@ named with the reason:
 
 - the request asks for brute force (`requested`: every namespace takes the exact scan),
   reads a past record time (`version_resolved`) or hidden chunks (`filtered`);
-- the graph is not built (`building`);
-- no `ready` row vouches for it (`unverified`), a source of the namespace is withheld
-  (`filtered`), or this process saw a read of it fail in the last 30 s (`failed`);
+- the graph is not built (`building`), or is the class default of a namespace below the
+  graph minimum, for which none is built (`below_min_size`);
+- neither a `ready` row nor the `graph_verified_at` of a build, or of a move to another
+  method, that keeps the graph serving vouches for it in the last ten minutes
+  (`unverified`), a source of the namespace is withheld (`filtered`), or this process
+  saw a read of it fail in the last 30 s (`failed`);
 - the request needs more candidates than `vector_index_candidate_ceiling` (`page_size`);
 - the label removals the request does not hold leave less than
   `vector_filter_postfilter_min_share` of the graph's rows, or their count fails
@@ -21,12 +24,21 @@ named with the reason:
   read or not, leave, or their count fails (`filtered`), each by a count of the
   namespace's chunk rows, the graph's own unit, that stops at a quarter second and is
   kept a minute;
-- the rows the graphs rescore pass the bound (`merging`).
+- the rows the graphs rescore pass the bound (`merging`), those of cold graphs counted;
+- last, of the graphs every reason above leaves to the read: a replica of the cluster
+  has not loaded it since that replica started or missed it in its cache since (`cold`,
+  as the build's warm-ups record it: `server/core/vectors/index/warm.py`), or this
+  process saw a read of it pass `vector_index_read_timeout_ms` in the last 30 s
+  (`cold`). So `cold` names only a scan the graph's warm-up would have spared.
 
-A namespace whose `hnsw` or `ivf` is the class default, with no `method` row, is ranked
-by its scan with no reason: a build begins only for a namespace whose `method` row names
-the method (`state.indexed_namespaces` for `hnsw`), so no graph or clusters are planned
-for it.
+A namespace whose `ivf` is the class default, with no `method` row, is ranked by its
+scan with no reason: a build of clusters begins only for a namespace whose `method` row
+names `ivf`. One whose `hnsw` is the class default is read through its graph once the
+build's discovery or a set of the class default asked for it
+(`domain.indexed_namespaces`); until then its scan ranks it, named `below_min_size` below
+the graph minimum (`knowledge_vector_index_min_chunks`), with no reason past it while
+its back-fill settles or its graph would pass the memory budget. A mirror, a code store
+or a derived shadow gets no such graph, and its scan ranks it with no reason.
 
 A graph read under filters, or under removals the count says hide rows, asks for
 `vector_filter_fetch_multiplier` times its candidates, at most the ceiling; a filtered
@@ -45,7 +57,9 @@ row. A filter is never put on the graph's own statement, which would turn the in
 off.
 
 **The read.** The candidate statement returns the nearest index rows of a group of graph
-namespaces with their exact distances, each flagged when its version is retired. The
+namespaces with their exact distances, each flagged when its version is retired. A
+group's namespaces are in one graph table (`MethodState.table`), so the namespaces of
+each graph table are read by one statement of their own, the groups at once. The
 process drops the flagged rows and a key's second row and reads the nearest keys from
 `loom.chunks` under the leg's scope: the page and some spare keys, divided by the share
 of rows the plan expects the filters to keep, and once more the rest of the candidates
@@ -62,21 +76,43 @@ served ahead of a nearer one the refill returned; still short, or with no such r
 its namespaces take their scan, named `filtered` (`permission` when only label removals
 filter it). Fewer rows than asked for, and fewer than the builds counted when they
 vouched for the indexes, are no page: the index table loses rows only by a partition
-drop, so such an index is empty or being filled again, and the scan answers.
+drop or by a TTL merge of rows past their expiry, so such an index is empty, being
+filled again, or lost rows the next pass records, and the scan answers.
 
-**A namespace is read through its clusters** when its `method` row says `ivf` and the
-request carries no filter, asks for no brute force, hidden chunks or past record time,
-and needs no more candidates than the ceiling. One candidate statement per namespace
-reads the copy, codes first, NAMESPACES_AT_ONCE of them at once: the clusters nearest
-the query, the clusters the build emptied and the fresh tier, or the whole copy as one
-cluster while the namespace has no serving centroids. A probe set whose rows would pass
-the scan threshold is clamped (`ivf.clamp`), and the answer's `applied` names it. The
-keyed read of the hits is the index read's. A failed statement, or a page short of rows
-the probed clusters still held, is answered by the scan. An `ivf` namespace the scan
-ranks is named with its reason: it holds a withheld copy or rows the caller's label
-condition leaves out (`filtered`: the probed clusters are the query's nearest whatever
-the reader may see in them), its clustered read failed in the last `INDEX_SKIP_SECONDS`
-(`failed`), or the request reads no clusters (its reason).
+Each graph candidate statement has `vector_index_read_timeout_ms`. A read past it is
+answered by the scan in the same request, with no second wait, and names its namespaces
+`cold`: a graph that slow is being loaded.
+
+**A namespace is read through its clusters** when `methods.method_from` serves it `ivf`:
+its `method` row says `ivf` and no move to it is still checked, or a move away from
+`ivf` has not passed its check, and the request carries no filter, asks for no brute
+force, hidden chunks or past record time, and needs no more candidates than the ceiling.
+One candidate statement per namespace reads the copy, codes first, NAMESPACES_AT_ONCE of
+them at once: the clusters nearest the query, the clusters the build emptied and the
+fresh tier, or the whole copy as one cluster while the namespace has no serving
+centroids. A probe set whose rows would pass the scan threshold is clamped
+(`ivf.clamp`), and the answer's `applied` names it. The keyed read of the hits is the
+index read's. A failed statement, or a page short of rows the probed clusters still
+held, is answered by the scan. An `ivf` namespace the scan ranks is named with its
+reason: it holds a withheld copy or rows the caller's label condition leaves out
+(`filtered`: the probed clusters are the query's nearest whatever the reader may see in
+them), its clustered read failed in the last `INDEX_SKIP_SECONDS` (`failed`), or the
+request reads no clusters (its reason).
+
+**What a graph namespace falls to.** A namespace whose graph is asked for
+(`MethodState.asks_graph`: its `method` row says `hnsw`, or it follows the class default
+and the build's discovery or a set of the default asked for its graph) and whose graph
+does not serve a request, for any reason above but brute force, every index turned off
+for the deployment included, is read as its fallback says (`methods.fallback_of`: its
+`fallback` row, else `vector_graph_fallback`): `exact` by the full-precision scan, a
+graph read that gives no page included; `copy` through its clusters where a verified
+generation serves and the request reads clusters (as an `ivf` namespace is read, named
+with the graph's reason), else by the class's scan, which ranks its coded copy. A graph
+read that gives no page under `copy` takes the class's scan in that request; the next
+requests in `INDEX_SKIP_SECONDS` plan the graph `cold` or `failed` and read the
+clusters. A failed read of the clusters skips them for as long, apart from the graph
+(`_cluster_skips`). Each such leg notes its reason for the request's ledger row
+(`record`), which a dry run of a fallback weighs.
 
 **A namespace is read through its copy** when it is served by a scan (`codes_first` or
 `exact`, by `methods.method_from`, the documents default for a namespace with no
@@ -97,15 +133,21 @@ holds a withheld copy is scanned, since only the keyed read leaves those rows ou
 failed statement, or a page short of rows the copy still held, is answered by the
 namespace's own scan, codes first where it reads so, and so are the searches of those
 namespaces for `INDEX_SKIP_SECONDS` after; each reports them skipped with `failed`.
-Every copy is complete (`vector_copy_state`), an embedding rebuild's among them, which
-publishes a copy it filled, so a statement short of its candidates holds every row of
-its copies the request may see. A namespace whose `copy/documents` row records no
-`total` of the request's model is ranked by its scan, which reads its copy too. A
-namespace read through its copy is named as the copy's scan reads, and `brute_force` in
-`vector_methods`.
+Every copy is complete (`vector_copy`: a row for each chunk row no erasure stamped, a
+retired version's too, of a model the copies are for, whose write carried a vector the
+copy can hold, though the chunk row may store it empty), an embedding rebuild's among
+them, which publishes a copy it filled, so a statement short of its candidates holds
+every row of its copies the request may see. A namespace whose `copy/documents` row
+records no `total` of the request's model is ranked by its scan, which reads its copy
+too. A namespace read through its copy is named as the copy's scan reads, and
+`brute_force` in `vector_methods`.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.
+
+A search one of whose namespaces read cold, or whose graph namespace's fallback answered
+it, notes why for the request's ledger row (`request_work.note_vector_fallback`), and
+the coverage of its documents leg says `tier: cold` for a cold read (`Report.tier`).
 """
 
 from __future__ import annotations
@@ -113,27 +155,25 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import dataclasses
-import hashlib
-import json
 import logging
 import math
-from collections.abc import Awaitable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Collection, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final, NamedTuple
 
-from server.core import label_scope, leg_work
+from server.core import label_scope, leg_work, request_work
 from server.core.background import bounded_gather, gather_or_cancel
+from server.core.ch_errors import timed_out
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.read_envelope import Applied, VectorLeg
 from server.core.ttl_cache import TtlCache
-from server.core.vectors.index import budget, ivf, methods, thresholds
+from server.core.vectors.index import budget, ivf, methods, thresholds, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import Method
-from server.core.vectors.index.methods import MethodState
 from server.core.vectors.search_settings import codes_first_applies
 from server.knowledge.app import copy_freshness, ivf_routers, search
 from server.knowledge.domain import vector_copy
@@ -153,11 +193,9 @@ log = logging.getLogger(__name__)
 
 # The method word the answer's `vector_methods` names a scan by.
 _LEGACY_METHODS: Final[Mapping[str, str]] = {"exact": vi.BRUTE_FORCE, "codes_first": vi.BRUTE_FORCE}
-# How long a filter count of a namespace plans the searches that send the same filters.
-# not a setting: a stale count costs a filtered read its refill or its scan, never a row.
-_SHARE_SECONDS: Final = 60.0
-# not a setting: the namespaces a plan counts at once, and the keyed statements one
-# group's read has in flight
+# not a setting: the namespaces a plan counts at once, and the keyed statements each of a
+# group's reads has in flight (the rewrite leg runs its row and distance reads side by
+# side, each at this bound)
 _READS_AT_ONCE: Final = 8
 # The setting a clamped probe set names, and what the answer's `applied` names: the
 # clustered read's probes, which no input field sets.
@@ -191,7 +229,8 @@ class Report:
     # Each namespace read through its graph whose filtered read the candidate ceiling
     # capped: the candidates it wanted and those it asked for.
     capped: dict[str, tuple[int, int]] = field(default_factory=dict)
-    # What each run of the vector leg read (`search.hybrid_search`).
+    # What each run of the vector leg (`search.hybrid_search`) and of the literal leg
+    # (`search.literal_scan`) read.
     legs: list[leg_work.LegWork] = field(default_factory=list)
 
     def vector_methods(self) -> list[str]:
@@ -199,10 +238,13 @@ class Report:
         return sorted({_LEGACY_METHODS.get(m, m) for m in self.ranked.values()})
 
     def tier(self) -> leg_work.Tier | None:
-        """`cold` when a statement of a vector leg run reached `vector_cold_read_ms`,
-        `warm` when the runs' statements were measured and none did, None when no vector
-        leg ran."""
-        return leg_work.colder(work.tier() for work in self.legs)
+        """`cold` when a statement of a vector or literal leg run reached
+        `vector_cold_read_ms`, or a namespace read its scan because its graph was not
+        loaded on every replica or read too slowly (`SKIP_COLD`); `warm` when the runs'
+        statements were measured and neither holds; None when no statement of a run
+        carried its server time and no graph was skipped as cold."""
+        graph: leg_work.Tier | None = "cold" if vi.SKIP_COLD in self.skipped.values() else None
+        return leg_work.colder([graph, *(work.tier() for work in self.legs)])
 
     def applied(self) -> list[Applied]:
         """One entry for the clamped probes of every namespace, and one for the candidates
@@ -257,6 +299,11 @@ def reporting() -> Iterator[Report]:
         _report.reset(token)
 
 
+def reported() -> bool:
+    """Whether a leg run now is recorded: inside `reporting()`."""
+    return _report.get() is not None
+
+
 @dataclass(frozen=True)
 class LegPlan:
     """How one vector leg ranks one namespace."""
@@ -269,8 +316,9 @@ class LegPlan:
     skipped: str | None = None
     # The namespace is read through its coded copy (`copy_page`), not by its scan.
     copy: bool = False
-    # The scan a copy leg's namespace takes when its copy read gives no page: its own.
-    # None on every other leg, which takes the class's scan.
+    # The scan a copy leg's namespace takes when its copy read gives no page: its own; on
+    # a graph leg whose fallback is `exact`, `exact`. None on every other leg, which takes
+    # the class's scan.
     own_scan: Method | None = None
     # The candidates a graph leg asks for.
     count: int = 0
@@ -288,6 +336,11 @@ class LegPlan:
     rows: int = 0
     # The rows a read of `CANDIDATE_COUNT` candidates rescores, as the build recorded them.
     rescored: int = 0
+    # The graph table a graph leg reads: the one the namespace's index is in.
+    table: str = DOCUMENT_INDEX.index_table
+    # The namespace's graph is asked for (`MethodState.asks_graph`): a leg that does not
+    # read its graph is answered by its fallback (`_fallen`), which `record` notes.
+    of_graph: bool = False
 
 
 @dataclass(frozen=True)
@@ -321,11 +374,11 @@ class Plan:
         return {method: tuple(names) for method, names in out.items()}
 
     def graph_groups(self) -> list[tuple[LegPlan, ...]]:
-        """The graph legs by the read they share, one page read each (`page`): those that
-        ask for one count and fall back with one reason."""
-        groups: dict[tuple[int, str | None], list[LegPlan]] = {}
+        """The graph legs by the read they share, one page read each (`page`): those of
+        one graph table that ask for one count and fall back with one reason."""
+        groups: dict[tuple[int, str | None, str], list[LegPlan]] = {}
         for leg in self.graph():
-            groups.setdefault((leg.count, leg.fallback), []).append(leg)
+            groups.setdefault((leg.count, leg.fallback, leg.table), []).append(leg)
         return [tuple(legs) for legs in groups.values()]
 
     def routed(self) -> dict[Method, tuple[str, ...]]:
@@ -379,28 +432,37 @@ def _scan_method() -> Method:
 def _scanned(leg: LegPlan, reason: str | None) -> LegPlan:
     """`leg` sent to its scan for `reason`: a copy leg's namespace by its own scan, a
     graph or clustered leg's by the class's."""
-    return LegPlan(leg.namespace, leg.own_scan or _scan_method(), reason)
+    return LegPlan(leg.namespace, leg.own_scan or _scan_method(), reason, of_graph=leg.of_graph)
 
 
-# The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`.
-_skips: TtlCache[tuple[str, str], bool] = TtlCache(
+# The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`, each
+# with why: its read failed, or passed its time limit.
+_skips: TtlCache[tuple[str, str], str] = TtlCache(
     vi.INDEX_SKIP_SECONDS, name="knowledge.index_skips", maxsize=10_000
+)
+# The namespaces whose clusters this process does not read for `INDEX_SKIP_SECONDS`, since
+# a read of them failed: apart from `_skips`, so a graph namespace whose clusters answer
+# for its graph keeps its graph.
+_cluster_skips: TtlCache[tuple[str, str], str] = TtlCache(
+    vi.INDEX_SKIP_SECONDS, name="knowledge.cluster_skips", maxsize=10_000
 )
 # The share of a namespace's index rows the request's filters, or the label removals it
 # does not hold, keep, by (org, namespace, model, digest of the terms and their values).
 _shares: TtlCache[tuple[str, str, str, str], float] = TtlCache(
-    _SHARE_SECONDS, name="knowledge.index_filter_shares", maxsize=10_000
+    vi.FILTER_SHARE_SECONDS, name="knowledge.index_filter_shares", maxsize=10_000
 )
 
 
 def reset_skips() -> None:
     """Tests only."""
     _skips.clear()
+    _cluster_skips.clear()
     _shares.clear()
 
 
-def _skipped(org: str, namespace: str) -> bool:
-    return (org, namespace) in _skips
+def _skipped(org: str, namespace: str) -> str:
+    """Why this process does not read the namespace's index now; '' when it may."""
+    return _skips.get((org, namespace)) or ""
 
 
 def _request_reason(q: search.HybridSearchQuery) -> str:
@@ -434,13 +496,6 @@ def _copy_refused(q: search.HybridSearchQuery) -> bool:
     return bool(_clusters_reason(dataclasses.replace(q, shared_only=False)))
 
 
-def _not_served(state: MethodState) -> str | None:
-    """Why a namespace whose method is `hnsw` is not read through its graph; None when no
-    graph is planned for it: its `hnsw` is the class default, and a build begins only for
-    a namespace whose `method` row says `hnsw`."""
-    return None if state.source == "default" else vi.SKIP_BUILDING
-
-
 def _candidates(q: search.HybridSearchQuery) -> int:
     """The candidates a read of the request through a graph or clusters asks for."""
     return vi.candidate_count(max(int(q.top_k), 1), settings.vector_hnsw_rescore_multiplier)
@@ -453,23 +508,23 @@ def _graph_count(q: search.HybridSearchQuery) -> int | None:
 
 
 def _postfilter_count(org: str, namespace: str, base: int) -> tuple[int, tuple[int, int] | None]:
-    """The candidates of a graph read under filters, or under removals that hide rows:
-    `vector_filter_fetch_multiplier` times `base`, at most the ceiling; and, where the
-    ceiling caps it, the candidates wanted and those asked for. A cap is logged at
-    debug."""
-    want = math.ceil(base * settings.vector_filter_fetch_multiplier)
-    ceiling = settings.vector_index_candidate_ceiling
-    if want <= ceiling:
-        return want, None
+    """The candidates of a graph read under filters, or under removals that hide rows
+    (`vi.postfilter_count`); and, where the ceiling caps them, the candidates wanted and
+    those asked for. A cap is logged at debug."""
+    count, want = vi.postfilter_count(
+        base, settings.vector_filter_fetch_multiplier, settings.vector_index_candidate_ceiling
+    )
+    if want <= count:
+        return count, None
     log.debug(
         "vector index plan: org %s, namespace %s, a filtered graph read capped from %d"
         " candidates to the ceiling of %d",
         log_value(org),
         log_value(namespace),
         want,
-        ceiling,
+        count,
     )
-    return ceiling, (want, ceiling)
+    return count, (want, count)
 
 
 def _rescored(legs: Iterable[LegPlan], count: int = 0) -> float:
@@ -534,17 +589,29 @@ async def plan(
     # read and one warning, and serves each namespace its scan.
     values = await index_state.slot_values(DOCUMENT_INDEX, q.org)
     legs: dict[str, LegPlan] = {}
-    graph: list[str] = []
+    # The namespaces whose graph may serve, each with the graph table it is in.
+    graph: dict[str, str] = {}
     clusters: list[str] = []
-    # The namespaces served by a scan, each with whether it reads full precision: those
-    # whose copy read may serve in place of their scan.
-    scans: dict[str, bool] = {}
+    # The namespaces served by a scan, each with whether that scan reads full precision:
+    # those whose copy read may serve in place of their scan.
+    exact_scan: dict[str, bool] = {}
+    # The namespaces whose graph is asked for (`MethodState.asks_graph`): what each reads
+    # where its graph does not serve the request is its fallback (`_fallen`).
+    graphs: dict[str, methods.MethodState] = {}
+    # Those of them whose fallback may read their clusters: where one does, the scope and
+    # the withheld sources below are read for it too, and its scan reads no copy.
+    fallen: set[str] = set()
     for ns in names:
         state = methods.method_from(values, ns, "documents")
         full = state.serving == "exact" or class_exact
+        if state.asks_graph():
+            graphs[ns] = state
+            full = full or state.fallback == "exact"
+            if _through_clusters(q, state):
+                fallen.add(ns)
         if q.brute_force:
             legs[ns] = LegPlan(ns, "exact", vi.SKIP_REQUESTED)
-        elif state.serving == "ivf" and state.source != "default":
+        elif state.serving == "ivf":
             if why := _clusters_reason(q):
                 legs[ns] = LegPlan(ns, scan, why)
             else:
@@ -553,53 +620,92 @@ async def plan(
             # A deployment that turned its graphs off serves every namespace whose method
             # is `hnsw` its scan; any scan but `exact` is the class's, named as it reads now.
             legs[ns] = LegPlan(ns, "exact" if state.serving == "exact" else scan)
-            scans[ns] = full
+            exact_scan[ns] = full
         elif state.serving != "hnsw":
-            legs[ns] = LegPlan(ns, scan, _not_served(state))
-            scans[ns] = full
+            legs[ns] = LegPlan(ns, scan, state.graph_skip())
+            if ns not in fallen:
+                exact_scan[ns] = full
         elif reason:
             legs[ns] = LegPlan(ns, scan, reason)
         else:
-            graph.append(ns)
+            graph[ns] = state.table or DOCUMENT_INDEX.index_table
     # The state read above: an unreadable one serves no copy, and is not read again.
     copied = (
-        await copy_totals(q.org, scans, model=q.embedding_model)
-        if copies and scans and values and not _copy_refused(q)
+        await copy_totals(q.org, exact_scan, model=q.embedding_model)
+        if copies and exact_scan and values and not _copy_refused(q)
         else {}
     )
-    if graph or clusters or copied:
-        held = (await copy_freshness.withheld(q.org, q.namespaces, ch=ch)).namespaces
-        scope = (
-            await label_scope.scope(q.org, q.namespaces)
-            if removals and (graph or clusters)
-            else None
+    held: frozenset[str] = frozenset()
+    out: AbstractSet[str] = frozenset()
+    if graph or clusters or copied or fallen:
+        held, out = await _read_legs(
+            q, ch, legs, graph, clusters, fallen, removals=removals, scan=scan
         )
-        if graph:
-            served = await _graph_legs(q, graph, ch, held, scope, scan=scan)
-            legs.update((leg.namespace, leg) for leg in served)
-        if clusters:
-            # The probed clusters are the query's nearest whatever the reader may see in
-            # them: rows the label condition leaves out make the page short.
-            out = held | {ns for ns in clusters if scope is not None and scope.leaves_out(ns)}
-            legs.update((leg.namespace, leg) for leg in _clustered(q, clusters, out, scan))
-        if copied:
-            ready = {ns: rows for ns, rows in copied.items() if ns not in held}
-            legs.update((leg.namespace, leg) for leg in _through_copy(q, legs, ready, scans))
+    for ns, state in graphs.items():
+        legs[ns] = dataclasses.replace(_fallen(q, legs[ns], state, out), of_graph=True)
+    if copied:
+        ready = {ns: rows for ns, rows in copied.items() if ns not in held}
+        legs.update((leg.namespace, leg) for leg in _through_copy(q, legs, ready, exact_scan))
     return Plan(tuple(legs[ns] for ns in names))
+
+
+async def _read_legs(
+    q: search.HybridSearchQuery,
+    ch: search._CHClient,
+    legs: dict[str, LegPlan],
+    graph: Mapping[str, str],
+    clusters: list[str],
+    fallen: AbstractSet[str],
+    *,
+    removals: bool,
+    scan: Method,
+) -> tuple[frozenset[str], AbstractSet[str]]:
+    """Plan into `legs` the namespaces of `graph`, each with its graph table, and of
+    `clusters`, after one read of the request's withheld sources (beside the replica
+    list where a graph is read) and, under `removals`, of the label scope where a graph
+    or clusters are read, those of `fallen` included. Returns the namespaces with a
+    withheld source, and those whose clusters a read may not probe: those, and those
+    whose rows the label condition leaves out."""
+    withheld = copy_freshness.withheld(q.org, q.namespaces, ch=ch)
+    reps: tuple[warm.ReplicaStart, ...] | None = None
+    if graph:
+        # A graph is read only once every replica holds it, so the replica list is read
+        # beside the withheld sources.
+        found, reps = await asyncio.gather(withheld, warm.replicas(ch=ch))
+    else:
+        found = await withheld
+    held = found.namespaces
+    scope = (
+        await label_scope.scope(q.org, q.namespaces)
+        if removals and (graph or clusters or fallen)
+        else None
+    )
+    # The probed clusters are the query's nearest whatever the reader may see in them:
+    # rows the label condition leaves out make the page short.
+    out = held | {ns for ns in (*clusters, *fallen) if scope is not None and scope.leaves_out(ns)}
+    if graph:
+        served = await _graph_legs(q, graph, ch, held, reps, scope, scan=scan)
+        legs.update((leg.namespace, leg) for leg in served)
+    if clusters:
+        legs.update((leg.namespace, leg) for leg in _clustered(q, clusters, out, scan))
+    return held, out
 
 
 async def _graph_legs(
     q: search.HybridSearchQuery,
-    graph: list[str],
+    graph: Mapping[str, str],
     ch: search._CHClient,
     held: frozenset[str],
+    reps: Sequence[warm.ReplicaStart] | None,
     scope: label_scope.LabelScope | None,
     *,
     scan: Method,
 ) -> list[LegPlan]:
-    """The legs of the namespaces whose graph serves: those the plan reads through it,
-    under the request's filters and the label removals of `scope` or none, and those it
-    sends to `scan`. `held` names the namespaces holding a withheld copy."""
+    """The legs of the namespaces whose graph serves, each named with its graph table:
+    those the plan reads through it, under the request's filters and the label removals
+    of `scope` or none, and those it sends to `scan`. `held` names the namespaces holding
+    a withheld copy, and `reps` the replicas that must all hold a graph for it to be
+    read."""
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return [LegPlan(ns, scan, vi.SKIP_UNVERIFIED) for ns in graph]
@@ -615,16 +721,27 @@ async def _graph_legs(
             for ns, state in kept.items()
         ),
     )
-    read = [leg for leg in legs if leg.method == "hnsw"]
+    read = [
+        dataclasses.replace(leg, table=graph[leg.namespace]) for leg in legs if leg.method == "hnsw"
+    ]
     out += [leg for leg in legs if leg.method != "hnsw"]
     if _rescored(read) >= vi.RESCORING_BOUND_ROWS:
         return [*out, *(LegPlan(leg.namespace, scan, vi.SKIP_MERGING) for leg in read)]
-    return [*out, *read]
+    # Last: `cold` names only a scan the graph's warm-up would have spared.
+    return [
+        *out,
+        *(
+            LegPlan(leg.namespace, scan, vi.SKIP_COLD)
+            if _cold(q.org, leg.namespace, kept[leg.namespace], reps)
+            else leg
+            for leg in read
+        ),
+    ]
 
 
 def _refused(
     q: search.HybridSearchQuery,
-    graph: list[str],
+    graph: Collection[str],
     verified: index_state.Verified,
     held: frozenset[str],
     *,
@@ -633,24 +750,37 @@ def _refused(
     """The namespaces of `graph` whose graph may not serve the request, each sent to
     `scan` with why, and the states of the others. The term that leaves withheld copies
     out (`held`) is a filter the graph cannot count: those namespaces are scanned, and
-    the leg's WHERE reads the same kept stamps."""
+    the leg's WHERE reads the same kept stamps. A cold graph is kept: `_graph_legs`
+    names it once no other reason has."""
     out: list[LegPlan] = []
     kept: dict[str, vi.IndexState] = {}
     for ns in graph:
-        state = verified.states.get(ns)
+        state = verified.states.get((ns, ""))
         if state is None:
             why = vi.SKIP_BUILDING
         else:
             why = verified.refusal(ns, model=q.embedding_model, width=len(q.query_vec))
         if not why and ns in held:
             why = vi.SKIP_FILTERED
-        if not why and _skipped(q.org, ns):
+        if not why and _skipped(q.org, ns) == vi.SKIP_FAILED:
             why = vi.SKIP_FAILED
         if state is None or why:
             out.append(LegPlan(ns, scan, why))
         else:
             kept[ns] = state
     return out, kept
+
+
+def _cold(
+    org: str,
+    namespace: str,
+    state: vi.IndexState,
+    reps: Sequence[warm.ReplicaStart] | None,
+) -> bool:
+    """Whether the namespace's graph is not loaded on every replica of `reps` (an unread
+    list holds none), or this process saw a read of it pass `vector_index_read_timeout_ms`
+    in the last `INDEX_SKIP_SECONDS`."""
+    return _skipped(org, namespace) == vi.SKIP_COLD or not warm.is_warm(state.detail, reps)
 
 
 async def _leg(
@@ -732,11 +862,8 @@ async def _kept_share(
         return None
     # `since` is counted back from now, a new value at every request: the key takes the
     # request's `since_seconds` in its place.
-    values = sorted(
-        (name, q.since_seconds if name == "since" else value) for name, value in params.items()
-    )
-    text = json.dumps([terms, values], default=str)
-    key = (q.org, namespace, q.embedding_model, hashlib.sha256(text.encode()).hexdigest())
+    values = {name: q.since_seconds if name == "since" else v for name, v in params.items()}
+    key = (q.org, namespace, q.embedding_model, vi.filter_digest(terms, values))
     share = _shares.get(key)
     if share is not None:
         return share
@@ -760,21 +887,59 @@ async def _kept_share(
     return share
 
 
+def _through_clusters(q: search.HybridSearchQuery, state: methods.MethodState) -> bool:
+    """Whether the fallback of a namespace whose graph is asked for may read its
+    clusters: it is `copy`, a verified generation serves (`MethodState.generation`), the
+    request reads clusters at all (`_clusters_reason`), and some index is on: with every
+    one turned off no read routes by centroids (`ivf_routers`), so the copy is scanned."""
+    return (
+        state.fallback == "copy"
+        and state.generation > 0
+        and not _clusters_reason(q)
+        and not budget.switched_off()
+    )
+
+
+def _fallen(
+    q: search.HybridSearchQuery,
+    leg: LegPlan,
+    state: methods.MethodState,
+    out: AbstractSet[str],
+) -> LegPlan:
+    """The leg of a namespace whose graph is asked for, as its fallback
+    (`MethodState.fallback`) reads it where its graph does not serve the request: `exact`
+    by the full-precision scan, and a graph read that gives no page too (`own_scan`);
+    `copy` through its clusters (`_through_clusters`) unless it is among those `out` names
+    or this process skips its clustered read after a failure, else by the class's scan,
+    which ranks the coded copy. A leg the request sends to the exact scan keeps it."""
+    if leg.method == "hnsw":
+        return dataclasses.replace(leg, own_scan="exact") if state.fallback == "exact" else leg
+    if q.brute_force:
+        return leg
+    if state.fallback == "exact":
+        return dataclasses.replace(leg, method="exact")
+    ns = leg.namespace
+    if _through_clusters(q, state) and ns not in out and not _cluster_skips.get((q.org, ns)):
+        return LegPlan(ns, "ivf", leg.skipped)
+    return leg
+
+
 def _clustered(
     q: search.HybridSearchQuery,
     clusters: list[str],
     out: AbstractSet[str],
     scan: Method,
 ) -> list[LegPlan]:
-    """The legs of the namespaces whose `method` row says `ivf`: read through their
-    clusters, or sent to `scan` with why: the namespace is among those `out` names,
-    holding a withheld copy or rows the label condition leaves out for the caller
-    (`filtered`), or this process skips its clustered read after a failure (`failed`)."""
+    """The legs of the namespaces whose clusters serve (`methods.method_from`): read
+    through their clusters, or sent to `scan` with why: the namespace is among those
+    `out` names, holding a withheld copy or rows the label condition leaves out for the
+    caller (`filtered`), or this process skips its clustered read after a failure
+    (`failed`)."""
     legs: list[LegPlan] = []
     for ns in clusters:
         if ns in out:
             legs.append(LegPlan(ns, scan, vi.SKIP_FILTERED))
-        elif _skipped(q.org, ns):
+        elif _cluster_skips.get((q.org, ns)):
             legs.append(LegPlan(ns, scan, vi.SKIP_FAILED))
         else:
             legs.append(LegPlan(ns, "ivf"))
@@ -785,10 +950,10 @@ def _through_copy(
     q: search.HybridSearchQuery,
     legs: Mapping[str, LegPlan],
     copied: Mapping[str, int],
-    scans: Mapping[str, bool],
+    exact_scan: Mapping[str, bool],
 ) -> list[LegPlan]:
     """The legs of `copied` (each with its copy's `total`): read through their copy at
-    full precision where the namespace's scan reads so (`scans`) or the codes do not
+    full precision where the namespace's scan reads so (`exact_scan`) or the codes do not
     apply to the copy, else codes first, each keeping its namespace's scan for a copy
     read that gives no page; or, for one whose copy read this
     process skips since one failed, left to that scan for `failed`. The copies read hold no
@@ -804,7 +969,7 @@ def _through_copy(
             out.append(dataclasses.replace(leg, skipped=vi.SKIP_FAILED))
         elif rows <= room:
             room -= rows
-            method: Method = "codes_first" if coded and not scans[ns] else "exact"
+            method: Method = "codes_first" if coded and not exact_scan[ns] else "exact"
             out.append(dataclasses.replace(leg, method=method, copy=True, own_scan=leg.method))
     return out
 
@@ -833,21 +998,29 @@ async def default_search_skip(
 
 
 def record_leg(work: leg_work.LegWork) -> None:
-    """Keep what a run of the vector leg read in the request's report, for its tier.
-    Nothing outside `reporting()`."""
+    """Keep what a run of the vector or literal leg read in the request's report, for its
+    tier. Nothing outside `reporting()`."""
     report = _report.get()
     if report is not None:
         report.legs.append(work)
 
 
-def record(plan: Plan, clamped: Mapping[str, tuple[int, int]] | None = None) -> None:
+def record(
+    plan: Plan, clamped: Mapping[str, tuple[int, int]] | None = None, *, op: str = "knowledge"
+) -> None:
     """Record how a vector leg was ranked, in the request's report: the path of each
     namespace, the reason of each ranked otherwise than by its method, the over-fetch of
     each filtered graph read the ceiling capped, and the probes asked for and read of
     each namespace whose clustered read was clamped (`clamped`). A skip that is no part
-    of how the method works is named in `degraded`, without counting against a
-    provider: one namespace's index does not mark the deployment. Nothing outside
-    `reporting()`."""
+    of how the method works is named in `degraded` under `op`, without counting against
+    a provider: one namespace's index does not mark the deployment. A namespace that read
+    cold, and one whose graph's fallback answered it (`_fell_back`), is noted with why for
+    the request's ledger row, whose share a dry run of a fallback weighs. Nothing else
+    outside `reporting()`. Memory search's fact leg records here too
+    (`memory_vector_leg.record`): no request runs a document leg and a memory leg under
+    one report."""
+    for leg in plan.legs:
+        request_work.note_vector_fallback(_fell_back(leg))
     report = _report.get()
     if report is None:
         return
@@ -865,7 +1038,24 @@ def record(plan: Plan, clamped: Mapping[str, tuple[int, int]] | None = None) -> 
     report.clamped.update(clamped or {})
     skipped = {leg.skipped for leg in plan.legs}
     for reason in sorted(vi.NOTED_SKIPS.intersection(skipped)):
-        degradations.partial("knowledge", "vector_index_fallback", reason)
+        degradations.partial(op, "vector_index_fallback", reason)
+
+
+# What a graph namespace's fallback answered for with every index turned off for the
+# deployment, where its leg names no skip: the status's word for that phase.
+_GRAPHS_OFF: Final = "disabled"
+
+
+def _fell_back(leg: LegPlan) -> str:
+    """Why a scan or the clusters answered `leg` in place of a graph: `cold`, or the
+    reason of a leg of a namespace whose graph is asked for that its graph did not
+    serve (`LegPlan.of_graph`), `_GRAPHS_OFF` where it names none; '' when a graph served
+    it or the request asked for brute force."""
+    if leg.skipped == vi.SKIP_COLD:
+        return vi.SKIP_COLD
+    if not leg.of_graph or leg.method == "hnsw" or leg.skipped == vi.SKIP_REQUESTED:
+        return ""
+    return leg.skipped or _GRAPHS_OFF
 
 
 class GraphPage(NamedTuple):
@@ -882,6 +1072,8 @@ class _Read(NamedTuple):
     hits: list[search.ChunkHit] | None
     # The graph returned every candidate asked for.
     full: bool
+    # The graph read passed `vector_index_read_timeout_ms`.
+    timed_out: bool = False
 
 
 @dataclass
@@ -947,21 +1139,34 @@ async def _whole_page(
     candidates, with those an earlier read of the group found (`found`), nearest first.
     A `refill` reads every candidate at once: the chunks the read before it found can lie
     past any shorter prefix of them, with a nearer key between that only this read
-    returned."""
+    returned. A graph read that passes its time limit gives no page; any other failure,
+    of it or of the keyed reads of the chunks, is the caller's."""
     limit = int(q.top_k)
-    candidates = await repo.candidates(
-        q.org,
-        tuple(leg.namespace for leg in legs),
-        model=q.embedding_model,
-        vector=q.query_vec,
-        count=count,
-        candidate_list=max(settings.vector_hnsw_ef_search, count),
-        seconds=vi.SEARCH_READ_SECONDS,
-        ch=ch,
-    )
+    try:
+        candidates = await repo.candidates(
+            q.org,
+            tuple(leg.namespace for leg in legs),
+            model=q.embedding_model,
+            vector=q.query_vec,
+            count=count,
+            candidate_list=max(settings.vector_hnsw_ef_search, count),
+            seconds=settings.vector_index_read_timeout_ms / 1000,
+            table=legs[0].table,
+            ch=ch,
+        )
+    except Exception as e:
+        if not timed_out(e):
+            raise
+        warm.note_read_timeout(DOCUMENT_INDEX.index_name)
+        log.warning(
+            "vector index read timed out for org %s; its namespaces are scanned: %s",
+            log_value(q.org),
+            error_summary(e),
+        )
+        return _Read(None, False, timed_out=True)
     full = len(candidates) >= count
     if len(candidates) < min(count, sum(leg.rows for leg in legs)):
-        return _Read(None, full)  # a partition was dropped since the builds counted the rows
+        return _Read(None, full)  # a drop or a TTL merge removed rows since the builds counted
     # A read under filters reads as many keys as the share it expects them to keep
     # needs; a refill reads every one.
     share = min(leg.share for leg in legs)
@@ -1004,9 +1209,9 @@ async def _hit_rows(
     """The hit columns of each of `keys` the leg's scope holds (`source_candidates.rows_at`,
     `_READS_AT_ONCE` statements at a time) and, in the rewrite leg, each one's distance
     from the query (`q.measured_from`). That distance is read from the key's copy row,
-    beside the rows (`vector_copy.distances`): the keys are those of namespaces read
-    through their index, clusters or copy, which the copy holds, and a key the copy holds
-    no row of is left out, as the copy ranks none."""
+    beside the rows and as many statements at a time (`vector_copy.distances`): the keys
+    are those of namespaces read through their index, clusters or copy, which the copy
+    holds, and a key the copy holds no row of is left out, as the copy ranks none."""
     fields = source_candidates.HIT_FIELDS
     at_once = _READS_AT_ONCE
     if not q.measured_from:
@@ -1014,7 +1219,9 @@ async def _hit_rows(
     # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
     reads: tuple[Awaitable[Any], ...] = (
         source_candidates.rows_at(keys, fields, where, params, ch=ch, at_once=at_once),
-        copy_repo.distances(q.org, q.embedding_model, q.measured_from, keys, ch=ch),
+        copy_repo.distances(
+            q.org, q.embedding_model, q.measured_from, keys, ch=ch, at_once=at_once
+        ),
     )
     rows: dict[ChunkKey, dict[str, Any]]
     distances: dict[ChunkKey, float]
@@ -1034,14 +1241,15 @@ async def page(
     keys_only: bool = False,
 ) -> GraphPage:
     """The request's page over the plan's graph legs: for each group of legs that ask
-    for one count, the top-K live chunks by cosine distance, then by key. `keys_only`
-    reads each chunk's key and distance alone, no text (`search.cut_hit`), under the scope
-    of a read that counts the chunks and serves none, whatever the state of their copies
-    (`search.cut_where`). A group whose read failed, passed its time limit or gave no
-    whole page falls to its scan: the process then skips those namespaces' indexes for
-    `INDEX_SKIP_SECONDS`. A filtered group whose page stays short at the ceiling, or for
-    which the rescoring bound allows no refill, falls with its legs' `fallback`, and its
-    indexes are read again."""
+    for one count of one graph table, the top-K live chunks by cosine distance, then by
+    key. `keys_only` reads each chunk's key and distance alone, no text
+    (`search.cut_hit`), under the scope of a read that counts the chunks and serves none,
+    whatever the state of their copies (`search.cut_where`). A group whose read failed
+    or gave no whole page falls to its scan as `failed`, and one whose graph read passed
+    `vector_index_read_timeout_ms` as `cold`: the process then skips those namespaces'
+    indexes for `INDEX_SKIP_SECONDS`, for the same reason. A filtered group whose page
+    stays short at the ceiling, or for which the rescoring bound allows no refill, falls
+    with its legs' `fallback`, and its indexes are read again."""
     groups = plan.graph_groups()
     reads = await asyncio.gather(*(_group_page(q, legs, ch, keys_only) for legs in groups))
     hits: list[search.ChunkHit] = []
@@ -1077,9 +1285,10 @@ async def _group_page(
         return got.hits[: int(q.top_k)]
     if fallback and got.full:
         return fallback
+    why = vi.SKIP_COLD if got.timed_out else vi.SKIP_FAILED
     for leg in legs:
-        _skips.put((q.org, leg.namespace), True)
-    return vi.SKIP_FAILED
+        _skips.put((q.org, leg.namespace), why)
+    return why
 
 
 class ClusteredPage(NamedTuple):
@@ -1184,7 +1393,7 @@ async def ivf_page(
         page = ClusteredPage(None, {})
     if page.hits is None:
         for ns in namespaces:
-            _skips.put((q.org, ns), True)
+            _cluster_skips.put((q.org, ns), vi.SKIP_FAILED)
         return ClusteredPage(None, {})
     return page._replace(hits=page.hits[: int(q.top_k)])
 
@@ -1231,6 +1440,6 @@ async def copy_page(
         hits = None
     if hits is None:
         for ns in namespaces:
-            _skips.put((q.org, ns), True)
+            _skips.put((q.org, ns), vi.SKIP_FAILED)
         return None
     return hits[: int(q.top_k)]

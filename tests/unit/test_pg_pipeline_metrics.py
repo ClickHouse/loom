@@ -65,7 +65,7 @@ def _fake_completion(
             raise pg.PostgresUnavailableError("the commit failed")
 
     monkeypatch.setattr(pg, "transaction", transaction)
-    locked = [{"org": "o", "namespace": "n", **r} for r in locked]
+    locked = [{"org": "o", "namespace": "n", "vectors_follow": False, **r} for r in locked]
     try:
         asyncio.run(pg_memory.complete([("o", "n", 1)], pg_memory.SEARCH_DOC, tokens=[2]))
     except pg.PostgresUnavailableError:
@@ -93,6 +93,13 @@ def test_projection_lag_is_recorded_when_the_last_search_target_lands(
             {"targets": pg_memory.AUDIT_ROW, "lease_token": 1, "lag_ms": 60.0},
             # Its document lands through a redelivery.
             {"targets": pg_memory.SEARCH_DOC, "lease_token": 7, "lag_ms": 900.0},
+            # Its document follows its answer: timed when its memory row cleared, not here.
+            {
+                "targets": pg_memory.SEARCH_DOC,
+                "vectors_follow": True,
+                "lease_token": 1,
+                "lag_ms": 70.0,
+            },
         ],
     )
     assert points == [(40.0, {"path": "flush"}), (900.0, {"path": "redelivered"})]

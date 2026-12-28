@@ -228,7 +228,7 @@ def test_an_issue_request_is_resolved_by_an_erasure_read_alike_on_every_surface(
     )
     report_id = str(asked["report_id"])
     filed = s.http("knowledge.reports.get", {"namespace": s.ns, "report_id": report_id}, s.reader)
-    assert (filed["report"]["target_key"], filed["report"]["target_discussion"]) == (
+    assert (filed["report"]["target_key"], filed["report"]["removal_item"]) == (
         issue,
         "chat",
     )

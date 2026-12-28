@@ -128,6 +128,16 @@ def _settle_scope(input: MemorySearchInput) -> MemorySearchInput:
     return input.model_copy(update={"namespace_scope": scope, "_scope_settled": True})
 
 
+def pin_search_filters(input: MemorySearchInput) -> MemorySearchInput:
+    """Pin the reader and normalize the run for the initial search and for
+    a later page that can read a source passage on its own."""
+    from server.auth.context import current_auth
+    from server.identity.domain.read_scope import pin_read_filters
+
+    input, _ = pin_read_filters(input, current_auth())
+    return input.model_copy(update={"run_id": named(input.run_id)})
+
+
 async def _resolve_search_input(
     input: MemorySearchInput,
 ) -> tuple[MemorySearchInput, bool, int, SearchBudget]:
@@ -163,15 +173,7 @@ async def _resolve_search_input(
     # Downstream code compares the settled namespace_scope only.
     input = _settle_scope(input)
 
-    # Read scope: resolve the request's read_scope against the token's claim and turn it into
-    # the user/session predicates every leg's WHERE carries. Runs before the fan-out so the
-    # recursive passes (the iterative retry, the read-your-writes rereads) inherit the narrowed
-    # input.
-    from server.auth.context import current_auth
-    from server.identity.domain.read_scope import pin_read_filters
-
-    input, _ = pin_read_filters(input, current_auth())
-    input = input.model_copy(update={"run_id": named(input.run_id)})
+    input = pin_search_filters(input)
     input, _top_k_ceiling = await _apply_top_k_ceiling(input)
 
     # One budget object bounds the whole recursive fallback cascade; minted

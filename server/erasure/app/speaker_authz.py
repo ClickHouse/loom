@@ -11,7 +11,7 @@ repositories: it deletes what the person wrote there, and reads none of it.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection
 from typing import NamedTuple
 
 from server.auth import authz
@@ -32,7 +32,7 @@ def across_namespaces(org: str) -> str:
 
 
 class SagaScope(NamedTuple):
-    """A speaker saga's stored scope as `saga_visible` decides it: the namespaces the
+    """A speaker saga's stored scope as `saga_view` decides it: the namespaces the
     parser reads, or for a scope it refuses (`refused`) those its `namespaces` key holds
     (`scopes.held_speaker_namespaces`), none when they cannot be read; and the namespaces
     past them where it erased or scrubbed a decision or derived row (`reached`, its
@@ -43,29 +43,15 @@ class SagaScope(NamedTuple):
     reached: tuple[str, ...] = ()
 
 
-async def saga_visible(
-    auth: AuthInfo,
-    org: str,
-    namespaces: Sequence[str],
-    *,
-    refused: bool = False,
-    reached: Sequence[str] = (),
-) -> bool:
-    """Whether the caller may read a speaker saga whose stored scope names `namespaces`,
+async def saga_view(auth: AuthInfo, org: str, scope: SagaScope) -> OrgWideView | None:
+    """The caller's view of the org when it may read a speaker saga of `scope`, else None,
     in `erasure.status` and `erasure.list` alike: an org-wide admin, or an admin of one of
     its namespaces or of one past them where it erased or scrubbed a decision or derived
     row (`reached`), whose view reaches every namespace of its scope. An org-wide admin is
     decided by its view alone: its org role passes `row_in_scope` on every ordinary
     namespace, which would serve a scope that also names a hidden one. A scope the parser
     refuses (`refused`, `namespaces` those it holds) goes to an org-wide admin alone
-    (`visible_scopes`)."""
-    scope = SagaScope(tuple(namespaces), refused, tuple(reached))
-    return await saga_view(auth, org, scope) is not None
-
-
-async def saga_view(auth: AuthInfo, org: str, scope: SagaScope) -> OrgWideView | None:
-    """The caller's view of the org when it may read a speaker saga of `scope` by
-    `saga_visible`'s rule, else None: read once, and only once the admin test passed, so
+    (`visible_scopes`). The view is read once, and only once the admin test passed, so
     `erasure.status` decides who reads the saga and which namespaces past its scope its
     receipt names on the same view."""
     admitted = await _admitted(auth, org, [scope])
@@ -74,7 +60,7 @@ async def saga_view(auth: AuthInfo, org: str, scope: SagaScope) -> OrgWideView |
 
 
 async def visible_scopes(auth: AuthInfo, org: str, scopes: Collection[SagaScope]) -> set[SagaScope]:
-    """The scopes of `scopes` whose sagas the caller may read by `saga_visible`'s rule,
+    """The scopes of `scopes` whose sagas the caller may read by `saga_view`'s rule,
     decided together for a page of sagas: at most one `row_in_scope` per namespace, each
     scope stopping at the first namespace it administers, and one view read, none when no
     scope passed the admin test. A scope the parser refuses goes to an org-wide admin
@@ -127,6 +113,5 @@ __all__ = [
     "SagaScope",
     "across_namespaces",
     "saga_view",
-    "saga_visible",
     "visible_scopes",
 ]

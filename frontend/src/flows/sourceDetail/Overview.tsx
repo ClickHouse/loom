@@ -26,7 +26,6 @@ import {
   RETIREMENT_HELD,
   rollingAgeLine,
   rollingLine,
-  ROLLING_NOT_MINED,
   rpsWords,
   SHOW_ITS_DOCUMENTS,
   recordingReadsRows,
@@ -119,7 +118,7 @@ export function Overview({
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
   const tier = tierLine(detail.tier_check);
-  // A Drive source derives each copy again within its window, and is never mined.
+  // A Drive source derives each copy again within its window.
   const rolling = hidden ? "" : rollingLine(detail);
   // What the governance pass removes of it at each window's end.
   const copyAge = rolling ? rollingAgeLine(detail) : "";
@@ -284,9 +283,6 @@ export function Overview({
             {unshare.warn && <div>{unshare.warn}</div>}
           </MetaRow>
         )}
-        {!!rolling && detail.credential_mode === "shared" && detail.access === "namespace" && (
-          <MetaRow label="Decision mining">{ROLLING_NOT_MINED}</MetaRow>
-        )}
         {/* The person whose account reads the source, and who alone reconnects it:
             answered to them and to the place's administrators. */}
         {!!detail.owner_subject && (
@@ -389,7 +385,7 @@ export function Overview({
                 : "The documents are not available to you."}
           </p>
         ) : detail.documents.length === 0 ? (
-          <p className="text-sm text-text-muted">No document yet.</p>
+          <p className="text-sm text-text-muted">No document is served now.</p>
         ) : (
           <ul className="mt-1 max-h-64 overflow-y-auto divide-y divide-border">
             {detail.documents.map((d) => (

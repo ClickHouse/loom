@@ -257,6 +257,7 @@ test("a checkout behind the index is answered for a file no commit since the bas
       base_commit: head,
       as_of: FAR_BEHIND,
       consumer: "claude-code-shunt",
+      include_per_item: "own",
     });
     assert.deepEqual(seen[1].body, {
       org: "o",
@@ -265,6 +266,7 @@ test("a checkout behind the index is answered for a file no commit since the bas
       token_budget: 4000,
       include_lessons: false,
       consumer: "claude-code-shunt",
+      include_per_item: "own",
     });
   });
   // A file the server lists runs: it differs from the indexed commit.

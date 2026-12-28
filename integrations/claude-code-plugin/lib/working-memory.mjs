@@ -269,8 +269,9 @@ export function noteBranch(note) {
 /** Body for working_memory.set. Agent scope (session_id/run_id default to
  *  "-") so the SAME block is what context.pack loads at the next
  *  SessionStart — after a compaction, a resume, or a new session on the
- *  same project, unless its checkout is on another branch than the note names. */
-export function setBody(scope, project, content) {
+ *  same project, unless its checkout is on another branch than the note names.
+ *  `derivedFromRun`: the session's run the note cites (runCitation), "" for none. */
+export function setBody(scope, project, content, derivedFromRun = "") {
   return {
     org: scope.org,
     namespace: scope.namespace,
@@ -278,6 +279,7 @@ export function setBody(scope, project, content) {
     block_key: blockKeyFor(project),
     content: String(content || "").slice(0, BLOCK_CHAR_LIMIT),
     char_limit: BLOCK_CHAR_LIMIT,
+    ...(derivedFromRun ? { derived_from_run: derivedFromRun } : {}),
   };
 }
 
@@ -318,8 +320,9 @@ export function turnConclusion(lastText, max = SCRATCHPAD_LINE_MAX) {
 
 /** Body for working_memory.append at run scope: agent identity, run axis
  *  set, session/user left at "-" like the session note, so a context.pack or
- *  memory.ask that names only the run_id finds both. */
-export function scratchpadAppendBody(scope, runId, line, writtenAt) {
+ *  memory.ask that names only the run_id finds both. `writtenAt` (ISO) stamps
+ *  the line, now by default; `derivedFromRun` as for setBody. */
+export function scratchpadAppendBody(scope, runId, line, { writtenAt, derivedFromRun = "" } = {}) {
   const when = (writtenAt || new Date().toISOString()).slice(11, 16);
   return {
     org: scope.org,
@@ -329,5 +332,6 @@ export function scratchpadAppendBody(scope, runId, line, writtenAt) {
     block_key: SCRATCHPAD_BLOCK,
     addition: `- ${when}Z ${redactHead(line, SCRATCHPAD_LINE_MAX).slice(0, SCRATCHPAD_LINE_MAX)}`,
     separator: "\n",
+    ...(derivedFromRun ? { derived_from_run: derivedFromRun } : {}),
   };
 }

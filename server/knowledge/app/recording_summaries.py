@@ -7,7 +7,7 @@ its transcript copy is live: as a machine-authored derived document (`author_kin
 class `derived`) whose `derived_from` names the transcript at the revision read after the
 transcript's write. Its metadata keeps that revision (`source_transcript_revision`), so a
 summary is sent again once its transcript moves to another revision. It is never mined
-(`source_sync.UNMINED_FORMATS`), and it retires with its transcript: a privacy removal of
+(`mining.machine_authored`), and it retires with its transcript: a privacy removal of
 the transcript takes it (`document_removals.privacy_remove`), and a recording turn ends by
 retiring the summaries whose transcript holds no live copy, a turn that did not read every
 copy at most once every SWEEP_EVERY_S (`sweep`). A new summary takes
@@ -57,7 +57,7 @@ from server.knowledge.domain.recording_copies import (
     summary_revision,
 )
 from server.knowledge.domain.removals import Decided
-from server.knowledge.domain.sources import KnowledgeSource, home
+from server.knowledge.domain.sources import KnowledgeSource, home, recording_mirrored
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.transcripts import OPTED_OUT_LABEL
 from server.knowledge.store import discussion_turns, documents
@@ -86,10 +86,11 @@ Withheld = Literal["", "erased", "opted_out", "unread"]
 # Reads a meeting instance's participants as the store gives them now.
 People = Callable[[], Awaitable[Sequence[Participant]]]
 # What judging a meeting's summary came to: `written`; `settled`, nothing to write (the
-# meeting withheld for a person, the summary gone at the store, refused by the gate or
-# the exclusion list, or unchanged); '' when it is to be judged again (no live transcript
-# copy, a list or map that cannot be read, no room yet).
-Judged = Literal["written", "settled", ""]
+# meeting withheld for a person, the summary gone at the store, refused by the gate, the
+# exclusion list, the secret policy or the write, or unchanged); `held`, a new summary
+# waiting for room, with nothing read; '' when it is to be judged again (no live
+# transcript copy, a list or map that cannot be read).
+Judged = Literal["written", "settled", "held", ""]
 
 
 def covered(optout: OptOut, turn_map: TurnMap, *, stored: bool) -> bool:
@@ -206,9 +207,8 @@ async def write_summary(
     withhold the summary, a list names anyone, and there is room for a new summary.
     `copies`: the transcript's and the summary's stored copies by address, as the turn
     read them; None reads them, with the transcript's own write in view. `permissions`:
-    the access list the transcript was just written with (`unread` for a namespace
-    source's, which every reader of the namespace reads); None takes the stored
-    transcript's (`_transcript_list`), so a mirrored summary is read by whoever reads its
+    the access list the transcript was just written with; None takes the stored
+    transcript's (`_transcript_list`), so a summary is read by whoever reads its
     transcript.
 
     In order: no live transcript copy writes nothing; a meeting withheld on its map (a
@@ -216,12 +216,12 @@ async def write_summary(
     active, `_lost_turns`) counts `summary_withheld` and asks the store nothing
     (`_withhold`); a summary the turn's gate keeps out, or whose address another writer
     holds or the source's exclusion list names, is not fetched (`sync.fetch_refused`); a
-    new summary past the source's document bound waits for room, counted `held`
-    (`sync.room_for_new`); a meeting withheld on its people counts as on its map; a
-    summary the store does not have counts `summary_gone` and keeps a stored copy (only
-    evidence of its deletion retires it); a stored copy at the summary's revision built
-    from the transcript's live revision is left; else the summary is written, counted
-    `summaries_written`."""
+    new summary past the source's document bound waits for room, counted `held` and
+    answered `held` (`sync.room_for_new`); a meeting withheld on its people counts as on
+    its map; a summary the store does not have counts `summary_gone` and keeps a stored
+    copy (only evidence of its deletion retires it); a stored copy at the summary's
+    revision built from the transcript's live revision is left; else the summary is
+    written, counted `summaries_written`."""
     address = summary_address(transcript_uri)
     if address is None:
         return ""
@@ -231,7 +231,11 @@ async def write_summary(
             copies = {
                 d["source_uri"]: d
                 for d in await store.revisions_at(
-                    src.org, namespace, tag, [transcript_uri, address], access=permissions is None
+                    src.org,
+                    namespace,
+                    tag,
+                    [transcript_uri, address],
+                    access=permissions is None and recording_mirrored(src),
                 )
             }
     transcript = copies.get(transcript_uri)
@@ -272,7 +276,7 @@ async def write_summary(
         return "settled" if turn.status == status else ""
     new = kept is None
     if new and not await sync.room_for_new(src, turn):
-        return ""
+        return "held"
     if people is not None and lists.may_name():
         joined = replace(turn_map, participants=(*turn_map.participants, *await people()))
         if why := lists.withheld(joined, transcript_uri, stored=True):
@@ -322,9 +326,13 @@ async def write_summary(
 async def _transcript_list(
     src: KnowledgeSource, transcript_uri: str, transcript: Mapping[str, str]
 ) -> access_list.AccessList:
-    """The access list of the stored transcript copy `transcript`: the one its read took,
-    else read now, since an incremental turn's copies hold none. A copy gone meanwhile
-    answers an unread list, which admits nobody."""
+    """The access list of the stored transcript copy `transcript`. A namespace source's
+    copies carry no list (`unread`), since every reader of the namespace reads them. A
+    mirrored source's copy has the list its read took, or one read now, since an
+    incremental turn's copies hold none; such a copy gone meanwhile answers an unread
+    list, which admits nobody."""
+    if not recording_mirrored(src):
+        return access_list.UNREAD
     raw = transcript.get("access_json")
     if raw is None:
         found = await store.revisions_at(src.org, *home(src), [transcript_uri], access=True)

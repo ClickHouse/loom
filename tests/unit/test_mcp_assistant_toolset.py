@@ -17,6 +17,7 @@ from typing import Any, get_args
 import pytest
 
 import server.transport.mcp as mcp
+from server.assistant.app.charts import CHART_TOOL
 from server.core import request_work
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import (
@@ -64,6 +65,14 @@ def test_the_listing_is_exactly_the_roster(monkeypatch: pytest.MonkeyPatch) -> N
     expected = {OPERATIONS_BY_NAME[n].mcp_tool_name for n in MCP_ASSISTANT_OPS}
     assert _listed("assistant") == expected
     assert "loom_op" not in expected and "loom_search" in expected
+
+
+@pytest.mark.parametrize("toolset", sorted(MCP_TOOLSETS))
+def test_no_listing_names_the_answer_s_chart_tool(toolset: str) -> None:
+    """The chart tool is the assistant's own, which it runs itself: no registry op, so an
+    MCP client can never call it."""
+    assert CHART_TOOL not in _listed(toolset)
+    assert CHART_TOOL not in {op.mcp_tool_name for op in OPERATIONS_BY_NAME.values()}
 
 
 def test_loom_search_lists_its_registry_schema_less_what_the_connection_sets() -> None:
@@ -891,12 +900,12 @@ def _home_pick(monkeypatch: pytest.MonkeyPatch, admits: Any) -> None:
     async def _pick(*_: Any) -> str:
         return "personal-alice"
 
-    async def _admits(self: Any, namespace: str, role: Any) -> bool:
+    async def _verdict(self: Any, namespace: str, role: Any, **_: Any) -> bool:
         return bool(admits(namespace))
 
     monkeypatch.setattr(settings, "identity_provider", "trust-network")
     monkeypatch.setattr(caller_home, "_pick_default", _pick)
-    monkeypatch.setattr(authz.CachedGate, "admits", _admits)
+    monkeypatch.setattr(authz.CachedGate, "verdict", _verdict)
 
 
 @pytest.mark.parametrize(
@@ -1213,9 +1222,11 @@ def test_a_tokens_own_org_placed_elsewhere_is_not_read_again(
 def test_an_unread_tenancy_row_of_the_tokens_own_org_is_a_503(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The cell cannot tell whether it holds `o`, so the defaults read answers a 503, as
-    # the gate would: never that the token has no default there.
+    # The cell cannot tell whether it holds `o`, so the defaults read fails with a 503, as
+    # the gate would: never that the token has no default there. The primer raises it, and
+    # a tool call answers the JSON-RPC error a gate's 503 gets.
     from server.core import errors, pg
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
 
     admin = _admin_of_unheld_org(monkeypatch)
 
@@ -1226,8 +1237,16 @@ def test_an_unread_tenancy_row_of_the_tokens_own_org_is_a_503(
     with pytest.raises(errors.BackendUnavailableError):
         asyncio.run(mcp_primer._loom_primer_text(admin, toolset="assistant"))
     ran = _fake_handler(monkeypatch, "code.search")
-    with pytest.raises(errors.BackendUnavailableError):
-        _call_as(admin, "code.search", {"namespace": "code-repo", "query": "q"}, "assistant")
+    params = {
+        "name": OPERATIONS_BY_NAME["code.search"].mcp_tool_name,
+        "arguments": {"namespace": "code-repo", "query": "q"},
+    }
+    answer = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "assistant"))
+    assert "result" not in answer, answer
+    error = answer["error"]
+    assert (answer["id"], error["code"]) == (1, TOOL_EXEC_FAILED)
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == ("BACKEND_UNAVAILABLE", 503, "code.search")
     assert ran == []
 
 
@@ -1375,10 +1394,10 @@ def test_the_agent_is_told_to_cite_only_what_the_citation_check_can_verify(
 ) -> None:
     # Native receipts, rather than a second runtime's exposure polling, decide
     # which returned sources a completed answer may cite.
-    from server.assistant.app import service
+    from server.assistant.domain.instructions import INSTRUCTIONS
 
     # As one line: where the text wraps is not what it says.
-    instructions = " ".join(service.current_definition().instructions.split())
+    instructions = " ".join(INSTRUCTIONS.split())
     for form in (
         "[memory:<key>@v<version>]",
         "[doc:<source_uri>]",

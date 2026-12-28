@@ -18,12 +18,21 @@ table it carries. A region's name picks its renderer:
 - `schema`: the tables, views and materialized views in `schemas/schema.sql`
 - `status_ops`, `status_switches`: each op group's stable and experimental ops (op
   `maturity`), and every boolean setting in `server/settings/catalog.py` that loads false
+- `admin_routes`: the operator routes under `/v1/admin/`, from their routers
 - `journalled_removals`: every delete path on a content table and its class, from
   `server.core.governance_journal.REMOVAL_PATHS`
 - `journalled_fields`: every governed field of a governance table and setting, its rule and
   where its record is filed, from `server.core.governance_fields`
+- `widening_redo`: how each kind of widening change is made again after a restore that
+  did not re-apply it, from `server.core.governance_fields.REDO`
 - `mcp_footprint`: the size of the `tools` array each MCP connection lists, from the
   listing `server.transport.mcp_tools` builds for it
+- `deprecations`: the wire fields an op is retiring or changing at a contract, from
+  `server.operations.deprecations.DEPRECATIONS`
+- `stable_routes`: the routes outside `/v1/{op}` that carry a contract number, from
+  `server.operations.route_contracts.ROUTE_CONTRACTS`
+- `refusals`: each refusal reason a client acts on, its code, status, next step and SDK
+  class, from `server.core.refusals.REFUSALS`
 
 It also writes one fully generated page per op group, `docs/reference/operations/<group>.md`,
 with every op's input and output fields (type, default, and the comment written above the
@@ -38,13 +47,14 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
+import contextlib
 import functools
 import importlib
 import json
 import re
 import sys
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -332,13 +342,23 @@ def _type_name(annotation: object) -> str:
     return getattr(annotation, "__name__", str(annotation).replace("typing.", ""))
 
 
+# A trailing comment that is a tool's pragma, not a meaning.
+_PRAGMA = re.compile(r"noqa\b|type:\s*ignore\b")
+
+
 def _class_comments(cls: type) -> dict[str, str]:
     """Field name → the comment written above it (and after it) in the model's source,
-    for the class and every base class defined under server/."""
+    for the class and every base class defined under server/, a subclass's comment over its
+    base's. A model built from another's fields (`fields_from`, as
+    `models_org_ontology._org_input` builds one) has no class statement of them, so that
+    other model and its bases are read last: its own comment on a field wins over a base
+    both models share."""
     import inspect
 
     out: dict[str, str] = {}
-    for klass in reversed(cls.__mro__):
+    source = getattr(cls, "fields_from", None)
+    copied = reversed(source.__mro__) if isinstance(source, type) else ()
+    for klass in [*reversed(cls.__mro__), *copied]:
         module = getattr(klass, "__module__", "")
         if not module.startswith("server."):
             continue
@@ -363,7 +383,9 @@ def _class_comments(cls: type) -> dict[str, str]:
                     above.append(lines[i].strip().lstrip("#").strip())
                     i -= 1
                 tail = re.search(r"\s#\s?(.*)$", lines[(stmt.end_lineno or stmt.lineno) - 1])
-                trailing = tail.group(1).strip() if tail and "noqa" not in tail.group(1) else ""
+                trailing = (
+                    tail.group(1).strip() if tail and not _PRAGMA.search(tail.group(1)) else ""
+                )
                 text = " ".join([*reversed(above), trailing]).strip()
                 if text:
                     out[stmt.target.id] = text
@@ -437,6 +459,35 @@ def _parity_rows(op: Operation) -> list[str]:
     return [*out, ""]
 
 
+def _listing_rows(op: Operation) -> list[str]:
+    """For an op with a contract, the MCP listings that carry it under `listing_defaults`,
+    one row per tool and set of options left out, with every toolset that lists it so: the
+    options are `mcp_parity.hidden_fields`, and a call that sends one is served under that
+    option's own rules. Empty for an op with no contract or that no listing carries."""
+    if not op.contract:
+        return []
+    from server.transport.mcp_parity import PARITY_TOOLSETS, hidden_fields, listed_tool
+
+    rows: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    with listing_defaults():
+        for toolset in PARITY_TOOLSETS:
+            if tool := listed_tool(op, toolset):
+                hidden = tuple(sorted(hidden_fields(op, toolset)))
+                rows.setdefault((tool, hidden), []).append(toolset)
+    if not rows:
+        return []
+    out = [
+        "The options each MCP listing of this op leaves out; a call that sends one is served "
+        "under that option's own rules ([toolsets](../mcp.md#toolsets)):\n",
+        "| MCP toolset | Tool | Options not listed |",
+        "| --- | --- | --- |",
+    ]
+    for (tool, hidden), toolsets in rows.items():
+        names = ", ".join(_code(name) for name in hidden) or "none"
+        out.append(f"| {', '.join(_code(t) for t in toolsets)} | {_code(tool)} | {names} |")
+    return [*out, ""]
+
+
 def render_group(group: str, ops: list[Operation]) -> str:
     from server.transport.mcp_tools import _TOOL_DESCRIPTIONS
 
@@ -480,6 +531,7 @@ def render_group(group: str, ops: list[Operation]) -> str:
         out += _field_rows(op.input_model, with_default=True)
         out.append("")
         out += _parity_rows(op)
+        out += _listing_rows(op)
         out.append("| Output field | Type | Meaning |")
         out.append("| --- | --- | --- |")
         out += _field_rows(op.output_model, with_default=False)
@@ -680,6 +732,9 @@ def _in_scope[T](
     return imported | of(codes)
 
 
+_REFUSAL_TABLE = ROOT / "server" / "core" / "refusals.py"
+
+
 def _code_literals() -> dict[str, set[str]]:
     """Every code a module under server/ names, with the modules naming it: `"code": "X"`,
     `code="X"`, either of them with a name the module binds to "X" at its top level or
@@ -690,11 +745,12 @@ def _code_literals() -> dict[str, set[str]]:
     scopes, so a parameter or local that shares a module constant's name reads as the
     constant, and it does not follow a constant named through its module
     (`gates.ROLE_REFUSAL_CODE`). The operator CLI (server/cli) is left out: it prints
-    the codes of its own outcomes and answers no request."""
+    the codes of its own outcomes and answers no request. So is the refusal table
+    (`server.core.refusals`), which names the code of each reason and raises none."""
     scans = {
         _module_name(path): _module_codes(path)
         for path in sorted((ROOT / "server").rglob("*.py"))
-        if path.relative_to(ROOT).parts[1] != "cli"
+        if path.relative_to(ROOT).parts[1] != "cli" and path != _REFUSAL_TABLE
     }
     found: dict[str, set[str]] = defaultdict(set)
     for codes in scans.values():
@@ -901,6 +957,72 @@ def render_journalled_removals() -> str:
     )
 
 
+def render_deprecations() -> str:
+    """Each announced or made change to an op's wire fields, from `DEPRECATIONS`, by op
+    then contract."""
+    from server.operations.deprecations import DEPRECATIONS
+
+    rows = [
+        f"| `{row.op}` | {_code(row.field) or 'the op'} | {row.side} | {row.status} "
+        f"| {row.contract} | {_cell(row.instead)} |"
+        for row in sorted(DEPRECATIONS, key=lambda r: (r.op, r.contract, r.field))
+    ]
+    return "\n".join(
+        [
+            "| Op | Field | Side | Status | Contract | Instead |",
+            "| --- | --- | --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
+def render_stable_routes() -> str:
+    """Each route with a contract number, by key, and the sides its contract pins, a
+    response that only some requests answer named with them."""
+    from server.operations.route_contracts import ROUTE_CONTRACTS
+
+    rows = []
+    for route in sorted(ROUTE_CONTRACTS, key=lambda r: r.key):
+        response = f"response ({route.response_of})" if route.response_of else "response"
+        sides = [
+            side
+            for side, model in (
+                ("request", route.request),
+                (response, route.response),
+                ("error", route.error),
+            )
+            if model is not None
+        ] + [f"event `{name}`" for name in sorted(route.events)]
+        rows.append(f"| `{route.key}` | {route.contract} | {', '.join(sides)} |")
+    return "\n".join(["| Route | Contract | Pinned |", "| --- | --- | --- |", *rows])
+
+
+def render_refusals() -> str:
+    """Each refusal reason, from `REFUSALS`, in the table's order. A reason the token route
+    answers names its OAuth `error` beside its code."""
+    from server.core.refusals import NO_STEP, REFUSALS, RETRY_AFTER
+
+    def step(text: str) -> str:
+        if text == RETRY_AFTER:
+            return "Retry after `retry_after_s` seconds, or shortly when the body names none."
+        return _cell(text) or NO_STEP
+
+    rows = [
+        f"| `{row.reason}` | {row.status} | `{row.code}`"
+        + (f"; the token route: 400 `{row.oauth}`" if row.oauth else "")
+        + f" | {'yes' if row.retryable else 'no'} | {step(row.next_step)} "
+        f"| {_code(row.sdk_class) or '-'} |"
+        for row in REFUSALS
+    ]
+    return "\n".join(
+        [
+            "| Reason | Status | Code | Retry | Next step | SDK class |",
+            "| --- | --- | --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
 def render_journalled_fields() -> str:
     """Every governed field, from `governance_fields.GOVERNED_FIELDS`, `ROW_KINDS`,
     `OVERRIDE_LIMITS`, `QUOTA_UNIT_RULES` and `GOVERNED_SETTINGS` (less the settings this
@@ -931,6 +1053,9 @@ def render_journalled_fields() -> str:
             notes.append(f"{named}; another value unclassified")
         if rule.kind == "rank":
             notes.append(" < ".join(map(stored, rule.order)))
+            if rule.resolved:
+                resolved = " or ".join(map(stored, rule.resolved))
+                notes.append(f"a change to or from {resolved} records both")
         if rule.kind == "limit":
             notes.append("lower restricts" if rule.lower_restricts else "higher restricts")
             if 0 in rule.unlimited:
@@ -1093,6 +1218,7 @@ FOOTPRINT_LISTINGS: tuple[_Listing, ...] = (
     _Listing("coding", "plugin"),
     _Listing("coding", "plugin", mode="memory"),
     _Listing("coding", "plugin", mode="code"),
+    _Listing("recall"),  # Both profiles carry the same short descriptions.
     *(_Listing(toolset) for toolset in _STANDARD_ONLY),
 )
 # What the other selectors make of those listings.
@@ -1127,22 +1253,35 @@ LISTING_SETTINGS = (
 )
 
 
-async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, Any]]]:
-    """The `tools` array `tools/list` answers each connection with, built once each as
-    the transport builds it (`mcp._listing_params`, `mcp_auth`'s two headers). The
-    settings are put back as they were. The two headers have no value to put back: each
-    is set for every listing, in the copy of the caller's context `asyncio.run` gives
-    this coroutine, so the caller's own never change."""
-    from server.code.domain.scope import set_code_scope
+@contextlib.contextmanager
+def listing_defaults() -> Iterator[Settings]:
+    """The process's settings, with every setting a listing reads (`LISTING_SETTINGS`) at
+    the value it loads with until the block ends, then put back as they were: a page that
+    shows a listing does not follow the environment of the process that renders it."""
     from server.settings import settings
-    from server.transport.mcp_schemas import plugin_profile, set_tool_loading
-    from server.transport.mcp_tools import _tools_descriptor
 
     defaults = _loaded_defaults()
     saved = {name: getattr(settings, name) for name in LISTING_SETTINGS}
     try:
         for name in LISTING_SETTINGS:
             setattr(settings, name, getattr(defaults, name))
+        yield settings
+    finally:
+        for name, value in saved.items():
+            setattr(settings, name, value)
+
+
+async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, Any]]]:
+    """The `tools` array `tools/list` answers each connection with, built once each as
+    the transport builds it (`mcp._listing_params`, `mcp_auth`'s two headers), under
+    `listing_defaults`. The two headers have no value to put back: each is set for every
+    listing, in the copy of the caller's context `asyncio.run` gives this coroutine, so
+    the caller's own never change."""
+    from server.code.domain.scope import set_code_scope
+    from server.transport.mcp_schemas import plugin_profile, set_tool_loading
+    from server.transport.mcp_tools import _tools_descriptor
+
+    with listing_defaults() as settings:
         arrays: list[list[dict[str, Any]]] = []
         for listing in listings:
             settings.mcp_code_tools = listing.code_tools
@@ -1152,9 +1291,6 @@ async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, A
             profile = plugin_profile(listing.profile, listing.mode)
             arrays.append(await _tools_descriptor(toolset=listing.toolset, schema_profile=profile))
         return arrays
-    finally:
-        for name, value in saved.items():
-            setattr(settings, name, value)
 
 
 def _json_bytes(value: object) -> int:
@@ -1213,6 +1349,9 @@ RENDERERS: dict[str, Callable[[], str]] = {
     "journalled_fields": render_journalled_fields,
     "widening_redo": render_widening_redo,
     "mcp_footprint": render_mcp_footprint,
+    "deprecations": render_deprecations,
+    "stable_routes": render_stable_routes,
+    "refusals": render_refusals,
 }
 
 

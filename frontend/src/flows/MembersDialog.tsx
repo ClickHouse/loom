@@ -9,8 +9,10 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
 import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
-import { claimGap, holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
-import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { administersAccess, claimGap, holdsAdminGrant, withdrawWords } from "../lib/namespaceUpdate";
+import { needsRole } from "../lib/namespaceRole";
+import { allows } from "../lib/canCall";
+import { useRoleRead } from "../lib/useGrantRows";
 import { manageLine } from "../lib/callReason";
 import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
@@ -368,11 +370,12 @@ export function MembersDialog({
   startAdding = false,
 }: Props) {
   const whoami = useStore((s) => s.whoami);
-  // The role the token holds here by its claim, which the grant list does not carry: a scoped
-  // or delegated token's own, or a flat admin claim's where no grant row caps it.
-  const roleRead = useNamespaceRoleRead(namespace);
-  const held = roleRead.role;
   const isCode = kind === "code";
+  // The role the token holds here by its claim, which the grant list does not carry: a scoped
+  // or delegated token's own, or a flat admin claim's where no grant row caps it. On a
+  // repository, never an org or platform admin's own reach, which covers none.
+  const roleRead = useRoleRead(org, namespace, isCode);
+  const held = roleRead.role;
   // A collection is also shared with a group, an agent or everyone (`grants.create`).
   const isCollection = isCollectionName(namespace);
   // A code index has two roles: readers (viewer) and maintainers (admin); an org admin or a
@@ -469,10 +472,22 @@ export function MembersDialog({
   // The person under every spelling a grant here or on a parent ties to whoami's.
   const me = mySpellings(whoami?.subject || "", [...(rows ?? []), ...(inherited ?? []).flatMap((p) => p.rows ?? [])]);
   const myRow = rows?.find((r) => namesMe(r, me));
-  const canManage = manage ?? holdsAdminGrant(whoami, myRow, held);
+  // A repository's readers are also an org admin's own token's to change: the server admits
+  // it to the ops that administer access there (`administersAccess`).
+  const administers = holdsAdminGrant(whoami, myRow, held, namespace, isCode ? org : undefined);
+  const canManage = manage ?? (administers || (isCode && administersAccess(whoami, org)));
   // What a change of members does to the documents imported here, read at each open for
-  // whoever can make one.
-  const copies = useImportedCopies(org, namespace, open && canManage);
+  // whoever can make one. Listing the sources administers no access, so the role read
+  // decides: viewer or above, or a role not known under an admin grant or claim, where the
+  // server decides. Where the role read answered nothing (list_mine failed), the caller's
+  // own active row in the list read here names the role.
+  // A caller who changes the members by the grant ops alone, with no role here, is sent no
+  // read.
+  const unread = !roleRead.loading && roleRead.rows === null;
+  const ownRole = unread && myRow && myRow.status !== "pending" ? myRow.role : null;
+  const readsSources =
+    canManage && (!!manage || allows("viewer", held) || (held === null && (administers || allows("viewer", ownRole))));
+  const copies = useImportedCopies(org, namespace, open && readsSources);
   // Named by its label (a repository's "owner/name @ branch", a collection's title), else
   // by its address.
   const name = label ?? namespace;
@@ -936,7 +951,9 @@ export function MembersDialog({
                           onChange={(classes) => onSetClasses(r, classes)}
                         />
                       )}
-                      {r.expires_at && (
+                      {r.expires_at && r.subject !== PUBLIC_SUBJECT && (
+                        // A grant to the public changes only through its own dry run and
+                        // confirm: a write without the dry run's hash is answered as one.
                         <IconButton
                           icon="calendar"
                           size="sm"
@@ -1013,14 +1030,27 @@ export function MembersDialog({
         />
       )}
 
-      {/* Under the rows and above the add controls, so nothing above it moves when it arrives. */}
-      {canManage && (
+      {/* Under the rows and above the add controls, so nothing above it moves when it arrives.
+          While the role read is out, whoever can change the members sees the note's loading
+          line: the sources are read, or said not to be, once the role is known. */}
+      {(readsSources || (canManage && roleRead.loading)) && (
         <ImportedCopiesNote
           copies={copies}
           who="Anyone you add"
           noun={isCollection ? "collection" : isCode ? "repository" : "namespace"}
           removal
         />
+      )}
+      {/* Mounted for whoever can change the members, so the sentence that arrives in it is
+          announced. */}
+      {canManage && (
+        <div role="status">
+          {!readsSources && !roleRead.loading && (
+            <p className="mt-3 text-sm text-text-muted">
+              The sources here were not read: this change may open imported documents.
+            </p>
+          )}
+        </div>
       )}
 
       {canManage && adding && (

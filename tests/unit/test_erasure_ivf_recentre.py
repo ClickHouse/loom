@@ -23,13 +23,16 @@ rows before it ends, a re-verify that goes on from one begun before its census, 
 recorded cluster dropped while the serving generation is stored under another model, a
 centroid left computed from a row of the user the retention TTL took, also where the
 user has no row left, and an erasure that moves every cluster and, run again, starts
-over, moves again a namespace it ended in, or goes on after another writer moved a
-cluster it had moved.
+over, moves again a namespace it ended in, goes on after another writer moved a cluster
+it had moved, or skips a namespace it ended in after another writer moved a cluster
+there, and a graph namespace's clusters build under way that keeps its generation after
+the erasure of a user who wrote there.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -370,6 +373,34 @@ async def test_an_erasure_run_again_starts_over_once_another_writer_moved_its_cl
     sent.clear()
     assert await _erase_whole(w, "bob", "e1") == 11
     assert sent == [[1], [2], [3]]
+    _all_of_members(w)
+
+
+async def test_an_erasure_run_again_moves_every_cluster_once_another_writer_moved_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bob's erasure moved every cluster, then its delete failed, so his rows stay. A
+    purge records cluster 1, another erasure re-centres it with every row it holds, bob's
+    among them, and the TTL takes all of his rows: run again, his step finds none and
+    still moves every cluster, so cluster 1 holds none of his vectors."""
+    monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
+    w = _namespace(monkeypatch)
+
+    async def failed(ns: str, model: str) -> int:
+        raise cw.Crash(0)
+
+    bob = CopyRows("user_id = {uid:String}", {"uid": "bob"})
+    with pytest.raises(cw.Crash):
+        await upkeep.recentre_and_delete(ORG, bob, failed, whole=[NS], erasure="e1")
+    assert w.slots[cw.GEN]["detail"][upkeep.RECENTRED_BY]
+    alice = sorted(k[2] for k, r in w.copy.items() if k[1] == 1 and r["user_id"] == "alice")
+    await w.purge(alice[0])
+    assert await _erase(w, "dave") == 0
+    assert upkeep.RECENTRED_BY not in w.slots[cw.GEN]["detail"]
+    _expire(w, sorted(k[2] for k, r in w.copy.items() if r["user_id"] == "bob"))
+
+    assert await _erase_whole(w, "bob", "e1") == 0
+
     _all_of_members(w)
 
 
@@ -860,3 +891,64 @@ async def test_a_reverify_counts_only_the_sagas_a_build_before_the_recentre_ran(
     row["steps_completed"] = ["chunk_terms.erase", "chunk_ivf.delete"]
     assert await hygiene._clusters_left(object(), row, "user", "bob", cut, resume=False) == 1
     assert counted == [ORG]
+
+
+async def test_a_user_erasure_takes_a_graph_namespaces_clusters_build_where_the_user_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace whose graph is asked for, by its `method` row or by the class default,
+    keeps its clusters build in its `clusters` row, since its graph build holds the
+    `build` row. Under way there, the build's generation goes with the erasure of a user
+    who wrote a document in it, as an `ivf` build's does: its training may have sampled
+    the user's vectors. The same row of a namespace whose method is no longer `hnsw`, or
+    whose default graph is not asked for, is no build, nor is a ready one, nor one where
+    the user wrote nothing."""
+    from server.erasure.app import saga_steps
+
+    async def written(org: str, user_id: str, namespaces: list[str], **_: object) -> list[str]:
+        assert (org, user_id) == (ORG, "bob")
+        return [ns for ns in namespaces if ns != "unwritten"]
+
+    monkeypatch.setattr(saga_steps.memory_steps, "with_documents_of", written)
+    methods_of = {
+        "graph": vi.HNSW,
+        "checked": vi.HNSW,
+        "moved": vi.CODES_FIRST,
+        "settled": vi.HNSW,
+        "unwritten": vi.HNSW,
+        "asked": "",
+        "unasked": "",
+    }
+    clusters = {
+        "graph": vi.CLUSTERING,
+        "checked": vi.VERIFYING,
+        "moved": vi.CLUSTERING,
+        "settled": vi.READY,
+        "unwritten": vi.CLUSTERING,
+        "asked": vi.CLUSTERING,
+        "unasked": vi.CLUSTERING,
+    }
+    # "asked" follows the class default with the reset and graph build row the
+    # discovery wrote; "unasked" follows it with no graph asked for.
+    graph_build = {"reset": 1, "build_detail": json.dumps({"method": vi.HNSW})}
+    states = [
+        vi.index_state(
+            {
+                "org": ORG,
+                "namespace": ns,
+                "method": m,
+                "build": vi.READY,
+                **(graph_build if ns == "asked" else {}),
+            }
+        )
+        for ns, m in methods_of.items()
+    ]
+    rows = [
+        {"namespace": ns, "slot": methods.CLUSTERS_SLOT, "value": value}
+        for ns, value in clusters.items()
+    ]
+
+    assert await saga_steps._clustered_of(ORG, "bob", (states, rows)) == (
+        ["asked", "checked", "graph"],
+        [],
+    )

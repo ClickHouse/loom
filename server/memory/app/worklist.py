@@ -41,12 +41,15 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from server.assistant.app.feedback import answer_reports_waiting
+from server.core import label_scope
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError
@@ -72,38 +75,52 @@ from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import (
     capture_review,
     change_requests,
+    decision_owners,
     definition_disputes,
+    items_gone,
     link_suggestions,
+    publish_requests,
     stewardship,
 )
 from server.memory.app.clean_up import misleading_memories
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.entity_suggestions import EntitySuggestionRead, entity_suggestions_waiting
+from server.memory.app.labelled_list import labelled_outputs_waiting
 from server.memory.app.names_replaced_worklist import list_names_replaced
 from server.memory.app.provenance import acting_actor
+from server.memory.app.review_queue import default_view
 from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_changed
 from server.memory.app.user_corrections_worklist import contradicted_by_users
 from server.memory.domain.definition_disputes import BOTH_STAND
-from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.definitions import (
+    CURATOR_DRAFT_KIND,
+    LIVE_OPERATION_DRAFT_KIND,
+    PRIVATE_CANDIDATE_KINDS,
+)
 from server.memory.domain.record_kinds import NON_DECISION_KINDS
-from server.memory.domain.review_state import DISCUSSION_ORIGINS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    ANSWER_REPORT,
     CHANGE_REQUEST,
     CHANNEL_PENDING_NOTICE,
     CHANNEL_PROPOSED,
+    DECISION_OWNER_INACTIVE,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
     ENTITY_SUGGESTION,
     EVIDENCE_CHANGED,
     EXTRACTOR_AUDIT_DUE,
+    KEPT_PERSON_INACTIVE,
     KINDS,
+    LABEL_ITEM_GONE,
+    LABELLED_OUTPUT,
     LEARNING,
     LINK_SUGGESTION,
     MISLEADING_MEMORY,
     NAMES_REPLACED,
+    PUBLICATION_DECLINED,
+    PUBLICATION_REQUESTED,
     RUNS_EXAMINED,
     STALE_SECTION,
     STALE_TERM,
@@ -261,11 +278,13 @@ async def _curator_drafts(
     role already asked the caller for admin, the role that reads and decides a draft. An
     entry names the candidate, and the key and agent an accepted draft is written under;
     it holds no text of the draft, its question or its evidence."""
-    counted = await learnings.open_curator_drafts(org, namespace, limit=CANDIDATE_COUNT_CAP + 1)
+    counted = await learnings.open_drafts(
+        org, namespace, CURATOR_DRAFT_KIND, limit=CANDIDATE_COUNT_CAP + 1
+    )
     total, capped = min(counted, CANDIDATE_COUNT_CAP), counted > CANDIDATE_COUNT_CAP
     if limit == 0:
         return total, capped, []
-    rows = await learnings.open_curator_draft_rows(org, namespace, limit=limit)
+    rows = await learnings.open_draft_rows(org, namespace, CURATOR_DRAFT_KIND, limit=limit)
     entries = [
         Entry(
             kind=CURATOR_DRAFT_KIND,
@@ -284,17 +303,59 @@ async def _curator_drafts(
     return total, capped, entries
 
 
+async def _operation_drafts(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The named operations proposed from live sources' proven queries that wait for
+    review, the oldest proposed first: the count up to `CANDIDATE_COUNT_CAP`, and at most
+    `limit` of them. The kind's listing role already asked the caller for admin, the role
+    that reads and decides one. An entry names the candidate, its live source and the
+    operation it proposes (`<source>/<operation id>`); it holds no statement."""
+    counted = await learnings.open_drafts(
+        org, namespace, LIVE_OPERATION_DRAFT_KIND, limit=CANDIDATE_COUNT_CAP + 1
+    )
+    total, capped = min(counted, CANDIDATE_COUNT_CAP), counted > CANDIDATE_COUNT_CAP
+    if limit == 0:
+        return total, capped, []
+    entries = []
+    for r in await learnings.open_draft_rows(
+        org, namespace, LIVE_OPERATION_DRAFT_KIND, limit=limit
+    ):
+        value = json.loads(r["proposed_value"])
+        name = str(value["registration"]).rpartition("/")[2]
+        entries.append(
+            Entry(
+                kind=LIVE_OPERATION_DRAFT_KIND,
+                target_kind="live_source",
+                target_key=name,
+                agent=SENTINEL,
+                # The id the settling op takes.
+                ref=str(r["candidate_id"]),
+                revision=None,
+                state="pending",
+                label=f"{name}/{value['operation']['id']}",
+                waiting_since=r["proposed_at"],
+            )
+        )
+    return total, capped, entries
+
+
 async def _learnings(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
     """The candidates the seeders proposed that wait for review, as `learnings.list` shows
-    them to the caller, the curator's drafted answers left out (a kind of their own): to
-    an admin every seeder's, below admin none of the drafted definitions, which only an
-    admin reads. The count up to `CANDIDATE_COUNT_CAP`, and at most `limit` of them, the
-    newest proposed first, as the op lists them: a listed one is among the newest of its
-    seeder, which `loom learnings show --source-kind` reads. An entry names the
-    candidate, its key and its seeder; it holds no proposed value or rationale."""
-    excluded = (CURATOR_DRAFT_KIND,) if caller.role == "admin" else PRIVATE_CANDIDATE_KINDS
+    them to the caller, the curator's drafted answers and the proposed live operations
+    left out (kinds of their own): to an admin every other seeder's, below admin none of
+    the drafted definitions, which only an admin reads. The count up to
+    `CANDIDATE_COUNT_CAP`, and at most `limit` of them, the newest proposed first, as the
+    op lists them: a listed one is among the newest of its seeder, which
+    `loom learnings show --source-kind` reads. An entry names the candidate, its key and
+    its seeder; it holds no proposed value or rationale."""
+    excluded = (
+        (CURATOR_DRAFT_KIND, LIVE_OPERATION_DRAFT_KIND)
+        if caller.role == "admin"
+        else PRIVATE_CANDIDATE_KINDS
+    )
     counted = await learnings.open_learnings(
         org, namespace, excluded=excluded, limit=CANDIDATE_COUNT_CAP + 1
     )
@@ -328,21 +389,22 @@ _DISCUSSION_WINDOW_DAYS = DecisionReviewQueueInput.model_fields["window_days"].d
 async def _discussion_decisions(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
-    """The meeting and chat decisions no person confirmed, as `decision.review_queue`'s
-    default view lists them: every one of the last 30 days, its key page's count and rows,
-    newest meeting or conversation first. The count is the op's `total`, an upper bound:
-    the key page judges a decision by its row's attestation, and the op then drops from
-    its page a row its review records read as confirmed, or whose head moved, which this
-    count and these entries keep. No caller's conversations are matched: every caller is
-    answered the same. While a replica runs a build that reads no review record
-    the kind is unavailable, as the op is."""
+    """The decisions that wait for a reviewer, as `decision.review_queue`'s default view
+    lists them: every one of the last 30 days with a pending proposed revision, mined from
+    any source and confirmed by no person, or holding an owner or decision maker no person
+    confirmed, its key page's count and rows, newest first. The count is the op's `total`,
+    an upper bound: the key page judges a decision by its row's attestation, its records
+    and its proposals as stored, and the op then drops from its page a row its reads find
+    waiting for nothing, or whose head moved, which this count and these entries keep. No
+    caller's items are matched: every caller is answered the same. While a replica runs a
+    build that reads no review record the kind is unavailable, as the op is."""
     if not await review_fleet_ready():
         raise OverloadedError("not every replica reads decision reviews yet", retry_after_s=30)
     since = utc_now() - timedelta(days=_DISCUSSION_WINDOW_DAYS)
     page = await decision_queue.queue_keys(
         org,
         namespace,
-        decision_queue.QueueFilters(origins=DISCUSSION_ORIGINS, since=since),
+        default_view(since=since),
         aliases=(),
         after=None,
         limit=limit,
@@ -352,13 +414,13 @@ async def _discussion_decisions(
             kind=DISCUSSION_DECISION,
             target_kind="memory",
             target_key=k.memory_key,
-            # The queue lists only the extractor's rows, written under no user or session.
-            agent=EXTRACTOR_AGENT,
+            # The decision's writer: the extractor for a mined one.
+            agent=k.agent,
             # The row decision.review takes.
             ref=k.memory_id,
             revision=None,
-            # `meeting` or `chat`.
-            state=k.origin,
+            # What it waits for first: proposed_revision, unconfirmed or people_lead.
+            state=k.kinds[0] if k.kinds else "",
             label=k.memory_key,
             waiting_since=to_naive_utc(k.item_time),
         )
@@ -370,18 +432,22 @@ async def _discussion_decisions(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    ANSWER_REPORT: answer_reports_waiting,
     CHANGE_REQUEST: change_requests.waiting_for_worklist,
     CHANNEL_PENDING_NOTICE: channels_waiting,
     CHANNEL_PROPOSED: channels_proposed,
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
+    DECISION_OWNER_INACTIVE: decision_owners.owners_inactive,
     "definition_dispute": _definition_disputes,
     DISCUSSION_DECISION: _discussion_decisions,
     DOCUMENT_DRAFT: document_drafts_waiting,
     ENTITY_SUGGESTION: entity_suggestions_waiting,
     EXTRACTOR_AUDIT_DUE: extractors_due,
+    LABELLED_OUTPUT: labelled_outputs_waiting,
     LEARNING: _learnings,
     LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
+    LIVE_OPERATION_DRAFT_KIND: _operation_drafts,
     MISLEADING_MEMORY: misleading_memories,
     "question": open_questions_for,
     "report": open_reports,
@@ -393,18 +459,26 @@ LISTERS: dict[str, Lister] = {
     STALE_TERM: stale_terms,
     UPSTREAM_CHANGED: list_upstream_changed,
     NAMES_REPLACED: list_names_replaced,
+    PUBLICATION_REQUESTED: publish_requests.requested_waiting,
+    PUBLICATION_DECLINED: publish_requests.declined_waiting,
+    LABEL_ITEM_GONE: items_gone.gone_waiting,
+    KEPT_PERSON_INACTIVE: items_gone.kept_inactive_waiting,
 }
 
-# The kinds whose lister answers every caller of a namespace the same: one read of such
-# a kind answers the calls of them all. The read of a kind not named here is shared by
-# the calls of one caller only, so a lister that reads its caller is left out:
-# `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write, `LEARNING`
-# shows an admin more seeders than a caller below, `LINK_SUGGESTION` shows a held row's
-# suggestions only to who sees the held row, `CHANGE_REQUEST` counts the memories the
-# caller may read, `MISLEADING_MEMORY` lists the rows in the caller's read scope, and
-# `NAMES_REPLACED` reads its rows in the caller's label scope.
+# The kinds whose lister answers every caller of a namespace under one label scope the
+# same: one read of such a kind answers the calls of them all. The read of a kind not
+# named here is shared by the calls of one caller only, so a lister that reads its
+# caller is left out: `UPSTREAM_CHANGED` counts on each entry the rows the caller did not
+# write, `LEARNING` shows an admin more seeders than a caller below, `LINK_SUGGESTION`
+# shows a held row's suggestions only to who sees the held row, `CHANGE_REQUEST` counts
+# the memories the caller may read, `MISLEADING_MEMORY` lists the rows in the caller's
+# read scope, `NAMES_REPLACED` reads its rows in the caller's label scope,
+# `DECISION_OWNER_INACTIVE` counts and names only the decisions the caller's label
+# condition admits, `LABEL_ITEM_GONE` lists a person the rows kept for them, and
+# `KEPT_PERSON_INACTIVE` answers a bot's token nothing.
 ANY_CALLER: frozenset[str] = frozenset(
     {
+        ANSWER_REPORT,
         CHANNEL_PENDING_NOTICE,
         CHANNEL_PROPOSED,
         CURATOR_DRAFT_KIND,
@@ -413,6 +487,7 @@ ANY_CALLER: frozenset[str] = frozenset(
         DOCUMENT_DRAFT,
         ENTITY_SUGGESTION,
         EXTRACTOR_AUDIT_DUE,
+        LIVE_OPERATION_DRAFT_KIND,
         "report",
         "review",
         "skill_draft",
@@ -547,9 +622,12 @@ async def _with_runs(
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
 # depends on (the caller, with the request's principal, only for a kind outside
-# `ANY_CALLER`, and the upstream key), the request's read scope and whether the request
-# reads sequentially. Two calls with the same key are answered the same.
-_ReadKey = tuple[str, str, str, int, tuple[Caller, str] | None, str | None, ReadFilters, bool]
+# `ANY_CALLER`, and the upstream key), the request's read scope, its label scope over the
+# namespace (`LabelScope.cache_key`) and whether the request reads sequentially. Two
+# calls with the same key are answered the same.
+_ReadKey = tuple[
+    str, str, str, int, tuple[Caller, str] | None, str | None, ReadFilters, tuple[Any, ...], bool
+]
 # What one read answers the calls that share it: the lister's answer and the notes the
 # read made.
 _Noted = tuple[_Read, list[degradations.Entry]]
@@ -643,6 +721,10 @@ async def _entries(
             None if kind.kind in ANY_CALLER else (caller, acting_actor()),
             upstream_key,
             request_scope(),
+            # A lister reads the namespace's rows under the request's label scope, which
+            # the audience the request reads for moves: a call shares only a read made
+            # under a scope that renders its own condition.
+            (await label_scope.scope(org, [namespace])).cache_key,
             # Under the Postgres authority a call the barrier sends to sequential reads
             # shares no read with a call that reads plain.
             sequential_reads_active(),

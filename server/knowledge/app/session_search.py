@@ -30,7 +30,7 @@ from typing import Any, Literal, cast
 
 from server.auth.context import current_auth
 from server.auth.own_namespace import creator_owns
-from server.core import bm25, pg, scan_slots
+from server.core import bm25, label_scope, pg, scan_slots
 from server.core.ch import get_client
 from server.embedding import get_embedder
 from server.embedding.bound import fit_search_query
@@ -173,7 +173,7 @@ async def _search(q: SessionQuery) -> SessionPage:
                 hits=[], empty_note=await _empty_note(q, reach, None), mine=reach.mine
             )
         window = leg_window(q.top_k)
-        turns = await session_lexical.with_label(_turn_filter(q, reach))
+        turns = await session_lexical.load_label(_turn_filter(q, reach))
         reachable = [ns for ns in q.namespaces if ns in everyone or ns in mine_only]
         words_wanted = q.mode != "semantic" or q.phrase is not None
         meaning_wanted = (
@@ -218,7 +218,7 @@ def _turn_filter(q: SessionQuery, reach: Reach) -> TurnFilter:
         namespaces=q.namespaces,
         reach=reach,
         mine=q.mine,
-        phrase_tokens=bm25.query_tokens(phrase, min_len=1),
+        phrase_tokens=bm25.run_tokens(phrase, min_len=1),
         phrase_re=phrase_pattern(phrase),
         since=q.since,
         until=q.until,
@@ -250,11 +250,11 @@ async def _words(q: SessionQuery, turns: TurnFilter, reach: Reach, window: int) 
     left out. The query's words narrow the read (in semantic mode only the phrase does) and
     a phrase narrows it too. A query whose words are all too short to index matches
     nothing."""
-    tokens = bm25.query_tokens(q.query, min_len=bm25.MIN_TERM_LEN)[: bm25_app.MAX_STAT_TOKENS]
+    tokens = bm25.run_tokens(q.query, min_len=bm25.MIN_TERM_LEN)[: bm25_app.MAX_STAT_TOKENS]
     if q.query.strip() and not tokens and q.phrase is None:
         return _NO_WORDS
     # The phrase's indexed words, whose statistics bound the turns holding the phrase.
-    phrase_words = bm25.query_tokens(q.phrase or "", min_len=bm25.MIN_TERM_LEN)
+    phrase_words = bm25.run_tokens(q.phrase or "", min_len=bm25.MIN_TERM_LEN)
     stat_tokens = list(dict.fromkeys([*tokens, *phrase_words]))[: bm25_app.MAX_STAT_TOKENS]
     stats = None
     if stat_tokens:
@@ -334,7 +334,9 @@ async def _ranked(
             )
     hits = [
         SessionHit(
-            namespace=str(r["namespace"]),
+            # A turn its namespace's derived shadow holds is that namespace's, as the
+            # meaning leg and the numbering (`conversation_turn_numbers`) name it.
+            namespace=label_scope.present(str(r["namespace"])),
             session_id=str(r["session_id"]),
             msg_id=str(r.get("msg_id") or ""),
             content_hash=int(r["h"]) if source == "conversation" else None,
@@ -600,7 +602,7 @@ async def _numbered(org: str, hits: list[SessionHit]) -> list[SessionHit]:
 def excerpt_needles(query: str, phrase: str | None) -> list[str]:
     """What a hit's excerpt is centred on (`excerpt`): `phrase`, then the words of
     `query` in query order."""
-    words = bm25.query_tokens(query, min_len=bm25.MIN_TERM_LEN)[: bm25_app.MAX_STAT_TOKENS]
+    words = bm25.run_tokens(query, min_len=bm25.MIN_TERM_LEN)[: bm25_app.MAX_STAT_TOKENS]
     return [phrase or "", *words]
 
 

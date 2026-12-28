@@ -444,19 +444,22 @@ async def test_a_left_out_count_bounds_each_leg_after_the_readers_check(world, m
 
 
 @pytest.mark.parametrize("fails", ["statement", "check"])
-async def test_a_failed_left_out_count_names_no_count_and_leaves_no_mirror_unread(
-    world, monkeypatch, fails
+@pytest.mark.parametrize("serves", [False, True], ids=["serves-none", "clamped-serves"])
+async def test_a_failed_left_out_count_names_no_count_and_fails_only_a_plan_that_serves_none(
+    world, monkeypatch, fails, serves
 ):
-    """Fails when a failed count leaves a number, marks the mirror unread, or reads on
+    """A plan whose scope serves no copy is failed, so it counts no more; a clamped plan
+    that serves the copies of the collections its limits admit (`discovery_sources`) keeps
+    them, since its served pass checks each on its own reads. Fails when a failed count
+    leaves a number, costs a serving plan its copies, marks a mirror unread, or reads on
     once its check failed."""
     plan, q, _sizes, _opened, _closed, _install = world
-    plan.discovery_sources = {}
+    plan.discovery_sources = {(STALE_MIRROR, STALE_SID): "docs"} if serves else {}
     plan.left_out_sources = {(MIRROR, SID): "docs"}
     read: list[int] = []
 
     async def failing_check(batch, *, chunks):
-        plan.failed = True  # as a failed read of `ReadPlan.check_left_out` fails the plan
-        return []
+        raise RuntimeError("private row")  # as a failed read of `ReadPlan.check_left_out`
 
     plan.check_left_out = failing_check
 
@@ -473,11 +476,13 @@ async def test_a_failed_left_out_count_names_no_count_and_leaves_no_mirror_unrea
         yield rows()
 
     monkeypatch.setattr(app.store, "candidates", candidates)
+    degradations.begin()
     with per_item_scope.bound(_counting_scope()):
         per_item_scope.note_left_out()
         await app.count_left_out(plan, q, legs=("semantic",))
         entry = per_item_scope.applied_entry()
-    assert plan.failed and not plan.unread
+    assert plan.failed is not serves and not plan.unread
+    assert degradations.current() == []
     assert entry is not None and entry.left_out is None
     assert len(read) == (0 if fails == "statement" else 64)
 

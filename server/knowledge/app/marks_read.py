@@ -31,7 +31,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Literal, cast
 
-from server.auth.authz import CachedGate, row_reach
+from server.auth.authz import CachedGate, readable_among
 from server.auth.context import current_auth
 from server.code.app.repo_scope import shown_reference
 from server.code.domain.index.repos import derived_once
@@ -1017,29 +1017,33 @@ async def _readable_namespaces(
 ) -> list[str]:
     """The namespaces the caller reads among the pages `page_after` reads (each after the
     last namespace of the one before), at most REPO_NAMESPACES_MAX; a cut list is noted
-    under `op` with `repo_id`."""
+    under `op` with `repo_id`. Namespaces Loom finds itself: one whose check could not be
+    verified is left out too and noted (`identity: mark_namespaces_unverified`), naming
+    no namespace, and the answer is whole without it."""
     readable = _namespace_reader(org)
     found: list[str] = []
     after = ""
     while True:
         page = await page_after(after)
-        found += [ns for ns in page if await readable(ns)]
-        if len(found) > REPO_NAMESPACES_MAX:
-            degradations.partial(op, "repo_namespaces_capped", repo_id)
-            return found[:REPO_NAMESPACES_MAX]
-        if len(page) < document_marks.NAMESPACES_PAGE:
-            return found
+        found += await readable(page)
+        if len(found) > REPO_NAMESPACES_MAX or len(page) < document_marks.NAMESPACES_PAGE:
+            break
         after = page[-1]
+    if len(found) > REPO_NAMESPACES_MAX:
+        degradations.partial(op, "repo_namespaces_capped", repo_id)
+    return found[:REPO_NAMESPACES_MAX]
 
 
-def _namespace_reader(org: str) -> Callable[[str], Awaitable[bool]]:
-    """Whether the caller reads a namespace, through one cached gate for the token."""
+def _namespace_reader(org: str) -> Callable[[list[str]], Awaitable[list[str]]]:
+    """Those of a page of namespaces, in order, the caller reads, through one cached gate
+    for the token (the gate's own rules with auth off, with no grant to cache); one whose
+    check could not be verified is left out and noted."""
     auth = current_auth()
-    if auth is None:  # auth off: the gate's own rules, with no grant to cache
-        return lambda ns: _reach(org, ns)
-    gate = CachedGate(auth, org)
-    return lambda ns: gate.admits(ns, Role.VIEWER)
+    if auth is None:
+        return lambda page: readable_among(org, page, unverified="mark_namespaces_unverified")
+    gate = CachedGate(auth, org, unverified="mark_namespaces_unverified")
 
+    async def readable(page: list[str]) -> list[str]:
+        return [ns for ns in page if await gate.admits(ns, Role.VIEWER)]
 
-async def _reach(org: str, namespace: str) -> bool:
-    return bool(await row_reach(org, namespace, Role.VIEWER))
+    return readable

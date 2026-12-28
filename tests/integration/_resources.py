@@ -14,7 +14,8 @@ worker, which the restore drills would verify, remove or refuse, and
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
-refuses it as contended. `as_person` runs an in-process handler call as a person's token.
+refuses it as contended. `as_person` runs an in-process handler call as a person's token,
+and `as_caller` awaits one as any caller's.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
 sensitivity. `auth_on` tells whether the server checks bearers, and
 `require_mirrored_sources` skips a case on a server that takes no new mirrored source.
@@ -22,23 +23,30 @@ sensitivity. `auth_on` tells whether the server checks bearers, and
 `seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
 builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
 a sync helper.
+`from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
+`SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import secrets
 import time
+import typing
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
 
 _ORG_SHAPE = re.compile(r"^it-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{8}$")
 _minted: set[str] = set()
@@ -101,6 +109,49 @@ async def past_admission_contention(
     return await send()
 
 
+# What a write may declare its content derives from: any one of them is a declaration.
+_DECLARATIONS = ("labels", "derived_from", "derived_from_run")
+
+
+@functools.cache
+def _declaring_ops() -> tuple[frozenset[str], frozenset[str]]:
+    """The ops that compute a write's label from its request's declaration, and those
+    that compute one for each bulk entry from the entry's: from the registry."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    writes: set[str] = set()
+    bulk: set[str] = set()
+    for op in ALL_OPERATIONS:
+        if not op.stores_content:
+            continue
+        fields = op.input_model.model_fields
+        if "labels" in fields:
+            writes.add(op.name)
+            continue
+        (entry,) = typing.get_args(fields["entries"].annotation)
+        if "labels" in entry.model_fields:
+            bulk.add(op.name)
+    return frozenset(writes), frozenset(bulk)
+
+
+def from_outside(op: str, body: dict[str, Any]) -> dict[str, Any]:
+    """`body` of `op`, with `labels: []` on the write, or on each bulk entry, that
+    declares nothing: content from outside Loom, such as a test's seed. With auth on, a
+    bot's write that declares nothing after reading nothing is refused 422
+    `derivation_required`; one that declares `labels: []` after reading another namespace
+    is too, so a caller sends it only from a token that read nothing else."""
+
+    def declared(item: dict[str, Any]) -> dict[str, Any]:
+        return item if any(k in item for k in _DECLARATIONS) else {**item, "labels": []}
+
+    writes, bulk = _declaring_ops()
+    if op in writes:
+        return declared(body)
+    if op in bulk:
+        return {**body, "entries": [declared(e) for e in body["entries"]]}
+    return body
+
+
 def unique_org(label: str) -> str:
     """A fresh org id `it-<label>-<8 hex>`, registered for the session purge."""
     org = f"it-{label}-{secrets.token_hex(4)}"
@@ -148,9 +199,10 @@ def auth_on_sync(url: str) -> bool:
 
 def require_mirrored_sources(url: str, token: str) -> None:
     """Skip unless the server takes new mirrored sources, as `ops.capabilities` answers:
-    one with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED off refuses a new mirrored assignment
-    with `mirrored_sources_off`. CI runs the cases that make one on servers with the
-    setting on; `make test` runs against one with it off (docs/development/testing.md)."""
+    one with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED off, or whose mirror readiness is not
+    green, refuses a new mirrored assignment with `mirrored_sources_off`. CI runs the cases
+    that make one on servers with the setting on; `make test` runs against one with it off
+    (docs/development/testing.md)."""
     caps = httpx.post(
         f"{url}/v1/ops.capabilities",
         json={},
@@ -159,7 +211,23 @@ def require_mirrored_sources(url: str, token: str) -> None:
     )
     assert caps.status_code == 200, caps.text[:300]
     if caps.json().get("mirrored_sources") is not True:
-        pytest.skip("needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true")
+        pytest.skip(
+            "needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true and mirror "
+            "readiness green"
+        )
+
+
+def mirrored_sources_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mirrored sources on in this process: the switch set and mirror readiness kept green,
+    as on a deployment past its fleet mark, so a handler run here serves them whatever the
+    fleet this test's ClickHouse records."""
+    import math
+
+    from server.knowledge.app import mirror_readiness
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_readiness, "_kept", (math.inf, True))
 
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:
@@ -230,6 +298,16 @@ def ch_target() -> dict[str, Any]:
         "database": os.environ.get("LOOM_CH_DATABASE", "loom"),
         "secure": port == 8443 or os.environ.get("LOOM_CH_SECURE", "").lower() == "true",
     }
+
+
+# Insert settings for a client whose rows a test reads back at once: each insert is
+# stored before it returns, and no block is dropped as a duplicate, since two identical
+# event rows are two events.
+SYNCHRONOUS_INSERTS: typing.Final = {
+    "async_insert": 0,
+    "wait_for_async_insert": 1,
+    "insert_deduplicate": 0,
+}
 
 
 def ch_client_from_env(**kwargs: Any) -> Any:
@@ -638,6 +716,17 @@ def as_person(subject: str, org: str, namespace: str) -> Iterator[None]:
         yield
     finally:
         set_current_auth(before)
+
+
+async def as_caller[T](caller: AuthInfo, call: Callable[[], Awaitable[T]]) -> T:
+    """`call()` awaited in process as `caller`, whose token it acts under."""
+    from server.auth.context import current_auth_var
+
+    token = current_auth_var.set(caller)
+    try:
+        return await call()
+    finally:
+        current_auth_var.reset(token)
 
 
 def decided_nothing_for_a_writer(r: httpx.Response, code: str = "not_writer") -> bool:

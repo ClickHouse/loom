@@ -372,7 +372,13 @@ _TEXT_COLUMN = re.compile(r"(?<![\w.])(content|title|content_preview)(?![\w])")
 
 
 def _head_row(
-    uri: str, version: int, sha: str, user: str = "-", deleted: int = 0, revision: int = 1
+    uri: str,
+    version: int,
+    sha: str,
+    user: str = "-",
+    deleted: int = 0,
+    revision: int = 1,
+    reach_removed: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     return {
         "source_uri": uri,
@@ -381,6 +387,7 @@ def _head_row(
         "user_id": user,
         "revision": revision,
         "deleted": deleted,
+        "reach_removed": list(reach_removed),
     }
 
 
@@ -406,29 +413,35 @@ async def test_the_heads_statement_reads_no_content(monkeypatch: pytest.MonkeyPa
     assert statement.params == {"org": ORG, "ns": NS, "uris": [URI], "n": 1}
     ((sql, args),) = fetched
     # Postgres reads a head's whole row, text included, to answer one key of it, so the
-    # statement names the row once, for a head newer than the version ClickHouse holds:
-    # no other head's hash is used.
-    assert "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END" in sql
-    assert len(re.findall(r"\brow\b", sql)) == 1, sql
+    # statement names the row only for a head newer than the version ClickHouse holds:
+    # no other head's hash or removals are used.
+    guard = "CASE WHEN h.version > s.version THEN h.row"
+    assert f"{guard}->>'content_sha256' END" in sql and f"{guard}->'reach_removed' END" in sql
+    assert len(re.findall(r"\brow\b", sql)) == sql.count(guard) == 2, sql
     assert args == (ORG, NS, [URI], [7])
 
 
 async def test_the_heads_read_returns_the_revision_under_both_authorities(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The head names the revision its row stores: ClickHouse's column under either
-    authority, and the Postgres head's own where that head is the newer one. It fails
-    when a statement stops reading the column, or when a head ClickHouse does not hold
-    yet answers with the revision ClickHouse holds."""
+    """The head names the revision and the removals its row stores: ClickHouse's columns
+    under either authority, and the Postgres head's own where that head is the newer one.
+    It fails when a statement stops reading a column, or when a head ClickHouse does not
+    hold yet answers with the revision or removals ClickHouse holds."""
     from server.memory.domain.stewardship import document_head_of
 
     sha = "a" * 64
-    rows = [_head_row("published", 20, sha, revision=5), _head_row("behind", 10, sha, revision=2)]
+    lapsed = ("x#1:everyone",)
+    rows = [
+        _head_row("published", 20, sha, revision=5, reach_removed=lapsed),
+        _head_row("behind", 10, sha, revision=2, reach_removed=lapsed),
+    ]
     uris = ["published", "behind", "unpublished"]
     monkeypatch.setattr(pg, "enabled", lambda: False)
     alone = RecordingCH().on(_HEADS_SQL, rows)
     heads = await documents_repo.document_heads(ORG, NS, uris, ch=alone)
     assert {uri: head.revision for uri, head in heads.items()} == {"published": 5, "behind": 2}
+    assert {head.reach_removed for head in heads.values()} == {lapsed}
     assert " revision," in alone.statements(_HEADS_SQL)[0].sql
 
     sent: list[str] = []
@@ -437,7 +450,11 @@ async def test_the_heads_read_returns_the_revision_under_both_authorities(
         sent.append(sql)
         return [
             # At ClickHouse's version: its copy answers, the revision with it.
-            {**_head_row("published", 20, "", revision=9), "content_sha256": None},
+            {
+                **_head_row("published", 20, "", revision=9),
+                "content_sha256": None,
+                "reach_removed": None,
+            },
             _head_row("behind", 30, sha, revision=3),
             _head_row("unpublished", 40, sha, revision=1),
         ]
@@ -450,6 +467,12 @@ async def test_the_heads_read_returns_the_revision_under_both_authorities(
         "published": (20, 5),
         "behind": (30, 3),
         "unpublished": (40, 1),
+    }
+    # the newer Postgres head of `behind` carries no removal any more
+    assert {uri: head.reach_removed for uri, head in heads.items()} == {
+        "published": lapsed,
+        "behind": (),
+        "unpublished": (),
     }
     (sql,) = sent
     assert "h.revision" in sql

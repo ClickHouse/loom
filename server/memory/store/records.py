@@ -1,6 +1,7 @@
 """Active typed records of loom.memory_records: reads, and the supersede and kind record
-tombstone copies; and the reads of a decision key's record history, of its rows inside a
-read scope, of its writer's versions and of the namespaces holding it.
+tombstone copies; the reads of a decision key's record history, of its rows inside a
+read scope, of its writer's versions and of the namespaces holding it; and the decision
+maker backfill's reads of the records whose maker is a given value.
 
 Under the Postgres authority a keyed record's active version is its head
 (`pg_records`): each read by key branches there at its entry, and only the scans and the
@@ -15,7 +16,7 @@ from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
 from server.core import label_scope, naming, pg
-from server.core.ch import late_send, start_guard, write_limit_s
+from server.core.ch import late_send, query_step_tag, start_guard, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -142,7 +143,7 @@ _TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS = f"""{_COPY_ACTIVE_RECORDS}
 def _live_writer_record(writers: str) -> str:
     """The newest active record whose writer is among `writers` under the key."""
     return f"""
-SELECT identity_agent, user_id, session_id, record_json, created_at
+SELECT identity_agent, user_id, session_id, record_json, created_at, source_class
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
   AND memory_key IN {{keys:Array(String)}}
@@ -176,7 +177,7 @@ _ACTIVE_RECORD_ROW_OF = _active_record_row(_OF_WRITER)
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_KIND_RECORDS = f"""
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
-  record_json, created_at
+  record_json, created_at, source_class
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
   AND memory_key IN {{keys:Array(String)}}
@@ -191,7 +192,8 @@ LIMIT {{lim:UInt32}}"""
 # versions are rows of one record id, so FINAL keeps each record's last status.
 _KIND_RECORD_HISTORY = """
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
-  record_json, created_at, toString(status) AS state, valid_at, valid_to, version
+  record_json, created_at, toString(status) AS state, valid_at, valid_to, version,
+  source_class
 FROM loom.memory_records FINAL
 WHERE org = {org:String} AND /*label*/ AND schema_name = {schema:String}
   AND status IN ('active', 'superseded') AND tombstoned_at IS NULL
@@ -209,7 +211,7 @@ KIND_RECORD_HISTORY_PER_WRITER = 200
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_DECISION_RECORDS = f"""
 SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at,
-  identity_agent, user_id, session_id,
+  identity_agent, user_id, session_id, source_class, version,
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
@@ -222,7 +224,7 @@ WHERE {_ACTIVE_SERVED}
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _DECISION_RECORD_VERSIONS = """
 SELECT toString(record_id) AS rid, memory_key, record_json, valid_at, created_at,
-  identity_agent, user_id, session_id
+  identity_agent, user_id, session_id, source_class
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
   AND /*label*/
@@ -234,17 +236,20 @@ WHERE org = {org:String}
 LIMIT 1000"""
 
 # Under Postgres, the versions the pairs name that no head holds, from the history: each
-# record id's newest version (the row FINAL would keep), while it is active or superseded
-# and not tombstoned. No FINAL: the sort key (org, namespace, schema_name, memory_key,
-# record_id, version) bounds the read to the pairs. The newest version's columns travel in
-# one tuple, so a NULL among them is kept.
+# record id's newest version, while it is active or superseded and not tombstoned. No
+# FINAL: the sort key (org, namespace, schema_name, memory_key, record_id, version) bounds
+# the read to the pairs. A version `loom reconcile` sent again with its writer's label is
+# two rows with different label columns until a merge, and argMax takes either, so the
+# label condition may judge the record by the copy sent first, as it did before the
+# reconcile. The newest version's columns travel in one tuple, so a NULL among them is
+# kept.
 _DECISION_HISTORY_VERSIONS = """
 SELECT rid, memory_key, v.1 AS record_json, v.2 AS valid_at, v.3 AS created_at,
-  v.4 AS identity_agent, v.5 AS user_id, v.6 AS session_id
+  v.4 AS identity_agent, v.5 AS user_id, v.6 AS session_id, v.9 AS source_class
 FROM (
   SELECT namespace, toString(record_id) AS rid, memory_key,
     argMax((record_json, valid_at, created_at, identity_agent, user_id, session_id, status,
-            tombstoned_at), version) AS v/*newest_label*/
+            tombstoned_at, source_class), version) AS v/*newest_label*/
   FROM loom.memory_record_versions
   WHERE org = {org:String}
     AND /*key*/
@@ -360,9 +365,12 @@ LIMIT {lim:UInt32}"""
 # latest (its stated time, else its write time), then the one first written latest; its
 # version is the one it was first written at, so a rewrite in place never moves it. The
 # ordinal is the highest `revision` a record stores, else the record ids written at the
-# key (one per decision.record or decision.outcome write). No FINAL: a version read twice
-# is the same (record_id, version). No Nullable column is an argMax argument: argMax skips
-# a NULL one. The names alone prune the versions (`/*key*/`); the label condition applies
+# key (one per decision.record or decision.outcome write). No FINAL: an exact replay of a
+# version reads the same; a version `loom reconcile` sent again with its writer's label is
+# two rows with different label columns until a merge, and an argMax over the tied
+# versions takes either, so the label condition may judge the key by the copy sent first,
+# as it did before the reconcile. No Nullable column is an argMax argument: argMax skips a
+# NULL one. The names alone prune the versions (`/*key*/`); the label condition applies
 # to the newest record's label columns once the key is resolved (`/*label*/`), so a hidden
 # newest record hides the key and never brings back the record before it. Each level
 # selects those columns only while the condition reads them (`/*newest_label*/`).
@@ -473,6 +481,12 @@ class DecisionRecord(NamedTuple):
     # When the decision took effect, as its writer stated it (a mined meeting decision:
     # when its outcome was said); None when no time was stated.
     valid_at: datetime | None = None
+    # The class the record stores; '' for a record an older build wrote. A decision whose
+    # writer's row is absent is read by it.
+    source_class: str = ""
+    # The record row's stored version, which an in-place rewrite of it is conditioned on
+    # (`RecordChange.read_version`); 0 from a read that does not take it.
+    version: int = 0
 
     @property
     def made_at(self) -> datetime:
@@ -494,6 +508,9 @@ class KindRecord(NamedTuple):
     valid_to: datetime | None = None
     # The stored version read: a rewrite of the record names it (`RecordChange`).
     version: int = 0
+    # The class the record stores, by which a row a settle writes from it is stored
+    # (`decision.kept_class`); '' for a record that stores none.
+    source_class: str = ""
 
 
 class WriterRecord(NamedTuple):
@@ -504,6 +521,9 @@ class WriterRecord(NamedTuple):
     session_id: str
     record_json: str
     created_at: datetime
+    # The class the record stores, by which a version written over it is stored
+    # (`decision.kept_class`); '' for a record that stores none.
+    source_class: str
 
 
 class RecordHistory(NamedTuple):
@@ -664,13 +684,15 @@ async def active_record(
     return ActiveRecord(row["rid"], row["mid"], row["record_json"], row["created_at"])
 
 
-# The newest active record of each (namespace, schema_name, memory_key) of `keys`, on the
-# sort key after `org`. `AS rid`: the alias would shadow the column.
-_KEY_HEADS = """
+# The newest active record of each (namespace, schema_name, memory_key) of `keys` that the
+# label condition admits (`/*label*/`, after FINAL), on the sort key after `org`. `AS rid`:
+# the alias would shadow the column.
+_SCOPED_RECORD_ROWS = """
 SELECT namespace, schema_name, memory_key, toString(record_id) AS rid,
-       identity_agent, user_id, session_id, record_json, source_class
+       identity_agent, user_id, session_id, record_json, source_class, reach_removed
 FROM loom.memory_records FINAL
 WHERE org = {org:String}
+  AND /*label*/
   AND (namespace, schema_name, memory_key) IN {keys:Array(Tuple(String, String, String))}
   AND status = 'active'
   AND tombstoned_at IS NULL
@@ -678,19 +700,39 @@ ORDER BY namespace, schema_name, memory_key, version DESC
 LIMIT 1 BY namespace, schema_name, memory_key"""
 
 
-async def key_heads(
-    org: str, keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+async def scoped_record_rows(
+    org: str,
+    refs: Collection[tuple[str, str, str]],
+    *,
+    for_write: bool = False,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The newest active record of each (namespace, schema_name, memory_key) of `keys`:
-    its key, record id (`rid`), writer, JSON and the class it stores (`source_class`, ''
-    for a record an older build wrote); a key with none is absent. Under Postgres its
-    head. The keys go in parts of `ch_params.chunks`, each one keyed read."""
+    """The newest active record of each (namespace, schema_name, memory_key) of `refs`
+    that the namespace itself holds and the request's label scope admits: its key, record
+    id (`rid`), writer, JSON, the class it stores (`source_class`, '' for a record an older
+    build wrote) and its removal entries (`reach_removed`). A key whose record carries an
+    entry the request does not hold, or that only the namespace's derived shadow holds, is
+    absent, as one with no active record. With `for_write`, the namespaces' own records
+    whatever the request's label scope hides. Under Postgres the namespaces' heads, judged
+    as the record write judges the head it folds onto (`pg_records.scoped_heads`). The
+    keys go in parts of `ch_params.chunks`, each one keyed read."""
+    wanted = sorted(set(refs))
+    if not wanted:
+        return []
+    targets = {t for t, _, _ in wanted}
+    if for_write:
+        label = label_scope.every_row(*targets)
+    else:
+        label = label_scope.without_shadows(await label_scope.scope(org, targets))
     if pg.enabled():
-        return await pg_records.key_heads(org, keys)
+        return await pg_records.scoped_heads(org, wanted, label)
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = []
-    for part in chunks(sorted(set(keys))):
-        rows += await ch.query_all(_KEY_HEADS, params={"org": org, "keys": part})
+    with query_step_tag("knowledge.links.records"):
+        for part in chunks(wanted):
+            params: dict[str, Any] = {"org": org, "keys": part}
+            sql = label_scope.fill(_SCOPED_RECORD_ROWS, label, params)
+            rows += await ch.query_all(sql, params=params)
     return rows
 
 
@@ -812,6 +854,7 @@ async def active_kind_records(
             str(r["rid"]),
             str(r["record_json"]),
             r["created_at"],
+            source_class=str(r["source_class"]),
         )
         for r in rows
     ]
@@ -851,6 +894,7 @@ async def kind_record_history(
                 r["valid_at"],
                 r["valid_to"],
                 int(r["version"]),
+                str(r["source_class"]),
             )
             for r in rows
         ),
@@ -863,7 +907,9 @@ async def kind_record_history(
 _KEY_VERSIONS_MAX = 200_000
 # The version each record of the keys was first written at, read from the record-time
 # history on its sort-key prefix (org, namespace, schema_name, memory_key). Each version is
-# a row of its own, read under the request's label condition.
+# a row of its own, read under the request's label condition; a version `loom reconcile`
+# sent again with its writer's label is two rows until a merge, and the copy sent first
+# still counts under its own label columns, as it did before the reconcile.
 _FIRST_VERSIONS = """
 SELECT toString(record_id) AS rid, min(version) AS first_version
 FROM loom.memory_record_versions
@@ -889,12 +935,13 @@ async def first_versions(
     return {str(r["rid"]): int(r["first_version"]) for r in rows}
 
 
-# Every version each writer holds of its key, with its content hash, over the sort key's
-# prefix: the stamps the key's records are matched to
+# Every version each writer holds of its key, with its content hash and its actor, over the
+# sort key's prefix: the stamps the key's records are matched to
 # (`redaction_lineage.versions_of_records`), so no older copy of a record's text is missed.
 # Each version is a row of its own, read under the request's label condition.
 _WRITER_VERSIONS = """
-SELECT memory_key, version, toStringCutToZero(content_sha256) AS sha
+SELECT agent, user_id, session_id, memory_key, version,
+  toStringCutToZero(content_sha256) AS sha, actor
 FROM loom.memory_versions
 WHERE org = {org:String}
   AND /*label*/
@@ -909,19 +956,22 @@ async def writer_versions(
     writers: Iterable[tuple[str, str, str, str]],
     *,
     ch: _CHClient | None = None,
-) -> dict[str, list[Version]]:
-    """Key -> every version of it its writer holds, with its content hash, in no order, for
-    each `(agent, user_id, session_id, memory_key)` of `writers`, bound a slice at a time;
-    a slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read twice is
-    listed twice."""
+) -> dict[tuple[str, str, str, str], list[Version]]:
+    """Each `(agent, user_id, session_id, memory_key)` of `writers` -> every version of the
+    key that writer holds, with its content hash and actor, in no order, bound a slice at a
+    time; a slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read
+    twice is listed twice."""
     params: dict[str, Any] = {"org": org, "ids": sorted(set(writers))}
     sql = await label_scope.filled(_WRITER_VERSIONS, params, org=org, targets=[namespace])
     rows = await query_all_sliced(
         ch or _default_client(), sql, params, "ids", ceiling=_KEY_VERSIONS_MAX
     )
-    out: dict[str, list[Version]] = {}
+    out: dict[tuple[str, str, str, str], list[Version]] = {}
     for r in rows:
-        out.setdefault(str(r["memory_key"]), []).append(Version(int(r["version"]), str(r["sha"])))
+        writer = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+        out.setdefault(writer, []).append(
+            Version(int(r["version"]), str(r["sha"]), str(r["actor"] or ""))
+        )
     return out
 
 
@@ -932,8 +982,8 @@ async def active_decision_records(
     *,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
-    """The active decision records under `keys`, the keys bound a slice at a time; under
-    Postgres the keys' heads."""
+    """The active decision records under `keys`, each with its stored version, the keys
+    bound a slice at a time; under Postgres the keys' heads."""
     if pg.enabled():
         rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
     else:
@@ -956,6 +1006,8 @@ async def active_decision_records(
             r["rid"],
             (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
             r["valid_at"],
+            str(r.get("source_class") or ""),
+            int(r.get("version") or 0),
         )
         for r in rows
     ]
@@ -1007,6 +1059,7 @@ async def decision_record_versions(
             given,
             (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
             r["valid_at"],
+            str(r.get("source_class") or ""),
         )
         for r in rows
         if (given := pairs.get((r["memory_key"], r["rid"]))) is not None
@@ -1161,8 +1214,8 @@ async def live_writer_record(
     ch: _CHClient | None = None,
 ) -> WriterRecord | None:
     """The newest active decision record under `memory_key` whose writer still has a live
-    decision row there, read with that writer, or None; under Postgres the key's head while
-    its writer's row is live."""
+    decision row there, read with that writer and the class it stores, or None; under
+    Postgres the key's head while its writer's row is live."""
     if pg.enabled():
         row = await pg_records.live_writer_head(org, namespace, SCHEMA_NAME, memory_key)
     else:
@@ -1176,6 +1229,7 @@ async def live_writer_record(
         row["session_id"],
         row["record_json"],
         row["created_at"],
+        str(row["source_class"]),
     )
 
 
@@ -1301,6 +1355,19 @@ async def _in_scope(
     return await label_scope.filled(sql, params, org=org, targets=[namespace]), params
 
 
+async def decision_namespaces(org: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The namespaces of `org` holding a decision record of any status or writer, but the
+    mirrors and code stores, in name order: where an org-wide person erasure looks for the
+    decisions naming the person by key, whoever confirmed it."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT namespace FROM loom.memory_records WHERE org = {org:String}"
+        f" AND schema_name = {{schema:String}} AND {naming.not_reserved_sql()}"
+        " ORDER BY namespace",
+        params={"org": org, "schema": SCHEMA_NAME},
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
 async def namespaces_holding(
     org: str, key: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:
@@ -1313,3 +1380,203 @@ async def namespaces_holding(
     sql = await label_scope.filled(_NAMESPACES_HOLDING, params, org=org, targets=None)
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [str(r["namespace"]) for r in rows]
+
+
+# ---- The decision maker backfill's reads (`server/memory/app/decision_backfill.py`) ----
+
+# The first org after {after} that may hold a decision record whose maker field is {value},
+# refused orgs left out: the sort key's first column and the bloom index on value_string.
+# No FINAL: a row a rewrite emptied and no merge folded yet costs the org one empty page.
+_NEXT_MAKER_ORG = """
+SELECT org
+FROM loom.memory_record_fields
+WHERE org > {after:String}
+  AND org NOT IN {refused:Array(String)}
+  AND schema_name = {schema:String}
+  AND field_name = 'decision_maker'
+  AND value_string = {value:String}
+ORDER BY org
+LIMIT 1"""
+
+# One page of an org's decision records whose maker field row holds {value} in some
+# version, by (namespace, record_id) after a keyset cursor, in ClickHouse's order: the field
+# rows on the sort key and the bloom index on value_string, never a record's JSON. The rest
+# of the cursor's namespace and the namespaces after it are read apart, each in sort-key
+# order under the LIMIT, so a page reads about its own granules wherever the cursor
+# stands. No FINAL, which reads every row after the cursor: a row a rewrite or an erasure
+# replaced and no merge folded yet stays in the page for the cursor, and `_MAKER_KEYS`
+# leaves its record out.
+_WITH_MAKER = """
+SELECT namespace, toString(record_id) AS rid
+FROM (
+  SELECT namespace, record_id
+  FROM loom.memory_record_fields
+  WHERE org = {org:String}
+    AND namespace = {after_ns:String}
+    AND schema_name = {schema:String}
+    AND field_name = 'decision_maker'
+    AND record_id > {after_id:UUID}
+    AND value_string = {value:String}
+    AND tombstoned_at IS NULL
+  ORDER BY record_id
+  LIMIT 1 BY record_id
+  LIMIT {lim:UInt32}
+  UNION ALL
+  SELECT namespace, record_id
+  FROM loom.memory_record_fields
+  WHERE org = {org:String}
+    AND namespace > {after_ns:String}
+    AND schema_name = {schema:String}
+    AND field_name = 'decision_maker'
+    AND value_string = {value:String}
+    AND tombstoned_at IS NULL
+  ORDER BY namespace, record_id
+  LIMIT 1 BY namespace, record_id
+  LIMIT {lim:UInt32}
+)
+ORDER BY namespace, record_id
+LIMIT {lim:UInt32}"""
+
+# Of a page's records, those whose maker field row holds {value} as it stands (FINAL, at
+# the granules holding the ids; a row an older build's erasure stamped is left), with their
+# keys and writers. Those are fixed when the record is first written, so any record version
+# tells them: no FINAL there, one row a record. memory_key precedes record_id in the sort
+# key, so the ids prune no granule: this reads the record_id column of every decision
+# record row of the page's namespaces, and the other columns in the granules holding a
+# match.
+_MAKER_KEYS = """
+SELECT namespace, toString(record_id) AS rid, memory_key, identity_agent, user_id, session_id
+FROM loom.memory_records
+PREWHERE org = {org:String}
+  AND namespace IN {nss:Array(String)}
+  AND schema_name = {schema:String}
+  AND record_id IN {ids:Array(UUID)}
+WHERE (namespace, record_id) IN (
+    SELECT namespace, record_id
+    FROM loom.memory_record_fields FINAL
+    PREWHERE org = {org:String}
+      AND namespace IN {nss:Array(String)}
+      AND schema_name = {schema:String}
+      AND field_name = 'decision_maker'
+      AND record_id IN {ids:Array(UUID)}
+    WHERE value_string = {value:String}
+      AND tombstoned_at IS NULL)
+LIMIT 1 BY namespace, record_id
+LIMIT {lim:UInt32}"""
+
+# A key's records by id as they stand, of any status but for a row an older build's erasure
+# stamped, each with whether its maker field row still holds {value} as the selection reads
+# it: what a rewrite of them is built from.
+_KEY_RECORDS = f"""
+SELECT toString(record_id) AS rid, version, record_json,
+  record_id IN (
+    SELECT record_id
+    FROM loom.memory_record_fields FINAL
+    WHERE org = {{org:String}}
+      AND namespace = {{ns:String}}
+      AND schema_name = {{schema:String}}
+      AND field_name = 'decision_maker'
+      AND record_id IN {{ids:Array(UUID)}}
+      AND value_string = {{value:String}}
+      AND tombstoned_at IS NULL) AS field_holds
+FROM loom.memory_records FINAL
+WHERE org = {{org:String}}
+  AND namespace = {{ns:String}}
+  AND schema_name = {{schema:String}}
+  AND memory_key = {{key:String}}
+  AND record_id IN {{ids:Array(UUID)}}
+  AND (status = 'tombstoned' OR tombstoned_at IS NULL)
+LIMIT {{lim:UInt32}}
+{_SEQUENTIAL}"""
+
+
+class MakerRecord(NamedTuple):
+    """A decision record whose maker field holds the value asked, with its key."""
+
+    namespace: str
+    record_id: str
+    memory_key: str
+    writer: tuple[str, str, str]  # (agent, user_id, session_id)
+
+
+class KeyRecord(NamedTuple):
+    """A record as it stands: the version a rewrite of it names (`RecordChange`), and
+    whether its maker field row still holds the value asked."""
+
+    record_id: str
+    version: int
+    record_json: str
+    field_holds: bool
+
+
+async def next_maker_org(
+    value: str, *, after: str, refused: Collection[str], ch: _CHClient | None = None
+) -> str | None:
+    """The first org after `after`, refused ones left out, whose decision records may hold
+    `value` as their maker; None past the last."""
+    row = await (ch or _default_client()).query_one(
+        _NEXT_MAKER_ORG,
+        {"after": after, "refused": sorted(refused), "schema": SCHEMA_NAME, "value": value},
+    )
+    return str(row["org"]) if row else None
+
+
+async def records_with_maker(
+    org: str, value: str, *, after: tuple[str, str], limit: int, ch: _CHClient | None = None
+) -> tuple[list[tuple[str, str]], list[MakerRecord]]:
+    """One page of the org's decision records whose maker field holds `value`: at most
+    `limit` (namespace, record id) pairs after `after` whose field row held it in some
+    version, in ClickHouse's order, which the caller's cursor follows; and those of them
+    whose field row holds it as it stands, with their keys, in that order."""
+    client = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "value": value}
+    rows = await client.query_all(
+        _WITH_MAKER, params | {"after_ns": after[0], "after_id": after[1], "lim": limit}
+    )
+    page = [(str(r["namespace"]), str(r["rid"])) for r in rows]
+    if not page:
+        return [], []
+    nss, ids = sorted({ns for ns, _ in page}), sorted({rid for _, rid in page})
+    keyed = await client.query_all(
+        _MAKER_KEYS, params | {"nss": nss, "ids": ids, "lim": len(nss) * len(ids)}
+    )
+    found = {
+        (str(r["namespace"]), str(r["rid"])): MakerRecord(
+            str(r["namespace"]),
+            str(r["rid"]),
+            str(r["memory_key"]),
+            (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
+        )
+        for r in keyed
+    }
+    return page, [found[p] for p in page if p in found]
+
+
+async def key_records(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    value: str,
+    record_ids: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[KeyRecord]:
+    """The decision records `record_ids` of a key as they stand, each with whether its
+    maker field row holds `value`, read sequentially."""
+    ids = sorted(set(record_ids))
+    rows = await (ch or _default_client()).query_all(
+        _KEY_RECORDS,
+        {
+            "org": org,
+            "ns": namespace,
+            "schema": SCHEMA_NAME,
+            "key": memory_key,
+            "value": value,
+            "ids": ids,
+            "lim": len(ids),
+        },
+    )
+    return [
+        KeyRecord(str(r["rid"]), int(r["version"]), str(r["record_json"]), bool(r["field_holds"]))
+        for r in rows
+    ]

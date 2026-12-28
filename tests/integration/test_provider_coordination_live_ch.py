@@ -85,6 +85,7 @@ async def test_participant_census_excludes_certified_history_before_returning_ro
             ("retired", proof + "|unknown"),
             ("retired", invalid_pid),
             ("retired", oversized_pid),
+            ("running", certified("test|another-boot||pidns|8|99||")),
         )
     }
     history = {uuid4(): ("retired", proof) for _ in range(256)}
@@ -118,6 +119,13 @@ async def test_participant_census_excludes_certified_history_before_returning_ro
                 for row in kept
                 if str(row["participant_id"]) in ids
             } == expected
+            # A sweep reads only the rows whose proof names its own kernel boot.
+            this_boot = await store.participants(ch=ch, boot="boot")
+            assert {
+                str(row["participant_id"]): (row["state"], row["host_proof"])
+                for row in this_boot
+                if str(row["participant_id"]) in ids
+            } == {key: row for key, row in expected.items() if row[1].split("|")[1:2] == ["boot"]}
         finally:
             with (
                 contextlib.suppress(BaseException) if sys.exception() else contextlib.nullcontext()

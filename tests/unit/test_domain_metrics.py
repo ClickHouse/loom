@@ -259,6 +259,33 @@ def test_assists_are_counted_by_kind(instruments) -> None:
     assert kinds == {"hyde", "rerank"}
 
 
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize(
+    ("work", "expected"),
+    [
+        ({"llm_query_expand_calls": 1, "memo_hit": 1}, []),
+        ({"llm_query_expand_calls": 1, "stage_ms_query_expand": 0}, ["query_expand"]),
+        ({"memo_hit": 1, "stage_ms_query_expand": 3}, ["query_expand"]),
+        (
+            {"memo_hit": 1, "llm_query_expand_calls": 2, "stage_ms_query_expand": 4},
+            ["query_expand"],
+        ),
+    ],
+)
+def test_expansion_assists_count_the_current_request(
+    instruments, monkeypatch, transport, work, expected
+):
+    from server.observability import otel
+
+    spans = []
+    monkeypatch.setattr(otel, "set_search_attributes", lambda **fields: spans.append(fields))
+    m.record_search_quality(
+        "code.search", namespace="ns", result=_response(retrieval_work=work), transport=transport
+    )
+    assert [attrs["kind"] for _, attrs in instruments["_search_assist"].calls] == expected
+    assert [span["assists"] for span in spans] == [expected]
+
+
 def test_assist_flags_are_read_off_the_real_response_model(instruments) -> None:
     """Regression guard for the fabricated-shape trap.
 
@@ -957,6 +984,29 @@ def test_ontology_write_recording_never_raises(monkeypatch) -> None:
     monkeypatch.setattr(m, "_ontology_fold", Broken())
     m.record_ontology_notes("alias")
     m.record_ontology_fold(1)
+
+
+def test_an_ontology_apply_counts_its_written_terms_and_never_raises(monkeypatch) -> None:
+    written = _Recorder()
+    monkeypatch.setattr(m, "_ontology_apply_terms_written", written)
+    m.record_ontology_apply_terms_written(3)
+    m.record_ontology_apply_terms_written(0)
+    assert written.calls == [(3, {})]
+
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_ontology_apply_terms_written", Broken())
+    m.record_ontology_apply_terms_written(1)
+
+
+def test_the_lease_wait_buckets_reach_the_longest_claim_wait() -> None:
+    """Fails when a wait the vocabulary claim allows lands past the last bucket."""
+    from server.identity.app import ontology_lease
+
+    longest = max(ontology_lease.REGISTER_WAIT_S, ontology_lease.APPLY_WAIT_S)
+    assert m._LEASE_WAIT_BOUNDS[-1] >= longest
 
 
 def test_source_qualification_counts_by_stage_word_and_outcome_only(monkeypatch) -> None:

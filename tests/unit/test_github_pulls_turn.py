@@ -36,6 +36,7 @@ from server.knowledge.app.revalidation import RevalidateResult
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds.issues import default_event_fields
 from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
 from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import INSTALLATION, READ_ONLY, FakeGitHub, at
@@ -55,6 +56,7 @@ from tests.unit.test_knowledge_source_sync_github import key as key  # the fixtu
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 PULL = "github://acme/api/pull/2"
+DEFAULT_FIELDS = default_event_fields("github")
 NAMED_PULL = "acme/pull"  # a repository named as a pull request's address segment
 READS_PULLS = {**READ_ONLY, "pull_requests": "read"}
 RATE_LIMITED = httpx.Response(200, json={"errors": [{"type": "RATE_LIMITED"}]})
@@ -107,6 +109,25 @@ def test_an_item_that_sets_pulls_writes_its_pull_requests_with_their_reviews(
         1,
         "",
     )
+
+
+def test_a_source_removed_while_a_pull_request_is_written_stops_the_turn(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pull request's write reads its removed source as that pull request's
+    failure: the turn would record a wait for it and write the next one."""
+    _items(world, pulls=True)
+    hub.permissions = dict(READS_PULLS)
+    hub.issue(API, 2, updated=11, pull_request=True)
+    hub.issue(API, 4, updated=12, pull_request=True)
+
+    async def gone(src: Any) -> Any:
+        raise source_sync.SourceGone(src.name)
+
+    monkeypatch.setattr(source_sync, "require_current", gone)
+    _sync()
+    assert hub.pull_numbers() == [2] and world.upserts == []
+    assert "decks" not in world.states
 
 
 def test_without_pulls_or_the_permission_a_pull_request_is_passed_over(
@@ -184,6 +205,30 @@ def test_turning_pulls_off_retires_the_stored_ones_by_rule(world: _World, hub: F
     state = _state(world)
     assert (state["pulls_status"], state["pull_documents"], state["documents"]) == ("", 0, 1)
     assert "github://acme/api/issues/1" in world.docs
+
+
+def test_a_changed_history_field_list_writes_the_issues_again_and_no_pull_request(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when a pull request's revision carries the history fields, which its document
+    does not hold: the full listing the change starts would read every one again."""
+    _items(world, pulls=True)
+    hub.permissions = dict(READS_PULLS)
+    hub.issue(API, 1, updated=10, node_id="I_1")
+    hub.issue(API, 2, updated=11, pull_request=True)
+    hub.issue(API, 3, updated=20, node_id="I_3")  # the stamp passes both earlier changes
+    _sync()
+    options = {**world.sources[0].kind_options, "issue_event_fields": ["status"]}
+    world.sources = [dataclasses.replace(world.sources[0], kind_options=options)]
+    hub.requests.clear()
+    _sync()
+    assert sorted(q["number"] for q in hub.event_queries()) == [1, 3]
+    assert hub.pull_numbers() == []
+    digest = github.revision_digest(world.sources[0].items[0], ("status",))
+    assert world.docs[github.address(API, 1)]["metadata"]["source_revision"] == (
+        github.revision(at(10), digest)
+    )
+    assert world.docs[PULL]["metadata"]["source_revision"] == at(11)
 
 
 def test_a_missing_permission_keeps_the_stored_pull_requests(
@@ -353,6 +398,24 @@ def test_an_installation_that_no_longer_reads_pull_requests_revalidates_none(
     _revalidation_due(world, PULL)
     hub.requests.clear()
     _sync()
+    assert hub.pull_numbers() == []
+    assert _detail(world)["revalidate"]["last"]["skipped"] == 1
+
+
+def test_a_repository_the_turn_left_withdrawn_revalidates_none_of_its_pull_requests(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when the pass reads a repository the turn stopped reading: one that left the
+    installation is `withdrawn_pending`, which ends no turn."""
+    _items(world, pulls=True)
+    hub.permissions = dict(READS_PULLS)
+    hub.issue(API, 2, updated=11, pull_request=True)
+    _sync()
+    hub.repos[API].installed = False
+    _revalidation_due(world, PULL)
+    hub.requests.clear()
+    _sync()
+    assert _state(world)["status"] == "withdrawn_pending"
     assert hub.pull_numbers() == []
     assert _detail(world)["revalidate"]["last"]["skipped"] == 1
 
@@ -582,7 +645,12 @@ def test_the_changes_a_turn_of_an_earlier_build_listed_are_listed_again(
     hub.issue(API, 1, updated=10, node_id="I_1")
     _sync()
     left = _state(world)["stamp"]
-    assert _state(world)["cursors_left"] == [left, "", _state(world)["full_listed_at"], ""]
+    assert _state(world)["cursors_left"] == {
+        "stamp": left,
+        "full_since": "",
+        "full_listed_at": _state(world)["full_listed_at"],
+        "ignore_digest": "",
+    }
     # An earlier build's turn wrote issues 3 and 4 without their node ids, passed over
     # pull request 2 and moved the stamp past all three.
     hub.issue(API, 3, updated=21, node_id="I_3")
@@ -598,7 +666,7 @@ def test_the_changes_a_turn_of_an_earlier_build_listed_are_listed_again(
     assert PULL in world.docs and hub.pull_numbers() == [2]
     ids = {n: world.docs[github.address(API, n)]["metadata"].get(DOCUMENT_ID_KEY) for n in (3, 4)}
     assert ids == {3: "I_3", 4: "I_4"}
-    assert _state(world)["cursors_left"][0] == _state(world)["stamp"] != left
+    assert _state(world)["cursors_left"]["stamp"] == _state(world)["stamp"] != left
 
 
 def test_a_backfill_whose_full_listing_an_earlier_build_ended_lists_whole_again(
@@ -639,7 +707,7 @@ def test_ignore_lists_an_earlier_build_took_up_apply_to_the_stored_pull_requests
     # the repository whole, passing over the pull requests and writing issue 1 again at
     # its new revision without its node id.
     _items(world, pulls=True, ignore_comment_authors=["ben"], ignore_labels=["wontfix"])
-    digest = github.ignore_digest(world.sources[0].items[0])
+    digest = github.revision_digest(world.sources[0].items[0], DEFAULT_FIELDS)
     _written_by_an_earlier_build(world, 1, updated=10, digest=digest)
     ended = utc_now().isoformat()
     _moved_by_an_earlier_build(
@@ -661,7 +729,7 @@ def test_issues_an_earlier_build_wrote_again_under_new_ignore_lists_get_their_id
     hub.issue(API, 3, updated=20, node_id="I_3")  # the stamp passes issue 1's change
     _sync()
     _items(world, ignore_labels=["wontfix"])
-    digest = github.ignore_digest(world.sources[0].items[0])
+    digest = github.revision_digest(world.sources[0].items[0], DEFAULT_FIELDS)
     _written_by_an_earlier_build(world, 1, updated=10, digest=digest)
     ended = utc_now().isoformat()
     _moved_by_an_earlier_build(

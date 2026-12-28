@@ -552,6 +552,25 @@ async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
     )
     assert s.definitions and s.definitions[0].body  # whole unit, not a window
 
+    location = await handle_code_symbol(
+        CodeSymbolInput(
+            org=org,
+            namespace=ns,
+            name="DB::Squasher::flush",
+            include_body=False,
+            include_history=False,
+            include_examples=False,
+            include_lessons=False,
+            include_relationships=False,
+            lead=False,
+        )
+    )
+    assert location.trace_run_id and location.ambiguous == s.ambiguous
+    assert [(u.unit_id, u.pointer, u.body_hash) for u in location.definitions] == [
+        (u.unit_id, u.pointer, u.body_hash) for u in s.definitions
+    ]
+    assert not {"hierarchy", "registrations", "documented_in"} & location.model_dump().keys()
+
     c = await handle_code_callers(
         CodeCallersInput(org=org, namespace=ns, name="DB::Squasher::squashImpl")
     )
@@ -693,6 +712,11 @@ async def test_search_answers_a_path_inside_the_scope_of_the_request(code_env) -
         (path, "run"),
         (path, "main"),
     ]
+    shortlist, hits = await search("app.py", bodies="paths")
+    assert hits == [("tools/app.py", "tool"), (path, "App")]
+    assert all(u.elided and not u.body for u in shortlist.results)
+    scoped, hits = await search("app.py", bodies="paths", path_prefix="src/")
+    assert hits == [(path, "App")] and not scoped.next_cursor
     assert (await search("app.py", path_prefix="tools/"))[1] == [("tools/app.py", "tool")]
     assert (await search(path, namespace=branch))[1] == [(path, "elsewhere")]
 

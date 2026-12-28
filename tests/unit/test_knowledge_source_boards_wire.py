@@ -33,7 +33,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceKindOptions,
     KnowledgeSourceRemoveInput,
 )
-from server.knowledge.app import item_links_write, scheduled_probes, source_gates, source_probes
+from server.knowledge.app import (
+    github_boards,
+    item_links_write,
+    scheduled_probes,
+    source_gates,
+    source_probes,
+)
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.store import source_boards
@@ -41,7 +47,15 @@ from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.github_issues_fake import FakeGitHub
-from tests.unit.test_knowledge_source_github import API, _add, _refusal, _repo, _stored, _update
+from tests.unit.test_knowledge_source_github import (
+    API,
+    WEB,
+    _add,
+    _refusal,
+    _repo,
+    _stored,
+    _update,
+)
 from tests.unit.test_knowledge_source_github import hub as hub  # the fixture
 from tests.unit.test_knowledge_source_github import key as key  # the fixture
 from tests.unit.test_knowledge_source_slack import _World
@@ -113,7 +127,8 @@ def test_more_boards_than_the_bound_are_refused(
     assert (refused["code"], refused["selected"], refused["limit"]) == ("BOARDS_MAX", 51, 50)
     assert "knowledge_boards_per_source_max is 50" in refused["message"]
     assert world.store.rows == {} and boards.requests == []
-    # A source over a bound lowered since may still drop boards, never add one.
+    # A source over a bound lowered since may keep or drop boards, or swap one for
+    # another, but never select more.
     asyncio.run(app.handle_knowledge_source_add(_add(key, items=[_repo(API, boards=[1, 2, 3])])))
     monkeypatch.setattr(settings, "knowledge_boards_per_source_max", 1)
     asyncio.run(app.handle_knowledge_source_update(_update(add_items=[_repo(API, boards=[1, 2])])))
@@ -186,6 +201,25 @@ def test_an_update_that_sets_rules_checks_the_permission_and_probes_no_item(
     # Clearing them needs nothing of the installation.
     del boards.permissions["organization_projects"]
     asyncio.run(app.handle_knowledge_source_update(_update(kind_options={"board_rules": []})))
+
+
+@pytest.mark.parametrize("held", ["boards", "rules"])
+def test_an_update_that_probes_checks_the_permission_while_the_source_has_boards(
+    world: _World, boards: FakeGitHub, key: tuple[str, Any], held: str
+) -> None:
+    """The probe reads the added repository alone, which names no board: the boards a held
+    item selects, or the board rules, need the projects read all the same."""
+    body: dict[str, Any] = (
+        {"items": [_repo(API, boards=[7])]} if held == "boards" else {"kind_options": RULES}
+    )
+    asyncio.run(app.handle_knowledge_source_add(_add(key, **body)))
+    del boards.permissions["organization_projects"]
+    refused = _refusal(app.handle_knowledge_source_update(_update(add_items=[_repo(WEB)])))
+    assert (refused["reason"], refused["permissions"]) == (
+        "permission_missing",
+        ["organization_projects:read"],
+    )
+    assert [i["id"] for i in _stored(world).items] == [API]
 
 
 def test_a_stored_sources_check_and_probe_answer_a_lost_projects_read(
@@ -334,20 +368,22 @@ def test_inspect_answers_no_board_to_a_caller_not_shown_the_details(
 def test_the_probe_options_carry_the_rules_to_the_probe(
     world: _World, boards: FakeGitHub, key: tuple[str, Any]
 ) -> None:
-    probed = app._probe_options("github", {}, (), board_rules=True)
-    assert probed[source_probes.GITHUB_BOARD_RULES] is True
-    assert app._probe_options("gdrive", {}, (), board_rules=True) == {}
+    probed = app._probe_options("github", {}, (), projects_read=True)
+    assert probed[source_probes.GITHUB_PROJECTS_READ] is True
+    assert app._probe_options("gdrive", {}, (), projects_read=True) == {}
     # A stored source's probe, as a check or a scheduled probe runs it, checks its rules too.
     asyncio.run(app.handle_knowledge_source_add(_add(key, kind_options=RULES)))
     stored = asyncio.run(app.probe_config(_stored(world)))
-    assert stored[source_probes.GITHUB_BOARD_RULES] is True
+    assert stored[source_probes.GITHUB_PROJECTS_READ] is True
 
 
 def test_a_removal_retracts_the_sources_links_and_empties_its_board_state(
     world: _World, boards: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The removal's retraction takes the source's board listings' rows with its rules'
-    (`test_item_links_write`), and the board state goes with the source."""
+    (`test_item_links_write`), the links of each board its state names are retracted once
+    the row is retired, before that state goes with the source, since a board listing
+    keeps no record the late retraction reads."""
     asyncio.run(app.handle_knowledge_source_add(_add(key, items=[_repo(API, boards=[7])])))
     src = _stored(world)
     calls: list[str] = []
@@ -356,10 +392,14 @@ def test_a_removal_retracts_the_sources_links_and_empties_its_board_state(
         calls.append(f"retract {removed.source_id}")
         return 0
 
+    async def boards_retracted(removed: Any) -> None:
+        calls.append(f"boards {removed.source_id}")
+
     async def forget(org: str, namespace: str, name: str, **_: Any) -> None:
         calls.append(f"forget {namespace}/{name}")
 
     monkeypatch.setattr(item_links_write, "retract_source", retract)
+    monkeypatch.setattr(github_boards, "retract_removed", boards_retracted)
     monkeypatch.setattr(source_boards, "forget", forget)
     removal = KnowledgeSourceRemoveInput(
         org=ORG, namespace=NS, name="issues", confirm="issues", delete_documents=False
@@ -367,5 +407,5 @@ def test_a_removal_retracts_the_sources_links_and_empties_its_board_state(
     asyncio.run(app.handle_knowledge_source_remove(removal))
     # Retracted before the row is retired, and again once it is, for a turn still running.
     retracted = f"retract {src.source_id}"
-    assert calls == [retracted, f"forget {NS}/issues", retracted]
+    assert calls == [retracted, f"boards {src.source_id}", f"forget {NS}/issues", retracted]
     assert "board:issues/" in item_links_write.removal_asserters(src)

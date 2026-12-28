@@ -27,6 +27,12 @@ class Turn(BaseModel):
         description="Who wrote the turn: person, bot (an integration, app or webhook account) or "
         "agent; '' when unknown, as for a meeting.",
     )
+    turn_kind: Literal["message", "event"] = Field(
+        default="message",
+        description="message for a comment, a chat message or a spoken turn; event for a "
+        "tracker's field change, whose text names the field, its old and new value and who "
+        "changed it, under the History line after an issue's comments.",
+    )
     offset_start_ms: int | None = Field(
         default=None,
         description="Milliseconds from the start of the recording file the turn is in "
@@ -52,8 +58,8 @@ class Turn(BaseModel):
         default="", description="The message's link in the store, for chat; '' otherwise."
     )
     char_start: int = Field(
-        description="Where the turn starts in the served text, in Unicode code points: the "
-        "hit's content on a search hit, else the document's text; clipped to the served text."
+        description="Where the turn starts in code points of the served text: a search hit's "
+        "content, knowledge.get's whole served text, else the stored text; clipped to it."
     )
     char_end: int = Field(description="Where the turn ends (exclusive), counted as char_start is.")
     asr_confidence: float | None = Field(
@@ -195,9 +201,10 @@ class DiscussionDocument(_DiscussionFields):
         default=None,
         description="Send as turns_cursor to read the next 200 turns; null on the last page.",
     )
-    # Where each turn of `turns` a program wrote, as the turn map stores the author
-    # (`TurnMap.author_of`), sits in the document's text. Not served: the answer's
-    # `machine_authored` reads them.
+    # Where each turn a program wrote, as the turn map stores the author
+    # (`TurnMap.author_of`), sits in the text the read serves, on the page or not; a turn
+    # the read leaves out whole is not listed. Not served: the answer's `machine_authored`
+    # reads them.
     _machine_spans: tuple[tuple[int, int], ...] = PrivateAttr(default=())
     # Whether the read looked up its participants' person addresses, which prices it as its
     # own budget shape; never served.

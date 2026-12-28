@@ -218,6 +218,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `titles_kept` | `int \| None` |  |
 | `decisions_purged` | `int \| None` |  |
 | `decisions_outside_scope` | `int \| None` |  |
+| `decisions_person_removed` | `int \| None` | kept decisions this erasure removed the person from (an earlier version scrubbed, a proposal deleted or the person's keys cleared), each counted once |
 | `found_after_preview` | `int \| None` |  |
 | `name_only_not_erased` | `int \| None` |  |
 | `deleted_documents_purged` | `int \| None` |  |
@@ -234,7 +235,8 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `derived_erased` | `dict[str, int] \| None` | A `speaker` erasure's documents, memories and shadow rows built from the person's items that it erased with every version, by kind; a held document counts once its hold is released, in a namespace you administer. |
 | `derived_scrubbed` | `dict[str, int] \| None` | A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the person's words, by kind. |
 | `derived_outside_scope` | `int \| None` | A `speaker` erasure's derived rows that quote or name the person outside its reach, left in place; a `namespace` or `namespace_list` erasure's rows of other namespaces labelled with an erased name, or carrying a removal of one, that it… |
-| `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
+| `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released: the first 500, in (namespace, source_uri) order, with no cursor. |
+| `held_derived_total` | `int \| None` | Every such document, listed or not: the CLI and the dashboard print how many held_derived does not list. |
 | `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): the first 500 it kept that you read, in (namespace, key) order, with no cursor. |
 | `added_rows_total` | `int \| None` | Every added row it kept, listed or not: the CLI and the dashboard print how many added_rows does not list. |
 | `added_erased` | `dict[str, int] \| None` | The added rows erased by kind (`document`, `memory`; a held document once its hold is released). |
@@ -270,7 +272,7 @@ The words kept out after speaker erasures in one namespace: one entry per erased
 
 ## `erasure.suppressions_remove`
 
-Stop keeping one erased person's words out of later syncs.
+Let one erased person's words back into later syncs, or, with `address`, one document.
 
 `POST /v1/erasure.suppressions_remove` · not served over MCP · role `admin` · idempotent · audited · experimental
 
@@ -279,11 +281,13 @@ Stop keeping one erased person's words out of later syncs.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `entry_id` | `str` | required | The entry id from erasure.suppressions_list. |
-| `confirm` | `str` | `''` | The entry id again; required. |
+| `address` | `str \| None` | `None` | A link or a stored address: let only this document back, resolved as Check a link resolves it; omitted, the whole entry is removed. |
+| `confirm` | `str` | `''` | The entry id again; with address, the address again, never the entry id: a server a release behind ignores address and would remove the whole entry. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `removed` | `bool` | False: the entry was already removed |
-| `returns` | `str` | What removal changes: documents already rewritten stay as they are; later syncs and uploads include the person's turns again. |
+| `returns` | `str` | What comes back: after removal, later syncs and uploads include the person's turns again and documents already rewritten stay as they are; with `address`, that one document is stored again at its next sync. |
+| `address` | `str` | With `address`: the document's address as Loom stores it, which the link resolved to and the entry no longer holds; '' otherwise. |
 
 <!-- prettier-ignore-end -->

@@ -62,7 +62,8 @@ const fetchMock = vi.fn(async (path: string, init: { body: string; signal: Abort
     const counts = body.protected_counts ? { protected_counts: await counted } : {};
     return answer([200, { found: true, ...stored, ...counts }]);
   }
-  if (path === "/v1/insights.sql_access") return answer([404, { detail: { code: "NOT_FOUND", message: "" } }]);
+  if (path === "/v1/insights.sql_access")
+    return answer([404, { detail: { code: "UNKNOWN_OP", message: "no such operation" } }]);
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);
   const next = answers.shift();
   if (next) return answer(typeof next === "function" ? await next() : next);

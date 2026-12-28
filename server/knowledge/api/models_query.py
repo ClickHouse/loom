@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, SparseEnvelope
 from server.knowledge.api.models_facets import FacetField
 from server.knowledge.domain.extract.artifact import MAX_COLUMN_CHARS
 from server.operations.arguments import PerItemInput
@@ -263,7 +263,7 @@ class QueryReceipt(BaseModel):
     items: int | None = None
 
 
-class KnowledgeQueryOutput(AudienceEcho):
+class KnowledgeQueryOutput(SparseEnvelope, AudienceEcho):
     # The result's columns, in order.
     columns: list[QueryResultColumn]
     # The result's rows; a decimal or an integer JSON cannot hold exactly is its text, and

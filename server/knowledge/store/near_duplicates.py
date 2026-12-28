@@ -41,8 +41,9 @@ _SECTIONS_AT = """source_uri IN {uris:Array(String)}
 
 
 def _copied(at: str) -> str:
-    """The copy rows of the compared namespace's chunks at the addresses `at` names, one
-    row of a key: the copy holds every version that carries a vector, so the chunks' side
+    """The copy rows of the compared namespace's chunks at the addresses `at` names, one row
+    of a key: the copy holds a row for every version no erasure stamped whose write carried
+    a vector the copy can hold, though the chunk row may store it empty, so the chunks' side
     of the join decides which are compared. Every copy row holds the model's width."""
     return f"""
     SELECT {KEY}, embedding FROM {COPY_TABLE}

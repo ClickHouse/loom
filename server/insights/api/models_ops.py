@@ -171,6 +171,9 @@ class OpCapability(BaseModel):
     # Additive: every MCP toolset whose listing carries the op; empty for a hidden op
     # off the assistant roster.
     toolsets: list[str] = Field(default_factory=list)
+    # Additive: the op's stable contract number, which rises by one with each breaking
+    # change; 0 for an op that has none, or absent (an older build).
+    contract: int = 0
 
 
 class ExtractorRoute(BaseModel):
@@ -221,8 +224,9 @@ class OpsCapabilitiesOutput(BaseModel):
     # list (a worker's put on a mirrored source); `pending` before, or when that is unread.
     access_lists: Literal["pending", "enforced"] = "pending"
     # Additive: whether this deployment takes new mirrored sources
-    # (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`); false refuses a new mirrored assignment
-    # or a switch to one. None (absent: an older build): unknown.
+    # (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` on and mirror readiness green); false
+    # refuses a new mirrored assignment or a switch to one. None (absent: an older build):
+    # unknown.
     mirrored_sources: bool | None = None
     # Additive: whether every replica enforces bot flags; `pending` while one does not,
     # and no input sets a flag before then.

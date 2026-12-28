@@ -139,8 +139,12 @@ async def ids_in_scope(
 ) -> set[str]:
     """The ids among `memory_ids` whose rows lie inside `scope`, and whose newest version
     the namespace's label scope admits: every id given, with no statement, while neither
-    scope leaves a row of the namespace out. A row's `conflict_with` has no cap, so the ids
-    are bound a slice at a time; no id, no statement."""
+    scope leaves a row of the namespace out. A `conflict_with` names no row of a derived
+    shadow: a flag reads and writes its rows by their namespace and flags none stored in a
+    shadow (`conflicts.mark_peers_conflicted`), so the label scope leaves out such an id
+    only by a removal the request does not hold (`LabelScope.narrows`). A row's
+    `conflict_with` has no cap, so the ids are bound a slice at a time; no id, no
+    statement."""
     ids = set(memory_ids)
     if not ids:
         return set()
@@ -501,9 +505,7 @@ async def settle(
         guard_sha256=expected_sha256,
         ch=ch,
         namespace=namespace,
-        strong=True,
         beside={memory_id: keep for memory_id in activate},
-        exact=True,
         whole=True,
     )
     return tombstoned or None
@@ -515,18 +517,22 @@ async def mark_active_by_ids(
     *,
     namespace: str,
     ch: _CHClient | None = None,
-) -> None:
-    """Flip status='active' for the listed rows of `namespace`. Empty short-circuits."""
+) -> int:
+    """Flip status='active' for the listed rows of `namespace`, and how many were written: a
+    row deleted since it was listed is left. Empty short-circuits."""
     if not memory_ids:
-        return
+        return 0
     import server.memory.store as memory_repo
 
-    await memory_repo.write_versions_by_ids(
-        org,
-        memory_ids,
-        lambda _row: {"status": "active"},
-        ch=ch,
-        namespace=namespace,
+    return await memory_repo.past_deletions(
+        lambda: memory_repo.write_versions_by_ids(
+            org,
+            memory_ids,
+            lambda _row: {"status": "active"},
+            ch=ch,
+            namespace=namespace,
+            strong=True,  # a pass after a refused one reads the deletion that refused it
+        )
     )
 
 

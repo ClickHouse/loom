@@ -33,11 +33,10 @@ class HomeLeftOut(Exception):
     """The delegation could not carry the home namespace into the answer token."""
 
 
-def candidates(declared: Sequence[str] | None, *, home: str, limit: int) -> tuple[str, ...]:
+def candidates(declared: Sequence[str], *, home: str, limit: int) -> tuple[str, ...]:
     """Home first, then the declared names, which the caller stripped, without blanks and
-    deduplicated in order; None declares none. More than `limit`, home included, raises
-    OverLimit."""
-    out = tuple(dict.fromkeys([home, *filter(None, declared or ())]))
+    deduplicated in order. More than `limit`, home included, raises OverLimit."""
+    out = tuple(dict.fromkeys([home, *filter(None, declared)]))
     if len(out) > limit:
         raise OverLimit(len(out), limit)
     return out

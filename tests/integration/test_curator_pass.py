@@ -432,7 +432,7 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
     meta = row["metadata"]
     assert (row["status"], meta["mode"], meta["outcome"]) == ("completed", "assist", "ok")
     assert (meta["model"], meta["llm_calls"], meta["spend_usd"]) == ("ok", 3, 0.0)
-    assert meta["prompt_version"] == 2
+    assert meta["prompt_version"] == 3
     sent = "\n".join(model.prompts)
     assert all(mark in sent for mark in ("GUIDE-MARK", "KEPT-MARK", "EDITED-MARK", "OBJECT-MARK"))
     assert "SECRET-MARK" not in sent and "PRIVATE-MARK" not in sent
@@ -465,7 +465,7 @@ async def test_an_assist_pass_stores_opinions_and_status_serves_the_current_ones
             "title": "True for a moment, a task or one person only",
         },
         "guide_revision": 1,
-        "prompt_version": 2,
+        "prompt_version": 3,
     }
     assert served["opinions"]["withheld"] == []
     assert _opinion_counts(served) == (3, 0)

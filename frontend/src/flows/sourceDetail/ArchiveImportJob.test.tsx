@@ -81,7 +81,7 @@ let inspected: KnowledgeSourceDetail;
 const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   if (path === "/v1/knowledge.source.inspect") return json(inspected);
-  if (path !== IMPORT) return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+  if (path !== IMPORT) return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   const next = (await answers.shift()) ?? [500, { code: "INTERNAL", message: "no answer queued" }];
   return Array.isArray(next) ? json({ detail: next[1] }, next[0]) : json(next);
 });
@@ -424,7 +424,7 @@ describe("Undo", () => {
     await settle();
     expect(sent().map((b) => b.undo_job)).toEqual([DONE.job_id, DONE.job_id]);
     // The newest job's state line says nothing of the earlier job: the focus goes to its line.
-    const queued = earlier.getByText(WORDS.states.undo_queued).closest("li");
+    const queued = earlier.getByText(`${WORDS.states.undo_queued}.`).closest("li");
     expect(queued).toHaveTextContent("116 documents to remove");
     await waitFor(() => expect(queued).toHaveFocus());
     cleanup();
@@ -461,6 +461,18 @@ describe("Undo", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(sent()).toHaveLength(1);
     expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  // Fails when an earlier job's line leaves out how its last undo ended.
+  it("says on an earlier job's line that its undo failed or stalled", () => {
+    const failed = as(DONE, { undo: { ...DONE.undo!, confirmed: 116, removed: 0, outcome: "failed" } });
+    show([REFUSED, failed]);
+    const earlier = within(screen.getByRole("list", { name: "Earlier imports" }));
+    expect(earlier.getByText(`${WORDS.states.done}. ${WORDS.undo_outcomes.failed}.`)).toBeInTheDocument();
+    cleanup();
+    show([REFUSED, as(UNDONE, { undo: { ...UNDONE.undo!, outcome: "stalled" } })]);
+    const undone = within(screen.getByRole("list", { name: "Earlier imports" }));
+    expect(undone.getByText(`${WORDS.states.undone}. ${WORDS.undo_outcomes.stalled}.`)).toBeInTheDocument();
   });
 
   // Fails when an earlier job's undo under way shows no progress or stops the poll.

@@ -177,7 +177,12 @@ class _Repo:
 
     async def get_states(self, org, ns, keys):
         assert (org, ns) == ("o", "n")
-        assert set(keys) == {"dependents_owed", "dependents_pending", "dependents_scans"}
+        assert set(keys) == {
+            "dependents_owed",
+            "dependents_pending",
+            "dependents_scans",
+            "dependents_rederive",
+        }
         if isinstance(self.repairs, Exception):
             raise self.repairs
         return self.repairs
@@ -784,6 +789,7 @@ async def test_callers_carries_envelope_and_hop_counts(intel) -> None:
         ({"dependents_owed": "1"}, "repair_pending"),
         ({"dependents_pending": "2"}, "repair_pending"),
         ({"dependents_scans": "1"}, "repair_pending"),
+        ({"dependents_rederive": "1"}, "repair_pending"),
         (RuntimeError("unreadable"), "repair_state_unread"),
     ],
 )

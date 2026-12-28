@@ -50,8 +50,8 @@
 // is said about tests, and nothing where LOOM_TEST_GATE says off or block:
 // the line is the test gate's.
 //
-// A search whose query reads as a bug report (twelve words or more, or a word
-// such as `error` or `crash`) asks the server's pick model
+// Outside compact mode a search whose query reads as a bug report (twelve words
+// or more, or a word such as `error` or `crash`) asks the server's pick model
 // (LOOM_CODE_SEARCH_PICK_MODEL) to choose the pointers. It carries what is left
 // of the prompt's bound, less 300 ms and 60,000 ms at most, as the server's
 // deadline, so a pick that would run late is skipped or cut and the ranking
@@ -74,9 +74,11 @@
 //                                   or medium. A search with no semantic leg reads
 //                                   0.5: 0.5 or lower sends its pointers too
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
+//   LOOM_PROMPT_PACK_CAUSE=on|off   off asks for the ranking without the cause call
 //   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 the bound of a prompt that asks for no pick (one
-//                                   that does not read as a bug report, and a named
-//                                   question whatever it reads as): the repository
+//                                   that does not read as a bug report, a named
+//                                   question whatever it reads as, and every prompt
+//                                   under LOOM_PROMPT_PLAN=compact): the repository
 //                                   lookup, the answer and the test line share it
 //   LOOM_PROMPT_PACK_PICK_TIMEOUT_MS=6000 that bound for a searched prompt that reads as
 //                                   a bug report, in place of the one above and on every
@@ -97,6 +99,7 @@
 
 import {
   envNumber,
+  envSwitch,
   gateAdvises,
   gitToplevel,
   planeEnabled,
@@ -344,6 +347,7 @@ async function main() {
   const left = until - Date.now();
   // The repository lookup used the bound up: the prompt goes on without pointers.
   if (!body || left <= 0) return finish("unavailable");
+  if (pick && !envSwitch("LOOM_PROMPT_PACK_CAUSE", true)) body.omit_pick_cause = true;
   // The server skips a pick it cannot finish by the deadline, cuts one that runs past it,
   // and answers with the ranking it has: without a deadline a late pick is no answer at all.
   if (pick || body.connectivity) body.deadline_ms = pickDeadline(left);

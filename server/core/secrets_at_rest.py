@@ -7,7 +7,9 @@ external key manager unwraps from `LOOM_SEALING_KMS_KEY`, `server.auth.sealing`)
 under it or under `LOOM_SEALING_SECRET_PREVIOUS`, the root it replaced while a reseal runs.
 The signing root (`LOOM_JWT_SECRET`) opens none, so a leaked signing root opens no stored
 value. A handle a caller holds and hands back (a cookie, a cursor, a link) is no stored value:
-it is sealed and opened under the signing root alone (`seal_handle`, `open_sealed`)."""
+it is sealed and opened under the signing root alone (`seal_handle`, `open_sealed`). A value
+Loom hands out and must later know it made (a snapshot row) carries a tag the same roots make
+and verify (`mac`, `mac_ok`), under a key no ciphertext is sealed with."""
 
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import base64
 import binascii
 import functools
 import hashlib
+import hmac
 import logging
 from collections.abc import Iterable
 from datetime import UTC, datetime
@@ -169,6 +172,43 @@ def _fernet(purpose: str, secret: str) -> Any:
         raise RuntimeError(f"no root secret is set; a {purpose} cannot be sealed or opened")
     salt = f"loom.{purpose}:".encode()
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(salt + secret.encode()).digest()))
+
+
+@functools.lru_cache(maxsize=256)
+def _mac_key(purpose: str, secret: str) -> bytes:
+    """The tag key of `purpose` under `secret`, derived as `_fernet` derives a sealing key
+    but under its own salt, so a tag key is never a key a value is sealed with."""
+    if not secret:  # an empty root derives a key anyone can compute
+        raise RuntimeError(f"no root secret is set; a {purpose} cannot be tagged or verified")
+    return hashlib.sha256(f"loom.mac.{purpose}:".encode() + secret.encode()).digest()
+
+
+def _tag(purpose: str, secret: str, data: str) -> str:
+    return hmac.new(_mac_key(purpose, secret), data.encode(), hashlib.sha256).hexdigest()
+
+
+def mac(purpose: str, data: str) -> str:
+    """The HMAC-SHA256 tag of `data` for `purpose` under the sealing root, as hex.
+    SealingUnavailable while the key manager has not unwrapped it; NoSealingRoot with none
+    configured."""
+    return _tag(purpose, _seal_root(), data)
+
+
+def mac_ok(purpose: str, data: str, tag: str) -> bool:
+    """Whether `tag` is `mac(purpose, data)` under the sealing root or the one it replaced,
+    compared in constant time. A tag made under an older root verifies under neither. While
+    the key manager has not unwrapped a configured sealing root, a tag the previous root
+    does not verify may be under it: SealingUnavailable, so a caller never reads an
+    unverified tag as a forged one. Compared as bytes: `tag` is the caller's text, which a
+    comparison of strings refuses when it is not ASCII."""
+    if not tag:
+        return False
+    given = tag.encode()
+    if any(hmac.compare_digest(_tag(purpose, s, data).encode(), given) for _, s in _roots()):
+        return True
+    if sealing_state() == "unavailable":
+        raise SealingUnavailable()
+    return False
 
 
 def root_keys(purpose: str) -> RootKeys:

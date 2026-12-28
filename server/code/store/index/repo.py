@@ -24,6 +24,7 @@ from server.code.store.index.files import FilesMixin
 from server.code.store.index.gh_items import GhItemsMixin
 from server.code.store.index.graph_stats import GraphStatsMixin
 from server.code.store.index.grep import GrepMixin
+from server.code.store.index.ingest_refusals import IngestRefusalsMixin
 from server.code.store.index.paths_staging import PathsStagingMixin
 from server.code.store.index.pr_history import PrHistoryMixin
 from server.code.store.index.prefix_twin import PrefixTwinMixin
@@ -51,6 +52,7 @@ class CodeRepo(
     CardsMixin,
     FacetsMixin,
     ContractsMixin,
+    IngestRefusalsMixin,
     RegistrationsMixin,
     GraphStatsMixin,
     ScipStagingMixin,

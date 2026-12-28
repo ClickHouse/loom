@@ -157,7 +157,8 @@ def _next_steps(*, base_url: str, org: str, namespace: str, agent: str, env_path
           from loom import Agent
           async with Agent(org={org!r}, namespace={namespace!r}, agent={agent!r},
                            base_url={base!r}) as a:
-              await a.memory.set("hello", {{"from": {agent!r}}})
+              # labels=[]: the token has read nothing, so it declares outside content
+              await a.memory.set("hello", {{"from": {agent!r}}}, labels=[])
 
           # Browse the namespace (paste the token when asked)
           {base}/

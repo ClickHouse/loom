@@ -656,8 +656,9 @@ async def test_a_dry_run_asks_the_model_per_cluster_and_records_no_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """What the op's description and its `dry_run` field say. A preview that skips the
-    model call, writes a memory row or records a consolidation run fails here, and so
-    does either text when it stops saying what a preview costs and leaves."""
+    model call, writes a memory row or records a consolidation run or a drop-ledger row
+    fails here, and so does either text when it stops saying what a preview costs and
+    leaves."""
     from server.memory import store as _mr
     from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 
@@ -688,6 +689,10 @@ async def test_a_dry_run_asks_the_model_per_cluster_and_records_no_run(
         return 0
 
     monkeypatch.setattr(_mr, "tombstone_embeddings_for_key", _no_emb_tomb)
+    dropped: list[str] = []
+    monkeypatch.setattr(
+        consolidate, "record_drop", lambda _org, _ns, _stage, why, **_: dropped.append(why)
+    )
 
     # A merging call first: the stub records the rows and the runs a preview must not leave.
     llm = _Asked()
@@ -696,6 +701,8 @@ async def test_a_dry_run_asks_the_model_per_cluster_and_records_no_run(
     written = await handle_memory_consolidate(_input())
     assert sorted(llm.asked) == ["cat", "dog"]
     assert len(written.consolidated) == 1 and written.clusters_failed == 1
+    assert dropped == ["failed"]
+    dropped.clear()
     assert {"loom.memory", "loom.consolidation_runs"} <= {table for table, _ in merging.inserts}
     runs = [r for t, rows in merging.inserts if t == "loom.consolidation_runs" for r in rows]
     assert sorted(r["status"] for r in runs) == ["failed", "written"]
@@ -711,8 +718,9 @@ async def test_a_dry_run_asks_the_model_per_cluster_and_records_no_run(
     assert [(r.canonical_key, r.merged_keys) for r in out.consolidated] == [
         ("dog", ["dog_name", "dog_food"])
     ]
-    # no canonical row, no tombstone, and no run for the merged cluster or the failed one
-    assert preview.inserts == [] and preview.executes == []
+    # no canonical row, no tombstone, no run for the merged cluster or the failed one, and
+    # no drop: the failed cluster is counted in the answer alone
+    assert preview.inserts == [] and preview.executes == [] and dropped == []
 
     texts = {
         "description": TOOL_DESCRIPTIONS["memory.consolidate"],
@@ -2053,7 +2061,8 @@ async def test_a_cluster_with_a_covered_key_makes_no_model_call(
 ) -> None:
     """Fails when the model is asked to merge a cluster one of whose keys a required
     regression suite covers (the call is paid and its summary is then refused), when the
-    cluster is counted as failed, or when a dry run answers differently."""
+    cluster is counted as failed, when a dry run answers differently, or when it records
+    the cluster in the drop ledger, which only a merging call does."""
     from server.knowledge.app.suite_checks import Cover
     from server.knowledge.domain import suites
 
@@ -2076,7 +2085,8 @@ async def test_a_cluster_with_a_covered_key_makes_no_model_call(
 
     assert llm.asked == ["cat"] and reads == [("o", "n")]
     assert (out.clusters_found, out.clusters_checks_required, out.clusters_failed) == (2, 1, 0)
-    assert [r.canonical_key for r in out.consolidated] == ["cat"] and dropped == ["checks_required"]
+    assert [r.canonical_key for r in out.consolidated] == ["cat"]
+    assert dropped == ([] if dry_run else ["checks_required"])
     written = {r["memory_key"] for t, rows in ch.inserts if t == "loom.memory" for r in rows}
     assert not written & {"dog_name", "dog_food"}
     skipped = [

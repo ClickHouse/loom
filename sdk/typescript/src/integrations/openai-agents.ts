@@ -84,6 +84,15 @@ type ItemRow = { memory_key: string; value?: unknown; value_truncated?: boolean 
  * items by their writer-generated keys. Every process whose Loom agent has the same
  * name reads the same TypeScript history for the same id and user. Python sessions
  * have a separate history because their item formats differ.
+ *
+ * Every read of the items is one the client makes on its own (`Agent.automaticRead`), which
+ * sends the client's `automaticPerItem` (`per-item.ts`): an item that carries per-item
+ * content, one Loom kept or labelled, comes back at `true`, and at `"own"` when the
+ * client's token wrote it. So do the reads behind `popItem` and `clearSession`, which at
+ * `"own"` pop or clear only the token's own such items and at `false` none. An addition
+ * after a read of per-item content in the run throws a `ValidationError` (422
+ * `per_item_append`) and stores nothing: `memory.append_batch` keeps no entry apart from
+ * the readers of the namespace.
  */
 export class LoomSession implements Session {
   private readonly prefix: string;
@@ -157,7 +166,7 @@ export class LoomSession implements Session {
     const seen = new Set<string>();
     let offset = 0;
     for (;;) {
-      const page = await this.agent.call(
+      const page = await this.agent.automaticRead(
         "memory.list",
         {
           prefix: this.prefix,
@@ -188,7 +197,7 @@ export class LoomSession implements Session {
   /** A row's item: the listed value, or the whole one by key when the list cut it (or sent none). */
   private async value(row: ItemRow, automatic = true): Promise<AgentInputItem> {
     if (row.value_truncated || row.value === undefined || row.value === null) {
-      const full = await this.agent.call(
+      const full = await this.agent.automaticRead(
         "memory.get",
         { memory_key: row.memory_key },
         await this.scope(),

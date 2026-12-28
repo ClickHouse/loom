@@ -242,6 +242,34 @@ async def test_a_session_bound_read_keeps_to_its_sessions() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_summary_read_filters_the_run_with_or_without_index_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.vectors.index import class_index
+
+    async def read_both(*args: Any, run: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        await run(None, 5, codes=True)
+        return await run([("bot", "u", "s1")], 5, codes=False)
+
+    monkeypatch.setattr(class_index, "nearest", read_both)
+    ch = StubCH()
+    await fetch_session_summaries(
+        ch,
+        org="o",
+        namespace="ns",
+        agent="bot",
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+        run_id="this-run",
+    )
+    assert len(ch.calls) == 2
+    for sql, params in ch.calls:
+        assert "run_id = {run_id:String}" in sql and params["run_id"] == "this-run"
+    assert "ck" not in ch.calls[0][1] and "ck" in ch.calls[1][1]
+
+
+@pytest.mark.asyncio
 async def test_no_session_bound_reads_every_session() -> None:
     ch = StubCH(returns=[])
     await fetch_session_summaries(

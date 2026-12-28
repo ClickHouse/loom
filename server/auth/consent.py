@@ -50,6 +50,18 @@ and the authorization code an approval answers.
    bot and the group (`grant_claims.group_consent_change`), and a set holds the bot's
    claim too, as an approval does.
 
+8. A public client (a bot registered with `public_client` and a client ID URL,
+   `server.auth.client_metadata`) holds no key and sends no consent link: the person
+   signs in at `/oauth/authorize` and is shown `offered` on the same page, and Approve
+   records exactly what it showed (`approve_public`), the bot checked again as the one the
+   person's org registers the URL to. The client redeems the code with its PKCE verifier
+   alone (`redeem_public_code`) for an access token that reads as the person, as the
+   exchange's do. Having no key to prove, it gets no refresh grant: the token endpoint
+   keeps a rotating refresh token for it instead, a session of its own that a replay or a
+   logout ends (`server.auth.oauth`), and each refresh mints only while that very consent
+   is live (`refresh_public`), so a consent revoked and approved again needs a new
+   sign-in on the device.
+
 A consent link may name audiences (`group:<id>`, `everyone`, `public`): the consent records
 them from the signed link, and every token issued under it is bound to one of them
 (`aud_principal`), so each read answers only what that audience may also read. A consent
@@ -65,11 +77,12 @@ which restricts. A grant, a renewal and a revoke hold the claim of the bot and t
 (`grant_claims.consent_change`) from their read to their write, so no renewal writes a
 live version over a tombstone, and a disable of the bot revokes every consent people
 gave it in its org (`revoke_bot`), whether or not its row delegates then. A save that
-turns delegation on is refused while a consent to the bot is not ended in that org, and an
-approval holds the bot's claim, so no consent applies to a delegation turned on after it
-was given. Whatever reads a consent to act on it reads the bot first (`consented_bot`): a
-consent left in force while the bot's row delegates no more answers nothing. Every read
-is a decision statement with sequential consistency.
+turns delegation on, or makes the bot a public client, is refused while a consent to the
+bot is not ended in that org, and an approval holds the bot's claim, so no consent applies
+to a way of reading as people the bot took up after it was given. Whatever reads a
+consent to act on it reads the bot first (`consented_bot`): a consent left in force while
+the bot's row delegates no more answers nothing. Every read is a decision statement with
+sequential consistency.
 """
 
 from __future__ import annotations
@@ -92,7 +105,7 @@ from collections.abc import (
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple, TypeGuard
 from urllib.parse import urlencode
 
 import jwt as pyjwt
@@ -130,7 +143,7 @@ from server.auth.jwt import (
     open_artifact,
     sign_artifact,
 )
-from server.core import ch, ch_params, governance_journal
+from server.core import ch, ch_params, governance_journal, instances
 from server.core.background import bounded_gather
 from server.core.datetimes import as_aware_utc, iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import BackendUnavailableError, LoomServerError, ValidationError
@@ -281,6 +294,17 @@ class LinkSpentUnrecorded(BackendUnavailableError):
     failed or was cut off, and one cut off may still land. Not retryable: a resend finds
     the link spent, so the person asks the bot for a new link, whose approval records or
     renews the consent."""
+
+
+class ClientNotTold(BackendUnavailableError):
+    """503: a public client's consent was recorded, but no code could be signed for the
+    client, so nothing reaches it. Retryable: the page's ticket is not spent, and the same
+    choice sent again renews the consent and signs a new code."""
+
+
+class ClientNotRegistered(ValueError):
+    """The person's org no longer registers the public client's URL to the bot its page
+    showed: the bot was disabled, the URL moved to another bot, or two bots hold it."""
 
 
 class NothingOffered(ValueError):
@@ -780,7 +804,7 @@ async def extend(org: str, key: ConsentKey, *, days: int, seen: Seen) -> None:
     async with consent_change(org, key.bot, key.person):
         current = await _by_key(org, key)
         now = as_aware_utc(naive_utc_now_ms())  # what the DateTime64(3) column keeps
-        if current is None or current.revoked or current.expires_at <= now:
+        if not _is_live(current, now):
             raise ConsentEnded("this consent has ended")
         renewed = replace(current, expires_at=now + timedelta(days=days))
         seen.consent, seen.renewed = renewed, True
@@ -1388,6 +1412,32 @@ def _code(consent: Consent, state: LinkState, now: datetime) -> str:
     )
 
 
+# The audience a public client's authorization code is signed for, which no other code
+# shares, so neither redemption takes the other's code.
+PUBLIC_CODE: Final = "public-code"
+
+
+def _public_code(
+    consent: Consent, *, client_id: str, redirect_uri: str, code_challenge: str, now: datetime
+) -> str:
+    """The authorization code a public client's approval answers: the client redeems it,
+    with the PKCE verifier, at the token endpoint once, within `CODE_TTL_S`
+    (`redeem_public_code`)."""
+    claims = {
+        "sub": consent.person,
+        "act": machines.subject(consent.bot),
+        "org": consent.org,
+        "cid": consent.consent_id,
+        "cli": client_id,
+        "ret": redirect_uri,
+        "cc": code_challenge,
+        "jti": secrets.token_hex(16),
+    }
+    return sign_artifact(
+        claims, audience=_audience(PUBLIC_CODE), ttl_s=CODE_TTL_S, issued_at=int(now.timestamp())
+    )
+
+
 def redirect(state: LinkState, params: dict[str, str]) -> str:
     """The bot's return URL with `params` and the bot's own state."""
     from server.auth.oauth import with_query
@@ -1496,7 +1546,9 @@ async def offered(m: machines.Machine, person: AuthInfo) -> list[tuple[str, str]
     A namespace the person may not read is left out, named and counted nowhere. The gate
     reads the bound caller: bind `person` first. ConsentUnavailable when a read the answer
     needs fails."""
-    gate = authz.CachedGate(person, m["org"])
+    # An unverified refusal is heard below (`fail_closed.unreadable`) and refuses the whole
+    # answer with a 503, the server's on its own.
+    gate = authz.CachedGate(person, m["org"], hides_answer=False)
     read_only = bot_flags.from_row(m).read_only
     shown: list[tuple[str, str]] = []
     with unavailable("tell what you may read"):
@@ -1658,6 +1710,69 @@ async def approve(
     return consent, redirect(state, {"code": code})
 
 
+async def approve_public(
+    org: str,
+    bot: str,
+    person: str,
+    *,
+    client_id: str,
+    roles: Sequence[tuple[str, str]],
+    redirect_uri: str,
+    code_challenge: str,
+    signed_in_at: int,
+) -> tuple[Consent, str]:
+    """A person's approval of the public client `client_id` on the authorization page, which
+    showed them `roles` of `bot` (`offered`): delegation on and the person not revoked since
+    `signed_in_at` (`refuse_revoked`). Then, under the bot's claim, which its save and its
+    disable hold too: the URL still registered in `org` to `bot` (ClientNotRegistered
+    otherwise), `roles` cut to the namespaces the bot still holds a live role on
+    (NothingOffered for none), and the consent on exactly those, each at the role shown,
+    binding no audience. With the claim let go, the audit row, written whenever the consent
+    landed, and the client's code for `redirect_uri` and its PKCE `code_challenge`
+    (ClientNotTold when it cannot be signed). Nothing is spent: the page's caller spends its
+    ticket once this answers, so a failure leaves the same choice to be sent again."""
+    if not settings.auth_delegation_enabled:
+        raise DelegationDisabled("delegation is turned off in this deployment")
+    await refuse_revoked(person, org=org, signed_in_at=signed_in_at)
+    now = datetime.now(UTC)
+    seen = Seen()  # how far the consent's write got, a cut-off included
+    async with _approval(seen), bot_change(bot):
+        with unavailable("read the client's registration"):
+            m = await machines.by_client_id_url(org, client_id)
+        if m is None or m["name"] != bot:
+            raise ClientNotRegistered(f"bot {bot!r} no longer registers this client")
+        with unavailable("read the bot's namespaces"):
+            held = {ns for ns, _ in await machines.live_roles(m)}
+        kept = [(ns, role) for ns, role in roles if ns in held]
+        if not kept:
+            raise NothingOffered(
+                f"bot {bot!r} holds none of the namespaces you were shown any more"
+            )
+        keyring.signing_key()  # unread, stale or keyless: refused before the consent
+        await record(
+            org, bot, person, roles=kept, days=settings.auth_delegation_max_days, seen=seen
+        )
+    consent = seen.consent
+    assert seen.landed and consent is not None  # the block records the consent or raises
+    try:
+        code = _public_code(
+            consent,
+            client_id=client_id,
+            redirect_uri=redirect_uri,
+            code_challenge=code_challenge,
+            now=now,
+        )
+    except Exception as e:  # the consent is recorded: any failure answers ClientNotTold
+        log.warning("delegation consent: the client's code was not signed: %s", type(e).__name__)
+        raise ClientNotTold(
+            "your approval was recorded, but Loom could not send the client its code; "
+            "submit your choice again",
+            reason="client_not_told",
+            retryable=True,
+        ) from e
+    return consent, code
+
+
 async def deny(state: LinkState) -> str:
     """The redirect that tells the bot the person denied the link: the bot still sends
     people to the link's return URL (`returning_bot`), and the link's nonce is spent, so no
@@ -1696,7 +1811,7 @@ async def renewing(
         now=now,
     )
     consent = await _by_key(state.org, _renewed_key(state))
-    if consent is None or consent.revoked or consent.expires_at <= now:
+    if not _is_live(consent, now):
         raise ConsentEnded("this consent has ended")
     return consent
 
@@ -1752,18 +1867,40 @@ def _counted_unavailable() -> Iterator[None]:
         raise
 
 
-def _artifact(token: str, kind: str, *, allow_expired: bool = False) -> dict[str, Any]:
-    """The claims of a code or refresh grant; `invalid_grant` for one this deployment did
-    not sign as one, or past its `exp` unless `allow_expired`; ConsentUnavailable while the
-    keyring is not read."""
+def _artifact(
+    token: str, kind: str, *, allow_expired: bool = False, counted: bool = True
+) -> dict[str, Any]:
+    """The claims of a code or refresh grant; `invalid_grant`, counted when `counted`, for
+    one this deployment did not sign as one, or past its `exp` unless `allow_expired`;
+    ConsentUnavailable while the keyring is not read."""
     try:
         return open_artifact(token, audience=_audience(kind), allow_expired=allow_expired)
     except AuthUnavailable as e:
         raise ConsentUnavailable("the signing keyring is not read; retry", retryable=True) from e
     except TokenError:
-        raise _counted_refusal(
-            f"not a delegation {kind} of this deployment, or it expired"
-        ) from None
+        description = f"not a delegation {kind} of this deployment, or it expired"
+        if not counted:
+            raise machines.Refused("invalid_grant", description) from None
+        raise _counted_refusal(description) from None
+
+
+def _code_checked(
+    code_claims: Mapping[str, Any], keys: Sequence[str], *, redirect_uri: str, code_verifier: str
+) -> list[str]:
+    """The claims `keys` of a code this deployment signed, each a string, once
+    `redirect_uri` is the one the code was issued for and `code_verifier` answers its PKCE
+    challenge; `invalid_grant`, counted, otherwise."""
+    from server.auth.oauth import verify_pkce_s256
+
+    held = [code_claims.get(k) for k in ("ret", "cc", *keys)]
+    if not all(isinstance(v, str) for v in held):
+        raise _counted_refusal("not a delegation code")
+    ret, challenge, *named = (str(v) for v in held)
+    if redirect_uri != ret or not (
+        code_verifier.isascii() and verify_pkce_s256(code_verifier, challenge)
+    ):
+        raise _counted_refusal("the redirect_uri or the code_verifier is not the code's")
+    return named
 
 
 def _consented(m: machines.Machine) -> None:
@@ -1932,20 +2069,16 @@ async def redeem_code(
     made, so a redemption answered 503, or a binding refused, can be sent again. `since`
     was taken before anything was read; `jkt`, when given, the DPoP key the access token
     is bound to."""
-    from server.auth.oauth import verify_pkce_s256
-
     with _counted_unavailable():
         code_claims = _artifact(code, "code")
-        held = [code_claims.get(k) for k in ("org", "sub", "act", "cid", "ret", "cc", "jti")]
-        if not all(isinstance(v, str) for v in held):
-            raise _counted_refusal("not a delegation code")
-        org, person, act, cid, ret, challenge, jti = (str(v) for v in held)
+        org, person, act, cid, jti = _code_checked(
+            code_claims,
+            ("org", "sub", "act", "cid", "jti"),
+            redirect_uri=redirect_uri,
+            code_verifier=code_verifier,
+        )
         if (org, act) != (m["org"], machines.subject(m["name"])):
             raise _counted_refusal("this code was issued to another bot")
-        if redirect_uri != ret or not (
-            code_verifier.isascii() and verify_pkce_s256(code_verifier, challenge)
-        ):
-            raise _counted_refusal("the redirect_uri or the code_verifier is not the code's")
         consent = await _live_consent(m, person, cid)
         bound = await _binding(consent, audience)
         ns_roles, working_roles = await _checked_roles(m, consent, since)
@@ -1953,6 +2086,89 @@ async def redeem_code(
             raise _counted_refusal("this code was used already")
         answer = await _mint(m, consent, ns_roles, since, jkt, bound=bound, working=working_roles)
     return {**answer, "refresh_token": refresh_grant(consent, now=_now())}
+
+
+async def redeem_public_code(
+    *,
+    client_id: str,
+    code: str,
+    redirect_uri: str,
+    code_verifier: str,
+    since: int,
+    session: str,
+) -> tuple[dict[str, Any], Consent]:
+    """Redeem the code a person's approval sent the public client `client_id` (`approve_public`)
+    for an access token that reads as the person (`_mint`), and the consent it reads under:
+    the code the client's, for this redirect URI and PKCE verifier, the URL still registered
+    in the code's org to the code's bot, the consent live, read strongly, the bot and the
+    person standing (`_checked_roles`), and the code unspent. The code is spent last, once
+    every read that decides the token has been made, so a redemption answered 503 can be
+    sent again. No signed refresh grant (the client has no key to exchange one with); the
+    token endpoint keeps the client's refresh token. The token ends with `session`, the
+    session that refresh token rotates in (`refresh_public`; '' for none). `since` was
+    taken before anything was read.
+
+    Nothing is counted in `loom.auth.delegation` until the code's signature verifies: a
+    public client proves no key, so a code it did not get from an approval would let any
+    caller raise the count."""
+    code_claims = _artifact(code, PUBLIC_CODE, counted=False)
+    with _counted_unavailable():
+        org, person, act, cid, cli, jti = _code_checked(
+            code_claims,
+            ("org", "sub", "act", "cid", "cli", "jti"),
+            redirect_uri=redirect_uri,
+            code_verifier=code_verifier,
+        )
+        if cli != client_id:
+            raise _counted_refusal("this code was issued to another client")
+        with unavailable("read the client's registration"):
+            m = await machines.by_client_id_url(org, client_id)
+        if m is None or machines.subject(m["name"]) != act:
+            raise _counted_refusal("this client is no longer registered for the bot approved")
+        consent = _still_live(await _by_key(org, ConsentKey(m["name"], person, cid)))
+        ns_roles, working_roles = await _checked_roles(m, consent, since)
+        if not await _spend_once(f"delegation-code:{jti}", int(code_claims["exp"]), "code"):
+            raise _counted_refusal("this code was used already")
+        token = await _mint(m, consent, ns_roles, since, session=session, working=working_roles)
+        return token, consent
+
+
+async def refresh_public(
+    org: str,
+    person: str,
+    *,
+    client_id: str,
+    consent_id: str,
+    issued_at: int,
+    since: int,
+    session: str,
+) -> dict[str, Any]:
+    """The next access token of the public client `client_id`, whose refresh token, issued
+    at `issued_at` in the session `session`, reads as `person` under consent
+    `consent_id`: the URL still registered in `org` to an active public client, and that
+    very consent live, read strongly, else `delegation_required`, and the client signs in
+    again, which shows the person the approval page. A newer consent of the same person
+    continues no older device's session. Then the bot and the person standing since
+    `issued_at` (`_checked_roles`), and the token, issued at `since`, taken before
+    anything was read, which ends with the session."""
+    with _counted_unavailable():
+        with unavailable("read the client's registration"):
+            m = await machines.by_client_id_url(org, client_id)
+        if m is None:
+            raise _sign_in_again("this client is no longer registered in the person's org")
+        consent = await _by_key(org, ConsentKey(m["name"], person, consent_id))
+        if not _is_live(consent, _now()):
+            raise _sign_in_again("the person's consent for this client lapsed or was revoked")
+        ns_roles, working_roles = await _checked_roles(m, consent, issued_at)
+        return await _mint(m, consent, ns_roles, since, session=session, working=working_roles)
+
+
+def _sign_in_again(what: str) -> machines.Refused:
+    """A public client's refresh refused `delegation_required`: it signs in again, and the
+    person approves it again on the page that shows."""
+    return _counted_refusal(
+        f"{what}: sign in through the client again", extra={"reason": DELEGATION_REQUIRED}
+    )
 
 
 async def exchange(
@@ -2100,12 +2316,21 @@ async def _consent_of(m: machines.Machine, person: str, consent_id: str) -> Cons
 
 async def _live_consent(m: machines.Machine, person: str, consent_id: str) -> Consent:
     """`_consent_of`'s consent while live; `invalid_grant` otherwise."""
-    consent = await _consent_of(m, person, consent_id)
+    return _still_live(await _consent_of(m, person, consent_id))
+
+
+def _is_live(consent: Consent | None, now: datetime) -> TypeGuard[Consent]:
+    """Whether `consent` is in force at `now`: there, not revoked and not expired."""
+    return consent is not None and not consent.revoked and consent.expires_at > now
+
+
+def _still_live(consent: Consent | None) -> Consent:
+    """`consent` while it is live; `invalid_grant` for none, a revoked or an expired one."""
+    if _is_live(consent, _now()):
+        return consent
     if consent is None or consent.revoked:
         raise _counted_refusal("the consent was revoked")
-    if consent.expires_at <= _now():
-        raise _counted_refusal("the consent expired; ask the person again")
-    return consent
+    raise _counted_refusal("the consent expired; ask the person again")
 
 
 async def _checked_roles(
@@ -2212,7 +2437,7 @@ async def _binding(consent: Consent, asked: str | None) -> str:
     as the person, wider than they consented. Not counted, as the token endpoint's own wait
     for the fleet is not: a rollout is no refusal."""
     bound = _bound_audience(consent, asked)
-    if bound and not await machines.fleet_at_cached(CONSENT_AUDIENCES_MIGRATION):
+    if bound and not await instances.fleet_at_cached(CONSENT_AUDIENCES_MIGRATION):
         raise machines.Refused(
             "temporarily_unavailable",
             "tokens bound to an audience wait until every replica can bind them",
@@ -2263,6 +2488,7 @@ async def _mint(
     member: str = "",
     bound: str = "",
     working: Mapping[str, str] | None = None,
+    session: str = "",
 ) -> dict[str, Any]:
     """The access token that reads as `consent`'s person, or as `member` under a group
     consent, for bot `m` with `ns_roles` and the bot's roles on its `working` namespaces
@@ -2270,7 +2496,9 @@ async def _mint(
     none). A member's token also names the group, which every request checks still holds
     them, and their opt-out's id among its parents, which an opt-out revokes. It lives
     `auth_delegation_token_ttl_s`, never past the consent, and is bound to the DPoP key
-    `jkt` when one is given."""
+    `jkt` when one is given. A public client's token also names its refresh session
+    `session` among its parents, so the logout or the replay that ends the session revokes
+    it. Never as its `sid`: a token with one reads as the person's own sign-in session."""
     bot = machines.subject(m["name"])
     person = member or consent.person
     ttl = min(settings.auth_delegation_token_ttl_s, int(consent.expires_at.timestamp()) - since)
@@ -2281,6 +2509,8 @@ async def _mint(
     flags = bot_flags.from_row(m)
     if member:
         claims["parents"].append(opt_out_id(consent.org, m["name"], member))
+    if session:
+        claims["parents"].append(session)
     token = mint_token(
         person,
         consent.org,

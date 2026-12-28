@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 import server.transport.lean_results as lr
+from server.code.api.models_search import CodeSearchInput
 from server.code.app.search.shared import page_plan
 from server.code.domain.units import CodeUnit, budget_units, estimate_json_tokens
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -205,6 +206,40 @@ def _served(arguments: dict[str, Any], rows: list[dict[str, Any]]) -> Any:
     )
     served = [unit.model_dump(mode="json") for unit in units]
     return lr.mcp_op_result("code.search", _reply(served), arguments, None)
+
+
+@pytest.mark.parametrize(
+    ("options", "annotate"),
+    [
+        ({}, False),
+        ({"bodies": "none"}, False),
+        ({"cursor": "page"}, False),
+        ({"namespaces": ["a", "b"]}, False),
+        ({"annotate": True}, True),
+        ({"annotate": False}, False),
+        ({"bodies": "auto"}, True),
+        ({"bodies": "auto", "annotate": False}, False),
+        ({"bodies": "paths"}, True),
+        ({"bodies": "preview"}, True),
+        ({"explain": True}, True),
+        ({"explain": True, "annotate": False}, False),
+    ],
+)
+def test_only_places_skip_implicit_risk_annotation(options: dict[str, Any], annotate: bool) -> None:
+    args = {"query": "where do we retry uploads", **options}
+    call = _validated_input(1, OPERATIONS_BY_NAME["code.search"], args, "r")
+    assert isinstance(call, CodeSearchInput)
+    assert call.annotate is annotate
+    # A next call from a reply cut carries annotate only if the caller set it.
+    sent = call.model_dump(mode="json", exclude_unset=True)
+    assert sent.get("annotate") == options.get("annotate")
+    assert CodeSearchInput.model_validate(args).annotate is options.get("annotate", True)
+
+
+def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lr, "assistant_call", lambda: True)
+    call = _validated_input(1, OPERATIONS_BY_NAME["code.search"], {"query": "uploads"}, "r")
+    assert isinstance(call, CodeSearchInput) and call.annotate
 
 
 def test_a_finite_budget_bounds_the_places_and_keeps_their_lines(

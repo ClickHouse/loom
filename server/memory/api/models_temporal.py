@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
@@ -16,7 +17,7 @@ from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.domain.past_time import ChangeKind, StartBasis
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyResume
+from server.operations.reply_shape import ReplyChars, ReplyResume
 
 # ============================================================
 # memory.history — list version history for a memory_key
@@ -103,7 +104,9 @@ class MemoryOutlineOutput(AudienceEcho):
     # Sessions with a digest, newest first: date, the digest's first sentence,
     # its key-fact count and how many memory keys it compressed.
     sessions: list[_OutlineSession] = Field(default_factory=list)
-    # Number of live session digests in the namespace; 0 when `sessions_limit` is 0.
+    # Number of live session digests in the namespace, or for a caller whose label scope
+    # leaves out rows of it, of the digests it reads, counted to one past `sessions_limit`;
+    # 0 when `sessions_limit` is 0.
     sessions_total: int = 0
     # The entities with the most graph edges, with their degree.
     hubs: list[_OutlineHub] = Field(default_factory=list)
@@ -155,15 +158,21 @@ class _BacklinkRelated(BaseModel):
 class MemoryBacklinksOutput(AudienceEcho):
     # Echo of the requested key.
     memory_key: str
-    # True when the key has at least one stored version.
+    # True when the key has at least one stored version; a key whose rows you do not read
+    # answers as one nothing names, false with nothing listed or counted.
     found: bool = False
     # The key's versions, newest first, with status and write time.
     versions: list[_BacklinkVersion] = Field(default_factory=list)
-    # Live session digests whose `derived_from` names this key, newest first.
+    # Live session digests whose `derived_from` names this key, newest first; one whose text
+    # its source rows no longer prove, or one of whose source rows you do not read, is left
+    # out.
     digests: list[_BacklinkDigest] = Field(default_factory=list)
-    # Live operator links pointing at this key: the source key and relation.
+    # Live operator links pointing at this key: the source key and relation, less those
+    # that name a row you do not read, or a session (`summary:<session>`, a key no live row
+    # holds) whose latest digest is not proved from rows you read.
     links_in: list[_BacklinkEdge] = Field(default_factory=list)
-    # Live operator links from this key: the target key and relation.
+    # Live operator links from this key: the target key and relation, left out as
+    # `links_in` are.
     links_out: list[_BacklinkEdge] = Field(default_factory=list)
     # The `depends_on` and `derived_from` links into this key, a run's reflection links
     # aside, whose source key holds a live memory the reader can see: one per resting key
@@ -182,7 +191,7 @@ class MemoryBacklinksOutput(AudienceEcho):
     resting_documents_total: int = 0
 
 
-class MemoryHistoryInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
+class MemoryHistoryInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     """Enumerate the version history of one memory_key. Returns rows
     ordered newest-version-first, including tombstoned and redacted
     rows so callers can audit the full timeline."""
@@ -282,6 +291,66 @@ class _MemoryHistoryRow(BaseModel):
         return self
 
 
+class LineageOut(BaseModel):
+    """One source of a decision version: the document that said it."""
+
+    # Where it was said: meeting, chat, email, issue or document.
+    origin: str
+    # The document's title; '' when you cannot read the document's namespace.
+    source_title: Annotated[str, CONTENT] = ""
+    # Who said it, as the document labels the speaker; '' when unknown or removed.
+    speaker: str = ""
+    # When the document last said it; null when unknown.
+    said_at: datetime | None = None
+    # Where it can be opened: the chat message, the meeting's recording or its transcript;
+    # '' when none is known or you cannot read the document.
+    link: str = ""
+    # Milliseconds from the start of the recording to the quoted turn; null when the
+    # quote has no turn in a recording.
+    offset_ms: int | None = None
+    # The 1-based recording file the quoted turn is in, which `offset_ms` counts from: each
+    # file of a meeting recorded in several plays from 0:00. 0 for chat, an export and a
+    # quote not located in a recording.
+    recording_file: int = 0
+    # The document's address; '' when you cannot read the document's namespace.
+    address: str = ""
+    # states (it stated the decision's first version), changes (it changed the decision
+    # into this version) or restates (it said this version again); '' when an older
+    # build stored none.
+    stance: str = ""
+
+
+class DecisionVersionOut(BaseModel):
+    """One version of a decision, as its sources said it."""
+
+    # The version's record id.
+    version_id: str
+    # When the version was said; null when its record stores no said time.
+    said_at: datetime | None = None
+    # The version the decision serves now.
+    current: bool = False
+    # A later version replaced it.
+    superseded: bool = False
+    # The version as one statement: the outcome and its reason; '' where its text is not
+    # returned (an expiry anonymized it, or it matches a deletion).
+    statement: Annotated[str, CONTENT] = ""
+    # Who wrote the version: the writer of its first memory version; '' for a version found
+    # after a later one, which holds none and whose record names no writer.
+    changed_by: str = ""
+    # The documents that said this version, by said time; a source folded past the
+    # lineage limit is left out.
+    lineage: list[LineageOut] = Field(default_factory=list)
+    # The `rows` versions that hold its text, oldest first, each as a row's `version_text`
+    # (a decimal string, exact for a JavaScript caller); [] for a version found after a
+    # later one, which never was the decision's text.
+    memory_versions: list[str] = Field(default_factory=list)
+    # A person stood behind the version and its only source was removed.
+    source_gone: bool = False
+    # Its remaining sources are stating it again after a privacy removal took another
+    # source: its statement is '' until then.
+    rederiving: bool = False
+
+
 class MemoryHistoryOutput(AudienceEcho):
     # Every recorded version of the key, newest first, tombstoned and redacted
     # ones included; empty when the key was never written. A revision's text is
@@ -291,8 +360,22 @@ class MemoryHistoryOutput(AudienceEcho):
     # a text that matches a deletion has `withheld: "refused"` and no value.
     rows: list[_MemoryHistoryRow]
     # Present while older revisions remain: send it back as `cursor`, with the same
-    # identity, key, `since` and `until`. A page may hold fewer rows than `limit`.
+    # identity, key, `since` and `until`. A page may hold fewer rows than `limit`. A
+    # reply cut to its budget sets it to read on below the last row it kept, or, when it
+    # kept none, to read the rows from the newest.
     next_cursor: str | None = None
+    # What the answer covers: the versions read and what the request's audience withheld.
+    coverage: Coverage | None = None
+    # A decision's versions, oldest said first, on a first page (no `cursor`) with no
+    # `since` or `until` that lists the decision's newest row; left out otherwise. Each
+    # names the `rows` versions that hold its text. `limit` bounds the rows, not these,
+    # and no later page lists them: a reply cut to its budget leaves out the newest first.
+    decision_versions: list[DecisionVersionOut] = Field(
+        default_factory=list, exclude_if=lambda versions: not versions
+    )
+    # The cursor that reads on below a version, which a reply cut to its budget names in
+    # its continuation.
+    _cursor_below: Callable[[int], str] | None = PrivateAttr(default=None)
 
 
 # ============================================================

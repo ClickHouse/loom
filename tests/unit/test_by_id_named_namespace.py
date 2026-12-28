@@ -212,7 +212,13 @@ async def test_a_correction_plan_reads_the_row_it_revises_in_its_own_namespace(
     target = {"memory_id": MID, "version": 3, "content_sha256": sha}
     item = {"action": "revise", "target": target, "value": VALUE}
     current, moved = await correction_plan._existing(plan, item)
-    assert current == {"value": VALUE, "version": 3, "content_sha256": sha}
+    # The stored row names no class, so the plan reads it as `imported`.
+    assert current == {
+        "value": VALUE,
+        "version": 3,
+        "content_sha256": sha,
+        "source_class": "imported",
+    }
     assert moved is False
     assert world.read == ["x"]
 

@@ -59,12 +59,13 @@ LOOKUP_FAILED: Final = Refused("check_failed", "refused", "conversation_lookup")
 
 
 async def lookup(
-    adapter: Adapter, ref: ConversationRef, *, cache: ConversationCache
+    adapter: Adapter, ref: ConversationRef, *, cache: ConversationCache, fresh: bool = False
 ) -> ConversationInfo | None:
-    """The conversation as the cache holds it, else as the platform answers it; None
-    when the lookup failed. The failure's code is logged: `missing_scope` names an app
-    installed without a scope its build uses."""
-    info = cache.get(ref)
+    """The conversation as the cache holds it, else, or when `fresh`, as the platform
+    answers it, which the cache then holds; None when the lookup failed. The failure's
+    code is logged: `missing_scope` names an app installed without a scope its build
+    uses."""
+    info = None if fresh else cache.get(ref)
     if info is None:
         try:
             info = await adapter.conversation(ref)

@@ -26,6 +26,7 @@ import pytest
 from pydantic import ValidationError
 from pydantic.fields import FieldInfo
 
+from server.core.mcp_revisions import BUILT_PROTOCOL_VERSIONS
 from server.settings import Settings
 from server.settings._env import JsonArray, JsonObject, RoutePrior
 from server.settings.catalog import BackoffSteps
@@ -139,6 +140,10 @@ _VALID = {
     "code_local_roots": "/srv/probe-code",
     # Class names: lowercase letters, digits and _, starting with a letter.
     "field_classes_custom": "probe_class",
+    # A time zone name.
+    "deployment_time_zone": "Europe/Berlin",
+    # Revisions this build speaks, comma-separated, each once.
+    "mcp_protocol_versions": ",".join(BUILT_PROTOCOL_VERSIONS[:2]),
 }
 
 

@@ -30,6 +30,7 @@ from server.memory.app import stack as _stack_mod
 from server.memory.app import write as write_mod
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.excerpt import EXCERPT_LIMIT
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.store import MemoryRow
 from server.memory.store.rows import build_memory_version_row, identity_key
 from server.settings import settings
@@ -583,7 +584,7 @@ def _wire_set(monkeypatch: pytest.MonkeyPatch, ch: _CH, embedder: Any) -> None:
     monkeypatch.setattr("server.memory.app.write.get_client", mem_handlers.get_client)
     monkeypatch.setattr("server.memory.app.update.get_client", mem_handlers.get_client)
     monkeypatch.setattr(mem_handlers, "get_embedder", lambda: embedder)
-    monkeypatch.setattr("server.memory.app.set_commit.get_embedder", mem_handlers.get_embedder)
+    monkeypatch.setattr("server.memory.app.write.get_embedder", mem_handlers.get_embedder)
     monkeypatch.setattr("server.memory.app.update.get_embedder", mem_handlers.get_embedder)
     monkeypatch.setattr("server.memory.app.lock.get_client", lambda: ch, raising=False)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
@@ -636,6 +637,8 @@ async def test_memory_set_writes_the_chunks_after_the_row_and_answers_the_count(
     # row (value + key axis) in one batch, then one batch for the chunks.
     assert len(emb.batches) == 2 and len(emb.batches[0]) == 2
     assert out.model_dump()["chunks_written"] == out.chunks_written
+    # What a bulk write answers for an entry it wrote alone.
+    assert out._set_chunks == SetChunks(chunked=True)
 
 
 @pytest.mark.asyncio
@@ -646,6 +649,34 @@ async def test_memory_set_of_a_short_value_answers_zero_chunks(
     _wire_set(monkeypatch, ch, _BatchEmbedder())
     out = await write_mod.handle_memory_set(_input("Deploys happen on Thursday"))
     assert out.chunks_written == 0 and ch.rows_for("loom.memory_chunks") == []
+    assert out._set_chunks == SetChunks()
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_of_a_long_value_answers_the_chunks_it_would_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _CH()
+    _wire_set(monkeypatch, ch, _BatchEmbedder())
+    out = await write_mod.handle_memory_set(_input(_NOTE_5KB, dry_run=True))
+    assert out.dry_run and out.chunks_written == 0 and ch.inserts == []
+    assert out._set_chunks == SetChunks(chunked=True)
+
+
+def test_the_plan_of_a_rows_chunks_follows_its_embedding_and_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A long value is chunked only on a row that is embedded and is no duplicate, whose
+    canonical answers for it; past the cap its tail is clipped."""
+    row = {"memory_key": _KEY, "memory_type": "semantic", "sensitivity": "", "status": "active"}
+    assert sc.planned(row, _NOTE_5KB) == SetChunks(chunked=True)
+    assert sc.planned(row, "Deploys happen on Thursday") == SetChunks()
+    assert sc.planned({**row, "sensitivity": "high"}, _NOTE_5KB) == SetChunks()
+    assert sc.planned({**row, "memory_type": "episodic"}, _NOTE_5KB) == SetChunks()
+    assert sc.planned({**row, "status": "duplicate"}, _NOTE_5KB) == SetChunks()
+    assert sc.planned({**row, "status": "proposed"}, _NOTE_5KB) == SetChunks(chunked=True)
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 2)
+    assert sc.planned(row, _NOTE_5KB) == SetChunks(chunked=True, clipped=True)
 
 
 @pytest.mark.asyncio
@@ -658,6 +689,8 @@ async def test_memory_set_succeeds_when_the_chunk_insert_fails(
     out = await write_mod.handle_memory_set(_input(_NOTE_5KB))
     assert out.memory_id and out.version > 0 and out.noop is False
     assert out.chunks_written == 0
+    # What a bulk write answers for an entry it wrote alone: no chunk was stored.
+    assert out._set_chunks == SetChunks()
     assert any(t == "loom.memory" for t, _, _ in ch.inserts)
 
 
@@ -792,6 +825,58 @@ async def test_a_tombstone_lands_in_the_partition_of_the_row_it_retires() -> Non
     assert row["created_at"] == january and row["tombstoned_at"] == march
     # the live read selects the version column it carries forward
     assert any(f"{sc._CHUNK_COLUMNS[-1]}, created_at" in s for s in ch.query_all_sqls)
+
+
+@pytest.mark.asyncio
+async def test_a_declassify_relabels_only_its_rows_own_chunks() -> None:
+    """Agent A wrote the key under {X, Y} (set 11), agent B under {X, Z} (set 12): dropping
+    X from A's row relabels A's chunks of that row alone. B's chunks keep their label, as
+    do a chunk of A's text B wrote last, one of A's under another label and one of A's
+    that holds another value."""
+    other = _NOTE_5KB.replace("replica", "shard")
+
+    def chunks(value: str, agent: str, label_set_id: int) -> list[dict[str, Any]]:
+        planned, _ = sc.plan_set_chunks(value, "semantic", _KEY)
+        return [
+            {
+                **_live_row(i, text),
+                "agent": agent,
+                "label_set_id": label_set_id,
+                "reach_removed": [],
+            }
+            for i, (text, _start, _end) in enumerate(planned)
+        ]
+
+    own, theirs = chunks(_NOTE_5KB, "a", 11), chunks(other, "b", 12)
+    kept = [
+        {**own[0], "agent": "b"},
+        {**own[1], "label_set_id": 12},
+        {**chunks(other, "a", 11)[-1], "chunk_index": 99},
+    ]
+    ch = _CH(routes=[("FROM loom.memory_chunks FINAL", [*own, *theirs, *kept])])
+    row = SimpleNamespace(
+        org="test",
+        namespace="ops-alerts",
+        agent="a",
+        user_id="-",
+        memory_key=_KEY,
+        value=_NOTE_5KB,
+        memory_type="semantic",
+        label_set_id=11,
+        reach_removed=(),
+    )
+
+    stored = await sc.relabel_row_chunks(
+        row, label_set_id=13, reach_removed=["x#0:default_label"], ch=ch
+    )
+
+    written = ch.rows_for("loom.memory_chunks")
+    assert stored == len(own) == len(written) > 0
+    assert {(r["agent"], r["chunk_index"]) for r in written} == {
+        ("a", r["chunk_index"]) for r in own
+    }
+    assert all(r["label_set_id"] == 13 and r["tombstoned_at"] is None for r in written)
+    assert all(r["reach_removed"] == ["x#0:default_label"] for r in written)
 
 
 @pytest.mark.asyncio

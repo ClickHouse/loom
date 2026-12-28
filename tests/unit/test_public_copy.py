@@ -140,6 +140,7 @@ COMPARISON_COPY = (
     "docs/guides/best-memory-for-gemini-cli.md",
     "docs/guides/best-memory-for-multiple-agents.md",
     "docs/guides/best-code-index-for-coding-agents.md",
+    "docs/guides/best-internal-docs-linked-to-code-for-coding-agents.md",
     "docs/guides/self-hosted-memory-setups.md",
     "docs/guides/software-factory-tools.md",
     "docs/guides/index.md",
@@ -295,6 +296,7 @@ def test_server_code_names_no_benchmark_dataset() -> None:
 def test_comparison_pages_are_the_only_copy_that_may_name_products() -> None:
     assert _comparison_copy("docs/guides/compare-coding-agent-memory.md")
     assert _comparison_copy("docs/guides/best-memory-for-claude-code.md")
+    assert _comparison_copy("docs/guides/best-internal-docs-linked-to-code-for-coding-agents.md")
     assert _comparison_copy("docs/faq.md")
     assert _comparison_copy("docs/use-cases/self-hosted-clickhouse.md")
     assert _comparison_copy("i18n/ja/docs/guides/loom-vs-mem0.md")

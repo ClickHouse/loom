@@ -95,7 +95,8 @@ def search_document(
 
 def _stage_late(c: Claimed) -> bool:
     """Whether `c` has no vectors staged yet and its commit is too young for the stage to
-    be lost (`pg_memory.STAGE_MISS_AFTER_S`): it is sent again shortly, not as a stub."""
+    be lost, or for its writer to have inserted the document itself
+    (`pg_memory.STAGE_MISS_AFTER_S`): it is sent again shortly, not as a stub."""
     return c.staged is None and c.age_s < pg_memory.STAGE_MISS_AFTER_S
 
 
@@ -268,16 +269,24 @@ async def _send_documents(
     owed: list[Claimed], deadline: float, *, stub: bool, ch: Any
 ) -> _Documents:
     """The search documents these claims owe: those ClickHouse already holds at their
-    version are left (`held_document_keys`); the rest are built from their staged vectors,
-    but for a claim whose key's head moved on or whose vectors are late, and sent."""
+    version, or at the version of the newer copy the key's head now serves, are left
+    (`held_document_keys`); the rest are built from their staged vectors, but for a claim
+    whose key's head moved on or whose vectors are late, and sent."""
     import server.memory.store as memory_repo
     from server.memory.app import after_write
 
-    found = await pg_publish.held_document_keys(
-        [pg_publish.document_key(c.row) for c in owed], ch=ch
-    )
-    held = {_key(c): found[doc] for c in owed if (doc := pg_publish.document_key(c.row)) in found}
+    keys = [pg_publish.document_key(c.row) for c in owed]
+    found = await pg_publish.held_document_keys(keys, ch=ch)
+    held = {_key(c): found[doc] for c, doc in zip(owed, keys, strict=True) if doc in found}
     build = await _still_heads([c for c in owed if _key(c) not in held], deadline)
+    asked = set(keys)
+    # A writer that inserts the document itself does so at the head it reads, such as a pin
+    # copied over its revision (`set_after_answer`).
+    served = {_key(c): pg_publish.document_key(c.row) for c in build}
+    if unasked := [doc for doc in served.values() if doc not in asked]:
+        found |= await pg_publish.held_document_keys(unasked, ch=ch)
+    held |= {key: found[doc] for key, doc in served.items() if doc in found}
+    build = [c for c in build if _key(c) not in held]
     late = [] if stub else [c for c in build if _stage_late(c)]
     if late:
         build = [c for c in build if not _stage_late(c)]
@@ -305,14 +314,21 @@ async def _clear_published(
     docs: _Documents,
     listing: unconfirmed.Listing | None,
 ) -> None:
-    """Clear the memory rows `publish_rows` held back for a lane's confirm and the
-    settled documents, one Clear a delivery. With `listing`, what was sent is confirmed
-    first (`_confirmed`); on a replicated ClickHouse what no confirm saw leaves its
-    markers. A document ClickHouse already held was read on one replica, so it is marked;
-    one not built (its key's head moved on) sent nothing and leaves no marker."""
+    """Clear the memory rows `publish_rows` held back for a lane's confirm and the settled
+    documents, one Clear a delivery. With `listing`, what was sent is confirmed first
+    (`_confirmed`), with the documents ClickHouse already held, which were read on one
+    replica (such as the one a `memory.set` stores after its answer); on a replicated
+    ClickHouse what no confirm saw leaves its markers. A document not built (its key's head
+    moved on) sent nothing and leaves no marker."""
+    found_documents = [
+        _held_document(c, docs.held[_key(c)]) for c in settled if _key(c) in docs.held
+    ]
     confirmed = False
-    if listing is not None and (held_rows or docs.admitted):
-        sends = [("memory", [c.row for c in held_rows]), ("memory_embeddings", docs.admitted)]
+    if listing is not None and (held_rows or docs.admitted or found_documents):
+        sends = [
+            ("memory", [c.row for c in held_rows]),
+            ("memory_embeddings", [*docs.admitted, *found_documents]),
+        ]
         confirmed = await _confirmed(sends, listing)
     clears: dict[tuple[str, str, int], pg_memory.Clear] = {}
     for c in held_rows:
@@ -322,7 +338,7 @@ async def _clear_published(
         )
     for c in settled:
         key = _key(c)
-        unmarked = key not in docs.held and (confirmed or key not in docs.sent)
+        unmarked = confirmed or (key not in docs.held and key not in docs.sent)
         clear = clears.get(key, pg_memory.Clear(key, 0, c.lease_token))
         clears[key] = clear._replace(
             done=clear.done | pg_memory.SEARCH_DOC,
@@ -330,6 +346,13 @@ async def _clear_published(
             model=docs.held.get(key) or docs.sent.get(key, ""),
         )
     await pg_memory.complete_each(list(clears.values()))
+
+
+def _held_document(c: Claimed, model: str) -> dict[str, Any]:
+    """The search document ClickHouse held for `c` (`held_document_keys`), as a confirm
+    looks for it: at the version of the claim's row, in the scope a search document takes
+    and under the model of the copy found."""
+    return {**c.row, "scope": "private", "embedding_model": model}
 
 
 # not a setting: how often a lane asks again whether every replica shows its send

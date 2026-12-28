@@ -304,31 +304,48 @@ async def test_a_file_lookup_records_the_callers_row_of_another_namespace(
     assert _receipts(ch_client, home, run_id=run) == []  # filed where the row is, only there
 
 
+async def _locked_since_indexed(agent: Any, ch: Any) -> tuple[int, str]:
+    """Store the fact and lock it. The version and hash of the row the lock wrote, once
+    ClickHouse holds it (under the Postgres authority its delivery lands after the lock
+    answers): its search document stays at the older version."""
+    ns, key = agent.namespace, "backup_window"
+    await agent.memory.set(key, FIRST, memory_type="semantic", wait_for_verdict=True)
+    written = await _stored(ch, ns, key)
+    await _read(agent, "memory.lock", memory_key=key, **LOCK)
+
+    async def locked() -> tuple[int, str] | None:
+        now = await _stored(ch, ns, key)
+        return now if now[0] > written[0] else None
+
+    return await eventually(locked, description="the lock writes a newer row")
+
+
 async def test_a_row_read_through_both_tables_records_its_stored_hash(
     control_plane_url: str, ch_client: Any
 ) -> None:
     """A lock writes the row again and leaves its search document, so the two hold
-    different versions of one content. A context pack names its rows without a version
-    and reads them through either table, so the version its receipt holds is either
-    table's or none: the hash is the content's all the same."""
+    different versions of one content. A context pack prints the row twice: from a search
+    hit, which carries its search document's version, and from the stack, which reads the
+    row and names it by key alone. The pack's one receipt for it names the hit's version,
+    the only one its items carry, with the content's hash."""
     from loom import Agent
 
     ns = _ns("lock")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
-        # Its search document is older than the row the lock writes.
-        await a.memory.set("backup_window", FIRST, memory_type="semantic", wait_for_verdict=True)
-        await _read(a, "memory.lock", memory_key="backup_window", **LOCK)
+        row = await _locked_since_indexed(a, ch_client)
 
         async def packed() -> str:
             rid = _request_id("pack")
             out = await _read(a, "context.pack", request_id=rid, query=QUERY)
-            return rid if "02:00 UTC" in str(out) else ""
+            printed = [out["sections"].get(name, "") for name in ("memories", "memory_stack")]
+            return rid if all("02:00 UTC" in text for text in printed) else ""
 
-        rid = await eventually(packed, description="the pack prints the fact")
+        rid = await eventually(packed, description="both sections of the pack print the fact")
 
-    stored = await _stored_hash(ch_client, ns, "backup_window")
-    [row] = await _landed(ch_client, ns, request_id=rid, item_key="backup_window")
-    assert row["content_sha256"] == stored
+    document = await _stored(ch_client, ns, "backup_window", table="loom.memory_embeddings")
+    assert document[0] < row[0] and document[1] == row[1]
+    [receipt] = await _landed(ch_client, ns, request_id=rid, item_key="backup_window")
+    assert (receipt["version"], receipt["content_sha256"]) == document
 
 
 async def test_two_writers_rows_under_one_key_each_keep_their_own_revision(
@@ -440,16 +457,7 @@ async def test_a_whole_body_names_the_row_it_was_read_from(
 
     ns = _ns("body")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
-        # Its search document is older than the row the lock writes.
-        await a.memory.set("backup_window", FIRST, memory_type="semantic", wait_for_verdict=True)
-        written = await _stored(ch_client, ns, "backup_window")
-        await _read(a, "memory.lock", memory_key="backup_window", **LOCK)
-
-        async def locked() -> tuple[int, str] | None:
-            now = await _stored(ch_client, ns, "backup_window")
-            return now if now[0] > written[0] else None
-
-        stored = await eventually(locked, description="the lock writes a newer row")
+        stored = await _locked_since_indexed(a, ch_client)
         rid, hit = await _served_whole(a, "backup_window", query=QUERY)
 
     assert FIRST in hit["content_excerpt"]

@@ -969,6 +969,28 @@ def test_set_without_apply_prints_before_and_after_and_sends_nothing(
     assert server.calls == [(GET, SUPPORT)]
 
 
+def test_set_prints_a_default_answer_set_change_and_sends_nothing_without_apply(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.row["assistant_default_namespaces"] = []
+    code, out, err = _run(capsys, "set", "support", "assistant_default_namespaces=docs-public")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "would send namespace.register for support:",
+        '  assistant_default_namespaces  [] -> ["docs-public"]',
+        APPLY_HINT,
+        "",
+    ]
+    assert server.calls == [(GET, SUPPORT)]
+    code, _, err = _run(
+        capsys, "set", "support", "assistant_default_namespaces=docs-public", "--apply"
+    )
+    assert (code, err) == (0, "")
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    sent = {**SUPPORT, **owner, "assistant_default_namespaces": ["docs-public"]}
+    assert server.calls[-1] == (REGISTER, sent)
+
+
 def test_set_sends_the_stored_owner_and_tags_and_only_what_changed(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1309,8 +1331,8 @@ def _grant(subject: str, status: str = "active") -> dict[str, Any]:
 RESTRICT = ("classification=restricted",)
 RESTRICT_LINES = [
     "restricting support is permanent: no command or op returns it to standard",
-    "after it, a read or write needs a token that names support and a direct grant of the "
-    "caller's own: 2 people hold a direct grant here",
+    "after it, a read or write needs a direct grant of the caller's own, and a token that "
+    "names support or the caller's own sign-in: 2 people hold a direct grant here",
     "grants that are not direct (group or inherited), tokens whose namespace claim is `*` "
     "and org-readable rules stop reaching it",
     "visibility becomes private, and the join policy approval unless it is closed or approval",
@@ -1342,7 +1364,7 @@ def test_restricting_prints_what_it_does_and_sends_nothing_without_apply(
     assert server.ops() == [GET, GRANTS]
     server.more_grants = True
     _, out, _ = _run(capsys, "set", "support", *RESTRICT)
-    assert "caller's own: 500 or more people hold a direct grant here" in out
+    assert "own sign-in: 500 or more people hold a direct grant here" in out
     assert REGISTER not in server.ops()
 
 

@@ -1,3 +1,4 @@
+import { REASON_CLASSES } from "./generated/ops.js";
 import { DEFAULT_RETRY_AFTER_S } from "./retry-after.js";
 
 /**
@@ -5,7 +6,8 @@ import { DEFAULT_RETRY_AFTER_S } from "./retry-after.js";
  *
  * Every failed call raises a `LoomError` carrying the HTTP status, the server's
  * `detail.code`, its message, the request id echoed by the server and the raw
- * `detail` object. Subclasses mirror the Python SDK's hierarchy so a caller can
+ * `detail` object, less a `consent_link` (`DelegationRequired.consentLink`).
+ * Subclasses mirror the Python SDK's hierarchy so a caller can
  * `catch (e) { if (e instanceof NotFound) … }` in either language.
  */
 
@@ -19,6 +21,11 @@ const CATEGORIES = ["input", "auth", "capacity", "dependency", "configuration", 
 
 /** Whose move an error is (`LoomError.category`). */
 export type ErrorCategory = (typeof CATEGORIES)[number];
+
+/** Whether `value` names a category. */
+export function isErrorCategory(value: unknown): value is ErrorCategory {
+  return typeof value === "string" && (CATEGORIES as readonly string[]).includes(value);
+}
 
 export interface LoomErrorOptions {
   status?: number;
@@ -57,7 +64,10 @@ export class LoomError extends Error {
     this.status = opts.status ?? 0;
     this.code = opts.code ?? "";
     this.requestId = opts.requestId ?? "";
-    this.detail = opts.detail ?? {};
+    // A consent link goes to the person the call acts for alone, and a log of the error
+    // prints `detail`: only `DelegationRequired.consentLink` holds it.
+    const { consent_link: _consentLink, ...detail } = opts.detail ?? {};
+    this.detail = detail;
     this.op = opts.op ?? "";
   }
 
@@ -68,9 +78,7 @@ export class LoomError extends Error {
    */
   get category(): ErrorCategory {
     const named = this.detail.category;
-    return typeof named === "string" && (CATEGORIES as readonly string[]).includes(named)
-      ? (named as ErrorCategory)
-      : fallbackClass(this)[0];
+    return isErrorCategory(named) ? named : fallbackClass(this)[0];
   }
 
   /**
@@ -80,6 +88,15 @@ export class LoomError extends Error {
   get retryable(): boolean {
     const named = this.detail.retryable;
     return typeof named === "boolean" ? named : fallbackClass(this)[1];
+  }
+
+  /**
+   * The server's `detail.reason`: which refusal of its code this is, the word to branch on
+   * (the errors reference lists each with its next step); "" when the body names none.
+   */
+  get reason(): string {
+    const named = this.detail.reason;
+    return typeof named === "string" ? named : "";
   }
 }
 
@@ -141,18 +158,50 @@ export class ValidationError extends LoomError {}
  * the detector kinds, never the values, and `detail.entry` the refused entry of a bulk write.
  */
 export class SecretRefused extends ValidationError {}
+/**
+ * 422 VALIDATION_FAILED whose `reason` refuses a write for the label the server would store
+ * it under: nothing was stored. `namespaces` names the namespaces the write read, as the
+ * body lists them; empty for a refusal that names none, such as a per-item or disclosure
+ * refusal.
+ */
+export class LabelRefused extends ValidationError {
+  get namespaces(): readonly string[] {
+    const named = this.detail.namespaces;
+    return Array.isArray(named) ? named.map(String) : [];
+  }
+}
 /** 401 / 403: no or insufficient authorization for the op / namespace. */
 export class AuthError extends LoomError {}
 /**
- * `Delegation.tokenFor`: the person has not approved the bot, or their consent ended. Show
- * them `consentLink`, to them alone; "" when the server signed none.
+ * The person has not approved the bot, or their consent ended: thrown by
+ * `Delegation.tokenFor`, and for any answer whose `reason` is `delegation_required`. Show
+ * them `consentLink`, to them alone; "" when the server signed none. Neither the message,
+ * `detail`, `JSON.stringify` nor `util.inspect` of the error, short of
+ * `customInspect: false`, holds the link, and no client renews a token or resends the
+ * call for it.
  */
 export class DelegationRequired extends AuthError {
-  readonly reason = "delegation_required";
-  readonly consentLink: string;
+  readonly #consentLink: string;
   constructor(message: string, consentLink: string, opts: LoomErrorOptions = {}) {
-    super(message, { ...opts, detail: { ...opts.detail, reason: "delegation_required", consent_link: consentLink } });
-    this.consentLink = consentLink;
+    super(message, { ...opts, detail: { ...opts.detail, reason: "delegation_required" } });
+    this.#consentLink = consentLink;
+  }
+
+  get consentLink(): string {
+    return this.#consentLink;
+  }
+
+  /**
+   * What `console.log` and `util.inspect` show, short of `customInspect: false`: the
+   * error, with no getter read. `depth` is what remains below this value, where
+   * `options.depth` is the caller's whole depth.
+   */
+  [Symbol.for("nodejs.util.inspect.custom")](
+    depth: number,
+    options: object,
+    inspect: (value: unknown, options: object) => string,
+  ): string {
+    return inspect(this, { ...options, depth, getters: false, customInspect: false });
   }
 }
 /** 404: the memory, document or namespace is not there. */
@@ -181,9 +230,6 @@ export class WrongCell extends PreconditionFailed {
  * tell): use it rather than asking again.
  */
 export class AnswerAlreadyStarted extends PreconditionFailed {
-  get reason(): string {
-    return String(this.detail.reason ?? "");
-  }
   get runId(): string {
     return String(this.detail.run_id ?? "");
   }
@@ -199,7 +245,6 @@ export class AnswerAlreadyStarted extends PreconditionFailed {
  * has none.
  */
 export class Locked extends LoomError {
-  readonly reason: string;
   readonly protectedBy: string;
   readonly protectedAt: string;
   readonly refusedAction: string;
@@ -210,7 +255,6 @@ export class Locked extends LoomError {
   constructor(message: string, opts: LoomErrorOptions = {}) {
     super(message, opts);
     const text = (name: string): string => String(this.detail[name] ?? "");
-    this.reason = text("reason");
     this.protectedBy = text("protected_by");
     this.protectedAt = text("protected_at");
     this.refusedAction = text("refused_action");
@@ -316,7 +360,11 @@ export const INVALID_RESPONSE_CODE = "INVALID_RESPONSE";
 /** The request exceeded the per-call timeout. */
 export class TimeoutError extends LoomError {}
 
-/** Map a non-2xx response to the error subclass the Python SDK would raise; `retryAfterS` feeds a 429's `RateLimited`. */
+/**
+ * Map a non-2xx response to the error subclass the Python SDK would raise: a `reason` with
+ * a class of its own under its code first (`REASON_CLASSES`), then the code and the status;
+ * `retryAfterS` feeds a 429's `RateLimited`.
+ */
 export function errorFromResponse(
   op: string,
   status: number,
@@ -328,6 +376,13 @@ export function errorFromResponse(
   const code = String(detail.code ?? "");
   const message = String(detail.message ?? "") || `${op}: HTTP ${status}`;
   const opts: LoomErrorOptions = { status, code, requestId, detail, op };
+  // A 429 is always RateLimited and a 5xx always BackendUnavailable, whatever the reason.
+  const byReason =
+    typeof detail.reason === "string" && status !== 429 && status < 500 ? REASON_CLASSES.get(detail.reason) : undefined;
+  if (byReason === "DelegationRequired" && code === "AUTH_INVALID") {
+    return new DelegationRequired(message, String(detail.consent_link ?? ""), opts);
+  }
+  if (byReason === "LabelRefused" && code === "VALIDATION_FAILED") return new LabelRefused(message, opts);
   if (status === 429) return new RateLimited(message, retryAfterS, opts);
   if (status === 422 && code === "SECRET_REFUSED") return new SecretRefused(message, opts);
   if (status === 400 || status === 422) return new ValidationError(message, opts);

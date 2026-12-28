@@ -15,7 +15,8 @@ every replica runs it.
 
 For an audience, over HTTP and MCP: a labelled row is served only when the audience reads
 every namespace of its label as well as the target, and the target's own rows stay
-served."""
+served. A search for that audience by a reader of the label counts the labelled row under
+`withheld.label` and does not serve it."""
 
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ import httpx
 import pytest
 
 from server.auth import namespace_labels
-from server.core import ch, label_scope
+from server.core import ch, instances, label_scope
 from server.core.label_scope import AdmitContext, LabelScope
 from server.memory.app import labels
 from server.memory.domain.labels import LabelSet
@@ -38,6 +39,7 @@ from server.memory.store import label_sets
 from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
+from tests.integration.label_world import boot_label_loader
 
 pytestmark = pytest.mark.asyncio
 
@@ -197,7 +199,7 @@ async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Async
     process, on a server that requires a token. This process sends no heartbeat, so the
     fleet is what the test sets, and records no read: each write here declares its label."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.memory.app import run_reads
     from server.settings import settings
@@ -219,17 +221,14 @@ async def served(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Async
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
 
     async def gate() -> str:
         return "closed"
 
     monkeypatch.setattr(run_reads, "gate", gate)
-    # The loader boot installs, with the memory plane's writer rules; put back after.
-    monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
-    namespace_labels.install(bot_of=run_reads.bot_family)
+    boot_label_loader(monkeypatch)
     async with _in_process.stores():
         await revocation.refresh()
         app = HTTPApplication()
@@ -301,7 +300,8 @@ async def test_a_labelled_write_waits_for_every_replica_and_stores_nothing_befor
     r1, c = f"r1-{tag}", f"c-{tag}"
     bot, both = s.bot(r1, c), s.reader(c, r1)
     incident = {"namespace": r1, "agent": "x", "memory_key": "incident", "value": VALUE}
-    await s.ok(bot, "memory.set", incident)
+    # The bot has read nothing: its seed is content from outside Loom.
+    await s.ok(bot, "memory.set", {**incident, "labels": []})
     write = {"namespace": c, "agent": "x", "memory_key": "summary", "value": VALUE, "labels": [r1]}
 
     s.behind.add(label_scope.LABEL_MIGRATION)
@@ -393,9 +393,11 @@ async def test_an_audience_is_served_a_labelled_row_only_when_it_reads_its_whole
 
     monkeypatch.setattr(reach, "_namespaces", audience_reads)
     bot = s.bot(r1, r2, c)
+    # The bot has read nothing: each seed, and the target's own row below, is content from
+    # outside Loom (`labels: []`).
     for ns in (r1, r2):
         source = {"namespace": ns, "agent": "x", "memory_key": "source", "value": VALUE}
-        await s.ok(bot, "memory.set", source)
+        await s.ok(bot, "memory.set", {**source, "labels": []})
     # Unrelated texts, so no write is folded into another's row.
     for key, label, value in (
         (plain, [], "The platform team rotates the on-call schedule every Monday."),
@@ -403,7 +405,7 @@ async def test_an_audience_is_served_a_labelled_row_only_when_it_reads_its_whole
         (both, [r1, r2], "The budget plan moves the database upgrade to the autumn."),
     ):
         write = {"namespace": c, "agent": "x", "memory_key": key, "value": value}
-        out = await s.ok(bot, "memory.set", {**write, "labels": label} if label else write)
+        out = await s.ok(bot, "memory.set", {**write, "labels": label})
         assert set(out.get("input_namespaces") or ()) == set(label), out
 
     reader = s.reader(c, r1, r2)
@@ -431,3 +433,57 @@ async def test_an_audience_is_served_a_labelled_row_only_when_it_reads_its_whole
     coverage = out["coverage"]
     assert coverage["complete"] is False, coverage
     assert any(leg.get("reason") == "audience" for leg in coverage["legs"]), coverage
+
+
+async def test_a_search_for_an_audience_counts_the_rows_it_withheld_for_their_label(
+    served: Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row of `c` labelled `{r}` beside one of `c` alone, and an audience that reads `c`
+    and not `r`. A search over a reader's namespaces for that audience, by a reader of
+    both, serves the unlabelled row and counts the labelled one under `withheld.label`;
+    a question whose filter leaves the labelled row out counts nothing and reads whole.
+    A reader of `c` alone, who could not read the labelled row, is counted nothing and
+    reads no leg partial. What the audience reads is set by the test."""
+    from server.auth import reach
+
+    s, tag = served, uuid.uuid4().hex[:6]
+    r, c = f"r-{tag}", f"c-{tag}"
+    plain, labelled = f"plain-{tag}", f"labelled-{tag}"
+
+    async def audience_reads(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({c})
+
+    monkeypatch.setattr(reach, "_namespaces", audience_reads)
+    bot = s.bot(r, c)
+    source = {"namespace": r, "agent": "x", "memory_key": "source", "value": VALUE}
+    await s.ok(bot, "memory.set", {**source, "labels": []})
+    for key, label, value, tags in (
+        (plain, [], "The platform team rotates the on-call schedule every Monday.", ["rota"]),
+        (labelled, [r], VALUE, ["review"]),
+    ):
+        write = {"namespace": c, "agent": "x", "memory_key": key, "value": value, "tags": tags}
+        out = await s.ok(bot, "memory.set", {**write, "labels": label})
+        assert set(out.get("input_namespaces") or ()) == set(label), out
+    query = {
+        "namespace": c,
+        "query": "incident review follow-ups",
+        "namespace_scope": "all_mine",
+        "audience": "everyone",
+        "coverage": "full",
+    }
+    reader = s.reader(c, r)
+
+    async def counted() -> dict[str, Any]:
+        out = await s.ok(reader, "memory.search", query)
+        return out if out["coverage"].get("withheld", {}).get("label") else {}
+
+    out = await eventually(counted, max_wait=60.0, description="the {r} row counted")
+    assert labelled not in {h.get("memory_key") for h in out["results"]}
+    assert out["coverage"]["withheld"]["label"] == 1, out["coverage"]
+    # The labelled row is filtered out of the question: nothing to count, nothing uncounted.
+    out = await s.ok(reader, "memory.search", {**query, "exclude_tags": ["review"]})
+    assert "label" not in out["coverage"].get("withheld", {}), out["coverage"]
+    assert not any(leg.get("reason") == "audience" for leg in out["coverage"]["legs"])
+    out = await s.ok(s.reader(c), "memory.search", query)
+    assert "label" not in out["coverage"].get("withheld", {}), out["coverage"]
+    assert not any(leg.get("reason") == "audience" for leg in out["coverage"]["legs"])

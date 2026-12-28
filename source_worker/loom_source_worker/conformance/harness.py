@@ -130,6 +130,10 @@ class CapabilityResult:
         """Whether every claimed word is proven."""
         return all(r.outcome == "proven" for r in self.results if r.outcome != "not_claimed")
 
+    def proves(self, word: Word) -> bool:
+        """Whether the report proves `word`."""
+        return any(r.word == word and r.outcome == "proven" for r in self.results)
+
     def link_pattern(self) -> CheckResult | None:
         """The check of the spec's link pattern; None for a spec that declares none."""
         return next((c for c in self.checks if c.name == "link_pattern"), None)

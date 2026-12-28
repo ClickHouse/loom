@@ -457,6 +457,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo.set_documents": _CODE_INDEX,
     "code.repo.set_pr_decisions": _CODE_INDEX,
     "code.repo.set_source": _CODE_INDEX,
+    "code.repo.update": _CODE_INDEX,
     "code.repo_group.delete": _CODE_INDEX,
     "code.repo_group.list": _CODE_INDEX,
     "code.repo_group.set": _CODE_INDEX,
@@ -475,6 +476,11 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.trace": _CODE_INDEX,
     "code.verify": _CODE_INDEX,
     "code.verify_citations": _CODE_INDEX,
+    # Apart from `knowledge.`: a draft's memory citations read memory rows.
+    "knowledge.citations.check": (
+        "namespace documents, and a draft's memory citations read through memory.get under "
+        "the caller's read scope, so a narrowed token reads only its own user's rows"
+    ),
     # The groups below are planes with no path to memory rows.
     "tracker.": "tracker records: issues and their sources, no user's memory",
     "knowledge.": "namespace documents: access is the namespace's; the user column is authorship",
@@ -697,3 +703,17 @@ AUDIENCE_SCOPED_OPS: dict[str, str] = {
 def keeps_audience(op_name: str) -> bool:
     """Whether `op_name` may be served under an audience that narrows the read."""
     return honours_read_scope(op_name) or op_name in AUDIENCE_SCOPED_OPS
+
+
+def nested_call_served(op_name: str, auth: Any, *, audience: bool) -> bool:
+    """Whether the transports' read-scope step (`gates.read_scope`) would serve a call of
+    `op_name` that a handler makes in this request on its caller's behalf, naming no user,
+    session or scope of its own (a composite read's part). Under an audience that narrows
+    the read (`audience`): an op that keeps its answer to the audience, for a token that
+    reads the whole namespace, since the step refuses every call under one to a token
+    pinned to a user or whose scope does not resolve. Without one: under a read scope
+    below the namespace (one that does not resolve counts), an op that keeps its answer
+    inside it."""
+    if audience:
+        return keeps_audience(op_name) and not token_read_narrowed(auth)
+    return not request_read_narrowed(auth) or honours_read_scope(op_name)

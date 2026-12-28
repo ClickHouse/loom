@@ -26,7 +26,7 @@ const extractor = (id: string, serving: string) => ({
   serving,
   labels: 0,
   lower_bound: null,
-  labels_to_pass: 73,
+  labels_to_promote: 73,
 });
 
 /** The namespace's sources: `tickets` runs a strong extractor and one whose links are leads. */
@@ -66,7 +66,7 @@ const audit = (over: Partial<LinkAudit> = {}): LinkAudit => ({
   upper_bound: null,
   floor: 0.95,
   min_labels: 50,
-  labels_to_pass: 73,
+  labels_to_promote: 73,
   samples: [],
   ...over,
 });
@@ -423,10 +423,10 @@ describe("the audit's words", () => {
   it("names the interval and what promotes the version", () => {
     expect(intervalWords({ lower_bound: null, upper_bound: null })).toBe("no labels yet");
     expect(intervalWords({ lower_bound: 0.9286, upper_bound: 1 })).toBe("92.9% to 100%");
-    expect(promoteWords({ serving: "strong", verdict: "passing", labels_to_pass: null })).toBeNull();
-    expect(promoteWords({ serving: "lead", verdict: "undecided", labels_to_pass: 73 })).toMatch(/73/);
-    expect(promoteWords({ serving: "lead", verdict: "below_floor", labels_to_pass: null })).toMatch(/new version/);
-    expect(promoteWords({ serving: "lead", verdict: "undecided", labels_to_pass: null })).toBeNull();
+    expect(promoteWords({ serving: "strong", verdict: "passing", labels_to_promote: null })).toBeNull();
+    expect(promoteWords({ serving: "lead", verdict: "undecided", labels_to_promote: 73 })).toMatch(/73/);
+    expect(promoteWords({ serving: "lead", verdict: "below_floor", labels_to_promote: null })).toMatch(/new version/);
+    expect(promoteWords({ serving: "lead", verdict: "undecided", labels_to_promote: null })).toBeNull();
   });
 
   // Fails if a draw that answers no card calls a version with no label fully labelled.

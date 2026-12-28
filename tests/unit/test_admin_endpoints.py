@@ -511,11 +511,12 @@ def _adopt(
     directory: str = "read",
     granted: bool = False,
     claim: tuple[str, ...] = ("*",),
+    platform_admin_of: str = "",
 ) -> Any:
-    """Run namespace.adopt as an org admin of acme, its token's claim `claim`, whose
-    directory holds `ops` and the restricted `repo-secret`; the caller holds a
-    direct admin grant on the latter only when `granted`. The restricted gate
-    itself decides."""
+    """Run namespace.adopt as an org admin of acme, its token's claim `claim`, or as a
+    platform admin of org `platform_admin_of`, in acme, whose directory holds `ops` and
+    the restricted `repo-secret`; the caller holds a direct admin grant on the latter
+    only when `granted`. `may_administer` and the restricted gate decide."""
     import asyncio
     from datetime import datetime
 
@@ -530,9 +531,9 @@ def _adopt(
     async def org_admin(_request: object) -> AuthInfo:
         return AuthInfo(
             subject="eve",
-            org="acme",
+            org=platform_admin_of or "acme",
             namespaces=claim,
-            roles=(Role.ORG_ADMIN,),
+            roles=(Role.PLATFORM_ADMIN if platform_admin_of else Role.ORG_ADMIN,),
             is_service_account=False,
         )
 
@@ -557,7 +558,7 @@ def _adopt(
     async def adopt(org: str, ns: str, new_admin: str, *, actor: str) -> datetime | None:
         if granted and ns in ("repo-secret", "just-restricted"):
             return None  # the caller's own grant is an active admin: nothing written
-        assert ns == "ops", "a refused adoption writes nothing"
+        assert ns in ("ops", "repo-secret", "just-restricted"), "a refused adoption writes nothing"
         adopted.append((org, ns, new_admin))
         return datetime(2026, 1, 1)
 
@@ -572,19 +573,29 @@ def _adopt(
     return out
 
 
-def test_namespace_adopt_answers_a_restricted_namespace_as_a_missing_one(
+def test_an_org_admin_adopts_an_orphaned_restricted_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An orphaned restricted namespace has no direct admin, and an org admin is no
-    admin of it: adopting it would install one past the restricted gate. It gets
-    the very answer a name with no directory row gets, before any write, so the
-    answer tells neither apart."""
+    """An org admin's own token administers access on every namespace of its org, a
+    restricted one included, by the snapshot or by a directory row newer than it."""
+    for namespace in ("repo-secret", "just-restricted"):
+        assert _adopt(monkeypatch, namespace)["adopted"] is True
+
+
+@pytest.mark.parametrize("platform_admin_of", ["ops", "acme"])
+def test_namespace_adopt_answers_a_restricted_namespace_as_a_missing_one(
+    monkeypatch: pytest.MonkeyPatch, platform_admin_of: str
+) -> None:
+    """A platform admin, of another org or of this one, is no admin of an orphaned
+    restricted namespace: adopting it would install one past the restricted gate. It gets
+    the very answer a name with no directory row gets, before any write, so the answer
+    tells neither apart."""
     from server.core.errors import NamespaceNotFoundError
 
     answers = []
     for namespace in ("repo-secret", "never-registered", "col-u-alice", "just-restricted"):
         with pytest.raises(NamespaceNotFoundError) as err:
-            _adopt(monkeypatch, namespace)
+            _adopt(monkeypatch, namespace, platform_admin_of=platform_admin_of)
         detail = err.value.to_detail()
         detail["message"] = detail["message"].replace(namespace, "<ns>")
         answers.append((err.value.status_code, detail))
@@ -603,20 +614,17 @@ def test_namespace_adopt_with_an_unreadable_classification_answers_not_found(
     assert (err.value.status_code, err.value.code) == (404, "NAMESPACE_NOT_FOUND")
 
 
-def test_a_restricted_namespace_is_never_adopted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The restricted gate admits only a caller with a token naming the namespace and
-    a direct admin grant there, and that grant is an active admin: the answer is
-    409, as for any namespace with an admin. A `*` claim does not name it, so the
-    same grant behind a `*` token gets the 404."""
+def test_a_restricted_namespace_with_an_admin_is_not_adopted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org admin's own direct admin grant there is an active admin: the answer is
+    409, as for any namespace with an admin, whatever its token's claim names."""
     from fastapi import HTTPException
 
-    from server.core.errors import NamespaceNotFoundError
-
-    with pytest.raises(HTTPException) as err:
-        _adopt(monkeypatch, "repo-secret", granted=True, claim=("ops", "repo-secret"))
-    assert err.value.status_code == 409
-    with pytest.raises(NamespaceNotFoundError):
-        _adopt(monkeypatch, "repo-secret", granted=True)
+    for claim in (("ops", "repo-secret"), ("*",)):
+        with pytest.raises(HTTPException) as err:
+            _adopt(monkeypatch, "repo-secret", granted=True, claim=claim)
+        assert err.value.status_code == 409
 
 
 def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_row(
@@ -638,10 +646,10 @@ def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_
     monkeypatch.setattr(settings, "restricted_audit_inline", True)
     monkeypatch.setattr(nc, "is_restricted_cached", lambda org, ns: ns == "repo-secret")
     with pytest.raises(NamespaceNotFoundError):  # refused: nothing was reached
-        _adopt(monkeypatch, "repo-secret", granted=True)
+        _adopt(monkeypatch, "repo-secret", platform_admin_of="ops")
     assert rows == []
     with pytest.raises(HTTPException):  # admitted; the caller's own grant answers 409
-        _adopt(monkeypatch, "repo-secret", granted=True, claim=("ops", "repo-secret"))
+        _adopt(monkeypatch, "repo-secret", granted=True)
     ((event, kw),) = rows
     assert event == "namespace.restricted_access"
     assert (kw["org"], kw["namespace"]) == ("acme", "repo-secret")
@@ -1028,6 +1036,47 @@ def test_the_settings_list_reports_clickhouse_against_the_floor(
     answers.append(None)
     response = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"})
     assert response.status_code == 200 and response.json()["clickhouse"] == unread
+
+
+def test_the_settings_list_reports_mirror_readiness_as_doctor_does(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list leaves out mirror readiness, a prerequisite's state, or the
+    line `loom doctor` prints for it, or when its states are not readiness's own."""
+    from typing import get_args
+
+    from server.core.schema import preflight
+    from server.insights.app.admin_models import MirrorState
+    from server.knowledge.app import mirror_readiness as mr
+
+    assert set(get_args(MirrorState)) == {s.value for s in mr.State}
+
+    async def oldest(ch: Any) -> str:
+        return "26.9.18.11"
+
+    readiness = mr.Readiness(
+        mr.State.RED,
+        (
+            mr.Result("census_complete", mr.State.GREEN, "every op is counted"),
+            mr.Result("fleet_mark", mr.State.RED, "every replica runs this release"),
+        ),
+    )
+
+    async def state() -> mr.Readiness:
+        return readiness
+
+    monkeypatch.setattr(preflight, "oldest_replica_version", oldest)
+    monkeypatch.setattr(mr, "state", state)
+    body = client.post("/v1/admin/settings.list", json={"prefix": "vector_search_"}).json()
+    assert body["mirror_readiness"] == {
+        "state": "red",
+        "switch": mr.asked(),
+        "prerequisites": [
+            {"name": "census_complete", "state": "green", "means": "every op is counted"},
+            {"name": "fleet_mark", "state": "red", "means": "every replica runs this release"},
+        ],
+        "summary": mr.describe(readiness),
+    }
 
 
 def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None:

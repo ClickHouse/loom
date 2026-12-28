@@ -10,7 +10,7 @@ the older one back, so every read selects `state` and the caller filters in Pyth
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
@@ -18,7 +18,7 @@ from typing import Any
 from server.core import governance_journal, label_scope
 from server.core.ch import statement_ceilings
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, one_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.instruction_lines import NIL_ID
@@ -141,14 +141,7 @@ async def locate_repo_keys(
         prefix_clause = "\n  AND substring(toString(memory_id), 1, 13) IN {prefixes:Array(String)}"
     sql = _LOCATE_SQL.format(prefixes=prefix_clause, scope=scope_and(scope, params))
     sql = await label_scope.filled(sql, params, org=org, targets=namespaces)
-    ceiling = settings.memory_instructions_locate_max_rows_to_read
-    try:
-        with statement_ceilings(max_rows_to_read=ceiling):
-            rows = await (ch or _default_client()).query_all(sql, params)
-    except Exception as e:
-        if error_code(e) == TOO_MANY_ROWS_CODE:
-            raise LocateTooBroad from e
-        raise
+    rows = await _query_located(sql, params, ch)
     return [
         Located(
             namespace=str(r["namespace"]),
@@ -166,6 +159,111 @@ async def locate_repo_keys(
         )
         for r in rows
     ]
+
+
+# The keys of derived shadows filed under the team or one user whose newest version still
+# carries the repository's tag, is live and active, and is stored under one of the label
+# sets bound for its shadow (`/*sets*/`), with that version's label set and removals: the
+# repository's memories a plan leaves out because their label carries items, judged by
+# their set and removals after the read. The tag finds the keys, through its bloom filter;
+# then every version of each is read by its sort key, so a later version that dropped the
+# tag or left the set decides. Keys, ids and label columns only, never a value.
+_LOCATE_PER_ITEM_SQL = f"""
+SELECT namespace, memory_key, argMax(memory_id, version) AS head_id, {label_scope.newest_label()}
+FROM loom.memory
+WHERE org = {{org:String}}
+  AND namespace IN {{shadows:Array(String)}}
+  AND (namespace, agent, user_id, session_id, memory_key) IN (
+    SELECT namespace, agent, user_id, session_id, memory_key
+    FROM loom.memory
+    WHERE org = {{org:String}}
+      AND namespace IN {{shadows:Array(String)}}
+      AND has(tags, {{repo:String}})
+      AND user_id IN ('-', '', {{uid:String}})/*scope*/)
+GROUP BY namespace, agent, user_id, session_id, memory_key
+HAVING has(argMax(tags, version), {{repo:String}})
+   AND argMax(tombstoned_at IS NULL, version)
+   AND argMax(status, version) = 'active'
+   AND (/*sets*/)
+ORDER BY max(updated_at) DESC
+LIMIT {{cap:UInt32}}
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class LeftOutHead:
+    """A key a plan leaves out because its newest version's label carries items: its
+    shadow, key and memory id, and that version's label set and removals."""
+
+    namespace: str
+    memory_key: str
+    memory_id: str
+    label_set_id: int
+    reach_removed: tuple[str, ...]
+
+
+async def locate_per_item_keys(
+    org: str,
+    sets: Mapping[str, Collection[int]],
+    repo_tag: str,
+    *,
+    user_id: str,
+    scope: ReadFilters,
+    cap: int,
+    ch: _CHClient | None = None,
+) -> list[LeftOutHead]:
+    """Each key of the derived shadows `sets` names, filed under the team or `user_id`,
+    inside `scope`, whose newest version carries `repo_tag`, is live and active, and is
+    stored under one of its shadow's sets there; the most recently updated first, at most
+    `cap`. ClickHouse's copy under either authority, as `locate_repo_keys` reads it, and
+    like it raises `LocateTooBroad` past `memory_instructions_locate_max_rows_to_read` rows
+    read."""
+    shadows = sorted(s for s, ids in sets.items() if ids)
+    if not shadows:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "shadows": shadows,
+        "repo": repo_tag,
+        "uid": user_id,
+        "cap": cap,
+    }
+    terms = []
+    for i, shadow in enumerate(shadows):
+        # A shadow can hold more sets than one form field carries (`ch_params.one_of`).
+        ids, bound = one_of("label_set_id", sorted(sets[shadow]), f"i{i}", of="UInt64")
+        params[f"s{i}"] = shadow
+        params |= bound
+        terms.append(f"(namespace = {{s{i}:String}} AND {ids})")
+    sql = _LOCATE_PER_ITEM_SQL.replace("/*scope*/", scope_and(scope, params)).replace(
+        "/*sets*/", " OR ".join(terms)
+    )
+    rows = await _query_located(sql, params, ch)
+    return [
+        LeftOutHead(
+            namespace=str(r["namespace"]),
+            memory_key=str(r["memory_key"]),
+            memory_id=str(r["head_id"]),
+            label_set_id=int(r["label_set_id"]),
+            reach_removed=tuple(r["reach_removed"] or ()),
+        )
+        for r in rows
+    ]
+
+
+async def _query_located(
+    sql: str, params: dict[str, Any], ch: _CHClient | None
+) -> list[dict[str, Any]]:
+    """A locate's rows, read under `memory_instructions_locate_max_rows_to_read`; raises
+    `LocateTooBroad` past it."""
+    ceiling = settings.memory_instructions_locate_max_rows_to_read
+    try:
+        with statement_ceilings(max_rows_to_read=ceiling):
+            return await (ch or _default_client()).query_all(sql, params)
+    except Exception as e:
+        if error_code(e) == TOO_MANY_ROWS_CODE:
+            raise LocateTooBroad from e
+        raise
 
 
 # In sort-key order, so a cut past the cap is the same rows every time, and each namespace

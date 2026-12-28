@@ -83,14 +83,16 @@ def test_an_explicit_empty_map_is_kept_and_another_kind_gets_no_github_columns()
 
 def test_the_stored_spec_round_trips_and_a_bad_one_parses_to_none() -> None:
     spec = store_loom.default_spec(["team", "ops"])
-    assert store_loom.parse_spec(store_loom.spec_json(spec)) == spec
+    assert store_loom.parse_spec(spec.stored) == spec
     assert store_loom.parse_spec("") is None
     assert store_loom.parse_spec("{") is None
     assert store_loom.parse_spec('{"read_namespaces": []}') is None
     # a stored spec without its defaults is read filled
-    assert store_loom.parse_spec('{"read_namespaces":["team"]}') == spec.model_copy(
-        update={"read_namespaces": ["team"]}
-    )
+    narrowed = spec.model_copy(update={"read_namespaces": ["team"]})
+    assert store_loom.parse_spec('{"read_namespaces":["team"]}') == narrowed
+    # a copy renders its own stored text, never the one its original rendered
+    assert narrowed.stored == store_loom.default_spec(["team"]).stored != spec.stored
+    assert store_loom.spec_digest(narrowed) != store_loom.spec_digest(spec)
 
 
 @pytest.mark.parametrize(
@@ -168,9 +170,21 @@ def test_two_edge_types_of_one_relation_are_refused() -> None:
         StoreSpec.model_validate(raw)
 
 
-def test_the_derivable_tables_leave_out_the_item_tables_edges_and_restricted_ones() -> None:
+def test_the_derivable_tables_leave_out_the_item_link_view_and_restricted_ones() -> None:
+    """Not an item table, a link table, the moved items' table, the cross-source view, the
+    private build history or a restricted-only table."""
     assert "release_items" in store_loom.DERIVABLE
-    for table in ("github_issues", "github_prs", "edges", "item_aliases", "qa_bugs"):
+    left_out = (
+        "github_issues",
+        "github_prs",
+        "edges",
+        "rel_instance_mentions",
+        "item_aliases",
+        "qa_bugs",
+        "version_history_private",
+        "slack_incidents",
+    )
+    for table in left_out:
         assert table not in store_loom.DERIVABLE
 
 

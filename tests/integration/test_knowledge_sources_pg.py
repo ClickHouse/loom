@@ -6,9 +6,11 @@ option; an add over an active source answers SOURCE_EXISTS from its upsert, also
 race; text Postgres cannot store is refused; every store function
 runs its Postgres statement; the org-wide page reads in key order within a caller's scope;
 the first boot's steps copy each key's newest row in pages,
-leaving what Postgres cannot store and every ClickHouse row in place; and the erasure's
+leaving what Postgres cannot store and every ClickHouse row in place; the erasure's
 Postgres steps retire, delete and forget the rows while its ClickHouse leg retires the
-frozen ones (server/knowledge/store/pg_sources.py, server/knowledge/app/sources_boot.py)."""
+frozen ones; and the rollback doctor reads the active registrations of the ids it names
+(server/knowledge/store/pg_sources.py, server/knowledge/app/sources_boot.py,
+server/cli/doctor_rollback.py)."""
 
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ from typing import Any
 import pytest
 
 from server.auth.context import OrgScopeFilter, every_namespace_scope
+from server.cli import doctor_rollback
 from server.core import boot_copies, mode_steps, pg, pg_code_repos
 from server.core.errors import ValidationError
 from server.erasure.store import org_deletions, steps_pg
@@ -204,6 +207,22 @@ async def test_source_kinds_read_each_kind_from_postgres(ch: Any) -> None:
     ]
     assert await sources.source_kinds(other, [(NS, "docs")], [SOURCE_ID], ch=ch) == []
     assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
+
+
+async def test_the_rollback_doctor_reads_each_active_registration_by_id(ch: Any) -> None:
+    """`loom doctor --rollback-to`'s registry read: of the ids it is given as its one
+    argument, the key of each active registration, its id as text; a removed source and an
+    id the registry does not hold have none."""
+    org = unique_org("sources-pg")
+    await sources.insert_source(_source(org), ch=ch)
+    await sources.insert_source(
+        _source(org, name="archive", source_id=OTHER_ID, active=False), ch=ch
+    )
+    unknown = "00000000-0000-4000-8000-0000000000ff"
+    rows = await pg.fetch(doctor_rollback._PG_ACTIVE_SOURCES, [SOURCE_ID, OTHER_ID, unknown])
+    assert [dict(r) for r in rows] == [
+        {"org": org, "namespace": NS, "source_name": "docs", "source_id": SOURCE_ID}
+    ]
 
 
 async def test_push_setup_and_mirrors_round_trip(ch: Any) -> None:

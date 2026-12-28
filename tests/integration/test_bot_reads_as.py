@@ -25,6 +25,7 @@ import pytest
 import pytest_asyncio
 
 from server.auth import aliases
+from server.core import instances
 from server.core.ch import set_query_tag
 from server.knowledge.domain.access_list import AccessList
 from tests.integration import _in_process, _mirrored_copy
@@ -40,7 +41,7 @@ GROUP = "support-team@example.com"
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The store client and the real operations, request tail and admin routes on a server
     that requires a token."""
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.identity.app.admin_account_routes import org_router
     from server.identity.app.admin_account_routes import router as admin_router
@@ -53,7 +54,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     set_query_tag("test.bot_reads_as")
     async with _in_process.stores() as ch:
         await revocation.refresh()

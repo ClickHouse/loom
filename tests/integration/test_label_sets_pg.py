@@ -7,7 +7,9 @@ that hold a person entry of the user, plain (`user:<p>`) or in a bot's form
 (`user:<p>/<bot>`), in any case and under any of the user's spellings, with the run reads
 of such an entry; a rerun's count of what was written since finds the same sets, the
 census counts none of them left, and the sets of another person or of namespaces alone
-stay. The first boot's copies (`label_state_boot`) store each set ClickHouse holds as it
+stay. Whether an org holds any set, removed ones included, is read from the same table and
+from the org's generation of sets, which outlives the sets a user erasure takes.
+The first boot's copies (`label_state_boot`) store each set ClickHouse holds as it
 is, whatever its entry count, and each removal entry, a cleared one with its estimate; a
 second copy keeps each row already stored. Runs in a database of its own; needs
 LOOM_PG_DSN, and LOOM_CH_HOST for the namespace label state a write reads."""
@@ -111,6 +113,25 @@ async def test_a_labelled_write_stores_its_set_and_removal_once(
         assert loaded["c~derived"].sets == (ShadowSet(label.label_set_id, ("r1#0", "r2#0")),)
 
 
+async def test_an_org_holds_a_label_set_once_a_labelled_write_stored_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check a keyed call's refusal row reads per org (`namespace_labels._load_any_set`)
+    reads Postgres under its authority: an org holds no set until a labelled write stores
+    one, holds it once removed, and still counts once a user erasure took its last set, as
+    the write moved the org's generation of sets; another org's set is not its own."""
+    async with _authority(monkeypatch) as admin:
+        org, other = unique_org("label-pg"), unique_org("label-pg")
+        assert await namespace_labels._load_any_set(org) is False
+        await labels.record_write(org, "c", LabelSet(("r1#0",), (), "bot", "agent"), actor="sa:x")
+        assert await namespace_labels._load_any_set(org) is True
+        await admin.execute("UPDATE loom.label_sets SET removed = true WHERE org = $1", org)
+        assert await namespace_labels._load_any_set(org) is True
+        await admin.execute("DELETE FROM loom.label_sets WHERE org = $1", org)
+        assert await namespace_labels._load_any_set(org) is True
+        assert await namespace_labels._load_any_set(other) is False
+
+
 async def test_a_set_id_past_the_signed_range_reads_back_unsigned(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -199,6 +220,28 @@ async def test_a_user_erasure_takes_each_form_of_the_persons_entry(
         assert await admin.fetchval(kept, org) == [3, 4]
         runs = "SELECT array_agg(run_key) FROM loom.run_reads WHERE org = $1"
         assert await admin.fetchval(runs, org) == ["run:x1"]
+
+
+async def test_a_user_erasure_leaves_a_writer_identitys_kept_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user spelled like a writer identity (`bot:<family>`) loses its plain entry, never
+    the kept entry of that writer identity, which a person's kept entry would match."""
+    async with _authority(monkeypatch) as admin:
+        org = unique_org("label-pg")
+        for set_id, entries in (
+            (1, ["user:bot:sa:b"]),
+            (2, ["r1#0", "user:bot:sa:b#kept"]),
+            (3, ["user:p1#kept"]),
+        ):
+            await label_sets_pg.insert_set(org, "c~derived", set_id, entries, actor="sa:x")
+        assert await steps_pg.delete_pg_label_sets_by_user(org, "Bot:SA:b", ["bot:sa:b"]) == 1
+        assert await steps_pg.delete_pg_label_sets_by_user(org, "P1", SPELLINGS) == 1
+        kept = (
+            "SELECT array_agg(label_set_id ORDER BY label_set_id) FROM loom.label_sets"
+            " WHERE org = $1"
+        )
+        assert await admin.fetchval(kept, org) == [2]
 
 
 AT = datetime(2026, 1, 2, 3, 4, 5)  # a ClickHouse DateTime reads back naive, in UTC

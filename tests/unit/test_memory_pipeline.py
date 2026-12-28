@@ -103,6 +103,7 @@ async def _run_bulk_write(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_valid_at_defaults_to_observation_date(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -115,6 +116,7 @@ async def test_valid_at_defaults_to_observation_date(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_valid_at_prefers_past_anchor_over_observation_date(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -133,6 +135,7 @@ async def test_valid_at_prefers_past_anchor_over_observation_date(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_valid_at_ignores_future_anchor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -151,6 +154,7 @@ async def test_valid_at_ignores_future_anchor(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_valid_at_extractor_value_wins(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -168,6 +172,7 @@ async def test_valid_at_extractor_value_wins(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_valid_at_caller_default_wins_over_observation_date(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -181,6 +186,7 @@ async def test_valid_at_caller_default_wins_over_observation_date(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_valid_at_stays_null_without_observation_date(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -197,6 +203,7 @@ async def test_valid_at_stays_null_without_observation_date(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_memory_type_derived_from_tags(monkeypatch: pytest.MonkeyPatch) -> None:
     pref = await _run_bulk_write(
         monkeypatch, {"key": "k", "value": "v", "tags": ["preference", "tooling"]}
@@ -287,6 +294,7 @@ async def test_run_pipeline_aborts_on_extraction_error(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_bulk_write_disambiguates_colliding_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -352,6 +360,7 @@ async def test_llm_extract_step_copies_drop_counts(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_foresight_until_types_the_row_and_bounds_valid_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -374,6 +383,7 @@ async def test_foresight_until_types_the_row_and_bounds_valid_to(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_foresight_duration_counts_from_the_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -392,6 +402,7 @@ async def test_foresight_duration_counts_from_the_start(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_foresight_never_widens_an_extractor_valid_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -409,6 +420,7 @@ async def test_foresight_never_widens_an_extractor_valid_to(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_malformed_or_empty_foresight_leaves_the_row_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -452,6 +464,7 @@ def test_foresight_count_reaches_the_output_and_the_ledger() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_about_other_rides_the_row_as_a_tag(monkeypatch: pytest.MonkeyPatch) -> None:
     entry = await _run_bulk_write(
         monkeypatch,
@@ -486,6 +499,7 @@ def test_forget_targets_collects_own_key_and_linked_keys() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_forget_retires_the_named_memories_and_writes_nothing_for_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -634,6 +648,7 @@ def test_forget_targets_derives_the_bare_attribute_key() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_phrased_forget_request_is_never_stored(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.memory.app.handlers as memory_handlers
     from server.memory.app import bulk_set as bulk_set_mod

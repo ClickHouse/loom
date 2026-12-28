@@ -24,7 +24,7 @@ import server.auth.authz as authz
 from server.auth import reach
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import AuthInfo
-from server.core import leases, rmt_carry
+from server.core import instances, leases, rmt_carry
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BadConfigError,
@@ -49,7 +49,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     SourceRetirements,
 )
-from server.knowledge.app import source_gates, source_probes
+from server.knowledge.app import source_covering, source_gates, source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import rolling
 from server.knowledge.domain import sources as domain
@@ -232,6 +232,11 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return source_probes.Probe(documents=3, sample=["Deck"], items=items or [])
 
     monkeypatch.setattr(source_probes, "probe", _probe)
+
+    async def _no_tenant(kind: str, credential: str, config: dict[str, Any]) -> str:
+        return ""  # the faked upstream reports no tenant
+
+    monkeypatch.setattr(source_covering, "tenant_id", _no_tenant)
 
     @contextlib.asynccontextmanager
     async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
@@ -754,9 +759,9 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # store workspace source's traversal, and a page store source's id pass, from its
     # stored state; null for any other.
     derived |= {"repositories", "traversal", "unshare"}
-    # Counted by the list from the source's held values, and when read from its waits;
-    # never stored.
-    counted = {"held_now", "failed_counts"}
+    # Counted by the list from the source's held values, when read from its waits, and
+    # from its mining rows (the documents queued for its mining budget); never stored.
+    counted = {"held_now", "failed_counts", "mining_queued"}
     # Judged by the list from the stored state, as the org-wide list judges it.
     judged = {"health", "last_success_age_s", "lag_bound_s"}
     # Read from the revocation purge queue; null with no entry.
@@ -1236,8 +1241,9 @@ def test_inspect_lists_no_document_a_read_leaves_out(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when inspect, which every reader of the namespace calls, names a document of
-    a source withheld past its deletion bound, or one the caller's label condition hides:
-    a served read answers neither."""
+    a source withheld past its deletion bound, of any source while the namespace's
+    withhold cards were not read, or one the caller's label condition hides: a served read
+    answers none of them."""
     from server.knowledge.app import copy_freshness
     from server.knowledge.store import documents as documents_store
 
@@ -1245,7 +1251,7 @@ def test_inspect_lists_no_document_a_read_leaves_out(
     tag = domain.source_tag("design-decks")
     stored = {"https://x/1": "Deck", "https://x/2": "Plan"}
     hidden: set[str] = set()
-    now = {"withheld": copy_freshness.Withheld()}
+    held = {"withheld": copy_freshness.Withheld()}
 
     async def source_documents(org: str, ns: str, tag_: str) -> list[dict[str, Any]]:
         return [{"source_uri": u, "title": t, "tags": [tag_]} for u, t in stored.items()]
@@ -1257,7 +1263,7 @@ def test_inspect_lists_no_document_a_read_leaves_out(
         return hidden & set(uris)
 
     async def native(org: str, namespaces: Any, ch: Any) -> copy_freshness.Withheld:
-        return now["withheld"]
+        return held["withheld"]
 
     monkeypatch.setattr(fake, "source_documents", source_documents)
     monkeypatch.setattr(documents_store, "tags_of", tags_of)
@@ -1273,7 +1279,9 @@ def test_inspect_lists_no_document_a_read_leaves_out(
     hidden.add("https://x/2")
     assert listed() == [("https://x/1", "Deck")]
     hidden.clear()
-    now["withheld"] = copy_freshness.Withheld(org=ORG, tagged=frozenset({(NS, tag)}))
+    held["withheld"] = copy_freshness.Withheld(org=ORG, tagged=frozenset({(NS, tag)}))
+    assert listed() == []
+    held["withheld"] = copy_freshness.Withheld(org=ORG, unread_native=frozenset({NS}))
     assert listed() == []
 
 
@@ -1616,7 +1624,7 @@ def test_list_names_each_source_s_extractors_with_counts_only_where_served(
 
     served = listed()
     # No version of the source has an audit to show.
-    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_pass": None}
+    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_promote": None}
     assert [d.model_dump() for d in served.extractor_defaults or []] == defaults
     assert [e.model_dump() for e in served.sources[0].extractors] == [
         {
@@ -2135,7 +2143,10 @@ def test_statements_read_final_on_the_key_prefix(monkeypatch: pytest.MonkeyPatch
         assert st.params["tag"] == "source:d"
         assert st.params["actor"] == domain.SYNC_WORKER_ACTOR == "worker:knowledge-source-sync"
         assert "actor = {actor:String}" in st.sql
-    assert "LIMIT 200" in ch.statements("FROM loom.documents")[0].sql
+    listing = ch.statements("FROM loom.documents")[0].sql
+    assert "LIMIT 200" in listing
+    # Each document is read with the class it stores, which its inspection names.
+    assert "source_class" in listing
 
 
 def test_a_registry_write_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4732,6 +4743,7 @@ class _Governed:
             "bot_threads_keep_channels": [],
             "bot_threads_keep_authors": [],
             "backfill_days": None,
+            "disclosure": "",
             "version": 3,
             **over,
         }
@@ -5361,14 +5373,16 @@ ZOOM = {"provider": "zoom", "ids": ["84512345678"]}
 
 @pytest.fixture
 def links(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A recording source named `weekly`, its controls row as the store holds it, every
-    controls write with whether the sources lease was held, and the fleet's gate."""
+    """A recording source named `weekly`, added with mining on, its controls row as the
+    store holds it, every controls write with whether the sources lease was held, and the
+    fleet's gate."""
     from server.auth import machines
     from server.knowledge.app import source_controls
     from server.knowledge.store import discussion_turns
     from server.knowledge.store import source_controls as controls_store
 
-    asyncio.run(app.handle_knowledge_source_add(_add(name="weekly", kind="recording", config=ZOOM)))
+    added = _add(name="weekly", kind="recording", config=ZOOM, mine_decisions=True)
+    asyncio.run(app.handle_knowledge_source_add(added))
     state: dict[str, Any] = {"row": None, "writes": [], "ready": True, "counted": []}
     held: list[bool] = []
 
@@ -5425,6 +5439,7 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "bot_threads_keep_channels": [],
         "bot_threads_keep_authors": [],
         "backfill_days": None,
+        "disclosure": "",
         "version": 1,
     }
 
@@ -6134,18 +6149,21 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
     projection lists the people after the first until the probe's bound of 2 s ends, then
     answers the hours of the people it read, scaled to the account, as an estimate, not a
     floor. It never lists the store's users again nor the first person's month."""
-    from server.auth import machines
     from server.clients import _vendor
     from server.knowledge.app import extractors
 
     async def _no_draw(what: str, documented: Any = None) -> None:
         return None
 
-    async def _fleet_at(migration: int) -> bool:
+    async def _fleet_state(migration: int) -> bool | None:
         return True
 
     async def _route(fmt: str, media_type: str = "") -> Any:
-        return SimpleNamespace(backend="local")
+        # A local route that takes media as long as the setting does, so it bounds no
+        # meeting the projection counts.
+        return SimpleNamespace(
+            backend="local", max_media_seconds=settings.knowledge_stt_max_media_seconds
+        )
 
     for k in range(9_000 - 3):
         account_store.add_user(f"s-{k}", f"staff{k}@example.com")
@@ -6155,7 +6173,7 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
         account_store.add_meeting(user, meeting | {"duration": 60})
     account_store.latency_s = 0.1
     monkeypatch.setattr(_vendor, "draw", _no_draw)
-    monkeypatch.setattr(machines, "fleet_at_cached", _fleet_at)
+    monkeypatch.setattr(instances, "fleet_state_cached", _fleet_state)
     monkeypatch.setattr(extractors, "media_route", _route)
     monkeypatch.setattr(settings, "knowledge_source_probe_timeout_s", 2.0)
     body = _add_account(ACCOUNT | {"transcribe": True}, dry_run=True)
@@ -6276,7 +6294,7 @@ def test_a_platform_admin_s_read_narrowed_to_an_audience_shows_no_mirrored_progr
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     monkeypatch.setattr(source_passes.request_work, "mark_mirrored", lambda: True)
     monkeypatch.setattr(source_passes.source_store, "read_states", mirror_states)
-    monkeypatch.setattr(source_passes.machines, "fleet_at_cached", nothing_recorded)
+    monkeypatch.setattr(source_passes.instances, "fleet_at_cached", nothing_recorded)
     monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: True)
     _retirement_reads(monkeypatch)  # inspect reads a mirrored source's retirements too
     listed = KnowledgeSourceListInput(org=ORG, namespace=NS)

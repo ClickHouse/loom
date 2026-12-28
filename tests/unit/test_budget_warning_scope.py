@@ -94,6 +94,9 @@ def event_sql(monkeypatch: pytest.MonkeyPatch) -> Iterator[EventSQL]:
         AsyncMock(return_value={"org": "acme", "inbox": "warnings", "owner_namespace": "shop"}),
     )
     monkeypatch.setattr(common, "_in_scope", AsyncMock(return_value=True))
+    # No task of these events carries a labelled line, so a cursor read with auth on
+    # leaves none of their events out.
+    monkeypatch.setattr(repo, "task_line_sets", AsyncMock(return_value={}))
     yield ch
     ch.db.close()
 
@@ -203,7 +206,8 @@ async def test_pinned_watch_filters_warning_payloads(
     )
 
     async def one_page(*, read, **_):
-        for row in await read(0):
+        rows, _ = await read(0)
+        for row in rows:
             yield watch_routes.frame_event(row)
 
     monkeypatch.setattr(watch_routes, "event_stream", one_page)

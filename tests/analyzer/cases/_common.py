@@ -8,6 +8,10 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.core.label_scope import LabelScope
+from server.knowledge.domain.date_range import DateRange
+from server.memory.domain.decision_filters import DecisionFilter, filter_of
+from server.memory.domain.decision_people import key_tags
+from server.memory.domain.decision_schema import OWNER_TAG
 
 ORG = "o"
 NS = "n"
@@ -35,6 +39,15 @@ def label_for(targets: Iterable[str] | None) -> LabelScope:
     if form == "unheld":
         return LabelScope(targets=key, unheld={t: (LAPSED,) for t in key or (NS,)})
     return LabelScope(targets=key)
+
+
+def decision_filter(kind: str, window: DateRange | None = None) -> DecisionFilter | None:
+    """A decision read's filter as a case binds it, None when it binds none: `kind` ''
+    (no origin), a mined origin, `recorded`, or "person" (a person's tag group of two keys,
+    with a mined origin); `window` the said-time window."""
+    person = kind == "person"
+    groups = (key_tags(["ka", "kb"], (OWNER_TAG,)),) if person else ()
+    return filter_of(groups, "chat" if person else kind, window)
 
 
 def rows_by_substring(table: dict[str, list[dict[str, Any]]]):

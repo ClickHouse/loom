@@ -929,6 +929,34 @@ async def test_an_org_wide_token_reads_the_callers_spellings_in_each_org(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_a_row_under_public_is_no_grant_of_a_caller_tied_to_that_handle(monkeypatch) -> None:
+    """Fails when the listing reads a grant row under the reserved subject `public` as the
+    caller's, for a caller whose older account's login handle it is: the row is the public
+    principal's, which the gate counts for no person, so the entry would name a role and
+    a standing the gate refuses."""
+    import server.code.domain.index.repos as repos
+    import server.core.ch as ch_mod
+    from server.auth import aliases
+
+    monkeypatch.setattr(repos, "configured_repos", lambda: [_cfg(MASTER)])
+
+    async def _tied(org: str, subject: str, **_k: Any) -> list[str]:
+        return [subject, "Public"]
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            if "FROM loom.namespaces FINAL" in sql or "GROUP BY org, namespace" in sql:
+                return []
+            held = {"org": ORG, "namespace": MASTER, "status": "active", "role": "admin"}
+            return [{**held, "spelling": "public"}] if (ORG, "public") in params["subs"] else []
+
+    monkeypatch.setattr(aliases, "subject_aliases", _tied)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    state = await repos_mod._repo_directory_state(_login_token())
+    assert (state.roles, state.standing) == ({}, {})
+
+
+@pytest.mark.asyncio
 async def test_a_platform_admin_keeps_its_grants_in_an_org_it_acts_in(monkeypatch) -> None:
     """A platform admin may act in every org (`authz.may_act_in_org`), and the gate reads
     its grant in the entry's org, so the listing reads its spellings there too: the

@@ -9,7 +9,7 @@ import { errorLine } from "../../lib/errorWords";
 import { isModifiedClick } from "../../lib/graphLink";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isCollectionName } from "../../lib/namespace";
-import { isOpAbsentNotMissing } from "../../lib/opAbsent";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { loadHref, useStore } from "../../lib/state";
 import { markTone, trustLabel } from "../../lib/trust";
 import { SkeletonText } from "../Skeleton";
@@ -136,9 +136,7 @@ export function DocsCovering({
       } catch (err) {
         if (!live()) return;
         setRead(
-          isOpAbsentNotMissing(err)
-            ? { status: "not_supported" }
-            : { status: "failed", line: errorLine(err, { read: true }) },
+          isOpAbsent(err) ? { status: "not_supported" } : { status: "failed", line: errorLine(err, { read: true }) },
         );
       }
       if (live()) setAnswered({ place, asked, limit });

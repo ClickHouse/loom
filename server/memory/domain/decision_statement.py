@@ -4,6 +4,7 @@ memory.for_file shows. Every part is kept whole: the record's own field limits b
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
 _ELLIPSIS = "..."
@@ -31,7 +32,7 @@ def _sentence(text: str) -> str:
     return text if not text or text[-1] in _SENTENCE_ENDS else text + "."
 
 
-def alternatives(payload: dict[str, Any]) -> list[str]:
+def alternatives(payload: Mapping[str, Any]) -> list[str]:
     """The rejected options of a payload's list or a stored record's lines, blanks dropped."""
     alts = payload.get("alternatives") or []
     if isinstance(alts, str):

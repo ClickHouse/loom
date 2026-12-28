@@ -1,12 +1,14 @@
 """The auth plane's own reads and writes (server/auth/): the grants a token's
 claim is capped at, the subject revocations a mint reads, the sign-in state's
 compare-and-set in Keeper and the copy's drop of its keys, the signing keyring's
-copy and its delete, the JIT registry reads, SCIM's user, subject and
+copy and its delete, the JIT registry reads, the standing of a delegated token's creator
+and of a connected account's owner, the token list, SCIM's user, subject and
 revocation reads, the ClickHouse statements of the Postgres authority's paths for the
 tokens and bots, the bots listing's read of each bot's use on the ledger, and the label
-state of the namespaces a request names (their settings and incarnations). The OAuth
-exchange and grant change claims are leases (`server.core.leases`), whose statements are
-recorded with the leases."""
+state of the namespaces a request names (their settings and incarnations), the bot a
+public client's URL is registered to, the refresh grant a refresh and a logout read, and
+the pages of `loom cell scim`'s provisioning census. The OAuth exchange and grant change
+claims are leases (`server.core.leases`), whose statements are recorded with the leases."""
 
 from __future__ import annotations
 
@@ -22,8 +24,9 @@ from tests.analyzer.corpus import Case, RecordingCH
 async def _auth(ch: RecordingCH, c: dict[str, Any]) -> None:
     import contextlib
 
-    from server.auth import claims, jit, keyring, revocation, service_accounts
+    from server.auth import claims, delegation, jit, keyring, revocation, service_accounts
     from server.core import grant_cache
+    from server.knowledge.store import connected_accounts
 
     await grant_cache._read(ORG, "alice@x.io")
     await revocation._read_revocations(["alice"])
@@ -35,6 +38,13 @@ async def _auth(ch: RecordingCH, c: dict[str, Any]) -> None:
     await jit.accounts_naming(ORG, "alice@x.io")
     await jit._ever_granted(ORG, {"namespace": NS, "owner": "alice"})
     await service_accounts.inheriting_tokens_of(ORG, "alice@x.io")
+    # An account's standing: its registry rows by owner, and its grants by the spellings
+    # that hold them. A delegated token's creator, then a connected account's owner.
+    spellings, holders = ["alice", "alice@x.io"], ["alice@x.io"]
+    await delegation._clickhouse_account(ORG, spellings, holders)
+    await connected_accounts._clickhouse_standing(ORG, spellings, holders, ch)
+    # The token list: the tokens a person made, and those of the namespaces they administer.
+    await me_service_accounts._listed_clickhouse(ORG, spellings, holders)
     # Sign-in state: a new key (its insert, then the undo of one whose read-back
     # never showed it), and a swap from a known value.
     with contextlib.suppress(claims.Busy):
@@ -122,6 +132,35 @@ async def _label_facts(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await namespace_labels.facts(ORG, [NS, "n2"])
 
 
+async def _public_clients(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The public client reads: the bot of an org registered under a client ID URL, and
+    whether any org registers the URL, which the authorization endpoint reads first."""
+    from server.auth import machines
+
+    url = "https://app.example.com/oauth/client.json"
+    await machines.by_client_id_url(ORG, url)
+    await machines.client_id_url_registered(url)
+
+
+async def _refresh_grant(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The grant of a refresh token, a sign-in session's or a public client's."""
+    from server.auth.oauth_store import ClickHouseStore
+
+    await ClickHouseStore().refresh_grant("rid")
+
+
+async def _scim_census(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A page of each source the census reads before a cell requires SCIM, after a cursor:
+    the accounts, the refresh grants' sessions of either type and the service tokens."""
+    import time
+
+    from server.cli import cell_scim
+
+    cursor = {"bytes": 4096, "started": 1, "after0": "", "after1": "r1"}
+    for kind in cell_scim._SOURCES:
+        await cell_scim._page(ch, kind, cursor, time.monotonic() + 60)
+
+
 def _scim_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     # The one-row answers a count and `next_version` read, and one live token
     # the person made, so its name's re-read under the claim runs too.
@@ -147,4 +186,7 @@ def cases() -> list[Case]:
         Case("postgres_mode_token_reads", "server.auth", _postgres_mode, {}),
         Case("bots_listing_use", "server.identity.store.bot_use", _bots_use, {}),
         Case("namespace_label_facts", "server.auth.namespace_labels", _label_facts, {}),
+        Case("public_client_reads", "server.auth.machines", _public_clients, {}),
+        Case("oauth_refresh_grant", "server.auth.oauth_store", _refresh_grant, {}),
+        Case("scim_census_pages", "server.cli.cell_scim", _scim_census, {}),
     ]

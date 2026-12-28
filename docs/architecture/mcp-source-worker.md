@@ -10,7 +10,7 @@ contract between the two. Running the worker is in its
 
 - `source_worker/loom_source_worker/http_service.py` (`create_app`) serves the two
   read routes on the private socket, the enrollment route when `enrollment` is on
-  (which requires the enrollment key), the two authorization routes when a profile
+  (which requires the enrollment key), the three authorization routes when a profile
   carries an authorization block, and the live operation route when `live_ops` is on.
 - `source_worker/loom_source_worker/protocol.py` (`verify_read_grant`) checks a grant
   against the pinned issuer and the worker's own identity.
@@ -53,8 +53,14 @@ contract between the two. Running the worker is in its
   `batch_entries` to a server whose claim answer lists `put_batch`, and by put to any
   other ([the engine's turn](source-mapping.md#the-engines-turn)).
   `source_worker/loom_source_worker/sync_main.py` runs it as the `loom-source-sync`
-  service, whose binary is upgraded before its settings file names `batch_entries`
-  ([upgrades](../operations/upgrades.md#source-worker-settings)).
+  service, up to `turn_concurrency` turns at once, each for a source of its own. Its
+  binary is upgraded before its settings file names `batch_entries` or sets
+  `documents_per_turn` above 1,000
+  ([upgrades](../operations/upgrades.md#source-worker-settings)), or names
+  `turn_concurrency`; a table reader walks its table newest first and writes a
+  checkpoint the release before does not read, so every worker that syncs a table
+  source is upgraded together
+  ([table walks and turns at once](../operations/upgrades.md#table-walks-and-turns-at-once-in-source-workers)).
 
 ## Invariants
 
@@ -97,10 +103,10 @@ digest and fetch time without the body, `POST /v1/list` returns one page of the 
 and titles an account sees, and `POST /v1/capabilities` returns what the server behind an
 account supports. None of the four takes a query string or a body.
 `POST /v1/watch` names the resources of one source to watch and returns which of them
-the server said changed. It takes no query string, and its body is the one that carries
-data: a JSON array of 1 to 240 ids in at most 524,288 bytes, as `application/json`,
-whose SHA-256 the grant signs. When `live_ops` is on, `POST /v1/live-op` runs one operation of a live profile; it takes
-no query string, and its body carries the operation's parameters as
+the server said changed. It takes no query string, and its body carries data: a JSON
+array of 1 to 240 ids in at most 524,288 bytes, as `application/json`, whose SHA-256
+the grant signs. When `live_ops` is on, `POST /v1/live-op` runs one operation of a live
+profile; it takes no query string, and its body carries the operation's parameters as
 `{"params": {...}}` in at most 524,288 bytes, as `application/json`, whose SHA-256 the
 grant signs. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
 returns a signed statement that a connection is provisioned; it takes exactly the body
@@ -335,9 +341,12 @@ serves, the one origin every operation is sent to, over HTTP or as tool calls of
 server at `mcp_path`, and its operations, each written as a read mapping writes a live
 operation: the call, the parameter schema, the kind (`query`, `get`, `status` or
 `search`), whose credential it is sent with, the columns of its rows and its bounds. The
-worker refuses to start on a profile whose origin is not `https://host[:port]`, an
-operation over the other transport, an operation that admits more bytes than one read
-(`content_bytes`), or one past the read mapping's complexity budget.
+worker refuses to start on a profile whose origin is not `https://host[:port]` or whose
+`bearer_audience` is not an `https` URL at that origin, an operation over the other
+transport, an operation whose HTTP request names a `result` that contradicts the
+operation's (`json` for a `text` operation, `text` for a `structured` one), an operation
+that admits more bytes than one read (`content_bytes`), or one past the read mapping's
+complexity budget.
 
 A profile holds no secret. A `service` operation is sent with the record its
 `service_records` names for the caller's organization: an operator's record owned by
@@ -372,16 +381,18 @@ proxy, and follows no redirect: a `3xx` answers `unavailable: upstream_error`. E
 path parameter is one percent-encoded segment, so `/` and `?` stay inside it; a value
 that is empty or holds a `.` or `..` segment once decoded is refused as
 `param_invalid`, since an upstream may decode `%2F` before it resolves a step up. A
-parameter goes in as the caller sent it: `0`, `false` and `""` are sent, and only an
-absent or null one is left out.
+request whose path and query pass 2,048 characters once percent-encoded is refused as
+`param_invalid` with no parameter named. A parameter goes in as the caller sent it: `0`,
+`false` and `""` are sent, and only an absent or null one is left out.
 
 The rows of a result are its elements when it is a list, else the one value: at most
 `max_rows` of them, one for `get`, each cell the value at its column's path kept when its
 JSON type is the column's type, and null otherwise. A `json` cell holds the compact JSON
 text of its value, whatever its type, so a string and the object its text spells stay
-apart, and a `string` cell holds an object or a list as its compact JSON text; such
-text past 4,096 characters leaves the cell null and the reply `truncated`. With no
-columns, a row holds the element's compact JSON text in one `json` column, `value`.
+apart; a JSON null leaves it null, as no value does. A `string` cell holds an object or a
+list as its compact JSON text. The JSON text of a `json` or `string` cell past 4,096
+characters leaves the cell null and the reply `truncated`. With no columns, a row holds
+the element's compact JSON text in one `json` column, `value`, null for a null element.
 An upstream answer past `max_result_bytes`, or a tool call's answers past the slot's
 share, are `cut_off: bytes`; rows past the bound, or past what keeps the encoded reply
 within `max_result_bytes`, are dropped from the end and the reply says `truncated`.

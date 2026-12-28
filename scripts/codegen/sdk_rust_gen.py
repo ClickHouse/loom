@@ -27,6 +27,7 @@ from scripts.codegen.common import (  # noqa: E402
     applied_fields,
     pascal,
     past_time_ops,
+    reason_classes,
     session_content_ops,
     stores_content_ops,
 )
@@ -56,6 +57,10 @@ MODEL_NAMES = {
     "_MemorySearchHit": "MemorySearchHit",
     "_SearchHit": "KnowledgeSearchHit",
 }
+# Shared request models no struct is named after: each op that takes one has a struct
+# named after the op. A struct's `send` calls one op, so a name that sent another op is
+# never reused: code that still names it fails to compile instead of calling a new op.
+RETIRED_REQUEST_NAMES = frozenset({"TaskReasonInput"})
 
 # These numeric types and string labels are part of the crate's public API.
 FIELD_TYPES = {
@@ -105,15 +110,18 @@ FIELD_NAMES = {
 # the whole response.
 OPEN_ENUMS = frozenset(
     {
+        "AssistantAskOutputScreenWithheld",
         "CatalogCardState",
         "CatalogCardType",
         "CatalogSearchHitState",
         "CatalogSearchHitType",
         "ChainNodeDirection",
         "ChainSuggestionWhat",
+        "ChartDroppedReason",
         "CheckFlagOutCategory",
         "CheckFlagOutField",
         "ConfirmationState",
+        "ConversationAppendOutputNotIndexed",
         "DryRunWarningCode",
         "KindAssessmentOutcome",
         "KindAssessmentSource",
@@ -860,11 +868,12 @@ def operation_type(op: Any, *, request: bool) -> str:
     from server.operations.registry import ALL_OPERATIONS
 
     model = op.input_model if request else op.output_model
+    name = type_name(model.__name__)
     if request:
         owner = next(item for item in ALL_OPERATIONS if item.input_model is model)
-        if owner.name != op.name:
+        if owner.name != op.name or name in RETIRED_REQUEST_NAMES:
             return pascal(op.name.replace(".", "_")) + "Input"
-    return type_name(model.__name__)
+    return name
 
 
 def build(selected: tuple[str, ...] | None = None) -> str:
@@ -948,6 +957,14 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         "/// enforced.\n"
         "pub(crate) const STORES_CONTENT: &[&str] = &[\n"
         + "\n".join(f"{rust_string(name)}," for name in stores_content_ops())
+        + "\n];\n"
+        + "\n/// Each refusal reason with an error kind of its own, with the kind's name: the\n"
+        "/// kind extends the kind of the reason's code.\n"
+        "pub(crate) const REASON_CLASSES: &[(&str, &str)] = &[\n"
+        + "\n".join(
+            f"({rust_string(reason)}, {rust_string(name)}),"
+            for reason, name in reason_classes().items()
+        )
         + "\n];\n"
         + "\n/// The operations that declare `replays` false: the server keeps no answer of a\n"
         "/// keyed call, so a resend under the same key runs the operation again.\n"

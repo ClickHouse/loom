@@ -32,7 +32,7 @@ from contextvars import ContextVar
 from typing import Any, Final, Literal, NamedTuple, TypeGuard, get_args
 
 from server.core.errors import ValidationError
-from server.core.ifc import copied_class
+from server.core.ifc import UNKNOWN, copied_class
 from server.memory.domain.delete_marks import AMEND_TRACE, trace_body
 
 SOURCE_CLASSES: Final[frozenset[str]] = frozenset(
@@ -63,6 +63,25 @@ def copied_of(*stored: str) -> str:
     was written in Loom, or there is none)."""
     copied = {copied_class(fenced_class(s)) for s in stored} - {""}
     return "imported" if "imported" in copied else "external" if copied else ""
+
+
+def names_class(named: Any) -> bool:
+    """Whether a served item names a class of its own: a string that is not empty and not
+    `unknown` (`ifc.UNKNOWN`), which a label names for a row that stores no class."""
+    return isinstance(named, str) and bool(named) and named != UNKNOWN
+
+
+def names_copied(named: Any, *, unnamed: bool = False) -> bool:
+    """Whether a served item that names the class `named` is read as text copied from
+    outside Loom. One that names none (`names_class`) is answered by `unnamed`: False for
+    a reader of an item whose `''` names text of Loom's own (a memory hit, a stack entry,
+    a decision row), True for a reader of a stored row or a knowledge passage, whose `''`
+    names no class, and for the prompt fence whether the record that holds the item is
+    copied. Any other string is read as a read names it (`copied_of`), so a class this
+    build does not know is copied."""
+    if not names_class(named):
+        return unnamed
+    return bool(copied_of(named))
 
 
 # The memory hits whose `source_class` names only the copied class of the text they
@@ -284,6 +303,9 @@ EXTRACTION_WORKER_ACTOR: Final = "process:extraction-worker"
 CURATOR_ACTOR: Final = "process:curator"
 # The suggestion pass's own principal when a job names no enqueuer.
 LINK_SUGGESTIONS_ACTOR: Final = "process:link-suggestions-worker"
+# The writer of the review drafts a person's `wrong` label on an assistant answer files;
+# each draft names the labeler as its reporter.
+ANSWER_FEEDBACK_ACTOR: Final = "process:answer-feedback"
 
 
 @contextmanager
@@ -330,18 +352,24 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:session_contrast",
         # The rewrite of the stored meeting maps a namespace's attribution opt-out names.
         "process:attribution-opt-out",
+        # The online answer judge's rows (`answer_judge.JUDGE_ACTOR`).
+        "process:answer-judge",
+        ANSWER_FEEDBACK_ACTOR,
         EXTRACTION_WORKER_ACTOR,
         "process:boot-copy",
         "process:budget_warning",
         "process:capture_review",
+        "process:code-vector-index",
         "process:code_coverage_notify",
         # The code-repos refresher's decision of a branch's inheritance.
         "process:code_inheritance",
         "process:code_rename",
         "process:consolidation",
+        "process:conversations-vector-index",
         "process:copy-rule-runs",
         CURATOR_ACTOR,
         "process:embedding-rebuild",
+        "process:entities-vector-index",
         # The alias rows an entity address decision owns, and the suggestion rows it settles.
         "process:entity-decision",
         # The entity suggestion pass's suggestion rows.
@@ -352,6 +380,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",
+        # The label upkeep worker's summary entries (`label_upkeep.ACTOR`).
+        "process:label-upkeep",
         LINK_SUGGESTIONS_ACTOR,
         # The live_registration_check worker's notice of a refused live source.
         "process:live_check",
@@ -362,6 +392,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:memory-refusals",
         "process:memory-vector-index",
         "process:namespace_reminder",
+        "process:other-vector-index",
         "process:period_digest",
         "process:proposal_policy",
         "process:session_brief",
@@ -369,6 +400,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:task_lease_sweep",
         "process:tracker-github-feed",
         "process:tracker-linear-feed",
+        "process:tracker-vector-index",
         "process:user_corrections",
     }
 )

@@ -1488,7 +1488,7 @@ async def test_a_listed_path_whose_blob_reads_missing_stays_owed_and_never_settl
     detail = json.loads(row["detail"])
     assert detail["tree_ok"] is True and detail["heal_errors"] == 0 and not detail["truncated"]
     assert detail["blob_missing"] == 1 and detail["missing"] == 1
-    assert "src/extra.py" not in detail["unindexable"]
+    assert "src/extra.py" not in await repo.ingest_refusals(ORG, main)
     assert await repo.rows_after_head(ORG, main, head, "", model)
 
 

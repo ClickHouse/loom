@@ -3,7 +3,7 @@
 `procedure.record_run` inserts here instead of rewriting the procedure row;
 `procedure.evolve` folds the rows newer than the procedure's
 `ledger_folded_through` watermark into the graph's statistics with the pure
-`merge_run`, then advances the watermark. The row keeps the folded
+`merge_runs`, then advances the watermark. The row keeps the folded
 counters, so `procedure.match` / `procedure.locate` never query this table
 on the read path; it is the source of truth for history and for SQL over
 "which transitions fail most this week":
@@ -98,7 +98,7 @@ async def count_since(*, org: str, namespace: str, memory_key: str, since: str) 
 async def unfolded(
     *, org: str, namespace: str, memory_key: str, since: str, limit: int = 10_000
 ) -> list[dict[str, Any]]:
-    """Runs newer than the watermark, oldest first, ready for merge_run."""
+    """Runs newer than the watermark, oldest first, ready for merge_runs."""
     from server.core.ch import get_client
 
     rows = await get_client().query_all(
@@ -122,9 +122,8 @@ async def unfolded(
             "steps": int(r.get("steps_taken") or 0),
             "duration_ms": int(r.get("duration_ms") or 0),
             "tokens": int(r.get("tokens") or 0),
-            "ts": (
-                format_ts(r["ts"]) if isinstance(r.get("ts"), datetime) else str(r.get("ts") or "")
-            ),
+            # The one spelling a fold stores as the row's watermark.
+            "ts": format_ts(r["ts"]),
         }
         for r in rows
     ]

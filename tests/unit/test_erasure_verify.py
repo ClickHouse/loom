@@ -16,6 +16,7 @@ from server.erasure.app import saga as h
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import steps_graph as graph_steps
+from server.erasure.store import steps_proven
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
@@ -145,17 +146,30 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # decisions, their review records and proposed versions, the turn maps of meeting and
     # chat documents, the close marks of workstream briefs, the suggestion jobs,
     # suggestions and rejections, what agents asked to change on memories, the stored code
-    # registrations, the approvals of skill revisions, the sources' exclusion rules, the
-    # speaker suppression entries, the rows person erasures left outside their reach, the
-    # live sources' approved operations, the pages of cut live results, the catalogue's
-    # counts and clocks of each source, the record of each source pass, the links, aliases,
-    # facet values, derivation records and audit samples derived from its items, the
-    # catalogue's index lines, the vocabulary refs anchored in a code namespace, the staged
-    # shipments of an index another Loom instance built, the records of its entity kinds,
-    # the label sets and removal entries of the namespace and its derived shadow, the items
-    # of per-item labels in its mirrors, the consents that let a bot read the namespace as a
-    # person, the centroids of its clustered copies, and the runs' reads of the namespace
-    assert len(out) == 181 and sum(out.values()) == 0
+    # registrations, the approvals of skill revisions, the speaker suppression entries, the
+    # rows person erasures left outside their reach, the live sources' approved operations,
+    # the pages of cut live results, the catalogue's counts and clocks of each source, the
+    # record of each source pass, the links, aliases, facet values, derivation records and
+    # audit samples derived from its items, the catalogue's index lines, the vocabulary refs
+    # anchored in a code namespace, the staged shipments of an index another Loom instance
+    # built, the records of its entity kinds, the label sets and removal entries of the
+    # namespace and its derived shadow, the items of per-item labels in its mirrors, the
+    # consents that let a bot read the namespace as a person, the centroids of its clustered
+    # copies, the runs' reads of the namespace, the staging rows of its vector index builds,
+    # the document graph tables its index can be placed in, the copies and staging rows of
+    # its memory chunk index, the memory coded copies, the records and labels of the
+    # assistant answers asked in or reading the namespace, each vector class's graph and
+    # staging tables, the mining state of the documents of its sources and of the documents
+    # stored in it, and the publication requests about the rows of its derived shadow
+    assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
+    assert {"loom.memory_chunk_vectors", "loom.memory_chunk_vectors_staging"} <= set(out)
+    assert {"loom.memory_ivf", "loom.memory_chunk_ivf"} <= set(out)
+    assert "loom.answer_feedback" in out
+    assert {"loom.chunk_vectors_2", "loom.chunk_vectors_3", "loom.chunk_vectors_4"} <= set(out)
+    assert {"loom.code_hnsw", "loom.other_hnsw_staging"} <= set(out)
+    assert {"loom.decision_mining", "loom.publication_requests"} <= set(out)
+    assert "loom.vector_access_sets" in out
+    assert len(out) == 208 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -310,18 +324,38 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.knowledge_group_members" in out
     # the rows person erasures left outside their reach whose key names the user
     assert "loom.speaker_outside_rows" in out
-    assert len(out) == 125
+    # the staging rows of the vector index builds that copied the user's vectors, each
+    # document graph table that can hold them, the memory chunk index's copies of the
+    # user's chunk vectors, the memory coded copies, and the conversation and entity
+    # graphs, whose rows carry a user; the code graph's do not
+    assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
+    assert {"loom.memory_chunk_vectors", "loom.memory_chunk_vectors_staging"} <= set(out)
+    assert {"loom.memory_ivf", "loom.memory_chunk_ivf"} <= set(out)
+    # the shared proven queries the user wrote, and their history
+    assert set(steps_proven.PROVEN_RESIDUE) <= set(out)
+    # the answers the user asked or whose audience is the user alone, and the user's labels
+    assert "loom.answer_feedback" in out
+    assert {"loom.chunk_vectors_2", "loom.chunk_vectors_3", "loom.chunk_vectors_4"} <= set(out)
+    assert {"loom.conversations_hnsw", "loom.entities_hnsw_staging"} <= set(out)
+    assert "loom.code_hnsw" not in out
+    # the publication requests that name the user, as their person or as one of the people
+    # they ask
+    assert "loom.publication_requests" in out
+    assert "loom.vector_access_sets" not in out  # a set row names no one
+    assert len(out) == 144
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
     # Each count is the user's, but the principals', which find any writer's memories by the
-    # user's spellings.
+    # user's spellings, and the proven queries', which find the user's records by them.
     for sql, params in ch.query_one_calls:
         if "verified_by" in sql:
             assert params == {"org": "o", "spellings": ["alice"]}
         else:
             assert params["uid"] == "alice"
+    proven = [p for sql, p in ch.read_calls if "memory_type = 'proven_query'" in sql]
+    assert proven == [{"org": "o", "spellings": ["alice"]}] * len(steps_proven.PROVEN_TABLES)
 
 
 def test_census_propagates_a_read_error() -> None:

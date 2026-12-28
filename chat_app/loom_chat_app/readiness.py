@@ -134,6 +134,9 @@ class State:
     # The last count of each group an audience names; one missing or unchecked counts as
     # incomplete.
     groups: Mapping[str, GroupState] = field(default_factory=dict)
+    # How long the turn that has waited longest for a slot has waited; 0 when the store
+    # was not read.
+    slot_wait_s: float = 0.0
 
     @property
     def ready(self) -> bool:
@@ -247,7 +250,7 @@ class Readiness:
         self._adapter = adapter
         self._clock = clock
         self._interval_s = cfg.readiness.check_interval_s
-        self._answer_set = tuple(dict.fromkeys((cfg.loom.namespace, *cfg.loom.namespaces)))
+        self._answer_set = cfg.loom.answer_set
         self._ask_fields = (*ASK_FIELDS, "namespaces") if cfg.loom.namespaces else ASK_FIELDS
         self._state: State | None = None
         self._warned_on = ""  # the UTC day the warnings were last logged
@@ -356,9 +359,18 @@ class Readiness:
         self._alerts = await self._audience_read() if owned else None
         public, groups = self._alerts or ([], {})
         warnings = (*self._token_warnings(p), *self._audience_warnings(public, groups))
-        state = State(now, failures, warnings, self._answer_set, groups)
+        wait = await self._slot_wait() if owned else 0.0
+        state = State(now, failures, warnings, self._answer_set, groups, wait)
         self._report(state, p)
         return state
+
+    async def _slot_wait(self) -> float:
+        """The longest wait for a slot, which the status command reads; 0 when the store
+        cannot be read, as the store check then fails the pass."""
+        try:
+            return await self._store.slot_wait()
+        except StoreUnavailable:
+            return 0.0
 
     async def _audience_read(self) -> tuple[list[str], dict[str, GroupState]] | None:
         """The map's conversations found public and each group's count, as stored; None

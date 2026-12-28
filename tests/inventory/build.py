@@ -112,6 +112,9 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/contracts/", "http-contract"),
     ("tests/fuzz/", "identity-testing"),
     ("tests/mutation/", "identity-testing"),
+    # the pinned MCP conformance suite's baseline for each revision `/mcp` serves, and
+    # the OAuth client its issuer scenarios run
+    ("tests/conformance/mcp/", "mcp-conformance"),
     ("tests/analyzer/cases/", "analyzer-cases"),
     ("tests/analyzer/", "analyzer"),
     ("tests/code_lanes/", "code-lanes"),
