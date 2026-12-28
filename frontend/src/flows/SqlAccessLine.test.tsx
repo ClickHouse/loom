@@ -193,7 +193,7 @@ describe("SQL read access", () => {
     render(<Browse />);
     await userEvent.click(await screen.findByRole("button", { name: `Actions for ${NS}` }, WAIT));
     const menu = await screen.findByRole("menu", undefined, WAIT);
-    // A viewer's Settings opens read-only and has no SQL line, so the menu offers both.
+    // Settings opens read-only for a viewer; the menu also opens the SQL line on its own.
     expect(within(menu).getByRole("menuitem", { name: "Settings" })).toBeInTheDocument();
     await userEvent.click(within(menu).getByRole("menuitem", { name: "SQL read access" }));
     const dialog = await screen.findByRole("dialog", { name: `SQL read access · ${NS}` }, WAIT);
