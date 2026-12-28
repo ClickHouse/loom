@@ -23,7 +23,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times
 from scripts.gates.testsupport.fault_gate.oracle import Write
 from scripts.gates.testsupport.fault_gate.workload import Workload
-from server.cli.journal_replay import PG_JOURNAL_RESTORED, REISSUE
+from server.cli.journal_replay import NO_STORE, PG_JOURNAL_RESTORED
 
 
 def _write(n: int, sent: float, status: int) -> Write:
@@ -76,12 +76,12 @@ async def test_the_late_send_check_reads_each_replica_off_the_loop() -> None:
     assert [(v.invariant, v.ref) for v in runner.violations] == [("F2", "replica 2")]
 
 
-@pytest.mark.parametrize("reasons", [[], [PG_JOURNAL_RESTORED], [PG_JOURNAL_RESTORED, REISSUE]])
+@pytest.mark.parametrize("reasons", [[], [PG_JOURNAL_RESTORED], [NO_STORE]])
 async def test_the_reconcile_may_miss_its_target_only_for_the_journal_in_postgres(
     reasons: list[str], tmp_path: Path
 ) -> None:
     """`loom reconcile` exits 3 for a journal the failover may have cut, and also for a
-    removal it could not make again, which fails the run."""
+    deployment with no journal, which fails the run."""
     ran: list[tuple[str, ...]] = []
 
     def loom(*args: str, timeout: float, passes: tuple[int, ...]) -> str:
@@ -94,7 +94,7 @@ async def test_the_reconcile_may_miss_its_target_only_for_the_journal_in_postgre
 
     runner = Runner(cast(Any, SimpleNamespace(out=tmp_path, loom=loom)), cast(Workload, None), 0)
     runner.phase, runner.point = "F1b", "2026-01-01T00:00:00Z"
-    if REISSUE in reasons:
+    if NO_STORE in reasons:
         with pytest.raises(GateError, match="dry-run missed the recovery target"):
             await runner.reconcile()
         return

@@ -1829,11 +1829,11 @@ Where a mode documents a weaker guarantee, its profile checks that bound instead
 census row names it. A ClickHouse-only lease is a KeeperMap key with no fencing token, so a
 statement its deposed holder sent still lands (`server/core/leases.py`). After the takeover
 the gate releases the held statements and judges the other checks, not the stale-term one.
-The local deployments keep the governance journal in Postgres, so the reconcile after a
+The `postgres` profile keeps the governance journal in Postgres, so the reconcile after its
 failover passes with exit 3: it cannot show which removals the failover lost ([after a
 Postgres failover](../operations/backup-and-recovery.md#after-a-postgres-failover)). The gate
-takes that one reason, since the oracle finds the rows of a removal that was lost, and fails
-on any other.
+takes that one reason and fails on any other. The oracle judges the removals itself, but for
+a deleted key that a later write set again.
 
 A run also fails on a phase past its budget or when the host's memory use, sampled every
 five seconds, peaks above 12 GB. It reports, not gates, each fault's stop time and 5xx
