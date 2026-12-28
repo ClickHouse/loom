@@ -472,12 +472,36 @@ async def test_a_purge_under_the_callers_lease_erases_without_taking_it_again(
     takes that lease again, which would wait for the caller itself, or erases the links of
     a key taken again since its rows were read."""
     gone = "decision:" + "c" * 32
-    assert await app.erase_purged("acme", "team", [gone], {gone: "m-gone"}, leased=True) == [gone]
+    erased = await app.erase_purged("acme", "team", [gone], {gone: "m-gone"}, leased={"m-gone"})
+    assert erased == [gone]
     assert lineage.leases == [] and [s for _o, s, _w, _e in lineage.sent] == [[]]
     lineage.sent.clear()
     lineage.heads[("team", gone)] = _row(memory_key=gone, memory_id="m-new")
-    assert await app.erase_purged("acme", "team", [gone], {gone: "m-old"}, leased=True) == []
+    assert await app.erase_purged("acme", "team", [gone], {gone: "m-old"}, leased={"m-old"}) == []
     assert lineage.sent == [] and lineage.leases == []
+
+
+async def test_a_holder_whose_lease_the_caller_holds_drops_its_link_under_it(
+    lineage: _Lineage,
+) -> None:
+    """Fails when a purge sends the set of a decision holding a link to the purged one by
+    taking that decision's lease while its caller holds it (another decision of the same
+    move), which would wait for the caller itself and leave the link; or takes the lease
+    of a holder the caller does not hold no more."""
+    gone = "decision:" + "c" * 32
+    holder = decision_address("team", KEY)
+    lineage.holders = [("team", holder)]
+    lineage.scope = [("restates", holder, decision_address("team", gone))]
+    erased = await app.erase_purged(
+        "acme", "team", [gone], {gone: "m-gone"}, leased={"m-gone", M_ROW}
+    )
+    assert erased == [gone] and lineage.leases == []
+    relinked = lineage.sent[-1]
+    assert relinked[0].owner_uri == holder and relinked[3]
+    assert [link.relation for link in relinked[1]] == ["decided_in"]
+    lineage.sent.clear()
+    assert await app.erase_purged("acme", "team", [gone], {gone: "m-gone"}, leased={"m-gone"})
+    assert lineage.leases == [M_ROW]
 
 
 async def test_a_holders_set_not_sent_is_logged_and_the_purge_goes_on(

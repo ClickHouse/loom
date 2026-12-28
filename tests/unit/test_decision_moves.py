@@ -19,6 +19,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.core.errors import OverloadedError
+from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision, decision_lineage, decision_moves, decision_purge, records
 from server.memory.domain.decision_lineage_links import ScopeLink
@@ -92,8 +93,9 @@ class _World:
     head (`head`, re-read under the lease as `head_later` when set), the target's
     (`there`), the versions and memory ids each side holds, whether the target holds the
     copy's edges, the copies that write short (`short`), the purge calls before a key is
-    confirmed, the head versions a purge finds moved (on its first call, `moved_first`, or
-    a later one, `moved_later`), whether the link set is sent, the target's blacklist
+    confirmed, at the source and at the target (`undo_confirmed_after`), the head versions
+    a purge finds moved (on its first call, `moved_first`, or a later one, `moved_later`),
+    whether the link set is sent and each key's set (`sets`), the target's blacklist
     refuses the decision, and, under Postgres, the versions only the journal holds."""
 
     log: list[tuple[Any, ...]] = field(default_factory=list)
@@ -104,12 +106,15 @@ class _World:
     there: Any = None
     confirmed_after: int = 0  # purge calls before a key is confirmed
     purges: int = 0
+    undo_confirmed_after: int = 0  # the same, of a copy's removal at the target
+    undos: int = 0
     moved_first: bool = False
     moved_later: bool = False
     copy_fails: BaseException | None = None
     short: list[str] = field(default_factory=list)
     edges_short: bool = False
     links_sent: bool = True
+    sets: dict[str, list[ScopeLink]] = field(default_factory=dict)
     blacklisted: bool = False
     pg: bool = False
     journal_only: list[int] = field(default_factory=list)
@@ -135,7 +140,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             return {k: w.there for k in keys if w.there is not None}
         reads[namespace] = reads.get(namespace, 0) + 1
         head = w.head_later if w.head_later is not None and reads[namespace] > 1 else w.head
-        return {k: head for k in keys if head is not None}
+        if head is None:
+            return {}
+        return {k: SimpleNamespace(**(vars(head) | {"memory_key": k})) for k in keys}
 
     async def copied_keys(org: str, keys: Any, **kw: Any) -> set[str]:
         assert (kw["from_namespace"], kw["to_namespace"]) == (MIRROR, COLLECTION)
@@ -225,6 +232,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
         async def send(self, **kw: Any) -> list[Any]:
             w.log.append(("links", self.namespace, list(kw.get("add", ()))))
+            w.sets[self.memory_key] = list(kw.get("add", ()))
             if not w.links_sent:
                 raise OverloadedError("the decision changed since its lease was taken")
             return []
@@ -232,7 +240,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
         namespaces = sorted({k[0] for k in keys})
         if namespaces == [COLLECTION]:
+            w.undos += 1
             w.log.append(("undo", [k[4] for k in keys]))
+            if w.undos <= w.undo_confirmed_after:
+                return []
+            # Confirmed: nothing of the copy is left, its history and edges included.
+            w.target_versions, w.target_edges, w.records_there = [], False, False
             return list(keys)
         w.purges += 1
         w.log.append(("purge", namespaces, kw["cause"], kw.get("held_at")))
@@ -244,6 +257,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         if namespace == COLLECTION:
             return {k: {ID} for k in keys if w.target_versions or w.target_edges}
         return {k: {ID} for k in keys}
+
+    async def edges_of(org: str, keys: list[Any], **_: Any) -> dict[Any, list[LineageEdge]]:
+        assert {k[0] for k in keys} == {COLLECTION}
+        there = _row(namespace=COLLECTION)
+        return {k: [_edge(there)] for k in keys if w.target_edges}
 
     async def record_ids(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
         if namespace == COLLECTION and not w.records_there:
@@ -279,6 +297,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(m.decision_purge, "purge_keys", purge_keys)
     monkeypatch.setattr(m.purge_store, "incarnations", ids_of)
     monkeypatch.setattr(m.purge_store, "record_ids", record_ids)
+    monkeypatch.setattr(m.decision_sources, "edges_of_decisions", edges_of)
     monkeypatch.setattr(m.asyncio, "sleep", no_sleep)
     return w
 
@@ -350,7 +369,7 @@ def test_a_repeat_after_a_failed_purge_copies_only_what_is_missing(world: _World
     """Fails when a purge that raised is taken for one whose deletes never ran, which would
     remove the copy while the source may be gone, or when the move repeated after it
     inserts a version the target already holds or does not finish the purge."""
-    world.target_versions = [40]
+    world.target_versions, world.there = [40], _row(namespace=COLLECTION, version=40)
 
     async def failing(org: str, keys: list[Any], **kw: Any) -> list[Any]:
         raise RuntimeError("the store refused a delete")
@@ -376,7 +395,9 @@ def test_a_purge_not_confirmed_is_asked_again_then_named(
     assert world.purges == 3
     world.log.clear()
     world.purges, world.confirmed_after = 0, 99
-    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", 0.0)
+    world.there = _row(namespace=COLLECTION)
+    # Room for the lease, none for a second call after the first wait.
+    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", 0.45)
     assert _move() == decision_moves.Moved(KEY, "purging")
     assert world.purges == 1
     assert not {"audit", "undo"} & set(_names(world))
@@ -479,6 +500,69 @@ def test_a_head_moved_after_the_deletes_ran_keeps_the_copy(world: _World) -> Non
     assert "undo" not in _names(world)
 
 
+def test_a_removal_not_confirmed_at_first_is_asked_again(world: _World) -> None:
+    """Fails when the removal of a copy a stopped move left is asked once: its first call
+    seldom confirms, as the history's delete is never awaited, so the copy's edges would
+    stay live and its link set sent, for a key the target holds no row of."""
+    world.links_sent, world.undo_confirmed_after = False, 1
+    assert _move() == decision_moves.Moved(KEY, "busy")
+    assert world.log[-3:] == [("undo", [KEY]), ("undo", [KEY]), ("released", ID)]
+    assert not world.target_edges
+
+
+def test_a_removed_copys_history_still_being_deleted_leaves_the_key_busy(
+    world: _World,
+) -> None:
+    """Fails when a move writes over a copy whose removal still deletes its history at the
+    target: the version copy would take the versions that history lists for copied, the
+    target would hold no row of them, and the source's purge would leave the decision
+    nowhere."""
+    world.target_versions = [40, 41, 42]
+    assert _move() == decision_moves.Moved(KEY, "busy")
+    assert _names(world) == ["lease", "released"]
+
+
+def test_a_move_past_its_budget_takes_no_lease(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a move waits for another lease once its budget is spent, which a
+    widening of many keys a second holder holds would wait for each in turn."""
+    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", -1.0)
+    assert _move() == decision_moves.Moved(KEY, "later")
+    assert world.log == []
+
+
+def test_a_link_between_two_decisions_of_one_move_names_where_they_land(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a moved decision's link to another decision of the same move keeps that
+    decision's address in the source, which its purge erases, so the link would be lost;
+    or when a link to a decision that does not move is rewritten."""
+    other = "decision:fedcba9876543210~0123456789abcdef"
+
+    async def scope_links(org: str, namespace: str, memory_key: str) -> list[ScopeLink]:
+        to = other if memory_key == KEY else KEY
+        return [ScopeLink("restates", decision_address(MIRROR, to)), LINK]
+
+    monkeypatch.setattr(decision_moves.decision_lineage_links, "scope_links", scope_links)
+    world.there = _row(namespace=COLLECTION)
+    got = asyncio.run(
+        decision_moves._move_keys(
+            ORG,
+            [KEY, other],
+            from_store=MIRROR,
+            to_store=COLLECTION,
+            set_keys=decision_moves.WIDENED,
+            until=FOREVER,
+        )
+    )
+    assert got == {KEY: "", other: ""}
+    assert world.sets == {
+        KEY: [ScopeLink("restates", decision_address(COLLECTION, other)), LINK],
+        other: [ScopeLink("restates", decision_address(COLLECTION, KEY)), LINK],
+    }
+
+
 def test_a_decision_rewritten_before_its_lease_is_busy(world: _World) -> None:
     """Fails when a move copies a decision whose row was replaced (another memory id)
     between its read and its lease, under a lease that no longer covers it."""
@@ -513,15 +597,32 @@ def test_a_gone_decision_is_not_moved(world: _World) -> None:
     assert ("purge", [MIRROR], "moved", None) in world.log
 
 
+def test_edges_a_removed_copy_left_are_no_landed_copy(world: _World) -> None:
+    """Fails when the edges a copy's removal left at the target, with no head there, are
+    taken for a landed copy, which would report a move that never happened, or when that
+    removal is not finished: the key is `purging` until it is confirmed, then `gone`."""
+    world.head, world.target_edges = None, True
+    world.undo_confirmed_after = 99
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decision_moves, "PURGE_WAIT_S", 0.45)
+        assert _move() == decision_moves.Moved(KEY, "purging")
+    world.log.clear()
+    world.undo_confirmed_after = 0
+    assert _move() == decision_moves.Moved(KEY, "gone")
+    assert world.log == [("undo", [KEY])]
+
+
 @dataclass
 class _Lineage:
-    """Rows, edges, records and content authors of the source's decisions."""
+    """Rows, edges, records and content authors of the source's decisions, and the
+    collection's heads and edges."""
 
     rows: dict[str, Any] = field(default_factory=dict)
     edges: dict[str, list[LineageEdge]] = field(default_factory=dict)
     authors: dict[str, str] = field(default_factory=dict)
     records: dict[str, str] = field(default_factory=dict)
-    there: dict[str, Any] = field(default_factory=dict)  # the collection's heads
+    there: dict[str, Any] = field(default_factory=dict)
+    there_edges: dict[str, list[LineageEdge]] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -544,7 +645,8 @@ def lineage(monkeypatch: pytest.MonkeyPatch) -> _Lineage:
         return {i: r for i, r in rows.items() if r.tombstoned_at is None}
 
     async def edges_of(org: str, keys: list[Any], **_: Any) -> dict[Any, list[LineageEdge]]:
-        return {k: held.edges.get(k[4], []) for k in keys}
+        stored = {MIRROR: held.edges, COLLECTION: held.there_edges}
+        return {k: stored[k[0]].get(k[4], []) for k in keys}
 
     async def versions(org: str, namespace: str, keys: list[str]) -> dict[str, list]:
         return {
@@ -628,6 +730,7 @@ class _Widening:
     left: dict[str, str] = field(default_factory=dict)
     there: dict[str, set[str]] = field(default_factory=dict)
     busy: set[str] = field(default_factory=set)  # memory ids whose lease another holds
+    unconfirmed: bool = False  # a copy's removal is not confirmed
 
 
 @pytest.fixture
@@ -682,7 +785,7 @@ def widening(lineage: _Lineage, monkeypatch: pytest.MonkeyPatch) -> _Widening:
     async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
         w.log.append(("undo", sorted({k[0] for k in keys}), [k[4] for k in keys]))
         w.log.append(("at", kw["held_at"]))
-        return list(keys)
+        return [] if w.unconfirmed else list(keys)
 
     from server.memory.app import handlers, kind_records
 
@@ -777,7 +880,8 @@ def test_a_copy_left_behind_is_removed_only_under_its_lease_and_never_over_a_new
         "shared": _row("shared", memory_id="id-shared", namespace=COLLECTION, version=6),
     }
     widening.busy = {"id-mined"}
-    _widen()
+    # The decision whose copy is left does not retire: its edges find the copy again.
+    assert _widen() == decision_moves.Widened(left={"mined": "purging"})
     strays = [e for e in widening.log if e[0] in ("undo", "at")]
     assert strays == [("undo", [COLLECTION], ["deleted"]), ("at", {"deleted": 4})]
 
@@ -813,6 +917,95 @@ def test_a_widening_moves_a_purge_at_a_time(
     assert got == decision_moves.Widened(moved=["edited-0", "edited-2"], left={"edited-1": "busy"})
 
 
+def test_a_copy_whose_removal_is_not_confirmed_keeps_its_decision_from_retiring(
+    lineage: _Lineage, widening: _Widening, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decision whose copy in the collection was not yet removed retires,
+    which drops the edges the next widening would find it, and so the copy, by; or when
+    the key is not named `purging`."""
+    _decision(lineage, "mined", author=SYNC_WORKER_ACTOR)
+    widening.there = {"mined": {"id-mined"}}
+    widening.unconfirmed = True
+    monkeypatch.setattr(decision_moves, "WIDEN_BUDGET_S", 0.45)
+    assert _widen() == decision_moves.Widened(left={"mined": "purging"})
+    assert "delete" not in {e[0] for e in widening.log}
+
+
+def test_a_copy_whose_rows_went_before_its_edges_is_found_by_them(
+    lineage: _Lineage, widening: _Widening
+) -> None:
+    """Fails when the copy a removal left with its rows gone and its edges still live is
+    not found and removed again, which would leave the decision's quotes live in the
+    collection with no row; or when a collection decision whose live edges carry another
+    memory id, a move of an earlier decision at the key, is taken for one."""
+    mined = _decision(lineage, "mined", author=SYNC_WORKER_ACTOR)
+    earlier = _decision(lineage, "earlier", author=SYNC_WORKER_ACTOR)
+    lineage.there_edges = {
+        "mined": [_edge(_row("mined", namespace=COLLECTION, memory_id=mined.memory_id))],
+        "earlier": [_edge(_row("earlier", namespace=COLLECTION, memory_id="an-earlier-id"))],
+    }
+    assert earlier.memory_id != "an-earlier-id"
+    got = _widen()
+    assert [e for e in widening.log if e[0] == "undo"] == [("undo", [COLLECTION], ["mined"])]
+    assert got.retired == ["earlier", "mined"]
+
+
+@pytest.mark.parametrize("since", ["placed", "deleted"])
+def test_a_decision_that_changed_between_the_read_and_the_lease_stays(
+    lineage: _Lineage, monkeypatch: pytest.MonkeyPatch, since: str
+) -> None:
+    """Fails when a widening moves a decision it does not judge again under the review
+    lease it moves it under: one another source's item gained an edge on since the
+    widening read it would move with that source's quotes, and one a person deleted would
+    move too; or when such a decision is named as left for a later assignment to move."""
+    edited = _decision(lineage, "edited", author="user:alice")
+    m = decision_moves
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, memory_id: str, **_: Any) -> AsyncIterator[None]:
+        if since == "placed":
+            lineage.edges["edited"].append(_edge(edited, "other.md", source_name="other"))
+        else:
+            lineage.rows["edited"] = _row("edited", memory_id=edited.memory_id, tombstoned_at="x")
+        yield
+
+    async def opened() -> bool:
+        return True
+
+    async def ensure(org: str, namespace: str, spec: Any) -> None:
+        return None
+
+    async def copied(*_: Any, **__: Any) -> Any:
+        raise AssertionError("copied")
+
+    from server.memory.app import kind_records
+
+    monkeypatch.setattr(m.decision_gates, "scope_ready", opened)
+    monkeypatch.setattr(m, "review_lease", lease)
+    monkeypatch.setattr(kind_records, "ensure_kind_schema", ensure)
+    monkeypatch.setattr(m, "_write_target", copied)
+    assert _widen() == decision_moves.Widened()
+
+
+def test_a_decision_no_longer_served_when_its_retire_reads_it_is_not_left(
+    lineage: _Lineage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decision the cascade retired between the widening's read and its
+    retire's lease is named left, for a later assignment to move, when nothing of it
+    remains to retire or move."""
+    mined = _decision(lineage, "mined", author=SYNC_WORKER_ACTOR)
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, memory_id: str, **_: Any) -> AsyncIterator[None]:
+        lineage.rows["mined"] = _row("mined", memory_id=mined.memory_id, tombstoned_at="x")
+        yield
+
+    monkeypatch.setattr(decision_moves, "review_lease", lease)
+    judged = asyncio.run(decision_moves._judge(ORG, MIRROR, SOURCE, ["mined"]))
+    got = asyncio.run(decision_moves._retire_judged(ORG, MIRROR, SOURCE, judged, until=FOREVER))
+    assert got == ([], {})
+
+
 def test_a_retire_whose_delete_raises_writes_the_edges_back(
     lineage: _Lineage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -835,9 +1028,6 @@ def test_a_retire_whose_delete_raises_writes_the_edges_back(
     async def delete(inp: Any) -> Any:
         raise OverloadedError("the key's lock is busy", retry_after_s=1)
 
-    async def head(org: str, namespace: str, memory_key: str) -> Any:
-        return lineage.rows[memory_key]
-
     from server.memory.app import handlers
 
     m = decision_moves
@@ -845,7 +1035,6 @@ def test_a_retire_whose_delete_raises_writes_the_edges_back(
     monkeypatch.setattr(m.decision_sources, "drop_edges", drop)
     monkeypatch.setattr(m.decision_sources, "write_edges", write_back)
     monkeypatch.setattr(handlers, "handle_memory_delete_version", delete)
-    monkeypatch.setattr(m.decision_lineage_links, "head", head)
     judged = asyncio.run(m._judge(ORG, MIRROR, SOURCE, ["mined"]))
     retired, others = asyncio.run(m._retire_judged(ORG, MIRROR, SOURCE, judged, until=FOREVER))
     assert (retired, others, written) == ([], {"mined": "left"}, [["mined"]])
