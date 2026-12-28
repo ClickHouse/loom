@@ -100,4 +100,5 @@ EXPORTS: Final[Mapping[str, str]] = {
     "memory.export_evidence": "answers memory rows by the bulk rule and stores nothing",
     "namespace.export_ontology": "answers the namespace's ontology and stores nothing",
     "namespace.snapshot": "stores the snapshot's counts; its rows go to the caller alone",
+    "org.export_ontology": "answers the org layer's ontology and stores nothing",
 }
