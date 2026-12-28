@@ -164,8 +164,8 @@ async def run_phase(
     src: KnowledgeSource, state: Mapping[str, str], run: Pass, turn: TurnResult
 ) -> None:
     """The source's revalidation pass, the last phase of its turn that reads its items
-    upstream, from the sync state `state` the turn started on: hand up to the setting's count of due
-    copies to the kind's revalidator, and record the rotation in `turn.kind_state`.
+    upstream, from the sync state `state` the turn started on: hand up to the setting's
+    count of due copies to the kind's revalidator, and record the rotation in `turn.kind_state`.
     Nothing runs for a kind with no revalidator, for a source it does not read, with the
     setting at 0, for a mirrored source, after a turn that does not end ok or once the
     pass's bounds are reached. A failure records the pass as `error` and leaves the

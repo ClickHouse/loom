@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -150,23 +151,32 @@ def test_a_budget_store_outage_during_the_pass_leaves_the_turn_ok(
     assert world.upserts == 3  # the turn's own writes; the pass wrote none
 
 
-def test_the_tenant_is_asked_until_the_turns_end(
+def test_the_tenant_question_has_the_turns_deadline(
     world: _Store, pages: _PageChanges, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The question waits for the budget as long as the turn does, not only until the pass
-    stops starting work: a turn cut there still learns its tenant."""
+    """The question waits for the budget until the deadline of the turn's own draws, not
+    only until the pass stops starting work."""
+    opened: list[upstream_draw.DrawScope] = []
     asked: list[upstream_draw.DrawScope | None] = []
+    sync_scope = source_draw.sync_scope
+
+    @contextmanager
+    def recorded(src: KnowledgeSource, **kw: Any) -> Iterator[upstream_draw.DrawScope]:
+        with sync_scope(src, **kw) as scope:
+            opened.append(scope)
+            yield scope
 
     async def shared_tenant(src: KnowledgeSource, *, deadline: float) -> str:
         asked.append(upstream_draw.current())
         return ""
 
+    monkeypatch.setattr(source_draw, "sync_scope", recorded)
     monkeypatch.setattr(source_covering, "shared_tenant", shared_tenant)
     _run()
-    [question], [revalidation_pass] = asked, pages.scopes
-    assert question is not None and revalidation_pass is not None
-    assert question is not revalidation_pass
-    assert question.deadline == revalidation_pass.deadline
+    turn, revalidation_pass, question = opened
+    assert asked == [question] and pages.scopes == [revalidation_pass]
+    assert question is not turn and turn.deadline is not None
+    assert question.deadline == turn.deadline
 
 
 def test_a_turn_that_failed_runs_no_pass(world: _Store, pages: _PageChanges) -> None:
