@@ -1454,6 +1454,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                     "private_candidates_visible_in",
                     "reach",
                     "reviews_for",
+                    "writes_target",
                 }:
                     continue  # fmt: skip
                 for kw in call.keywords:
@@ -1655,6 +1656,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A read's label view lists the lapsed removals Loom finds itself: one whose
         # namespace's reach cannot be read is left out, and the row is served whole.
         ("server/memory/app/labels.py", "view_of", never),
+        # A read's label view is served either way; the writer check of a row's target picks
+        # whether it offers Publish and Share, which a check that cannot be read leaves off.
+        ("server/memory/app/disclosure.py", "row_facts", never),
         # A declassify's role checks, a dropped namespace, the readers of a target's
         # Declared complete writes and the namespaces a list names: a refusal or a hidden
         # name an unread grant decided marks the request the server's.

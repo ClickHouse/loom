@@ -11,6 +11,7 @@ import {
   pickerGroups,
   preselected,
   readNames,
+  shownNames,
   titlesOf,
 } from "./answerSet";
 import { homeKind, overLimit } from "./answerSetWords";
@@ -225,6 +226,20 @@ describe("filtered", () => {
 
   it("keeps every group for an empty query", () => {
     expect(filtered(groups, "  ", titles)).toEqual(groups);
+  });
+});
+
+describe("shownNames", () => {
+  const names = ["a", "b", "c", "d", "e"];
+
+  it("keeps the first names and counts the others left out", () => {
+    expect(shownNames(names, new Set(), 2)).toEqual({ names: ["a", "b"], more: 3 });
+    expect(shownNames(names, new Set(), 9)).toEqual({ names, more: 0 });
+  });
+
+  it("keeps every checked name besides the first others, in their order", () => {
+    expect(shownNames(names, new Set(["d"]), 2)).toEqual({ names: ["a", "b", "d"], more: 2 });
+    expect(shownNames(names, new Set(["a", "e"]), 1)).toEqual({ names: ["a", "b", "e"], more: 2 });
   });
 });
 

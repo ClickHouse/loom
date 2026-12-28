@@ -21,7 +21,7 @@ from server.core import label_scope, per_item_scope
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from tests.analyzer.cases import legs, planes, search
-from tests.analyzer.cases._common import NARROWING, NS, ORG, label_for
+from tests.analyzer.cases._common import NARROWING, NS, ORG, label_for, rows_by_substring
 from tests.analyzer.corpus import Case, Drive, RecordingCH
 
 FORMS = ("unheld", "unread")
@@ -155,6 +155,33 @@ async def _by_id(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.live_heads(ORG, ids, strong=True, ch=ch)
 
 
+async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The writer and key of each active record a record read asks, whose memory row it
+    judges the record by, then that row's label columns: read only under a scope that
+    leaves rows out, which no handler case drives the record reads under."""
+    from server.memory.store import record_query
+
+    await record_query.hidden_records(ORG, NS, [_RECORD_ID], ch=ch)
+
+
+_RECORD_ID = "00000000-0000-4000-8000-000000000002"
+# One active record with a key, so its writer's row is read.
+_RECORD_WRITERS = rows_by_substring(
+    {
+        "identity_agent, user_id, session_id, memory_key": [
+            {
+                "rid": _RECORD_ID,
+                "namespace": NS,
+                "identity_agent": "bot",
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+            }
+        ]
+    }
+)
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -187,5 +214,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("label.by_id", "server.memory.store.reads", _under_forms(_by_id), {"label": FORMS})
+    )
+    out.append(
+        Case(
+            "label.record_writers",
+            "server.memory.store.record_query",
+            _under_forms(_record_writers),
+            {"label": FORMS},
+            _RECORD_WRITERS,
+        )
     )
     return out

@@ -1782,6 +1782,10 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "own.refs": "the identity column and scope the view's definition names",
         "others.refs": "the identity column and scope the view's definition names",
     },
+    "memory.chain": {
+        "edges": "the links between the shown nodes, each naming two of them",
+        "suggested": "the pending suggestions about the shown nodes, apart from the path",
+    },
     "facts.traverse": {
         "hubs": "the entities the walk reported but did not expand",
         "identity": _IDENTITY,
