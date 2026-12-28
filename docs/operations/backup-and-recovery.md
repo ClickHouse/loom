@@ -2089,7 +2089,8 @@ The run lists for the operator (`re-issue`):
   lasts, until a run replays or requeues it or the ledger drops it, when it holds another
   label reach plan than the later request's, and under the Postgres authority when the
   erasure's ledger row lists shared copies for its ClickHouse steps or, for a user
-  erasure, when it pins no person hash. A hold covers documents alone, so a redaction or a
+  erasure, when it pins no person hash. The row of a speaker erasure, which refuses no
+  memory intake, stays `failed` too. A hold covers documents alone, so a redaction or a
   clear runs;
 - an erasure with no receipt whose request record was committed 88 days or more before the
   run started, five for a session erasure: a day after the run the recovery worker resumes
