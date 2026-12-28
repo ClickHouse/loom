@@ -471,20 +471,22 @@ flowchart LR
 
 Lanes help because a lane waits on ClickHouse round trips, not CPU.
 
-**A commit the walk reaches late.** The [heal](#reconciliation) and the re-chunk write at
-head while the walk can be behind it, so a walked commit keeps the live row of each file a
-descendant of that commit wrote, by ancestry in the mirror (`newer_content.newer_paths`).
-Such a file counts as done and gets the commit's risk refresh. A dependent of the commit
-that a newer commit wrote is queued for the drain, which re-resolves it at the head. The
-commit's context pack lists none of a kept file's symbols and counts the files it leaves out
-(`loom code repack` rebuilds packs from the index). A review brief or a merged pull
-request's change diagram counts a changed file in a language the call graph is built for
-whose rows hold another blob than the file at the commit it reads them at as drifted and is
-not kept, so a read after the rows catch up builds it again. A tombstone keeps the commit
-that wrote the file, so a walked commit that changed a file a later commit deleted writes it
-live again, until the walk reaches the delete or the reconcile retires it. The pass counts
-the files and dependents it kept as `kept_newer_files`, `kept_newer_deletes` and
-`kept_newer_dependents`.
+**A commit the walk reaches late.** The [heal](#reconciliation), the re-chunk and the
+backfill write at head while the walk can be behind it, so a walked commit keeps the live
+row of each file a descendant of that commit wrote, by ancestry in the mirror
+(`newer_content.newer_paths`). Such a file counts as done and gets the commit's risk
+refresh. A dependent of the commit that a newer commit wrote is queued for the drain, which
+re-resolves it at the head; the heal's dependents step runs at the head and asks nothing.
+The commit's context pack lists none of a kept file's symbols and counts the files it leaves
+out, so a re-walk after `code.reindex` moves the watermark back writes such packs over
+complete ones (`loom code repack` rebuilds packs from the index). A review brief and a
+merged pull request's change diagram read the rows of the changed source files at one
+commit. A file whose rows hold another blob than the file at that commit is drifted, and
+what was built over it is not kept, so a read after the rows catch up builds it again. A
+tombstone keeps the commit that wrote the file, so a walked commit that changed a file a
+later commit deleted writes it live again, until the walk reaches the delete or the
+reconcile retires it. The pass counts the files and dependents it kept as
+`kept_newer_files`, `kept_newer_deletes` and `kept_newer_dependents`.
 
 **Admission.** A file is refused before parsing when it matches the denylist
 (`code/app/index/denylist.py`, `LOOM_CODE_INGEST_EXCLUDE`,

@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.code.app.index.denylist import default_denylist
 from server.code.app.index.gitrepo import BlobTooLarge
@@ -25,6 +25,16 @@ logger = logging.getLogger("loom.workers.code_ingest")
 # A review brief cut short during a merge is built on its first read.
 # not a setting: a stuck read must not hold the commit's lane and git_head past the pass
 _BRIEF_SECONDS = 60.0
+
+
+class CommitFiles(NamedTuple):
+    """What `_ingest_commit_files` did with the commit's files."""
+
+    changed_paths: list[str]  # the risk refresh's
+    changed_symbols: list[dict[str, Any]]  # of the files it wrote, for the pack
+    file_stats: list[Any]  # the commit's name-table delta
+    done: int  # how many of the commit's files are durable
+    kept: int  # files, deletes aside, it kept because a newer commit wrote them
 
 
 async def _ingest_commit(
@@ -103,7 +113,7 @@ async def _ingest_commit(
                 fail=True,
             )
             owed = {}
-    changed_paths, changed_symbols, file_stats, done, kept = await _ingest_commit_files(
+    files = await _ingest_commit_files(
         repo,
         org,
         ns,
@@ -140,10 +150,10 @@ async def _ingest_commit(
             result=result,
         )
     await _refresh_unit_risk(
-        repo, org, ns, embedder.model_name, sha, changed_paths, file_stats, result
+        repo, org, ns, embedder.model_name, sha, files.changed_paths, files.file_stats, result
     )
-    if done < len(entries):
-        return done  # This slice's files and dependents are durable
+    if files.done < len(entries):
+        return files.done  # This slice's files and dependents are durable
     # The pack names every file of the commit, whichever slice ingested it.
     changed_paths = [e.path for e in entries]
 
@@ -162,8 +172,9 @@ async def _ingest_commit(
             title=subject,
             commit_sha=sha,
             changed_paths=changed_paths,
-            changed_symbols=changed_symbols,
-            unlisted_files=kept,
+            changed_symbols=files.changed_symbols,
+            # the symbols of the files an earlier pass wrote, and of those this one kept
+            unlisted_files=sum(1 for e in entries[:skip] if e.status != "D") + files.kept,
         )
         await repo.insert_rows(
             "code_context_packs",
@@ -218,13 +229,11 @@ async def _ingest_commit_files(
     clock: Any = None,
     on_round: Any = None,
     owed: dict[str, Any] | None = None,
-) -> tuple[list[str], list[dict[str, Any]], list[Any], int, int]:
+) -> CommitFiles:
     """The commit's files, in rounds: each round's per-file resolution reads are answered
     from two round-wide statements; the order (headers first) and the per-file sequence are
-    unchanged. Returns the changed paths, the changed symbols (for the pack), the per-file
-    stats (the commit's name-table delta), how many of the commit's files are durable and
-    how many it kept. The first `skip` files landed in an earlier pass; a round starts only
-    if `clock` says it can finish before the pass deadline, so the pass stops between rounds
+    unchanged. The first `skip` files landed in an earlier pass; a round starts only if
+    `clock` says it can finish before the pass deadline, so the pass stops between rounds
     (each flushed) and never dies holding unsaved work. With `owed`, each round's paths are
     recorded there (`reconcile.owe_symbols`) before the round writes them. A file whose live
     row a newer commit wrote is kept as it is (`newer_content`): it counts as done and among
@@ -320,7 +329,8 @@ async def _ingest_commit_files(
             await on_round(done)  # the round is flushed: a kill now loses nothing
     changed_paths += [e.path for e in kept]  # the risk refresh reads their live rows
     _count_kept(result, ns, sha, kept)
-    return changed_paths, changed_symbols, file_stats, done, len(kept)
+    kept_files = sum(1 for e in kept if e.status != "D")
+    return CommitFiles(changed_paths, changed_symbols, file_stats, done, kept_files)
 
 
 def _count_kept(result: CodeIngestResult, ns: str, sha: str, kept: list[Any]) -> None:
@@ -611,15 +621,16 @@ async def resolve_dependents(
     result: CodeIngestResult,
     stop_after: float | None = None,
     reraise: bool = False,
+    at_head: bool = False,
 ) -> DependentsResult | None:
     """After a commit's touched files (or a reconcile's healed ones): bind declined sites
-    whose name just gained its one definition, then re-extract edges for the
-    untouched files whose edges or declined sites depend on what this commit
-    added, removed or retired. Bounded per commit; failures are recorded,
-    never fatal to the commit (its own files are already durable). Paths
-    `stop_after` leaves unread queue with the overflow. Returns the
-    dependents' result, None when nothing ran; with `reraise`, a failure is raised
-    once it is recorded."""
+    whose name just gained its one definition, then re-extract edges for the untouched files
+    whose edges or declined sites depend on what this commit added, removed or retired.
+    Bounded per commit; failures are recorded, never fatal to the commit (its own files are
+    already durable). Paths `stop_after` leaves unread queue with the overflow. Returns the
+    dependents' result, None when nothing ran; with `reraise`, a failure is raised once it
+    is recorded. With `at_head`, `sha` is the branch head a heal wrote at: no row is past
+    it, so no dependent's row is checked for a newer commit (`newer_content`)."""
     if not (settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled):
         return None
     from server.code.app.index.dependents import CommitDelta, run_for_commit
@@ -636,7 +647,7 @@ async def resolve_dependents(
             commit_sha=sha,
             git_dir=git_dir,
             show_file=gitrepo.show_file,
-            is_ancestor=gitrepo.is_ancestor,
+            is_ancestor=None if at_head else gitrepo.is_ancestor,
             ingest_file=ingest_file,
             embedding_model=embedding_model,
             dependents_enabled=settings.code_ingest_dependents_enabled,

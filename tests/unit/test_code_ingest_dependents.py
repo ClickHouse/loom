@@ -570,6 +570,54 @@ def test_a_dependent_a_newer_commit_wrote_is_queued_for_the_drain() -> None:
     assert shown == [(head, "src/a.cpp")]
 
 
+def test_at_the_head_no_dependent_is_checked_for_a_newer_commit() -> None:
+    """A heal's step runs at the branch head, past which no row was written: both dependents
+    are re-extracted there, whatever commit their rows are at."""
+    repo = _Repo(misses=[_miss("foo", "src/a.cpp"), _miss("foo", "src/b.cpp")], table={})
+    repo.commits = {"src/a.cpp": "d" * 40, "src/b.cpp": "b" * 40}
+    delta = d.CommitDelta(touched_paths=set(), names_removed={"foo"})
+    (_, deps), seen = _run(repo, delta, closure_enabled=False, is_ancestor=None)
+    assert [p for p, _ in seen] == ["src/a.cpp", "src/b.cpp"] and deps.kept_newer == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_head", [True, False])
+async def test_only_a_heal_at_the_head_skips_the_newer_commit_check(
+    monkeypatch: pytest.MonkeyPatch, at_head: bool
+) -> None:
+    """The reconcile's step runs at the head it healed at; a record retried at its own
+    revision may sit behind rows a later heal wrote, so its dependents are checked."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import resolve_owed_dependents
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    repo = _Repo()
+    repo.symbols = {"src/a.cpp": [{"name": "added", "symbol_id": "idA"}]}
+    owed: dict[str, Any] = {"src/a.cpp": []}
+    got: dict[str, Any] = {}
+
+    async def fake_run(repo: Any, org: str, ns: str, **kw: Any) -> Any:
+        got.update(kw)
+        return None, d.DependentsResult()
+
+    async def no_denylist(*a: Any, **k: Any) -> Any:
+        return Denylist(builtin=True, include_contrib=True)
+
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    with (
+        patch("server.code.app.index.denylist.load_denylist", new=no_denylist),
+        patch("server.code.app.index.dependents.run_for_commit", new=fake_run),
+        patch(
+            "server.embedding.embedder.get_embedder", new=lambda: SimpleNamespace(model_name="m")
+        ),
+    ):
+        await resolve_owed_dependents(
+            repo, cfg, SHA, owed, result=ingest_budget.CodeIngestResult(), at_head=at_head
+        )
+    assert got["is_ancestor"] is (None if at_head else gitrepo.is_ancestor)
+
+
 def _drain(repo: _Repo, budget: int) -> list[str]:
     seen, show_file, ingest_file = _fakes()
     asyncio.run(

@@ -115,8 +115,8 @@ def test_a_brief_with_its_diff_is_stored(monkeypatch: pytest.MonkeyPatch) -> Non
     assert rb.HELD_BACK not in payload
 
 
-def _row(commit: str, blob: str) -> dict[str, str]:
-    return {"indexed_commit": commit, "blob_sha": blob}
+def _row(commit: str, blob: str, lang: str = "cpp") -> dict[str, str]:
+    return {"indexed_commit": commit, "blob_sha": blob, "lang": lang}
 
 
 def _blobs_at(monkeypatch: pytest.MonkeyPatch, held: dict[str, str]) -> list[list[str]]:
@@ -131,24 +131,26 @@ def _blobs_at(monkeypatch: pytest.MonkeyPatch, held: dict[str, str]) -> list[lis
     return asked
 
 
+@pytest.mark.parametrize(("path", "lang"), [("src/a.cpp", "cpp"), ("src/server.go", "go")])
 @pytest.mark.parametrize(
-    ("held", "off"),
-    [({"src/a.cpp": "b2"}, True), ({}, True), ({"src/a.cpp": "b1"}, False)],
+    ("blob", "off"),
+    [("b2", True), ("", True), ("b1", False)],
     ids=["another blob", "no file", "the same blob"],
 )
 def test_a_brief_whose_file_rows_hold_another_blob_is_served_unstored(
-    monkeypatch: pytest.MonkeyPatch, held: dict[str, str], off: bool
+    monkeypatch: pytest.MonkeyPatch, path: str, lang: str, blob: str, off: bool
 ) -> None:
     """The heal wrote the file at a later commit than the one the rows are read at
     (`git_head` here): when that commit's file is another blob, the merge's lines would
     land on code it does not hold, so the file is drifted and the brief is noted and not
     kept. A row a re-chunk wrote at a later commit over the same blob holds that commit's
-    lines and is placed."""
-    asked = _blobs_at(monkeypatch, held)
-    rows = {"src/a.cpp": _row("9" * 40, "b1")}
-    repo, payload, notes = _build(monkeypatch, git_ok=True, changed=["src/a.cpp"], rows=rows)
-    assert asked == [["src/a.cpp"]]
-    assert payload["drifted"] == (["src/a.cpp"] if off else [])
+    lines and is placed. A Go file's lines map onto its rows as a C++ file's do, though
+    no call graph is built for it."""
+    asked = _blobs_at(monkeypatch, {path: blob} if blob else {})
+    rows = {path: _row("9" * 40, "b1", lang)}
+    repo, payload, notes = _build(monkeypatch, git_ok=True, changed=[path], rows=rows)
+    assert asked == [[path]]
+    assert payload["drifted"] == ([path] if off else [])
     assert (repo.inserted == []) is off and (payload.get("stored") is False) is off
     assert notes == (["code_index: file_rows_drifted (1 not at head)"] if off else [])
 
@@ -158,16 +160,16 @@ def test_a_brief_whose_file_rows_hold_another_blob_is_served_unstored(
     [
         ("src/a.cpp", _row("head", "b1")),
         ("src/a.cpp", _row("9" * 40, "")),
-        ("src/notes.md", _row("9" * 40, "b1")),
+        ("src/notes.md", _row("9" * 40, "b1", "doc")),
     ],
-    ids=["the rows' commit", "no blob", "not graphed"],
+    ids=["the rows' commit", "no blob", "a document"],
 )
 def test_a_row_left_unchecked_is_not_read_against_the_mirror(
     monkeypatch: pytest.MonkeyPatch, path: str, row: dict[str, str]
 ) -> None:
     """The ingest's own brief reads the rows it just wrote at the merge, which hold its
-    blob: the mirror is not asked, nor about a row that names no blob, nor about a file the
-    call graph is not built for, whose lines are never placed."""
+    blob: the mirror is not asked, nor about a row that names no blob, nor about a document,
+    whose rows no line maps onto."""
 
     async def blob_ids_at(*a: Any) -> Any:
         raise AssertionError("asked")

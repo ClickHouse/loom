@@ -1769,8 +1769,8 @@ class MergedDiff:
     diff_failed: str
     # the namespace's indexed head (`git_head`); '' when unread
     head: str
-    # the changed source files that differ between the merge and the rows' commit, or
-    # graphed ones whose rows hold another blob than the file there (`_rows_drifted`)
+    # the changed source files that differ between the merge and the rows' commit, or whose
+    # rows hold another blob than the file there (`_rows_drifted`)
     drifted: tuple[str, ...]
     # the `-U0` hunks since the merge of those of them whose lines can be placed
     since: dict[str, list[lines_since.Hunk]]
@@ -1807,10 +1807,10 @@ async def merged_diff(
     drifted, drift_failed = await _drift(
         git_dir, merge_sha, rows_at or head, paths, path_prefixes, gap, tests=tests
     )
-    off, off_failed = await _rows_drifted(
+    rows_drifted, rows_failed = await _rows_drifted(
         repo, org, ns, git_dir, rows_at or head, paths, path_prefixes, tests=tests
     )
-    placeable = tuple(p for p in drifted if p not in off)
+    placeable = tuple(p for p in drifted if p not in rows_drifted)
     # an unread diff has no line to place
     since, since_failed = (
         await _hunks_since(git_dir, merge_sha, rows_at or head, placeable) if diff else ({}, "")
@@ -1820,9 +1820,9 @@ async def merged_diff(
         diff=diff,
         diff_failed=diff_failed,
         head=head,
-        drifted=tuple(sorted({*drifted, *off})),
+        drifted=tuple(sorted({*drifted, *rows_drifted})),
         since=since,
-        drift_failed=drift_failed or off_failed or since_failed,
+        drift_failed=drift_failed or rows_failed or since_failed,
     )
 
 
@@ -1885,20 +1885,21 @@ async def _rows_drifted(
     *,
     tests: bool = False,
 ) -> tuple[set[str], str]:
-    """(the changed graphed files a drift read checks whose live file row holds another blob
+    """(the changed source files a drift read checks whose live file row holds another blob
     than the file at `rows_at`; the read's failure, `failure_cause`).
 
     The heal and the re-chunk write a file at the branch head while the walk is behind it,
     and a commit past the per-commit file cap leaves a file at an older blob. Such a file's
     rows hold other lines than `rows_at`'s, so it is drifted and noted: what was built over
     it is not kept, and a read after the rows catch up builds it again. A row `rows_at`
-    wrote, or one that names no blob, is not checked. Only graphed files are
-    (`is_graphed_path`): their lines are the ones placed, and a file with no language keeps
-    its old row, which no later write replaces."""
+    wrote, or one that names no blob, is not checked, nor is a file the brief does not read
+    as source (`ingest_parse.is_lane` by the row's language, as in `_path_kinds`): no line
+    maps onto a document's rows, and a file with no language keeps its old row, which no
+    later write replaces."""
     from server.code.app.index import gitrepo
-    from server.code.domain.index.verdicts import is_graphed_path
+    from server.code.app.index.ingest_parse import is_lane
 
-    src = sorted(p for p in _drift_paths(paths, prefixes, tests=tests) if is_graphed_path(p))
+    src = sorted(_drift_paths(paths, prefixes, tests=tests))
     if not (src and git_dir and rows_at):
         return set(), ""
     try:
@@ -1911,7 +1912,7 @@ async def _rows_drifted(
     stored = {
         path: row["blob_sha"]
         for path, row in rows.items()
-        if row["blob_sha"] and row["indexed_commit"] != rows_at
+        if row["blob_sha"] and row["indexed_commit"] != rows_at and is_lane(path, row["lang"])
     }
     if not stored:
         return set(), ""
@@ -1920,10 +1921,12 @@ async def _rows_drifted(
     except (gitrepo.GitError, OSError) as e:  # named in the symbols section, as `_drift`'s
         degradations.partial("git_mirror", "drift_unread", e)
         return set(), failure_cause("git_cat_file", e)
-    off = {path for path, blob in stored.items() if held.get(path) != blob}
-    if off:
-        degradations.partial("code_index", "file_rows_drifted", f"{len(off)} not at {rows_at[:12]}")
-    return off, ""
+    drifted = {path for path, blob in stored.items() if held.get(path) != blob}
+    if drifted:
+        degradations.partial(
+            "code_index", "file_rows_drifted", f"{len(drifted)} not at {rows_at[:12]}"
+        )
+    return drifted, ""
 
 
 def _no_mirror(op: str, effect: str, gap: str) -> str:
@@ -2165,8 +2168,11 @@ async def build_for_open(
             if sent
             else _drift(git_dir, base_sha, head, paths, path_prefixes, gap)
         )
-        off, off_failed = await _rows_drifted(repo, org, ns, git_dir, head, paths, path_prefixes)
-        drifted, drift_failed = tuple(sorted({*drifted, *off})), drift_failed or off_failed
+        rows_drifted, rows_failed = await _rows_drifted(
+            repo, org, ns, git_dir, head, paths, path_prefixes
+        )
+        drifted = tuple(sorted({*drifted, *rows_drifted}))
+        drift_failed = drift_failed or rows_failed
         diff_unread = bool(changed_paths) and not diff
         inp = BriefInputs(
             org=org,

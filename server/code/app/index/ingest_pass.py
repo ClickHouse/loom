@@ -1133,6 +1133,7 @@ async def _maybe_reconcile(
             owed,
             result=result,
             stop_after=budget.stop_after if budget is not None else None,
+            at_head=True,
         )
         remaining = found.stale_count - (healed.files if healed else 0)
         await repo.set_state(

@@ -1090,7 +1090,7 @@ def test_a_merged_prs_file_whose_rows_hold_another_blob_is_unplaced_and_not_kept
     _, (parent, merge, head) = _tests_history(tmp_path, monkeypatch)
     index = _Index([_row("test_one", _TESTS, 3, 5), _row("test_two", _TESTS, 6, 8)], head)
     blob = _git(tmp_path, "rev-parse", f"{merge}:{_TESTS}")  # not the head's
-    index.files[_TESTS] = {"indexed_commit": "e" * 40, "blob_sha": blob}
+    index.files[_TESTS] = {"indexed_commit": "e" * 40, "blob_sha": blob, "lang": "python"}
     source = ch.ChangeSource(7, CFG, merge_sha=merge, files=(_TESTS,))
 
     async def merged() -> tuple[Any, list[str], bool]:

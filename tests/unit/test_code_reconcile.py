@@ -1052,10 +1052,10 @@ async def test_a_reconcile_backfill_owes_the_files_it_indexes_and_none_it_refuse
     record."""
     repo = _BackfillRepo()
     events: list[tuple[str, Any]] = []
-    stepped: list[list[str]] = []
+    stepped: list[tuple[list[str], bool]] = []
 
-    async def resolve(_repo: Any, _cfg: Any, _head: str, owed: dict[str, Any], **_k: Any):
-        stepped.append(sorted(owed))
+    async def resolve(_repo: Any, _cfg: Any, _head: str, owed: dict[str, Any], **k: Any):
+        stepped.append((sorted(owed), k["at_head"]))  # at the head it healed at
         return None
 
     monkeypatch.setattr("server.code.app.index.reconcile.resolve_owed_dependents", resolve)
@@ -1065,7 +1065,7 @@ async def test_a_reconcile_backfill_owes_the_files_it_indexes_and_none_it_refuse
         ("logo.bin", ["a.py"]),
         ("notes.zzq", ["a.py"]),
     ], "a.py is owed before any file of its round is ingested, the refusals never"
-    assert stepped == [["a.py"]]
+    assert stepped == [(["a.py"], True)]
     detail = json.loads(repo.state["reconcile"]["detail"])
     assert detail["backfilled"] == 1 and detail["missing"] == 0
     assert repo.refused == {"logo.bin": "b2", "notes.zzq": "b3"}

@@ -1,10 +1,10 @@
 """A commit the walk reaches late keeps the files a newer commit already wrote.
 
-The reconcile heal and the extractor re-chunk write files at the head while the commit walk
-can be far behind it, so a walked commit's write would put its older content over theirs.
-Ancestry decides, not write time: a file whose live row a descendant of the walked commit
-wrote is kept as it is; one at that commit itself, an ancestor, a commit on another line of
-history or one the mirror does not hold, or with no live row, is written.
+The reconcile heal, the extractor re-chunk and the backfill write files at the head while
+the commit walk can be far behind it, so a walked commit's write would put its older content
+over theirs. Ancestry decides, not write time: a file whose live row a descendant of the
+walked commit wrote is kept as it is; one at that commit itself, an ancestor, a commit on
+another line of history or one the mirror does not hold, or with no live row, is written.
 """
 
 from __future__ import annotations
@@ -14,6 +14,9 @@ import itertools
 from typing import Any
 
 from server.core.ch import own_write_reads
+
+# not a setting: the git processes one call runs at a time
+_GIT_AT_ONCE = 8
 
 
 async def newer_paths(
@@ -36,7 +39,7 @@ async def newer_paths(
     stored = {path: row["indexed_commit"] for path, row in rows.items()}
     descends.setdefault(sha, False)  # a row at the walked commit itself
     asked = sorted(set(stored.values()) - descends.keys())
-    for batch in itertools.batched(asked, 8):  # eight git processes at a time
+    for batch in itertools.batched(asked, _GIT_AT_ONCE):
         answers = await asyncio.gather(*(is_ancestor(git_dir, sha, c) for c in batch))
         # None is a commit the mirror does not hold: no descendant
         descends.update((c, answer is True) for c, answer in zip(batch, answers, strict=True))
