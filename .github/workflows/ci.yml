@@ -2615,21 +2615,7 @@ jobs:
           tests/integration/test_structured_profile.py
           tests/integration/test_dispute_mark_rows.py::test_under_the_postgres_authority_a_listed_definition_serves_a_trailing_claim_at_its_head
           tests/integration/test_schema_check_runs.py::test_a_report_cites_a_drift_result_and_a_second_tenant_cannot_resolve_it
-          tests/integration/test_namespace_worklist.py::test_an_empty_namespace_answers_every_kind_with_zero
-          tests/integration/test_namespace_worklist.py::test_a_suite_with_pending_drafts_is_listed_to_an_admin_until_they_are_taken_or_dismissed
-          tests/integration/test_namespace_worklist.py::test_two_hundred_suites_at_the_draft_ceiling_answer_inside_the_budget
-          tests/integration/test_namespace_worklist.py::test_open_reports_are_listed_to_an_admin_oldest_first
-          tests/integration/test_namespace_worklist.py::test_a_writer_and_a_viewer_get_the_report_kind_in_not_listed
-          tests/integration/test_namespace_worklist.py::test_a_resolved_or_dismissed_report_leaves_the_list
-          tests/integration/test_namespace_worklist.py::test_a_report_on_a_mirrored_document_names_no_address
-          tests/integration/test_namespace_worklist.py::test_reports_filed_and_resolved_during_the_read_never_fail_it
-          tests/integration/test_namespace_worklist.py::test_an_interrupted_correction_is_listed_and_opens_its_record
-          tests/integration/test_namespace_worklist.py::test_a_plan_awaiting_review_is_listed_until_applied_or_rejected
-          tests/integration/test_namespace_worklist.py::test_a_writer_sees_only_the_corrections_they_opened
-          tests/integration/test_namespace_worklist.py::test_a_viewer_gets_the_correction_kind_in_not_listed
-          tests/integration/test_namespace_worklist.py::test_the_oldest_waiting_correction_is_listed_when_more_wait_than_the_limit
-          tests/integration/test_namespace_worklist.py::test_the_worklist_and_the_correction_list_agree_on_what_waits
-          tests/integration/test_namespace_worklist.py::test_a_correction_cancelled_during_the_read_never_fails_it
+          tests/integration/test_namespace_worklist.py
           tests/integration/test_knowledge_job_leases_pg.py
           tests/integration/test_pg_learnings_erasure.py
           tests/integration/test_learnings_postgres.py
