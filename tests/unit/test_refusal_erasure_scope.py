@@ -546,7 +546,8 @@ async def test_intake_of_an_org_is_admitted_once_a_later_erasure_of_the_user_end
     """A user erasure left waiting refuses every memory write of its org, also once a
     later erasure of the same user completed, until its row is written as completed:
     `waiting` returns it for that later erasure, and `end_waits` writes it completed at
-    the time given, one version above, with every other column as stored."""
+    the time given, one version above, with every other column as stored, and answers
+    its id."""
     ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
     first, later = _SAGA.format("a"), _SAGA.format("b")
     pinned = '{"person_hashes":["h1"]}'
@@ -561,7 +562,7 @@ async def test_intake_of_an_org_is_admitted_once_a_later_erasure_of_the_user_end
 
     found = await ledger.waiting("org-a", "user_id", "u1", until=datetime.now(UTC), ch=ch)
     assert found == [{"id": first, "requester": "ci", "detail": pinned}]
-    await ledger.end_waits([("org-a", first)], _ENDED_AT, ch=ch)
+    assert await ledger.end_waits([("org-a", first)], _ENDED_AT, ch=ch) == [first]
 
     assert not await _refused(ch, "a")
     rows = await _stored(ch, "a", "b")
@@ -598,8 +599,10 @@ async def test_a_wait_is_ended_only_for_the_same_org_scope_and_an_earlier_reques
     """`waiting` returns the waiting rows of the org and stored scope asked for that were
     requested by `until`, inside the days a ledger read acts on, oldest request first;
     `end_waits` writes a row only under the org handed with it, only while it waits, and
-    only inside those days. Each row left out is still stored at its version after a
-    call that wrote the one row it may."""
+    only inside those days, and answers the id of the row it wrote alone. Each row left
+    out is still stored at its version after a call that wrote the one row it may. A row
+    that reads completed at the time given is answered only under its org, and one
+    completed at another time is not."""
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
     await _store(
         ch,
@@ -613,8 +616,9 @@ async def test_a_wait_is_ended_only_for_the_same_org_scope_and_an_earlier_reques
         # 90 days after its request.
         _saga("f", age_h=89 * 24 + 12),
         _saga("8", age_h=72),
+        _saga("7", status="completed", reason=""),  # completed at another time
     )
-    all_sagas = ("8", "9", "a", "b", "c", "d", "e", "f")
+    all_sagas = ("7", "8", "9", "a", "b", "c", "d", "e", "f")
     was = await _stored(ch, *all_sagas)
     assert len(was) == len(all_sagas)
 
@@ -622,20 +626,26 @@ async def test_a_wait_is_ended_only_for_the_same_org_scope_and_an_earlier_reques
     found = await ledger.waiting("org-a", "user_id", "u1", until=until, ch=ch)
     assert [row["id"] for row in found] == [_SAGA.format("8"), _SAGA.format("9")]
 
-    kept = ("a", "d", "e", "f")
-    await ledger.end_waits(
+    kept = ("7", "a", "d", "e", "f")
+    wrote = await ledger.end_waits(
         [("org-a", _SAGA.format(saga)) for saga in ("9", *kept)], _ENDED_AT, ch=ch
     )
+    assert wrote == [_SAGA.format("9")]
     rows = await _stored(ch, *all_sagas)
     assert _ended(rows[_SAGA.format("9")], was[_SAGA.format("9")])
     # Not handed to the call, or handed and left as stored: none has a new version.
     for saga in ("8", "b", "c", *kept):
         assert rows[_SAGA.format(saga)] == was[_SAGA.format(saga)], saga
 
+    other = _SAGA.format("a")
+    assert await ledger.end_waits([("org-b", other)], _ENDED_AT, ch=ch) == [other]
+    assert await ledger.end_waits([("org-a", other)], _ENDED_AT, ch=ch) == []
+
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_ending_a_wait_twice_writes_one_row(tmp_path: Path) -> None:
-    """A row that no longer waits is not written: the second call adds no version."""
+    """A row that no longer waits is not written: the second call adds no version and
+    answers no id."""
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
     first = _SAGA.format("a")
     await _store(ch, _saga("a"))
@@ -649,9 +659,10 @@ async def test_ending_a_wait_twice_writes_one_row(tmp_path: Path) -> None:
         return int(row["n"]), int(row["newest"])
 
     assert await versions() == (1, 7)
-    await ledger.end_waits([("org-a", first)], _ENDED_AT, ch=ch)
+    assert await ledger.end_waits([("org-a", first)], _ENDED_AT, ch=ch) == [first]
     assert await versions() == (2, 8)
-    await ledger.end_waits([("org-a", first)], _ENDED_AT + timedelta(hours=1), ch=ch)
+    later = _ENDED_AT + timedelta(hours=1)
+    assert await ledger.end_waits([("org-a", first)], later, ch=ch) == []
     assert await versions() == (2, 8)
     assert (await _stored(ch, "a"))[first]["completed_at"] == _ENDED_AT
 

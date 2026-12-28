@@ -705,7 +705,7 @@ async def waiting(
 
 async def end_waits(
     sagas: Sequence[tuple[str, str]], completed_at: datetime, *, ch: _CHClient | None = None
-) -> None:
+) -> list[str]:
     """Write the row of each saga of `sagas`, an org and an id, that still waits for
     `loom reconcile` (`failed` with REPLAY_PENDING_REASON) as completed at `completed_at`:
     the terminal row of a run that counted nothing, as a replay writes it, with no
@@ -715,10 +715,15 @@ async def end_waits(
     its actor, by which `trusted_row` trusts it, and its `detail`. `last_checkpoint_at`
     is the write's own time, which `unstamped_completed` reads as the time the terminal
     row was written. The row's version goes up by one, so a checkpoint a later run of the
-    saga writes, which a later clock stamps, wins. A decision statement, read with
-    sequential consistency: it decides whether an erasure still refuses intake, over a
+    saga writes, which a later clock stamps, wins. Answers the ids of `sagas` whose row
+    reads completed at `completed_at` after the write: the rows it wrote, and a row
+    another erasure of the scope ended in the same second. A row that stopped waiting
+    any other way before the write is not answered. Decision statements, read with
+    sequential consistency: they decide whether an erasure still refuses intake, over a
     row written on any replica."""
     ch = ch or _default_client()
+    at = as_aware_utc(completed_at).replace(microsecond=0)
+    ended: list[str] = []
     for part in chunks(list(sagas)):
         with sequential_reads(), decision_reads():
             await ch.execute(
@@ -734,12 +739,17 @@ async def end_waits(
                 "AND status = 'failed' AND failure_reason = {pending:String} AND "
                 + LIVE_LEDGER
                 + ")",
-                params={
-                    "pairs": part,
-                    "at": as_aware_utc(completed_at).replace(microsecond=0),
-                    "pending": REPLAY_PENDING_REASON,
-                },
+                params={"pairs": part, "at": at, "pending": REPLAY_PENDING_REASON},
             )
+            # Not `toString(id) AS id`: the WHERE's pairs read the column of that name.
+            rows = await ch.query_all(
+                "SELECT id FROM loom.erasure_requests FINAL "
+                "WHERE (org, id) IN {pairs:Array(Tuple(String, UUID))} "
+                "AND status = 'completed' AND completed_at = {at:DateTime} AND " + LIVE_LEDGER,
+                params={"pairs": part, "at": at},
+            )
+        ended += [str(row["id"]) for row in rows]
+    return ended
 
 
 async def completed_detail_with(

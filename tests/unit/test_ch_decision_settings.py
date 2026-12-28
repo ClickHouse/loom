@@ -2611,7 +2611,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     # Which erasures left waiting for a reconcile a completing erasure of their scope
-    # ends, and whether the row of each still waits when it is written as completed.
+    # ends, whether the row of each still waits when it is written as completed, and
+    # which of them read completed after that write.
     "erasures waiting for a reconcile": lambda c: ledger.waiting(
         "acme",
         "user_id",

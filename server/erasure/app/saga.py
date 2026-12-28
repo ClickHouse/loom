@@ -989,9 +989,10 @@ async def _end_waits(run: _Run, completed_at: datetime) -> None:
     reads, and a user's row while it pins no person hash, since its Postgres ledger row
     may hold a pin it lacks; each erasure ended is completed in the Postgres ledger, which
     the policy read lists there. Each gets an `erasure.completed` audit row under its own
-    id that names this erasure. None for a speaker erasure, which refuses no memory
-    intake and whose saga owes its removal requests. A read or a ledger write that fails
-    raises."""
+    id that names this erasure. An erasure whose id the write does not answer, its row
+    having stopped waiting since the read, gets neither. None for a speaker erasure,
+    which refuses no memory intake and whose saga owes its removal requests. A read or a
+    ledger write that fails raises."""
     input, row = run.input, run.row
     if input.scope_type == "speaker":
         return
@@ -1009,8 +1010,12 @@ async def _end_waits(run: _Run, completed_at: datetime) -> None:
         ended.append(waiting)
     if not ended:
         return
-    await erasure_ledger.end_waits([(input.org, str(w["id"])) for w in ended], completed_at)
+    written = await erasure_ledger.end_waits(
+        [(input.org, str(w["id"])) for w in ended], completed_at
+    )
     for waiting in ended:
+        if str(waiting["id"]) not in written:
+            continue
         if postgres:
             await _complete_ledger_row(input.org, str(waiting["id"]), completed_at)
         await audit.emit(

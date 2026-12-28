@@ -43,22 +43,25 @@ def _plan(plan: Any) -> str:
 
 class World:
     """The stores a completing erasure writes, each call recorded in order. `waiting`
-    answers `rows`, `shared` what each id's Postgres ledger row lists (heads, entries)."""
+    answers `rows`, `shared` what each id's Postgres ledger row lists (heads, entries),
+    and `end_waits` each id handed but those of `stopped`, whose rows no longer waited."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
         self.events: list[tuple[Any, ...]] = []
         self.rows: list[dict[str, Any]] = []
         self.shared: dict[str, tuple[list[Any], list[str]]] = {}
+        self.stopped: set[str] = set()
         self.fails = False
 
         async def waiting(org: str, scope_type: str, scope_value: str, *, until: datetime) -> Any:
             self.events.append(("waiting", org, scope_type, scope_value, until))
             return [dict(row) for row in self.rows]
 
-        async def end_waits(sagas: Any, completed_at: datetime) -> None:
+        async def end_waits(sagas: Any, completed_at: datetime) -> list[str]:
             if self.fails:
                 raise RuntimeError("the ledger write failed")
             self.events.append(("end_waits", list(sagas), completed_at))
+            return [erasure_id for _, erasure_id in sagas if erasure_id not in self.stopped]
 
         async def shared_erased(org: str, erasure_id: str) -> Any:
             self.events.append(("shared_erased", org, erasure_id))
@@ -154,9 +157,10 @@ async def test_a_completing_erasure_with_no_waiting_row_writes_nothing_for_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     world = World(monkeypatch)
-    assert (await saga._record_completed(_run())).status == "completed"
+    out = await saga._record_completed(_run())
+    assert out.status == "completed"
     assert world.named("waiting") and world.ended() == [] and world.audited() == []
-    assert world.named("checkpoint") == [("checkpoint", "completed", world.events[-2][2])]
+    assert world.named("checkpoint") == [("checkpoint", "completed", out.completed_at)]
 
 
 @pytest.mark.parametrize(
@@ -260,6 +264,25 @@ async def test_under_postgres_the_ended_erasure_is_completed_in_its_ledger(
     assert world.named("complete") == [ended, ("complete", ORG, RUN, out.completed_at)]
     order = [event[0] for event in world.events]
     assert order.index("end_waits") < world.events.index(ended) < order.index("checkpoint")
+
+
+async def test_an_erasure_whose_row_stopped_waiting_before_the_write_is_left_as_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`end_waits` answers the ids whose rows it wrote as completed, and a row that no
+    longer waited is not among them: only an id it answers is completed in the Postgres
+    ledger and gets an audit row."""
+    world = World(monkeypatch, postgres=True)
+    world.waits(FIRST, _pins())
+    world.waits(SECOND, _pins())
+    world.stopped = {FIRST}
+    out = await saga._record_completed(_run())
+    assert world.ended() == [FIRST, SECOND]
+    assert world.named("complete") == [
+        ("complete", ORG, SECOND, out.completed_at),
+        ("complete", ORG, RUN, out.completed_at),
+    ]
+    assert [kw["request_id"] for kw in world.audited()] == [SECOND]
 
 
 @pytest.mark.parametrize("listed", [([("a", "k", 3)], []), ([], ["a/k"])])
