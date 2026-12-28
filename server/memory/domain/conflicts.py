@@ -352,23 +352,27 @@ _SERVICE_ZONE = (
     r"(?:(?:utc|gmt|z)(?=\s)|" + _ZONE_NAME + r"(?=$|[!?,;)]|\.(?![\w+-])|"
     r"\s+(?:at|in|on|for|is|are|was|were|changed|changes|went|moved|rose|fell)\b))"
 )
+# “UTC timestamps are mandatory” after “8 a.m.” starts a sentence.
+# In “GMT east 1, the delay is 2ms” the verb belongs to the next clause.
+_BEFORE_ZONE = r"(?<=m)\.(?!(?:\s+[\w/-]+){1,8}\s+(?:is|are|was|were)\b)"
 _SERVICE_TIME = re.compile(
     rf"\s+at\s+(?P<hour>\d{{1,2}})(?::(?P<minute>\d\d)(?::(?P<second>\d\d))?(?:\s*"
     rf"(?P<period>{_MERIDIEM}))?|\s*(?P<whole>{_MERIDIEM}))"
-    r"(?:(?:(?<=m)\.(?!\s+\w+\s+(?:is|are|was|were)\b))?\s*"
+    rf"(?:(?:{_BEFORE_ZONE})?\s*"
     r"(?:(?:(?:utc|gmt)\s*)?(?P<sign>[+\-−])\s*"
     rf"(?P<offset>\d{{1,2}})(?::?(?P<offset_minutes>\d\d))?|(?P<zone>{_SERVICE_ZONE})))?"
-    # In “8 a.m. east 1” the last dot belongs to the time. Keep a full
-    # stop before another statement such as “East deployment cancelled.”
-    r"\b(?:\.(?=\s+(?:at|in|on|for)\b)"
-    rf"|(?<=m)\.(?=\s+(?:{_ZONE_NAME}[\w/-]*\b|"
+    # Keep a short location with the time in “8 a.m. in production”.
+    # The stop in “08:00. In production the rollout failed” ends a sentence.
+    r"\b(?:(?<=m)\.(?=\s+(?:at|in|on|for)(?:\s+[\w/-]+){1,2}"
+    r"(?:[,;.!?]|$|\s+(?:is|are|was|were)\s+\d))"
+    rf"|(?<=m)\.(?=\s+(?:{_ZONE_NAME}\s+)?(?:{_ZONE_NAME}[\w/-]*\b|"
     r"(?:[\w/-]+\s+)?[\w/-]*\d[\w/-]*)(?:[,;!?]|\.(?:\s|$)|$)))?",
     re.I,
 )
 # A space in “a. m.” can look like a sentence boundary at either stop.
 _IN_CLOCK = re.compile(rf"\bat\s+\d\d?(?::\d\d(?::\d\d)?)?\s*(?:[ap]|{_MERIDIEM})\.$", re.I)
 _CLOCK_SITE = re.compile(
-    rf"(?<=m)\.\s+(?P<site>{_ZONE_NAME})(?:\s+|\.)(?P<name>[\w/-]+)"
+    rf"(?<=m)\.\s+(?:{_ZONE_NAME}\s+)?(?P<site>north|south|{_ZONE_NAME})(?:\s+|\.)(?P<name>[\w/-]+)"
     r"(?=[,;.!?]|$|\s+(?:\d+|is|are|was|were)\b)",
     re.I,
 )

@@ -711,6 +711,13 @@ async def test_an_allow_during_judgement_keeps_the_same_key_in_two_sessions(
     outcome = await run_pass()
     assert outcome["judged"] == outcome["skipped_changed"] == 1, outcome
     assert outcome["retired"] == outcome["flagged"] == 0
+    monkeypatch.setattr(resolver, "judge", judge)
+    # A retry for a different peer can give the same row another turn.
+    for retry in (False, True):
+        if retry:
+            await _place(ch, org, "s2", key, _vec((211, 0.8), (212, 0.6)), owed=True)
+        check = await run_pass()
+        assert check["retired"] == check["flagged"] == check["judged"] == 0, check
     for record in (a, b):
         current = await resolver._head(org, NS, record.memory_id)
         assert current.status == "active" and not current.superseded_by
@@ -2200,12 +2207,13 @@ async def test_an_erasure_requested_during_the_call_stops_the_acting(
 async def test_a_write_that_started_before_a_retirement_stays_the_head(
     ch, wired, monkeypatch, write: str
 ) -> None:
-    """A memory.set or memory.pin of the loser takes no key lock: its version is drawn
+    """A late value or pin at the storage boundary has a version drawn
     before the resolver writes, and it lands after. The supersede sits at the loser's
     read + 1, below that write, so the user's value (or pin) is what FINAL serves, and
     the overtaken retirement records nothing."""
     import server.memory.store as M
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.rows import identity_key
     from server.memory.workers.conflict_resolver import run_pass
 
     org, _ = wired
@@ -2227,7 +2235,9 @@ async def test_a_write_that_started_before_a_retirement_stays_the_head(
     async def insert(rows: list[dict[str, Any]], **kw: Any) -> Any:
         out = await real(rows, **kw)
         if any(r.get("status") == "superseded" for r in rows):
-            await real([late], **kw)  # lands after the supersede, before its re-read
+            # The second writer carries its own read, as in set_commit. The
+            # resolver's expected heads include the loser it just superseded.
+            await real([late], ch=ch, read_heads={identity_key(late): peer}, starts_over=True)
         return out
 
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)

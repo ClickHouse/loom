@@ -593,6 +593,7 @@ async def _resolve_conflict(
     input: ConflictsResolveInput,
     *,
     expected_sha256: dict[str, str] | None = None,
+    expected_versions: dict[str, int] | None = None,
     write_fence_locked: set[str] | None = None,
     write_fence_protected: set[str] | None = None,
 ) -> ConflictsResolveOutput:
@@ -662,6 +663,12 @@ async def _resolve_conflict(
             if str(head.memory_id) in losing and _bulk_loser_is_locked(head, own):
                 if write_fence_locked is not None:
                     write_fence_locked.add(str(head.memory_id))
+                return True
+            # A date or scope correction can reverse the order without editing the text.
+            if (
+                expected_versions is None
+                or expected_versions.get(str(head.memory_id)) != head.version
+            ):
                 return True
         return _judge(head, losing=frozenset(losing), affected_versions=affected_versions)
 
@@ -868,6 +875,10 @@ async def _resolve_reviewed_pair(
             expected_sha256={
                 item.memory_id: item.memory_sha256,
                 item.peer_id: item.peer_sha256,
+            },
+            expected_versions={
+                str(winner.memory_id): winner.version,
+                str(loser.memory_id): loser.version,
             },
             write_fence_locked=write_fence_locked,
             write_fence_protected=write_fence_protected,

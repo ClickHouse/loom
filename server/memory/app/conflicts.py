@@ -1198,7 +1198,9 @@ async def apply_refines(
         new_row = None
     if new_row is not None and str(getattr(new_row, "status", "") or "") == "proposed":
         return 0
-    # The verdict takes effect at this read: a revision committed after it is the serial
+    # An inline verdict takes effect here. A resolver verdict also guards the
+    # winner's version through retirement, since a changed date can reverse the order.
+    # For an inline verdict, a revision committed after this read is the serial
     # order "A refined its peers, then B replaced A", which leaves the same rows. Fencing B
     # itself would put a lock on every memory.set. One difference: B's own inline check saw
     # a peer active that this then retires, so B's conflict_with can name a superseded row
@@ -1256,7 +1258,13 @@ async def apply_refines(
         try:
             # A later verdict lands at the read + 1, below a write that started meanwhile.
             supersede = functools.partial(
-                supersede_duplicates, org, victims, judged=bool(expected_sha256)
+                supersede_duplicates,
+                org,
+                victims,
+                judged=bool(expected_sha256),
+                guard_versions={new_memory_id: expected_version}
+                if expected_version is not None
+                else None,
             )
             n = await tracker.retire(supersede, org=org, namespace=namespace, ch=ch or get_client())
         except Exception as e:  # noqa: BLE001 — the row is in; retirement is best effort

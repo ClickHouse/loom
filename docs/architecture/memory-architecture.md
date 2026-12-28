@@ -691,6 +691,14 @@ through the exception write. On ClickHouse the resolver renews
 the existing write lease. On Postgres the key lock still covers one commit.
 A separate review lease keeps other resolvers out between commits. An exception
 write that fails leaves the active rows available for another comparison.
+For two sessions of the same key, **Allow both** keeps the links and returns
+both rows to active status. A later pass respects that choice.
+
+The resolver selects peers using the current memory type. If a change to the
+scope invalidates the selection, it tries again even when the search found no
+peers. Before retiring a memory, the resolver and bulk acceptance check both
+versions through the write. A date correction on either side can reverse the
+order without changing the text.
 
 The three thresholds are `LOOM_MEMORY_CONFLICT_RESOLVER_RETIRE_CONFIDENCE` (0.98),
 `LOOM_MEMORY_CONFLICT_RESOLVER_FLAG_CONFIDENCE` (0.95) and

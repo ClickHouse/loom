@@ -186,7 +186,9 @@ def _fake_supersede(
         on_written=None,
         on_unconfirmed=None,
         judged=False,
+        guard_versions=None,
     ):
+        assert guard_versions is None, "inline retirements have no resolver version"
         # A lagging replica's row would be rebuilt over a revision at a higher version.
         assert strong, "the retirement reads read-your-writes"
         rows = [

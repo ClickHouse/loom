@@ -342,6 +342,17 @@ def _linked(row: Any, peer: Any) -> bool:
     )
 
 
+def _kept_sessions(row: Any, peer: Any) -> bool:
+    """An allow across sessions keeps the links but makes both records active.
+    A later flag against a third record can make one of them conflicted again."""
+    return (
+        row.memory_key == _field(peer, "memory_key")
+        and (row.status == "active" or _field(peer, "status") == "active")
+        and str(_field(peer, "memory_id")) in row.conflict_with
+        and str(row.memory_id) in (_field(peer, "conflict_with") or ())
+    )
+
+
 def _flagged_together(row: Any, peer: Any) -> bool:
     return (
         row.status == "conflicted"
@@ -682,13 +693,17 @@ async def _current_pair(
         counts.skipped_changed += 1
         return None
     if row.version != judged.version or head.version != peer["version"]:
-        # Allow both can settle a pair during the call. Two sessions of
-        # the same key have no exception row, only the cleared links.
+        # Different keys can have a saved exception. Two sessions of one
+        # key keep their links while the status records the decision.
         if row.memory_key != head.memory_key and await _allowed(org, namespace, row, head):
             counts.skipped_no_action += 1
             return None
         counts.skipped_changed += 1
-        if not _linked(judged.row, peer) or _linked(row, head):
+        if not _linked(judged.row, peer) or (
+            _linked(row, head)
+            and (row.status == "conflicted" or head.status == "conflicted")
+            and not _kept_sessions(row, head)
+        ):
             # A new date or scope can keep both hashes without queuing either key.
             judged.retry.add(str(head.memory_id))
         return None
@@ -929,8 +944,8 @@ async def _reviewable_peers(
     behind = {str(p["memory_id"]) for p in cluster.peers} - {str(p["memory_id"]) for p in peers}
     if behind & flagged:
         raise PeerBehind()
-    if not peers:
-        return row, []
+    # Even an empty selection belongs to the scope that produced it. A
+    # metadata edit can widen that scope without changing the write hash.
     return await _still_unprotected(org, row, peers)
 
 
@@ -1014,8 +1029,9 @@ async def resolve_row(
         await queue.stamp_judged(q)
         return None
     flagged = frozenset(str(x) for x in row.conflict_with)
+    # The queued vector can predate a type correction that kept the text.
     cluster = await queue.cluster_peers(
-        q,
+        dict(q, memory_type=row.memory_type),
         floor=float(settings.memory_conflict_resolver_min_similarity),
         limit=int(settings.memory_conflict_resolver_max_peers),
         prefer=flagged,
@@ -1265,9 +1281,12 @@ async def _judge_and_act(
 ) -> tuple[set[str], set[str]]:
     """Return the peers left unanswered and the ones that changed during the call."""
     found = await _assertion_order(org, namespace, [row, *peers])
-    # A pair a person's Undo settled skips the judge call; for the others the re-read
-    # under the locks decides.
-    settled = {str(p["memory_id"]) for p in peers if _undone(row, p, found.when, found.undos)}
+    # A retry for another peer must respect an earlier Undo or Allow both.
+    settled = {
+        str(p["memory_id"])
+        for p in peers
+        if _kept_sessions(row, p) or _undone(row, p, found.when, found.undos)
+    }
     counts.skipped_no_action += len(settled)
     peers = [p for p in peers if str(p["memory_id"]) not in settled]
     if not peers:

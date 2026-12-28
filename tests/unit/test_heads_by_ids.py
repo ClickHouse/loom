@@ -384,6 +384,58 @@ async def test_a_protected_head_prevents_the_whole_settlement_write(
     )
 
 
+@pytest.mark.parametrize("edited", [False, True])
+async def test_a_resolver_retirement_guards_the_winner_through_commit(
+    monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    from unittest.mock import AsyncMock
+
+    import server.memory.store as memory_repo
+    from server.memory.domain import standing
+    from server.memory.domain.conflicts import conflict_peer
+    from server.memory.store import protection_gate
+
+    winner, loser = _ids(2)
+    latest = _row(winner, "later", 10, valid_at=datetime(2026, 1, 3), content_sha256="new")
+    ch = _Memory(
+        [latest, _row(loser, "earlier", 10, valid_at=datetime(2026, 1, 2), content_sha256="old")]
+    )
+    heads = await reads.heads_by_ids("o", "n", [winner, loser], ch=ch, strong=True)
+    seen = []
+
+    async def standing_read(*args: Any) -> dict[str, float]:
+        seen.append(winner)
+        if edited:
+            ch.rows.append(
+                latest | dict(version=11, valid_at=datetime(2026, 1, 1), tags=["scope:session"])
+            )
+        return {loser: standing.DECIDED}
+
+    commit = AsyncMock(side_effect=pg_memory.AdmissionContendedError("stop at the commit"))
+    monkeypatch.setattr(memory_repo, "get_by_id", AsyncMock(return_value=heads[winner]))
+    monkeypatch.setattr(conflicts, "_victims_behind", standing_read)
+    monkeypatch.setattr(protection_gate, "skipper", AsyncMock(return_value=lambda row: False))
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", commit)
+    written = await conflicts.apply_refines(
+        org="o",
+        namespace="n",
+        new_memory_id=winner,
+        new_memory_key="later",
+        refined_peers=[conflict_peer(heads[loser])],
+        ch=ch,
+        record_into={},
+        expected_sha256="new",
+        expected_version=10,
+    )
+    assert not written and seen == [winner]
+    if edited:
+        commit.assert_not_awaited()
+    else:
+        commit.assert_awaited_once()
+        guards = commit.await_args.kwargs["guard_heads"]
+        assert [(str(h.memory_id), h.version) for h in guards.values()] == [(winner, 10)]
+
+
 @pytest.mark.parametrize("edited", [0, 1], ids=["target", "peer"])
 @pytest.mark.parametrize("linked", [True, False], ids=["clear", "flag"])
 async def test_a_resolver_link_write_requires_both_compared_versions(

@@ -683,6 +683,7 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         return e.mem
 
     async def cluster(q: Any, **kw: Any) -> Any:
+        e.selected_type = q["memory_type"]
         e.cluster_kw = kw
         return queue.Cluster(e.peers, frozenset(e.flags_left))
 
@@ -858,7 +859,7 @@ async def test_an_allow_during_judgement_keeps_both_sessions_of_one_key(
         answer = await judge(*args, **kwargs)
         for mid in settled:
             row_env.heads[mid] = NS(
-                **(vars(row_env.heads[mid]) | dict(version=101, status="active", conflict_with=[]))
+                **(vars(row_env.heads[mid]) | dict(version=101, status="active"))
             )
         return answer
 
@@ -902,11 +903,18 @@ async def test_a_revised_version_of_either_key_invalidates_the_comparison(
 
 
 @pytest.mark.parametrize(
-    "change",
-    [{"tags": ["scope:session"]}, {"tags": ["decision:proposed"]}, {"memory_type": "episodic"}],
+    ("empty", "change"),
+    [
+        (False, {"tags": ["scope:session"]}),
+        (False, {"tags": ["decision:proposed"]}),
+        (False, {"memory_type": "episodic"}),
+        (True, {"tags": []}),
+        (True, {"tags": ["decision:proposed"]}),
+        (True, {"memory_type": "episodic"}),
+    ],
 )
 async def test_a_new_scope_needs_a_new_selection_of_peers(
-    row_env: NS, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+    row_env: NS, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], empty: bool
 ) -> None:
     _pair_values(
         row_env,
@@ -915,6 +923,10 @@ async def test_a_new_scope_needs_a_new_selection_of_peers(
     )
     row_env.mem.memory_key = "current"
     row_env.peers[0]["memory_key"] = row_env.heads["m2"].memory_key = "previous"
+    if empty:
+        row_env.peers = []
+        # A change can widen a search that found no session peers.
+        row_env.mem.tags = ["scope:session"]
     cluster = queue.cluster_peers
 
     async def edit(*args: Any, **kwargs: Any) -> Any:
@@ -927,6 +939,37 @@ async def test_a_new_scope_needs_a_new_selection_of_peers(
     assert not row_env.acted
     assert row_env.llm_calls == 0 and counts.skipped_changed == 1
     assert not row_env.stamped
+
+
+async def test_a_retyped_row_selects_peers_of_its_current_type(row_env: NS) -> None:
+    row_env.mem.memory_type = "episodic"
+    row_env.peers = []
+    await _resolve()
+    assert row_env.selected_type == "episodic"
+    assert row_env.stamped == ["office_city"]
+
+
+@pytest.mark.parametrize("other", [False, True])
+async def test_another_pass_respects_allowed_sessions_that_keep_their_links(
+    row_env: NS, other: bool
+) -> None:
+    row_env.mem.conflict_with = ["m2"]
+    row_env.heads["m2"].conflict_with = ["m1"]
+    row_env.peers[0].update(status="active", conflict_with=["m1"])
+    if other:
+        # A separate comparison can leave one side flagged and owed a turn.
+        row_env.mem.status = "conflicted"
+        row_env.mem.conflict_with.append("m3")
+        row_env.peers.append(
+            _peer_row("m3", "s3", "other", '"Office is in Madrid"') | {"similarity": 0.7}
+        )
+        row_env.heads["m3"] = _mem(
+            "m3", session_id="s3", memory_key="other", content_sha256="sha-m3"
+        )
+        row_env.asserted["m3"] = _PEER_AT
+    await _resolve("newest_wins")
+    assert row_env.acted == ([(cr.RETIRE, "m1", "m3")] if other else [])
+    assert row_env.stamped == ["office_city"]
 
 
 async def test_flags_cleared_before_selecting_peers_do_not_invalidate_the_selection(
@@ -3518,6 +3561,9 @@ async def test_a_later_limit_can_agree_or_name_two_different_services(
         ("at station 1", "at station 2"),
         ("for billing at 08:00 east 1", "for billing at 08:00 west 1"),
         ("for billing at 8 a.m. East Station", "for billing at 8 a.m. West Station"),
+        ("for billing at 8 a.m. in production", "for billing at 8 a.m. in staging"),
+        ("for billing at 8 a.m. north wing", "for billing at 8 a.m. south wing"),
+        ("for billing at 8 a.m. at station 1", "for billing at 8 a.m. at station 2"),
         ("for billing at 08:00 east", "for billing at 08:00 west"),
         ("for billing at 8 pm CAT 1", "for billing at 8 pm WAT 1"),
         ("for billing at 08:00 east-1", "for billing at 08:00 west-1"),
@@ -3543,6 +3589,30 @@ async def test_different_services_block_retirement_when_the_subject_changes(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("zone", "one", "two"),
+    [
+        ("GMT", "east 1", "west 1"),
+        ("UTC", "east 1", "west 1"),
+        ("PST", "east wing", "west wing"),
+        ("Asia/Kolkata", "station 1", "station 2"),
+    ],
+)
+@pytest.mark.parametrize("verdict", ["update", "contradiction", "unrelated"])
+async def test_a_zone_before_the_site_keeps_different_readings_apart(
+    row_env: NS, reverse: bool, zone: str, one: str, two: str, verdict: str
+) -> None:
+    a = f"For billing at 8 a.m. {zone} {one}, the retry delay changed from 2ms to 1ms."
+    b = f"For billing at 8 a.m. {zone} {two}, the retry delay is 2ms."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if verdict == "unrelated":
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins" if verdict == "update" else "manual_review")
+    assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if verdict == "unrelated" else [])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("clock", ["8 a.m.", "8 A.M.", "8 a. m.", "8:30 a. m.", "8 p.m.", "08:00"])
 async def test_the_resolver_keeps_the_service_after_a_leading_time(
     row_env: NS, clock: str, reverse: bool
@@ -3557,7 +3627,9 @@ async def test_the_resolver_keeps_the_service_after_a_leading_time(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("clock", ["8 a.m.", "8 p.m.", "08:00."])
+@pytest.mark.parametrize(
+    "clock", ["8 a.m.", "8 p.m.", "08:00.", "8 a. m.", "8 a.m. UTC.", "08:00Z."]
+)
 @pytest.mark.parametrize("verdict", ["contradiction", "unrelated"])
 @pytest.mark.parametrize(
     ("first", "second"),
@@ -3571,6 +3643,13 @@ async def test_the_resolver_keeps_the_service_after_a_leading_time(
         ("Limit is 20.", "Limit is 30."),
         ("West deployment failed.", "West deployment succeeded."),
         ("EST is enabled.", "EST is disabled."),
+        ("In production the rollout was approved.", "In production the rollout was rejected."),
+        ("On Tuesday deployment was accepted.", "On Tuesday deployment was cancelled."),
+        ("For new users, sign-in is mandatory.", "For new users, sign-in is forbidden."),
+        ("At the office access is required.", "At the office access is forbidden."),
+        ("UTC timestamps are mandatory.", "UTC timestamps are forbidden."),
+        ("In production deployment succeeded.", "In production deployment failed."),
+        ("At the office visitors must register.", "At the office visitors must leave."),
     ],
 )
 async def test_a_clock_can_end_the_sentence_before_a_separate_dispute(
@@ -3584,6 +3663,20 @@ async def test_a_clock_can_end_the_sentence_before_a_separate_dispute(
     row_env.answer = _answer(_entry("p1", verdict, 1.0))
     await _resolve("manual_review")
     assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("clock", ["8 a.m.", "08:00", "8 a. m.", "8 a.m. UTC", "08:00Z"])
+@pytest.mark.parametrize("site", ["wing", "floor", "terminal"])
+async def test_a_site_after_a_clock_keeps_both_directions(
+    row_env: NS, reverse: bool, clock: str, site: str
+) -> None:
+    a = f"The retry delay is 2ms for billing at {clock} north {site}."
+    b = f"The retry delay is 1ms for billing at {clock} south {site}."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
 
 
 @pytest.mark.parametrize("reverse", [False, True])

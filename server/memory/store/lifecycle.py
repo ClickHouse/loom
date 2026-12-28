@@ -824,6 +824,7 @@ async def supersede_duplicates(
     on_written: Callable[[list[dict[str, Any]]], None] | None = None,
     on_unconfirmed: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
     judged: bool = False,
+    guard_versions: Mapping[str, int] | None = None,
 ) -> int:
     """Mark near-duplicate memories status='superseded' in BOTH loom.memory
     and loom.memory_embeddings via version re-emit (never an in-place ALTER,
@@ -844,7 +845,8 @@ async def supersede_duplicates(
     re-read confirmed, `on_unconfirmed` those it could not tell about
     (`write_versions_by_ids`). `judged` (a verdict reached after the write): each
     row is superseded at its read version + 1, so a write drawn after that read stays
-    newer. Returns how many were written; with `on_written`, how many were confirmed."""
+    newer. `guard_versions` holds the winning row at the version the resolver judged.
+    Returns how many were written; with `on_written`, how many were confirmed."""
     if not victims:
         return 0
     ch = ch or _default_client()
@@ -869,6 +871,7 @@ async def supersede_duplicates(
         on_written=on_written,
         on_unconfirmed=on_unconfirmed,
         judged=judged,
+        guard_versions=guard_versions,
     )
 
 
