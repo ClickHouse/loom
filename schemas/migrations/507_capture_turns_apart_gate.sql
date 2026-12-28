@@ -1,0 +1,9 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- erases the turns a memory.set_from_messages capture stores with its facts in its
+-- target's derived shadow (CAPTURE_TURNS_MIGRATION in server/core/label_scope.py): its
+-- session erasure counts and deletes their evidence rows there, and its person erasure
+-- deletes the turns a fact it erases links and the chunks that copy them. A capture that
+-- per-item reads attribute stores its turns there only once every live process runs this
+-- version (instances.fleet_at_cached): an older build's erasure would leave them behind
+-- and pass its census, so until then the capture stores none of them, and
+-- `loom doctor --rollback-to` refuses a rollback below it while such turns are stored.

@@ -132,6 +132,7 @@ def key_versions(
                 scrubbed=bool(record.get("scrubbed")),
                 outcome_recorded=has_outcome(record),
                 rederived=bool(record.get("rederived_from")),
+                source_class=r.source_class,
             )
         )
     return out

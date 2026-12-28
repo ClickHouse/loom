@@ -45,19 +45,21 @@ from server.core.ch_params import (
 )
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
+from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.state_keys import org_parts, scope_of
 from server.core.vectors.index import methods, pg_state
+from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import (
     ERASED,
+    ERASURE_ACTOR,
     MEMORY_ACTS,
     MEMORY_PRINCIPALS,
     RESOLVER,
     WRITER,
-    session_columns,
 )
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store import memory_names
@@ -108,7 +110,7 @@ from server.erasure.store.predicates import (
     memory_act,
     names_user,
     resolver_pattern,
-    session_pred,
+    table_session_pred,
 )
 from server.erasure.store.scope_reads import (
     consolidated_slices,
@@ -143,6 +145,7 @@ from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.memory.domain.refusals import CAPTURE_SKEW_S
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.observability.event_args import (
     _MAX_IDENT_CHARS,
     IDENTIFIER_KEYS,
@@ -1740,10 +1743,11 @@ async def delete_raw_evidence_by_session(
     ch: _CHClient | None = None,
 ) -> int:
     """Hard-delete one session's raw transcript (evidence rows, queued extraction requests
-    and the user corrections read from them). Returns rows deleted."""
-    where = f"org = {{org:String}} AND {session_pred('session_id')}"
+    and the user corrections read from them), the evidence rows stored in the namespace's
+    derived shadow too. Returns rows deleted."""
     total = 0
     for table in _RAW_EVIDENCE_TABLES:
+        where = f"org = {{org:String}} AND {table_session_pred(table)}"
         total += await count_then_mutate(
             table,
             count_where=where,
@@ -1828,13 +1832,12 @@ async def delete_link_suggestions_by_session(
 ) -> int:
     """Hard-delete one session's suggestion jobs and rejections, and every version of each
     suggestion one of whose versions names the session. Returns rows deleted."""
-    match = session_pred("session_id")
     return await _delete_link_suggestions(
         org,
         {"ns": namespace, "sid": session_id},
-        jobs=match,
-        suggestions=match,
-        rejections=match,
+        jobs=table_session_pred(JOBS_TABLE),
+        suggestions=table_session_pred(SUGGESTIONS_TABLE),
+        rejections=table_session_pred(REJECTIONS_TABLE),
         ch=ch,
     )
 
@@ -1933,7 +1936,7 @@ async def delete_change_requests_by_session(
     return await delete_scoped(
         CHANGE_REQUESTS_TABLE,
         org=org,
-        scope_where=session_pred(*session_columns(CHANGE_REQUESTS_TABLE)),
+        scope_where=table_session_pred(CHANGE_REQUESTS_TABLE),
         params={"ns": namespace, "sid": session_id},
         ch=ch,
     )
@@ -1976,6 +1979,28 @@ async def delete_memory_chunks_by_user(
             ch=ch,
         )
     return total
+
+
+async def delete_memory_chunks_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Delete the raw-turn chunks a capture stored in the namespace's derived shadow beside
+    its evidence rows (`table_session_pred`), which a person erasure binds them to: before
+    those rows, so none outlives them. Then the shadow's memory chunk index, which holds
+    copies of their vectors, is asked to be built again without them. Returns rows
+    deleted."""
+    deleted = await delete_scoped(
+        "loom.memory_chunks",
+        org=org,
+        scope_where=table_session_pred("loom.memory_chunks"),
+        params={"ns": namespace, "sid": session_id},
+        ch=ch,
+    )
+    if deleted:
+        await index_state.request_purge(
+            MEMORY_CHUNK_INDEX, org, shadow_of(namespace), actor=ERASURE_ACTOR, ch=ch
+        )
+    return deleted
 
 
 async def delete_memory_chunks_by_namespace(

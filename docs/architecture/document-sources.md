@@ -1820,6 +1820,57 @@ replaced is no longer full, so its commit that carries `absent` is refused as an
 commit of a turn that is not full, and the accepted turn runs next. A source that is not
 assigned to a worker subject holds no retirement, and takes `accept_absent` as `full`.
 
+**The share is judged per partition.** An upstream that keeps its documents in
+containers or regions loses them one partition at a time: a region withdrawn upstream
+leaves the listing while every other region stays whole. Judged against the whole
+source, a vanished partition of a tenth of the documents would hold every other
+partition's retirements with it. So a worker puts each document with the `partition` its
+reader names, such as the value of a table profile's `partition` column, and the server
+stores it in the copy's metadata as `source_partition`; `stored` answers each copy's
+partition. The worker sends `partition`, on a put or a batch's entry, and
+`counts.absent_by_partition` only to a server whose claim answer lists `partitions` in
+`server_features`. A put of a copy the source holds at the same revision and text under
+another partition rewrites the copy's row alone and is answered `unchanged`; a batch's
+entry under another partition is written whole and answered `stored`, as at another
+revision. The engine sends that put once, when the partition its reader names differs
+from the stored copy's, and counts it within the turn's `documents_per_turn` as any
+change. A `partition` column added to a source's reader therefore puts every copy again
+once, `documents_per_turn` a turn: a put embeds nothing for it, and a batch writes the
+copy whole.
+
+The share is judged per group of documents, counted as the share above counts them: an
+email thread once and the turn's access probe never. Each partition of 20 documents or
+more is a group of its own, the 256 largest at most, and every other document, of a
+smaller partition or of none, is pooled in one group named ''. A source with no
+partition of 20 documents is one group and is judged whole, as above. The groups are
+measured once per turn, at its first commit that carries an `absent` observation, by one
+statement that counts the source's documents per partition, and kept in the state row
+for the turn's later commits (`absent_groups`). An observation's group is that of the
+copy it names, read from the copy and never from the commit, so a worker cannot spread
+one partition's losses over others. A source judged whole counts every observation in
+its one group, one of no copy of the source included. In a source with partition groups,
+an observation of a copy the read finds none of counts in no group (`absent_unfound`)
+and is held while any group is held: a commit retried after its retirement landed names
+copies already retired, and under the Postgres authority an observation can name a copy
+whose commit has not reached ClickHouse yet. A group's total is the larger of the count
+the engine declares for it (`counts.absent_by_partition`, with what `counts.absent`
+declares beyond the named partitions pooled) and the observations of its documents the
+turn's commits have carried (`absent_seen_by`). A group above the share of its own
+documents, of 20 or more, holds its observations, and the other groups' are retired in
+the same commit. The answer's `absent_held` is the sum of the held groups' totals and
+`held_partitions` names each held group with its absent count and its documents; an
+engine that reads a partition there sends no further observation of its copies and goes
+on with the others. The pooled group's name stops only the copies of no partition: the
+engine does not know which smaller partitions the server pools with them, so it goes on
+reporting their copies and the server holds each of them. For a source judged whole
+`held_partitions` is empty, and `absent_held` names the hold as before. The state row
+keeps the held groups in `held_partitions`, which `knowledge.source.list` shows as
+`sync.held_partitions` and the source's overview lists line by line. `ops.incidents`
+counts the held partitions of the org's worker sources in `sources.partitions_held` and
+names the latest few in `sources.partitions_held_sample`; neither makes the answer
+`degraded`. A held partition does not fail its source, and `accept_absent` accepts every
+held group's loss for the next turn.
+
 **A put a required suite holds.** A put of new text under an address a
 [required regression suite](regression-suites.md#every-write-of-a-document) covers is
 answered 409 `CHECKS_REQUIRED`, and the worker keeps nothing of the refusal. The put
@@ -7648,6 +7699,20 @@ statements and census keys against these, and its tests pin each one:
   [rolling upgrades](rolling-upgrades.md)): a build with the import op but no confirm
   refuses a confirm with `UNKNOWN_ARGUMENT` and writes nothing, and its turns preview
   only, leaving a queued or running job to a turn of a build that imports.
+- **The share per partition** (rule 1024 of [rolling upgrades](rolling-upgrades.md)). A
+  build without it ignores a `partition` and a commit's `counts.absent_by_partition` and
+  judges the source whole; it lists no `partitions`, so a worker sends neither to it.
+  That build counts a commit's observations in `absent_seen` alone and keeps the groups
+  as it read them. When it answered the turn's first `absent` commit, the next commit a
+  build with the rule answers finds no groups of the turn in the state row and measures
+  them again from the documents left; when it answered a later one, the groups stamped
+  with the turn stay. Either way the observations that build counted are pooled, so a
+  partition's own count can miss them: the rule holds each partition to its own share
+  only once every replica runs a build with it. A copy that build wrote has no partition
+  and is pooled, which is the rule for a source of no partition. A `stored` page that
+  build answers names no partition, so the worker puts each partitioned copy on it
+  again, within `documents_per_turn`, and is answered `unchanged`, or `stored` in a
+  batch.
 - **Revalidation.** The rotation is a key of a state row both builds write, so it needs no
   migration: a build without the pass runs none and writes the key back as it read it,
   so the rotation pauses on that build's turns
@@ -7711,31 +7776,31 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 
 ## Settings
 
-| Setting                                              | Default     | Meaning                                                                                                                                                                                                          |
-| ---------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600        | a source's listing or group members row older than this admits nobody                                                                                                                                            |
-| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 500000      | a source's stored documents plus the new ones a turn writes; at it a turn tries no new file                                                                                                                      |
-| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_MAX_BYTES`            | 21474836480 | the upload parts of one archive import together; past it a dry run is refused                                                                                                                                    |
-| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_JOBS_MAX_PER_ORG`     | 2           | an org's archive import jobs previewing, queued, running, waiting to undo or undoing at once                                                                                                                     |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8           | a person's connected and worker sources in one namespace                                                                                                                                                         |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64          | a namespace's connected and worker sources                                                                                                                                                                       |
-| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added once [mirror readiness](#mirror-readiness) is green; set once every Loom client and hook honours `mirrored: true`                                                                  |
-| `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`      | 500         | documents one turn of a namespace source fetches, writes and retires; every turn has its own                                                                                                                     |
-| `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`             | 4           | sync turns one process that runs them runs at once; 1 to 64                                                                                                                                                      |
-| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound                                                                                                       |
-| `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`                     | 1           | the smallest page a GitHub listing asks for after a page failed with a server error or no answer                                                                                                                 |
-| `LOOM_KNOWLEDGE_PAGE_RETRIES`                        | 6           | times a failing listing page is asked again at half the size before the listing is stuck; 0: at once                                                                                                             |
-| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of an assigned source's copies one full turn may retire as `absent`, and of a recording source's copies its store deletions may remove while it follows the store; above it none is retired or removed |
-| `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14                                                                                                                     |
-| `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off                                                                                                                 |
-| `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7           | days after its last check or write before the revalidation pass re-reads a copy                                                                                                                                  |
-| `LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX`           | 3           | links one item's text may have quoted; 0 turns unfurl off for every source                                                                                                                                       |
-| `LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S`                    | 10          | seconds the fetches of one item may take together                                                                                                                                                                |
-| `LOOM_KNOWLEDGE_UNFURL_MAX_CHARS`                    | 10000       | characters kept from one quoted page                                                                                                                                                                             |
-| `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS`                | unset       | hosts unfurl may reach on a private address and over http                                                                                                                                                        |
-| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset       | the shared-folder store's OAuth client; unset, those connections are off                                                                                                                                         |
-| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset       | the page store's public integration                                                                                                                                                                              |
-| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset       | the project tracker's OAuth application                                                                                                                                                                          |
+| Setting                                              | Default     | Meaning                                                                                                                                                                                                                                         |
+| ---------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600        | a source's listing or group members row older than this admits nobody                                                                                                                                                                           |
+| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 500000      | a source's stored documents plus the new ones a turn writes; at it a turn tries no new file                                                                                                                                                     |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_MAX_BYTES`            | 21474836480 | the upload parts of one archive import together; past it a dry run is refused                                                                                                                                                                   |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_JOBS_MAX_PER_ORG`     | 2           | an org's archive import jobs previewing, queued, running, waiting to undo or undoing at once                                                                                                                                                    |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8           | a person's connected and worker sources in one namespace                                                                                                                                                                                        |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64          | a namespace's connected and worker sources                                                                                                                                                                                                      |
+| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added once [mirror readiness](#mirror-readiness) is green; set once every Loom client and hook honours `mirrored: true`                                                                                                 |
+| `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`      | 500         | documents one turn of a namespace source fetches, writes and retires; every turn has its own                                                                                                                                                    |
+| `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`             | 4           | sync turns one process that runs them runs at once; 1 to 64                                                                                                                                                                                     |
+| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound                                                                                                                                      |
+| `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`                     | 1           | the smallest page a GitHub listing asks for after a page failed with a server error or no answer                                                                                                                                                |
+| `LOOM_KNOWLEDGE_PAGE_RETRIES`                        | 6           | times a failing listing page is asked again at half the size before the listing is stuck; 0: at once                                                                                                                                            |
+| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of an assigned source's copies, judged per partition, one full turn may retire as `absent`, and of a recording source's copies its store deletions may remove while it follows the store; above it none of them is retired or removed |
+| `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14                                                                                                                                                    |
+| `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off                                                                                                                                                |
+| `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7           | days after its last check or write before the revalidation pass re-reads a copy                                                                                                                                                                 |
+| `LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX`           | 3           | links one item's text may have quoted; 0 turns unfurl off for every source                                                                                                                                                                      |
+| `LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S`                    | 10          | seconds the fetches of one item may take together                                                                                                                                                                                               |
+| `LOOM_KNOWLEDGE_UNFURL_MAX_CHARS`                    | 10000       | characters kept from one quoted page                                                                                                                                                                                                            |
+| `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS`                | unset       | hosts unfurl may reach on a private address and over http                                                                                                                                                                                       |
+| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset       | the shared-folder store's OAuth client; unset, those connections are off                                                                                                                                                                        |
+| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset       | the page store's public integration                                                                                                                                                                                                             |
+| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset       | the project tracker's OAuth application                                                                                                                                                                                                         |
 
 The redirect URI to register with each store is
 `<LOOM_PUBLIC_BASE_URL>/v1/connect/<kind>/callback`.
@@ -8185,6 +8250,25 @@ Each implementing pull request lists its own; these pin the model:
 - Worker: `source_worker/tests/test_sync_engine.py`: the commits that report absent
   documents declare the whole number the listing no longer names, and a turn told its
   retirement is held sends no further `absent` observation.
+- Unit: `tests/unit/test_absent_share_guard.py`: a source of three partitions whose
+  listing loses one holds that partition's copies and retires the others' losses; a
+  partition under 20 documents is pooled; a source of small partitions only is judged
+  whole; an observation is grouped by its stored copy, whatever the commit declares;
+  an acceptance retires every held group; a put under another partition rewrites the
+  copy's row and answers `unchanged`. `tests/unit/test_absent_share_partitions_sql.py`
+  counts the documents per partition on clickhouse-local, and
+  `tests/unit/test_ops_incidents_sql.py` reads the held partitions of the served worker
+  sources.
+- Worker: `source_worker/tests/test_sync_engine.py`: a put carries `partition` only to a
+  server that lists `partitions`; the commits after a complete listing declare the
+  absent count per partition; a partition held by name gets no further observation while
+  the others are reported; a copy held under another partition is put again once.
+  `source_worker/tests/test_table_reader.py`: a profile's `partition` column names each
+  listed and fetched row's partition.
+- Integration: `tests/integration/test_partition_absent_share.py`: a source of three
+  partitions whose listing loses one keeps that partition's copies, retires a loss in
+  another, names the held partition in `sync.held_partitions` and `ops.incidents`, and
+  retires it after an acceptance.
 - Unit: `tests/unit/test_revalidation_rotation.py`, `tests/unit/test_revalidation_core.py`
   and `tests/unit/test_revalidation_turn.py`: of 2,500 copies, a pass hands at most the
   setting, oldest-checked first, and stops at the first copy checked within the age; a

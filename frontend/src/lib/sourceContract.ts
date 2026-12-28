@@ -2,6 +2,7 @@
 // Pure: no request, no view. A rung prints one way on every surface, held to
 // sdk/testdata/rung_text_vectors.json beside the server's and the CLI's form.
 import type { ContractView, LinkPatternView, QualificationView, RungView, WordView } from "../api/catalog";
+import { parseChTime } from "./chTime";
 import { listTimeTitle } from "./format";
 
 /** A rung as the CLI and the server print it: "cache(900s)", "rolling(28)", or its name. */
@@ -152,7 +153,9 @@ export function revisionQualified(
   const rev = after?.revision;
   if (rev?.spec_digest !== digest) return false;
   const ran = rev.qualification?.ran_at;
-  if (!ran || Date.parse(ran) < Date.parse(rev.requested_at)) return false;
+  const ranAt = parseChTime(ran);
+  const askedAt = parseChTime(rev.requested_at);
+  if (!ranAt || !askedAt || ranAt < askedAt) return false;
   const earlier = before?.revision?.spec_digest === digest ? before.revision.qualification?.ran_at : undefined;
   return ran !== earlier;
 }

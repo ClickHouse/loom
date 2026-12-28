@@ -198,3 +198,5 @@ class VersionRead:
     proposal: bool = False  # a pending proposal, listed after the versions
     outcome_recorded: bool = False  # its record holds what happened (`realized_outcome`)
     rederived: bool = False  # derived again from its remaining sources (`rederived_from`)
+    # The class its record stores; '' for a record that stores none and for a proposal.
+    source_class: str = ""

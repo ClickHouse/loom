@@ -71,8 +71,9 @@ async def test_a_code_answer_copy_counts_the_answers_that_quoted_the_namespace()
 
 @pytest.mark.asyncio
 async def test_session_scope_counts_only_session_copies():
-    """A copy of a session table counts the session's rows by (org, namespace, thread);
-    a copy of any other table holds no turn and is not counted."""
+    """A copy of a session table counts the session's rows by (org, namespace, thread),
+    in the namespace's derived shadow too, as the session's census does; a copy of any
+    other table holds no turn and is not counted."""
     job = uuid4().hex
     session = f"_provider_rebuild_{job}_conversation_embeddings_source"
     chunks = f"_provider_rebuild_{job}_chunks_source"
@@ -90,7 +91,7 @@ async def test_session_scope_counts_only_session_copies():
     sql, params = ch.query_one.call_args.args
     assert sql == (
         f"SELECT count() AS n FROM loom.`{session}` WHERE org = {{org:String}} AND "
-        "namespace = {ns:String} AND thread_id = {sid:String}"
+        "namespace IN ({ns:String}, concat({ns:String}, '~derived')) AND thread_id = {sid:String}"
     )
     assert params == {"org": "o", "ns": "team", "sid": "s1"}
     assert ch.query_one.call_count == 1

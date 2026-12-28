@@ -571,6 +571,17 @@ two addresses are canonical, with no suffix. `link_row` refuses an end address t
 not canonical (`address_not_canonical`), and so does `alias_row` for an alias's target,
 except an item's own `lookup_form` alias, whose target is the item's stored address.
 
+### Deleted rows
+
+A retraction is a tombstone row that stays in `item_links` and `item_link_ends`, and
+likewise for aliases and facets: a merge keeps the newest version of each key, so a
+deleted key keeps one row until a privacy purge or an erasure deletes it, and every scan
+and `FINAL` read of the table reads it. The `knowledge_derived_share` worker reads each
+table's share of tombstone rows once an hour, from its tombstone column and the delete
+mask of a part that has one, and exports it with the tombstone count by `table`;
+[`LoomDerivedTableDeletedShare`](../operations/alerts.md#loomderivedtabledeletedshare)
+warns above `knowledge_derived_deleted_share_alert`.
+
 ## Addresses
 
 `server/knowledge/domain/addresses.py` holds the canonical form of an address and its

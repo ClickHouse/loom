@@ -229,6 +229,13 @@ describe("qualifyFinished and revisionQualified", () => {
     expect(revisionQualified(before, contract(null, revision(B, ran, asked)), B)).toBe(true);
     expect(revisionQualified(before, contract(null, revision(B, asked, asked)), B)).toBe(true);
   });
+
+  // Fails when a time that cannot be read ends the wait.
+  it("does not end a revision's wait on a time that cannot be read", () => {
+    const at = "2026-12-01T10:00:00Z";
+    expect(revisionQualified(contract(null), contract(null, revision(B, "soon", at)), B)).toBe(false);
+    expect(revisionQualified(contract(null), contract(null, revision(B, at, "soon")), B)).toBe(false);
+  });
 });
 
 describe("revisionRefusalLine", () => {
