@@ -1625,7 +1625,7 @@ async def _tombstone_heads(
                 committed = await pg_publish.commit(
                     rows,
                     refuse_values=True,
-                    admission=pg_memory.Admission(recheck=pg_memory.copies_unchanged(rows, heads)),
+                    admission=pg_memory.Admission(recheck=pg_memory.heads_unchanged(heads)),
                 )
             except (pg_memory.HeadMoved, MemoryProtectedError):
                 rereads += 1

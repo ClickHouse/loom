@@ -31,7 +31,7 @@ _NOT_READS = {
     "pg_memory": {
         "encode_row", "sparse_row", "slim_row", "bfloat16_bytes", "decode_row", "encode_audit",
         "decode_audit", "protection",
-        "heads_unchanged", "write_recheck",
+        "heads_unchanged", "copies_unchanged", "write_recheck",
         "unchanged", "policy_scopes", "policy_part", "deleted_kind_record",
         "embedded", "newer_copy", "commit_versions", "complete", "complete_each", "hand_over",
         "claim_due", "defer_audits", "release", "renew", "sweep_settled", "claim_outbox",

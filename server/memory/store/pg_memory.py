@@ -454,6 +454,25 @@ def copies_unchanged(
     return recheck
 
 
+def _refuse_deleted_copies(
+    admission: Admission | None,
+    keys: Iterable[IdentityKey],
+    current: Mapping[IdentityKey, dict[str, Any]],
+) -> None:
+    """Raise SourceDeletedError when the admission's `recheck` does for a key's head: the
+    deletion of a copy's memory also refuses the value the copy carries, and a batch told
+    of the deletion leaves that row out, where the refused value would fail all of it."""
+    if admission is None or admission.recheck is None:
+        return
+    for key in keys:
+        try:
+            admission.recheck(key, current.get(key))
+        except SourceDeletedError:
+            raise
+        except (HeadMoved, LoomServerError):
+            continue  # any other answer about the head comes after the held refusal
+
+
 def write_recheck(
     read: Any, row: Mapping[str, Any], *, compare: bool = False, restates: bool = False
 ) -> Callable[[dict[str, Any] | None], None]:
@@ -1738,7 +1757,8 @@ async def commit_versions(
     `protection`: who the request writes as and the rules read for the rows' namespaces
     before this call, which the admission judges under each head's lock
     (`review_policy.enforce_policy`, `protection.enforce_protection`). What the
-    refused-value check answers is raised after the admission (`_held_refusal`)."""
+    refused-value check answers is raised after the admission (`_held_refusal`), and after
+    a copy's deleted memory (`_refuse_deleted_copies`)."""
     started = time.monotonic()
     stored = [encode_row(r) for r in rows]
     if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
@@ -1793,6 +1813,7 @@ async def commit_versions(
             if refused is not None:
                 # After the admission, as `checked_write` orders them: the review rule
                 # first. A commit that holds a refusal writes nothing.
+                _refuse_deleted_copies(admission, check_keys, current)
                 raise refused
             owed = list(per_row)
             for k in check_keys:

@@ -3166,7 +3166,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      changes the value or adds the pin, to the very head they read, checks the hash against
      the head its guards read, and copies a row back above a delete's tombstone only over
      that tombstone; every other write that takes the key's write lock commits only over the
-     heads it read (`pg_memory.heads_unchanged`). So under the Postgres authority N holds
+     heads it read (`pg_memory.heads_unchanged`, `copies_unchanged` for a copy). So under the Postgres authority N holds
      the key's write lock in its own process alone and sends Keeper no `memory_key/` lease:
      the commit's lock on the head orders the writes of two replicas, and the one whose head
      moved is sent back ([the write path](storage-authority.md#the-write-path)). A build
