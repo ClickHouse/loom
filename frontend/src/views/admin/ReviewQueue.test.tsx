@@ -1602,6 +1602,7 @@ describe("ReviewQueue", () => {
         expect(screen.getByText("No conflicts")).toBeVisible();
       }
       expect(screen.getByText("Kept first and retired second.")).toBeVisible();
+      if (scenario === "third memory") expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
       expect(listConflicts).toHaveBeenCalledTimes(scenario === "third memory" ? 1 : 2);
     },
   );
@@ -6797,6 +6798,40 @@ describe("ReviewQueue", () => {
     expect(await screen.findByText("1 of 1 loaded", {}, WAIT)).toBeVisible();
     expect(!!screen.queryByRole("button", { name: "Refresh conflicts" })).toBe(changed);
   });
+
+  it.each(["unchanged", "new reference", "more rows"] as const)(
+    "checks a sole link after a scoped decision (%s)",
+    async (scenario) => {
+      const [a, b] = pairOf("a", "b", 10);
+      const c = { ...conflict("c"), conflict_with: [b.memory_id] };
+      b.conflict_with.push(c.memory_id);
+      const again = scenario === "new reference" ? { ...c, version: 2 } : c;
+      vi.mocked(listConflicts)
+        .mockResolvedValueOnce({ rows: [a, b, c], next_before_version: null })
+        .mockResolvedValue({ rows: [again], next_before_version: null });
+      const latest = { total: scenario === "more rows" ? 2 : 1, open_conflicts: 1 };
+      vi.mocked(countReview).mockResolvedValueOnce({ total: 3, open_conflicts: 2 }).mockResolvedValue(latest);
+      vi.mocked(resolveConflict).mockResolvedValueOnce({
+        resolved: true,
+        affected_memory_ids: [a.memory_id, b.memory_id],
+        total: 1,
+        open_conflicts: 1,
+      });
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      await user.click(await screen.findByRole("button", { name: "Keep A" }, WAIT));
+      expect(await screen.findByText("value of c", {}, WAIT)).toBeVisible();
+      expect(screen.queryByText(/Refresh to check whether B has changed/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Exceptions" }));
+      await user.click(screen.getByRole("button", { name: "Open conflicts" }));
+      await screen.findByText("value of c", {}, WAIT);
+      if (scenario === "unchanged") expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
+      else expect(await screen.findByRole("button", { name: "Refresh conflicts" }, WAIT)).toBeEnabled();
+      expect(resolveConflict).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("offers a refresh for a missing third memory without calling B missing", async () => {
     const [a, b] = pairOf("a", "b", 10);

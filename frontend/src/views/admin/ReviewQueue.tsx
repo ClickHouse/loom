@@ -2647,18 +2647,16 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const missingMemories = (total?.memories ?? 0) > rows.length;
   const missingConflicts = (total?.conflicts ?? 0) > queued.length;
   // Both the count and the list can see A before B reaches the queue.
-  const absentPeer = !cut && !restate && !other && !!peerId && !byId.has(peerId);
-  const missing = missingMemories || missingConflicts;
-  const absentReference =
-    !cut &&
-    !restate &&
-    alsoWith.some((id) => {
-      if (id === note?.successorId || byId.has(id)) return false;
-      return !decisions?.some((decision) => {
-        const seen = decision.references?.get(decisionKey(id));
-        return seen && !newer(current, seen);
-      });
+  const needsCheck = (id: string) => {
+    if (cut || restate || id === note?.successorId || byId.has(id)) return false;
+    return !decisions?.some((decision) => {
+      const seen = decision.references?.get(decisionKey(id));
+      return seen && !newer(current, seen);
     });
+  };
+  const absentPeer = !other && !!peerId && needsCheck(peerId);
+  const missing = missingMemories || missingConflicts;
+  const absentReference = alsoWith.some(needsCheck);
   const refreshBesideWarning = next === null && (absentPeer || absentReference || (unpaired && missingMemories));
   const held =
     missingMemories && !missingConflicts
