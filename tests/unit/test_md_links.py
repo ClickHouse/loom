@@ -229,3 +229,185 @@ def test_a_long_target_is_cut_where_it_is_stored() -> None:
     long = "a" * (RAW_CHARS_MAX + 10) + ".md"
     (link,) = _links(f"[x]({long})\n")
     assert len(link.raw) == RAW_CHARS_MAX and len(link.target_uri) == RAW_CHARS_MAX
+
+
+def test_multiline_inline_code_spans_are_masked_within_a_paragraph() -> None:
+    text = "See ``foo\n[broken](missing.md)\n[ref]: ref-in-code.md\nbar`` and [kept](kept.md).\n"
+    found = _links(text)
+    assert [(link.raw, link.line) for link in found] == [("kept.md", 4)]
+
+
+def test_unclosed_backtick_runs_do_not_pair_across_block_boundaries() -> None:
+    text = (
+        "Lone ` in paragraph one.\n"
+        "\n"
+        "Real [link1](one.md) in paragraph two.\n"
+        "\n"
+        "Lone ` in paragraph three.\n"
+        "# Heading with `[ignored](ignored.md)` and [link2](two.md)\n"
+        "Backtick ` after heading.\n"
+        "- item one lone `\n"
+        "- item two [link3](three.md)\n"
+        "- item three lone `\n"
+    )
+    assert _raws(text) == ["one.md", "two.md", "three.md"]
+
+
+def test_multiline_inline_code_span_inside_a_list_item_is_masked() -> None:
+    text = "- See ``foo\n  [broken](missing.md)\n  bar`` and [kept](kept.md)\n"
+    assert _raws(text) == ["kept.md"]
+
+
+def test_inline_opened_multiline_html_comments_are_masked() -> None:
+    text = (
+        "Before [first](first.md) <!--\n"
+        "[broken1](missing1.md)\n"
+        "\n"
+        "[broken2](missing2.md)\n"
+        "[ref]: missing-ref.md\n"
+        "--> and [second](second.md)\n"
+    )
+    found = _links(text)
+    assert [(link.raw, link.line) for link in found] == [("first.md", 1), ("second.md", 6)]
+
+
+def test_code_span_and_html_comment_precedence_across_lines() -> None:
+    # Inline `<!--` inside a multi-line code span does not open an HTML comment.
+    code_first = "See `foo\ntext <!--` [kept1](kept1.md)\n[kept2](kept2.md)\n-->\n"
+    assert _raws(code_first) == ["kept1.md", "kept2.md"]
+
+    # Backticks inside an inline-opened HTML comment do not pair with trailing backticks.
+    comment_first = "Text <!-- `\n[hidden](hidden.md)\n--> [kept](kept.md) `\n"
+    assert _raws(comment_first) == ["kept.md"]
+
+
+def test_short_html_comments_nested_comment_blocks_and_blanked_ref_prefixes() -> None:
+    # CommonMark short comments `<!-->` and `<!--->` close immediately.
+    assert _raws("a <!--> [kept](kept.md)\nlater <!-- ok -->\n") == ["kept.md"]
+    assert _raws("a <!---> [kept](kept.md)\nlater <!-- ok -->\n") == ["kept.md"]
+
+    # A nested HTML-block comment closes an inline-opened comment at the gap boundary.
+    nested = (
+        "Before [first](first.md) <!--\n"
+        "[broken1](missing1.md)\n"
+        "<!-- nested\n"
+        "[broken2](missing2.md)\n"
+        "-->\n"
+        "[kept](kept.md)\n"
+        "later <!-- ok -->\n"
+    )
+    assert _raws(nested) == ["first.md", "kept.md"]
+
+    # `-->` inside a fenced code block (body or info string) does not close an inline comment.
+    fenced = "Before <!-- [kept1](kept1.md)\n```\n-->\n```\nAfter [kept2](kept2.md)\n"
+    assert _raws(fenced) == ["kept1.md", "kept2.md"]
+    fenced_info = "Before <!-- [kept1](kept1.md)\n``` -->\ncode\n```\nAfter [kept2](kept2.md)\n"
+    assert _raws(fenced_info) == ["kept1.md", "kept2.md"]
+
+    # Backticks inside a non-comment HTML block do not mask `-->` from closing an inline comment.
+    div_with_ticks = (
+        "Before [first](first.md) <!--\n"
+        "[broken](missing.md)\n"
+        "<div>\n"
+        "```\n"
+        "-->\n"
+        "</div>\n"
+        "\n"
+        "[kept](kept.md)\n"
+    )
+    assert _raws(div_with_ticks) == ["first.md", "kept.md"]
+
+    # Blanked closing delimiters at columns 0..2 do not synthesize reference definitions.
+    assert _raws("Before <!--\n-->[ref]: not-a-ref.md\n") == []
+    assert _raws("Before `foo\n` [ref]: not-a-ref.md\n") == []
+
+
+def test_blockquotes_nested_lists_and_crlf_list_items_bound_code_spans() -> None:
+    assert _raws("Paragraph lone `\n> Quoted [real](real.md)\n> lone `\n") == ["real.md"]
+    assert _raws("> Para 1 lone `\n>\n> Para 2 [real](real.md)\n>\n> Para 3 lone `\n") == [
+        "real.md"
+    ]
+    assert _raws("> Outer lone `\n>> Inner [real](real.md)\n>> Inner lone `\n") == ["real.md"]
+    assert _raws("> - item 1 lone `\n> - item 2 [real](real.md)\n> - item 3 lone `\n") == [
+        "real.md"
+    ]
+    assert _raws("> See ``foo\n> [broken](missing.md)\n> bar`` [kept](kept.md)\n") == ["kept.md"]
+    assert _raws("1. lone `\r\n2.\r\n  [real](real.md) and lone `\r\n") == ["real.md"]
+    nested_list = (
+        "- level 1\n"
+        "  - level 2\n"
+        "    - item 1 lone `\n"
+        "    - item 2 [real](real.md)\n"
+        "    - item 3 lone `\n"
+    )
+    assert _raws(nested_list) == ["real.md"]
+
+
+@pytest.mark.parametrize("unit", ["x `\n\n", "x <!--\n", "x <!-- `\n"])
+def test_multiline_unclosed_markup_costs_linear_time(unit: str) -> None:
+    def run(n: int) -> None:
+        links("x" + unit * n, [], source_uri="guide/intro.md", owner="loom")
+
+    grows_linearly(run, 10_000, 40_000)
+
+
+def test_a_line_of_blockquote_markers_costs_linear_time() -> None:
+    def run(n: int) -> None:
+        links(">" * n + "\n", [], source_uri="guide/intro.md", owner="loom")
+
+    grows_linearly(run, 50_000, 200_000)
+
+
+def test_escaped_backticks_and_backslashes_inside_code_spans() -> None:
+    # An escaped backtick does not open a code span across a line break.
+    assert _raws("Escaped \\`\n[real](real.md) and `\n") == ["real.md"]
+    # An even backslash run leaves the backtick unescaped and opens a code span.
+    assert _raws("Literal \\\\`[in-code](hidden.md)\n`\n") == []
+    # Backslash escapes only the first backtick; the second opens a 1-backtick span.
+    assert _raws("Escaped \\``[in-code](hidden.md)\n` and [kept](kept.md)\n") == ["kept.md"]
+    # Inside an open code span, a backslash stays literal and does not escape the closer.
+    assert _raws("`foo \\` [real](real.md)\n") == ["real.md"]
+    assert _raws("``foo \\`` [real](real.md)\n") == ["real.md"]
+    # Escaped `<!--` does not open an HTML comment.
+    assert _raws("Text \\<!--\n[real](real.md)\n-->\n") == ["real.md"]
+
+
+def test_ordered_list_paragraph_interruption_vs_existing_list_siblings() -> None:
+    # An ordered list starting at 2 (or empty `1.`), or 4-space indented marker, cannot interrupt prose.
+    assert _raws("Hello `\n2. [sample](x.md)\nend`\n") == []
+    assert _raws("Hello `\n1.\n[sample](x.md) end`\n") == []
+    assert _raws("Hello `\n    - [sample](x.md)\nend`\n") == []
+    assert _raws("Hello `\n    1. [sample](x.md)\nend`\n") == []
+    # A non-empty `1.` interrupts a paragraph, and `2.` then starts a sibling item.
+    assert _raws("Hello `\n1. [real](real.md)\n2. end`\n") == ["real.md"]
+    # After a blank line, a list starting at 2 begins a list whose siblings split blocks.
+    assert _raws("Intro\n\n2. lone `\n3. [real](real.md)\n4. lone `\n") == ["real.md"]
+    # Inside an existing list, sibling `2.` starts a new block, while nested `2.` stays in prose.
+    assert _raws("- item lone `\n2. [real](real.md)\n3. lone `\n") == ["real.md"]
+    assert _raws("- item lone `\n    2. [sample](x.md)\nend`\n") == []
+    # Loose nested lists across blank lines, empty list items, and wide marker gaps.
+    loose_nested = (
+        "- level 1\n"
+        "  - level 2\n"
+        "\n"
+        "    - item 1 lone `\n"
+        "    - item 2 [real](real.md)\n"
+        "    - item 3 lone `\n"
+    )
+    assert _raws(loose_nested) == ["real.md"]
+    assert _raws(
+        "10. item ten\n\n    - sub 1 lone `\n    - sub 2 [real](real.md)\n    - sub 3 lone `\n"
+    ) == ["real.md"]
+    assert _raws(
+        "> - a\n>   - b\n>\n>     - c lone `\n>     - d [real](real.md)\n>     - e lone `\n"
+    ) == ["real.md"]
+    assert _raws("10. item 10\n\nNormal para lone `\n    - [sample](x.md)\n    end`\n") == []
+    assert _raws("*\n  2. lone `\n  3. [real](real.md)\n  4. lone `\n") == ["real.md"]
+    assert _raws("1.\n   2. lone `\n   3. [real](real.md)\n   4. lone `\n") == ["real.md"]
+    assert _raws("-    a\n      - b lone `\n      - c [real](real.md)\n      - d lone `\n") == [
+        "real.md"
+    ]
+    # CommonMark §5.1 lazy continuation keeps shallower quote text in the same paragraph,
+    # whereas a blank quoted line splits inner and outer quotes.
+    assert _raws(">> Inner `\n>\n> Outer [real](real.md)\n> Outer `\n") == ["real.md"]
+    assert _raws(">> Inner `\n> Outer [in-code](x.md)\n> Outer `\n") == []
