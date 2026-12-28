@@ -109,6 +109,8 @@ for (const [name, response] of [
 const CASE_KEY = "cases/OPS-42";
 const CASE_PROMPT = "Investigate case OPS-42. Writes have stopped.";
 const CASE_ROW = {
+  user_id: "-",
+  session_id: "-",
   found: true,
   memory_type: "episodic",
   tags: [],
@@ -122,6 +124,14 @@ const CASE_ROW = {
 const CASE_ENV = { LOOM_MODE: "memory", LOOM_CASE_KEY: CASE_KEY };
 
 for (const client of ["claude-code", "codex"]) {
+  test(client + " reads a case window without an offset as UTC", async (t) => {
+    const at = (hours) => new Date(Date.now() + hours * 3600000).toISOString().slice(0, -1);
+    const row = { ...CASE_ROW, valid_at: at(-1), valid_to: at(1), expires_at: at(1) };
+    const { start } = await fixture(t, row, "", { ...CASE_ENV, TZ: "Asia/Kolkata" });
+    const result = await start(HOOK, "UserPromptSubmit", { prompt: CASE_PROMPT }, client);
+    assert.match(result.out, /Check the storage queue/);
+  });
+
   test(client + " reads the configured case once, without sending the symptom", async (t) => {
     const { start, requests, tmp } = await fixture(t, CASE_ROW, "", CASE_ENV);
     const run = (prompt) => start(HOOK, "UserPromptSubmit", { prompt }, client);
@@ -140,7 +150,7 @@ for (const client of ["claude-code", "codex"]) {
       ["/v1/memory.get"],
     );
     assert.equal(requests[0].body.memory_key, CASE_KEY);
-    for (const name of ["sensitivity", "fact_scope", "stage", "memory_type", "tags"])
+    for (const name of ["user_id", "session_id", "sensitivity", "fact_scope", "stage", "memory_type", "tags"])
       assert.ok(requests[0].body.fields.includes(name), name);
     assert.equal(requests[0].body.namespace, "n");
     assert.doesNotMatch(JSON.stringify(requests), /Writes have stopped/);
@@ -189,6 +199,9 @@ test("case recall stops on a miss or an unusable answer, without a wider search"
     { tags: undefined },
     { sensitivity: undefined },
     { stage: "undecided" },
+    { user_id: "another-user" },
+    { session_id: "other-session" },
+    { session_id: undefined },
     { fact_scope: "session" },
     { fact_scope: "branch" },
     { fact_scope: "person" },

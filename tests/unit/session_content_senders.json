@@ -788,8 +788,8 @@
     "sdk/typescript/src/session.ts": "4a1fd44f169097ae4e8bc7cdc3d087da2851abcd4546785bd807554188e686f4",
     "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832",
     "integrations/claude-code-plugin/hooks/loom-prompt-recall.mjs": "90200460b4e4cef6ff861013252b3bcf54a03c32434befb0088a970dbc1dfe58",
-    "integrations/claude-code-plugin/lib/case-recall.mjs": "0d0d1fd9157a902d6ba9a1b874425fca7df5848cae8e4a2363e3b981452e5590",
+    "integrations/claude-code-plugin/lib/case-recall.mjs": "2b3e98d0bda9a278245a2d271f8a5efbd94c7b77f1075b2139ecc910a5fa4ae9",
     "integrations/codex-plugin/hooks/loom-prompt-recall.mjs": "90200460b4e4cef6ff861013252b3bcf54a03c32434befb0088a970dbc1dfe58",
-    "integrations/codex-plugin/lib/case-recall.mjs": "0d0d1fd9157a902d6ba9a1b874425fca7df5848cae8e4a2363e3b981452e5590"
+    "integrations/codex-plugin/lib/case-recall.mjs": "2b3e98d0bda9a278245a2d271f8a5efbd94c7b77f1075b2139ecc910a5fa4ae9"
   }
 }

@@ -3,6 +3,7 @@
 import { okBody, pluginMode, postBoundedResult, redactSecrets, repoHeader, resolveServerUrl } from "./loom-client.mjs";
 import { RECALL_HEADER, recalledDataBlock } from "./prompt-recall.mjs";
 import { answeredCall, noteCall, recallHeaders } from "./recall-gate.mjs";
+import { msOf } from "./run-intent.mjs";
 
 export function caseKey(env = process.env) {
   const key = String(env.LOOM_CASE_KEY || "").trim();
@@ -27,6 +28,8 @@ const fields = [
   "stage",
   "tags",
   "agent",
+  "user_id",
+  "session_id",
   "status",
   "confidence",
   "expires_at",
@@ -39,6 +42,8 @@ const fields = [
 // An exact read can serve rows that automatic recall must leave out. The
 // server omits fact_scope for unscoped rows (same_repository in fact_scope.py).
 function applies(row, repoIds) {
+  // A miss on the shared key can resolve to another session's row.
+  if (row.user_id !== "-" || row.session_id !== "-") return false;
   if (!["episodic", "semantic"].includes(row.memory_type)) return false;
   if (!["", "low", "medium"].includes(row.sensitivity) || !["", "decided"].includes(row.stage)) return false;
   if (row.fact_scope !== undefined && row.fact_scope !== "everywhere") return false;
@@ -76,9 +81,9 @@ function caseText(row, key, { token, minConf, maxChars, repoIds }) {
     row.rederiving ||
     typeof row.confidence !== "number" ||
     row.confidence < minConf ||
-    (row.valid_at && !(Date.parse(row.valid_at) <= now)) ||
-    (row.valid_to && !(Date.parse(row.valid_to) > now)) ||
-    (row.expires_at && !(Date.parse(row.expires_at) > now)) ||
+    (row.valid_at && !(msOf(row.valid_at) <= now)) ||
+    (row.valid_to && !(msOf(row.valid_to) > now)) ||
+    (row.expires_at && !(msOf(row.expires_at) > now)) ||
     row.value?.topic !== key.split("/").at(-1)
   )
     return "";
