@@ -7,6 +7,7 @@ import re
 from typing import TYPE_CHECKING
 
 from loom.file_intent import sentences
+from loom.file_keyed_records import private
 from loom.file_lookups import _assigned, _body
 from loom.file_scoped_pairs import (
     directories_agree,
@@ -135,7 +136,7 @@ def _padding(value: ast.expr | None, left: str, right: str) -> bool:
     return False
 
 
-def _pairs(step: ast.stmt, left: str, padded: str) -> bool:
+def _pairs(step: ast.stmt, left: str, padded: str, formatters: set[str]) -> bool:
     match step:
         case ast.Return(
             ast.GeneratorExp(
@@ -157,21 +158,32 @@ def _pairs(step: ast.stmt, left: str, padded: str) -> bool:
                 and type(keywords[0].value.value) is bool
             ):
                 return False
-            if item == label or result != label or (a, b) != (left, padded):
+            if (
+                private(item)
+                or private(label)
+                or item == label
+                or result != label
+                or (a, b) != (left, padded)
+            ):
                 return False
             match first:
-                case ast.Name(value) | ast.Call(ast.Name(), [ast.Name(value)], []):
+                case ast.Name(value):
                     return value == item
+                case ast.Call(ast.Name(formatter), [ast.Name(value)], []):
+                    return (
+                        value == item and formatter in formatters and formatter not in (item, label)
+                    )
     return False
 
 
-BUILTINS = frozenset({"max", "tuple", "zip", "len"})
+BUILTINS = frozenset({"max", "tuple", "zip", "len", "callable", "str"})
 
 
 def padding(fn: ast.FunctionDef) -> bytes | None:
     steps = _body(fn)
     if len(steps) < 4 or not isinstance(steps[-1], ast.Return):
         return None
+    formatters = {arg.arg for arg in (*fn.args.args[1:], *fn.args.kwonlyargs)}
     left, a = _assigned(steps[-4])
     right, b = _assigned(steps[-3])
     padded, value = _assigned(steps[-2])
@@ -182,27 +194,32 @@ def padding(fn: ast.FunctionDef) -> bytes | None:
         or not (primary := _field(a))
         or not (secondary := _field(b))
         or not _padding(value, left, right)
-        or not _pairs(steps[-1], left, padded)
+        or not _pairs(steps[-1], left, padded, formatters | {"str"})
     ):
         return None
-    # A caller may select a formatter before reading the two fields.
-    # Do not accept initialization that touches the record or suspends execution.
-    for step in steps[:-4]:
-        name, expr = _assigned(step)
-        if (
-            not name
-            or expr is None
-            or any(
-                isinstance(node, (ast.Yield, ast.YieldFrom, ast.NamedExpr))
-                or isinstance(node, ast.Name)
-                and node.id == "self"
-                for node in ast.walk(expr)
-            )
-        ):
+    # The optional setup selects a formatter without changing either field.
+    if len(steps) > 4:
+        if len(steps) != 5:
             return None
+        target, expr = _assigned(steps[0])
+        match expr:
+            case ast.IfExp(
+                ast.Call(ast.Name("callable"), [ast.Name(test)], []),
+                ast.Name(yes),
+                ast.Call(ast.Name(factory), [ast.Name(no)], []),
+            ) if (
+                test == yes == no == target
+                and target in formatters
+                and factory not in {target, left, right, padded}
+            ):
+                pass
+            case _:
+                return None
     writes = _bindings(fn, namespace_only=True)
-    if any(writes[name] != 1 for name in (left, right, padded, "self")) or BUILTINS.intersection(
-        writes
+    if (
+        any(private(name) for name in writes)
+        or any(writes[name] != 1 for name in (left, right, padded, "self"))
+        or BUILTINS.intersection(writes)
     ):
         return None
     return _key(primary, secondary)

@@ -1,4 +1,4 @@
-"""Match a constructor and a separate choice on two explicitly named Python classes."""
+"""Check constructor inputs, paired fields and selection rules on named Python classes."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom import file_paired_columns
 from loom.file_hooks import _dataclasses
 from loom.file_intent import paired_locations
+from loom.file_keyed_records import replacements
 from loom.file_lookups import _body
 from loom.file_scoped_pairs import (
     directories_agree,
@@ -473,11 +474,13 @@ def sites(
             continue
         tree = trees[path]
         names = _bindings(tree, namespace_only=True)
+        redirected = _scope(tree).redirected if "zip" in text else frozenset()
         paired = (
             "zip" in text
             and file_paired_columns.BUILTINS.isdisjoint(names)
-            and file_paired_columns.BUILTINS.isdisjoint(_scope(tree).redirected)
+            and file_paired_columns.BUILTINS.isdisjoint(redirected)
         )
+        changed = replacements(tree) if paired else set()
         for cls in tree.body:
             if (
                 not isinstance(cls, ast.ClassDef)
@@ -515,6 +518,9 @@ def sites(
                 found.update((owner.qualified, key) for key in keys)
                 if (
                     paired
+                    and cls.name not in redirected
+                    and fn.name not in redirected
+                    and (cls.name, fn.name) not in changed
                     and not getattr(cls, "type_params", ())
                     and not getattr(fn, "type_params", ())
                     and (padding := file_paired_columns.padding(fn))

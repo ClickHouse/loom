@@ -174,3 +174,48 @@ def test_a_type_parameter_can_replace_a_builtin(owner: str) -> None:
 
 def test_a_module_binding_can_come_from_a_nested_class() -> None:
     _check(_QUERY, _DATA + "\nclass Other:\n    global len\n    len = count\n", ())
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("str(item)", "items(item)"),
+        ("str(item)", "names(item)"),
+        ("str(item)", "aligned(item)"),
+        ("def contents", "global contents\n    def contents"),
+    ],
+)
+def test_the_method_and_formatter_must_remain_callable(old: str, new: str) -> None:
+    _check(_QUERY, _DATA.replace(old, new), ())
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "class Other:\n    global RowSet\n    RowSet = None",
+        "RowSet.contents = lambda self: zip(self.items, self.names)",
+    ],
+)
+def test_replaced_owners_or_methods_do_not_supply_evidence(override: str) -> None:
+    _check(_QUERY, _DATA + "\n" + override + "\n", ())
+
+
+def test_private_names_can_alias_tuple_locals_and_generator_targets() -> None:
+    tuples = (
+        _DATA.replace("items", "__items")
+        .replace("names", "_RowSet__items")
+        .replace("self.__items", "self.items")
+        .replace("self._RowSet__items", "self.names")
+    )
+    _check(_QUERY, tuples, ())
+    pair = _DATA.replace("item, name", "__item, _RowSet__item").replace(
+        "str(item), name", "str(__item), _RowSet__item"
+    )
+    _check(_QUERY, pair, ())
+
+
+def test_a_formatter_can_be_selected_before_the_tuple_conversions() -> None:
+    setup = _DATA.replace(
+        "self):", "self, fmt=str):\n        fmt = fmt if callable(fmt) else lookup(fmt)"
+    ).replace("str(item)", "fmt(item)")
+    _check(_QUERY, setup, (_PAIR[0],))
