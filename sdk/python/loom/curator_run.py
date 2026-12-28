@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from loom.cli_memory_import import RESERVED_TRACES
 from loom.errors import LoomError
 
 Row = dict[str, Any]
@@ -531,6 +532,9 @@ async def _set_pin(
         )
         if head.get(k) is not None
     }
+    # The op refuses a trace the server stamps on its own writes: the pin leaves it out.
+    if str(fields.get("source_trace") or "").startswith(RESERVED_TRACES):
+        del fields["source_trace"]
     # An omitted list lets paths in the text replace explicit file bindings.
     fields["files"] = list(dict.fromkeys([*head.get("files", []), *(files or [])]))
     result = await agent.call(

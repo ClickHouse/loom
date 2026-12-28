@@ -256,6 +256,23 @@ async def test_distinct_session_and_monthly_run_windows() -> None:
     assert await review._usage(agent, "key", NOW) is None
 
 
+# Fails when a pin sends back a trace the server stamps on its own writes, which the op
+# refuses from a caller (422): a copy or a correction could then be neither pinned nor
+# bound to files.
+@pytest.mark.parametrize("trace", ["copy_rule:r1", "correction:c1", "live.proven:q1"])
+async def test_a_pin_leaves_out_a_trace_the_server_reserves(trace: str) -> None:
+    item = {"agent": "a", "memory_key": "k", "memory_id": "m", "content_sha256": "h"}
+    head = {"value": "v", "memory_type": "semantic", "source_trace": trace}
+    agent = SimpleNamespace(call=AsyncMock(return_value={"memory_id": "m", "pinned": True}))
+    await review._set_pin(agent, item, head, preview=False)
+    op, body = agent.call.await_args.args
+    assert op == "memory.pin" and "source_trace" not in body
+    assert body["value"] == "v" and body["if_match_sha256"] == "h"
+    # A caller's own trace goes back with the row.
+    await review._set_pin(agent, item, {**head, "source_trace": "notes/a.md"}, preview=False)
+    assert agent.call.await_args.args[1]["source_trace"] == "notes/a.md"
+
+
 def test_rotation_stops_if_a_pin_cannot_be_accounted_for() -> None:
     rows = [{"action": "keep", "memory_id": str(i), "runs": 10 - i} for i in range(5)]
     candidate = {"action": "pin", "sessions": 4, "runs": 8, "memory_id": "new"}
