@@ -2,9 +2,11 @@
 (`server.memory.store.label_sets_pg`): `labels.record_write` stores the set under the
 target's shadow and each removal entry once, the loader reads the set back, an id past the
 signed range included, and an entry a count cleared is made live again by the next write
-that relies on it. A user erasure (`server/erasure/store/steps_pg.py`) takes the label sets
-that hold a person entry of the user, plain (`user:<p>`) or in a bot's form
-(`user:<p>/<bot>`), in any case and under any of the user's spellings, with the run reads
+that relies on it. The kept count finds the live sets that hold a person's kept entry and
+counts the live heads stored under them. A user erasure
+(`server/erasure/store/steps_pg.py`) takes the label sets that hold a person entry of the
+user, plain (`user:<p>`) or in a bot's form (`user:<p>/<bot>`), in any case and under any
+of the user's spellings, with the run reads
 of such an entry; a rerun's count of what was written since finds the same sets, the
 census counts none of them left, and the sets of another person or of namespaces alone
 stay. Whether an org holds any set, removed ones included, is read from the same table and
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -32,7 +35,7 @@ from server.erasure.domain.scopes import unfinished
 from server.erasure.store import steps_pg
 from server.memory.app import label_state_boot, labels, run_reads
 from server.memory.domain.labels import Claims, LabelSet, principal_of
-from server.memory.store import label_sets_pg, run_reads_pg
+from server.memory.store import label_sets_pg, pg_memory, reads, run_reads_pg
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._pg_database import own_database
@@ -146,6 +149,102 @@ async def test_a_set_id_past_the_signed_range_reads_back_unsigned(
         assert stored < 0 and set_ids.u64(stored) == label.label_set_id
         loaded = await namespace_labels.shadow_sets(org, ["c~derived"])
         assert loaded["c~derived"].sets == (ShadowSet(label.label_set_id, entries),)
+
+
+async def _kept_head(
+    admin: Any,
+    org: str,
+    shadow: str,
+    key: str,
+    label_set_id: int,
+    *,
+    gone: bool,
+    removed: list[str] | None = None,
+    status: str = "active",
+) -> None:
+    """A head of `shadow` stored under `label_set_id` at `status`, tombstoned when `gone`,
+    carrying the removal entries `removed`."""
+    memory_id = uuid.uuid4()
+    row = {
+        "org": org,
+        "namespace": shadow,
+        "agent": "a",
+        "user_id": "p1",
+        "session_id": "-",
+        "memory_key": key,
+        "memory_id": memory_id,
+        "value": "v",
+        "version": 1,
+        "label_set_id": label_set_id,
+        "reach_removed": removed or [],
+        "content_sha256": "c" * 64,
+        "tombstoned_at": datetime(2026, 1, 2, tzinfo=UTC) if gone else None,
+        "status": status,
+    }
+    await admin.execute(
+        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, version, seq, content_sha256, row) "
+        "VALUES ($1, $2, 'a', 'p1', '-', $3, $4, 1, 1, $5, $6::jsonb)",
+        org,
+        shadow,
+        key,
+        memory_id,
+        row["content_sha256"],
+        json.dumps(pg_memory.sparse_row(pg_memory.encode_row(row))),
+    )
+
+
+async def test_the_kept_count_finds_the_persons_sets_and_counts_their_live_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The kept count's statements under the Postgres authority: a live set of any shadow
+    whose entries hold the person's kept entry, its id past the signed range read back
+    unsigned (`namespace_labels.kept_sets`), and the live heads under those sets, counted
+    per shadow and stopping at the cap (`reads.set_row_counts`). A removed set, another
+    person's, a tombstoned head, a superseded, duplicate or proposed one, a head under
+    another set and one that carries a removal entry the request does not hold count none."""
+    mine, theirs = label_scope.kept_entry("p1"), label_scope.kept_entry("p2")
+    big = 2**63 + 5
+    async with _authority(monkeypatch) as admin:
+        org = unique_org("label-pg")
+        for shadow, set_id, entries in (
+            ("c~derived", 11, ["r1#0", mine]),
+            ("d~derived", big, [mine]),
+            ("d~derived", 12, [theirs]),
+            ("d~derived", 13, [mine]),
+        ):
+            await label_sets_pg.insert_set(org, shadow, set_id, entries, actor="sa:x")
+        await admin.execute(
+            "UPDATE loom.label_sets SET removed = true WHERE org = $1 AND label_set_id = 13", org
+        )
+        assert await namespace_labels.kept_sets(org, "p1") == {
+            "c~derived": frozenset({11}),
+            "d~derived": frozenset({big}),
+        }
+
+        for shadow, key, set_id, gone in (
+            ("c~derived", "k1", 11, False),
+            ("c~derived", "k2", 11, False),
+            ("c~derived", "k3", 11, True),
+            ("c~derived", "k4", 12, False),
+            ("d~derived", "k5", big, False),
+            ("d~derived", "k6", 11, False),
+        ):
+            await _kept_head(admin, org, shadow, key, set_id, gone=gone)
+        for key, status in (("k8", "superseded"), ("k9", "duplicate"), ("k10", "proposed")):
+            await _kept_head(admin, org, "c~derived", key, 11, gone=False, status=status)
+        sets = {"c~derived": {11}, "d~derived": {big}}
+        every = label_scope.LabelScope(targets=("c", "d"))
+
+        async def count(label: label_scope.LabelScope, cap: int = 100) -> dict[str, int]:
+            return await reads.set_row_counts(org, sets, label=label, cap=cap)
+
+        assert await count(every) == {"c~derived": 2, "d~derived": 1}
+        assert sum((await count(every, cap=2)).values()) == 2
+        lapsed = label_scope.LabelScope(targets=("c", "d"), unheld={"c": ("r1#0:everyone",)})
+        await _kept_head(admin, org, "c~derived", "k7", 11, gone=False, removed=["r1#0:everyone"])
+        assert await count(every) == {"c~derived": 3, "d~derived": 1}
+        assert await count(lapsed) == {"c~derived": 2, "d~derived": 1}
 
 
 async def test_an_entry_a_count_cleared_is_live_again_after_the_next_write(

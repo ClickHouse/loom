@@ -3,8 +3,11 @@
 // holds the job shapes and the delivery policy), settles the job's cursor by
 // each post's outcome, releases the job's cursor lease and removes the job
 // file. For a save it then learns what the save kept and writes that to the
-// session's notices file (runReport). It outlives the hook that spawned it,
-// so the host never waits on it; its requests are bounded by the
+// session's notices file (runReport). A post the server held for an
+// unreadable record is kept to go again (lib/held-writes.mjs), as is one its
+// session holds an earlier write of, and after any job the writes held so that
+// are due go again, unchanged (resendHeld). It outlives the hook that spawned
+// it, so the host never waits on it; its requests are bounded by the
 // LOOM_HOOK_TIMEOUT_MS the spawner set, and a hard exit backs that bound.
 //
 // Every job is a memory-plane hook's (the conversation, a brief, the session
@@ -13,7 +16,8 @@
 //
 // Usage: node loom-flush.mjs <job-file.json>
 
-import { runFlushJob, runReport } from "../lib/flush-job.mjs";
+import { resendHeld, runFlushJob, runReport } from "../lib/flush-job.mjs";
+import { heldAhead, holdWrite } from "../lib/held-writes.mjs";
 import {
   planeEnabled,
   postBoundedResult,
@@ -64,20 +68,27 @@ async function main() {
   // wait it names, while that wait ends within a bound of the start, so its
   // posts end by the second bound. A save's job has one post, answered
   // within a bound, and then polls for SAVE_POLL_MS from that answer, so the
-  // exit waits for those and the last poll's request.
+  // exit waits for those and the last poll's request. A held write is resent
+  // only while a bound and a second remain before the exit, so the exit cuts no
+  // resend whose answer would settle its file.
   const bound = requestTimeoutMs();
   const appendsStartBy = start + 4 * bound;
-  scheduleExit(0, job?.report ? reportExitMs(bound) : 5 * bound + 5000);
+  const exitMs = job?.report ? reportExitMs(bound) : 5 * bound + 5000;
+  scheduleExit(0, exitMs);
+  const resendsStartBy = start + exitMs - bound - 1000;
   const token = resolveToken();
   const serverUrl = resolveServerUrl();
   // Without a token every post answers NO_TOKEN, so an optimistic cursor rolls back.
   const post = (op, body, headers, timeoutMs) => postBoundedResult(op, body, { token, serverUrl, headers, timeoutMs });
   let results = null;
-  if (planeEnabled("memory") && job && typeof job === "object") {
+  const memory = planeEnabled("memory");
+  if (memory && job && typeof job === "object") {
     ({ results } = await runFlushJob(job, {
       post,
       cursor,
       appendsStartBy,
+      hold: (op, body, kept) => holdWrite(op, body, { ...kept, serverUrl, token }),
+      waiting: (op, session) => heldAhead(op, session, { serverUrl, token }),
       resendBy: start + bound,
       // Keep what the server said about the Record conversations switch, so
       // the next Stop does not send turns it will not keep.
@@ -91,9 +102,13 @@ async function main() {
   // and the client status check counts a job file ten minutes old as stranded.
   removeFile(jobPath);
   // The polling counts from the post's answer, which the exit allows by a bound after start.
-  if (results && job.report) {
-    await runReport(job, results[0], { post, deadline: Math.min(Date.now(), start + bound) + SAVE_POLL_MS });
-  }
+  // The held writes go beside it.
+  await Promise.all([
+    results && job.report
+      ? runReport(job, results[0], { post, deadline: Math.min(Date.now(), start + bound) + SAVE_POLL_MS })
+      : null,
+    memory ? resendHeld(post, { serverUrl, token, startBy: resendsStartBy }).catch(() => null) : null,
+  ]);
 }
 
 runHookMain(main);
