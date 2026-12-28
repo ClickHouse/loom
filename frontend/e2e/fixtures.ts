@@ -85,7 +85,6 @@ export interface TraverseFixture {
   truncated: boolean;
 }
 
-// A list row the read drew, not the loading placeholder (RowSkeleton is a `.list-row` too).
 /** `code.index_status`'s settings for a repository added from the page. */
 function repoSettings(row: { repo: string; branch: string }) {
   const settings = {
@@ -114,7 +113,7 @@ function repoSettings(row: { repo: string; branch: string }) {
   const changes: Record<string, string> = {
     depends_on: "at_once",
     org_readable: "at_once",
-    forge: "next_pass",
+    forge: "never",
     access_token_stored: "next_pass",
   };
   return {
@@ -125,6 +124,7 @@ function repoSettings(row: { repo: string; branch: string }) {
   };
 }
 
+// A list row the read drew, not the loading placeholder (RowSkeleton is a `.list-row` too).
 export const LOADED_ROW = "main .list-row:not(.list-row-skeleton)";
 
 /** A 44 px target's least measured size: layout can land a 44 px control at 43.99998 px. */

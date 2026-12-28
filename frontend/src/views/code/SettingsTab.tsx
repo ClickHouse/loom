@@ -117,7 +117,7 @@ const BRANCH: Row[] = [
   {
     field: "trunk",
     name: "Marked as trunk",
-    about: "Other branches take their readers from the trunk. main and master count without the mark.",
+    about: "Eligible branches can inherit access from the trunk. main and master count without the mark.",
     value: (s) => yes(s.trunk),
   },
   {

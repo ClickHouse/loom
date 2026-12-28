@@ -506,7 +506,8 @@ entry is defined (`config` or `registry`), the settings an add takes, and whethe
 access token is stored. `applies` says for each when a change takes effect: `at_once`,
 `next_pass`, `remove_add`, `configuration` for an operator's entry, or `never` for a setting
 that does not apply. An external index has no local mirror, and a public host decides
-the forge for a registry entry. The entry's `git_fetch_pr_heads` is a preference.
+the forge for a registry entry. A restricted entry cannot grant access to the whole org.
+The entry's `git_fetch_pr_heads` is a preference.
 Fetching also requires the deployment to allow it.
 
 `at_default` names the ones at the value an

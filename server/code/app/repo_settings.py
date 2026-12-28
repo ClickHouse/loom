@@ -54,9 +54,14 @@ def _plain(value: Any) -> Any:
 
 def _remote(cfg: RepoConfig) -> str:
     """The remote without its user info, query and fragment; '' for a path on the server."""
-    if gitrepo.is_local_remote(cfg.git_remote):
+    remote = without_user_info(cfg.git_remote).split("?", 1)[0].split("#", 1)[0]
+    if gitrepo.is_local_remote(remote):
         return ""
-    return without_user_info(cfg.git_remote).split("?", 1)[0].split("#", 1)[0]
+    if "://" not in remote:
+        # The checkout keeps the SSH login in user@host:path. The dashboard omits it.
+        host, colon, path = remote.partition(":")
+        return host.rpartition("@")[2] + colon + path
+    return remote
 
 
 def _applies(cfg: RepoConfig, field: str) -> SettingApplies:
@@ -65,6 +70,8 @@ def _applies(cfg: RepoConfig, field: str) -> SettingApplies:
         "git_extra_branches",
         "git_fetch_pr_heads",
     ):
+        return "never"
+    if field == "org_readable" and cfg.classification == "restricted":
         return "never"
     if cfg.source != "registry":
         return "configuration"

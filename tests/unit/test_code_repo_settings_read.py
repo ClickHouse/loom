@@ -95,6 +95,27 @@ async def test_a_registry_entry_says_when_each_change_applies(status: Any) -> No
 
 
 @pytest.mark.asyncio
+async def test_a_restricted_entry_cannot_become_org_readable(status: Any) -> None:
+    cfg = _entry(source="registry", classification="restricted")
+    shown = (await status(cfg)).settings
+    assert not shown.org_readable
+    assert shown.applies["org_readable"] == "never"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("remote", "shown"),
+    [
+        ("builder@git.example:acme/app.git", "git.example:acme/app.git"),
+        ("ssh://builder@git.example:2222/acme/app.git", "ssh://git.example:2222/acme/app.git"),
+        ("builder@git.example:acme/app@v2.git", "git.example:acme/app@v2.git"),
+    ],
+)
+async def test_a_remote_never_shows_the_ssh_login(status: Any, remote: str, shown: str) -> None:
+    assert (await status(_entry(git_remote=remote))).settings.remote == shown
+
+
+@pytest.mark.asyncio
 async def test_a_shipped_index_has_no_local_fetch_settings(status: Any) -> None:
     out = await status(_entry(source="registry", indexer="external", git_dir=""))
     for field in ("access_token_stored", "git_extra_branches", "git_fetch_pr_heads"):
