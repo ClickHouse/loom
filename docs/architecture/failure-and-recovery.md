@@ -1775,12 +1775,12 @@ its KeeperMap keys, process loss, the takeover of the KeeperMap workers lease, t
 replica 2 and then of both, each heal waiting until both replicas hold every entry, merges
 apart, that their replication logs had when the wait began, and the erasures with the org
 deletion, whose worker runs with no router ([deleting an org](cells.md#deleting-an-org)).
-Lite kills its one process during a bulk write once the erasures sent with it have their
-saga rows, then starts it again on its directory. In the profiles that delete an org, setup holds every enabled
-worker's pass deadline at 900 s, lowering its max-pass setting or turning it off, so the org
-stop wait ends within the run. The `content` profile runs setup, the preload, each
-registered content case (below), a quiesce and the oracle, then the leakage file, with the
-shards the cases left, and the oracle again. The gate's own faults run in the `postgres`
+Lite kills its one process during a bulk write once the erasures sent with it have their saga
+rows, then starts it again on its directory. In the profiles that delete an org, setup holds
+every enabled worker's pass deadline at 900 s, lowering its max-pass setting or turning it
+off, so the org stop wait ends within the run. The `content` profile runs setup, the preload,
+each registered content case (below), a quiesce and the oracle, then the leakage file, with
+the shards the cases left, and the oracle again. The gate's own faults run in the `postgres`
 profile, and none reaches a shard.
 
 The gate passes on zero violations of these checks:
