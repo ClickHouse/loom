@@ -25512,8 +25512,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_scoped_record_rows_sql.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1024. **A capture drawn from per-item reads stores its turns with its facts once every
-      live build erases them there** (`506_capture_turns_apart_gate.sql`, a migration with
+1026. **A capture drawn from per-item reads stores its turns with its facts once every
+      live build erases them there** (`507_capture_turns_apart_gate.sql`, a migration with
       no statement; `label_scope.CAPTURE_TURNS_MIGRATION`; projection kind
       `memory_chunks_apart` added; nothing removed). N stores the evidence rows and
       raw-turn chunks of a `memory.set_from_messages` call that per-item reads attribute
@@ -25527,7 +25527,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows in the target alone and none of its chunks, and its person erasure erases a
       fact N stored apart and leaves the turns stored beside it: either would leave such
       turns behind and pass its census. N stores them there only once
-      `instances.fleet_at_cached` says every live process runs migration 506; before that
+      `instances.fleet_at_cached` says every live process runs migration 507; before that
       it stores none of such a call's turns and names
       `memory_evidence: projection_skipped` in `degraded`, and its facts are stored apart
       with no evidence link, so no such turn exists while N-1 serves. N-1 stores such a
@@ -25539,7 +25539,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no `memory_chunk_sources` failure for them: N-1 and N replay that kind by linking
       every chunk of the session to every turn of its source, which in the shadow would
       link one capture's chunks to another's turns, so a person erasure would delete
-      chunks it keeps and leave chunks it erases. A rollback below migration 506 is
+      chunks it keeps and leave chunks it erases. A rollback below migration 507 is
       refused by `loom doctor --rollback-to` while `loom.memory_evidence` holds a row in a
       derived shadow, or `loom.memory_chunks` a capture's raw-turn chunk there
       (`rollback_capture_turns`): N-1's session erasure would leave those turns and pass

@@ -120,11 +120,11 @@ KEPT_SIDES_MIGRATION: Final = 477
 # it.
 TURN_PER_ITEM_MIGRATION: Final = 499
 # The first build that erases the turns a capture stores with its facts in its target's
-# derived shadow (schemas/migrations/506_capture_turns_apart_gate.sql, no statement): its
+# derived shadow (schemas/migrations/507_capture_turns_apart_gate.sql, no statement): its
 # session erasure counts and deletes their evidence rows there, and its person erasure
 # deletes those a fact it erases links. A capture drawn from per-item reads stores its
 # turns there only once every live build runs it, and none of them before.
-CAPTURE_TURNS_MIGRATION: Final = 506
+CAPTURE_TURNS_MIGRATION: Final = 507
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the

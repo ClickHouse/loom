@@ -2739,7 +2739,7 @@ fact is stored under, naming its memory id, so the retry links that row alone an
 user's erasure finds the record (`extract.evidence._link_apart`).
 
 What the call stores from its turns takes its facts' outcome (`extract.handler._turns`).
-It stores them apart only once every live process runs migration 506
+It stores them apart only once every live process runs migration 507
 (`label_scope.CAPTURE_TURNS_MIGRATION`, `instances.fleet_at_cached`), whose session and
 person erasures reach them there; until then it stores none of them and names
 `memory_evidence: projection_skipped` in `degraded`, since an older build's erasure would
@@ -4485,7 +4485,7 @@ whose per-item reads attribute it is refused 503 `OVERLOADED`, reason
 `loom doctor --rollback-to` refuses a rollback below it while a turn carries a label set
 (`rollback_conversation_turns`).
 
-A build before `label_scope.CAPTURE_TURNS_MIGRATION` (migration 506) erases a session's
+A build before `label_scope.CAPTURE_TURNS_MIGRATION` (migration 507) erases a session's
 evidence rows in its target alone and none of its chunks, and its person erasure leaves the
 turns stored beside a fact it erases, so either would leave the turns a capture stores
 apart behind and pass its census: a capture that per-item reads attribute stores its turns
