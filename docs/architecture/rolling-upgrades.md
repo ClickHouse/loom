@@ -25271,6 +25271,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_connected_account_cleanup.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1017. **A change keyed by exact spelling reaches every spelling of its subject on N only**
+      (no migration, no stored form; the statement of `aliases.spellings`): N reads every
+      pair of handle and address the directory ties to a subject, each once and at most
+      1000, and records a subject revocation (`/v1/admin/revoke_subject`, a
+      session-revoked security event) under each spelling, in one order: the subject, its
+      lower case, the tied spellings sorted. A user erasure and the other callers of
+      `aliases.spellings` select by the same list. A subject that more than 1000 pairs
+      name raises `aliases.TooManySpellings` on N, and the call changes nothing. N-1
+      reads eight of the accounts that name the subject, in no order, and its change
+      reaches the spellings of those eight. Both builds store a revocation as one row a
+      spelling, and the token check of either build reads it by the exact subject, so the
+      rows of one build hold on the other. A revocation an N-1 replica recorded for a
+      subject that more than eight accounts name holds under the spellings that replica
+      read: send it again once every replica runs N, which records the remaining
+      spellings and keeps the rows already there. A user erasure an N-1 replica ran for
+      such a user id selected by the spellings that replica read: request it again once N
+      serves alone. A rollback restores N-1's read, and the rows N wrote stay in force.
+      `tests/unit/test_auth_aliases.py` and `tests/unit/test_admin_revoke_subject.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

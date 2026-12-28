@@ -1711,13 +1711,14 @@ fails refuses without naming a cause
 That standing, and a person's standing behind their connected accounts
 (`connected_accounts._standing`), read the revocation list under each spelling of the
 account, so both take the spellings from a read that says when it may be short
-(`aliases.whole_ties`). The directory read takes at most eight accounts that name a
-subject, in no order. Sign-up and sign-in tie a subject to an account or two, and nothing
-in the store holds the count under eight, so a read that returns eight is taken as cut.
-The rule's standing then answers `unverified`, and the connected account is refused with
-`CONNECTION_UNAVAILABLE` as for a directory that could not be read, never as the confirmed
-loss that stops the account. No retry changes either answer: each stands until fewer than
-eight accounts name the subject.
+(`aliases.whole_ties`). That read takes at most eight accounts that name a subject, in no
+order; the read a revocation is written through takes every one (`aliases.spellings`).
+Sign-up and sign-in tie a subject to an account or two, and nothing in the store holds the
+count under eight, so a read that returns eight is taken as cut. The rule's standing then
+answers `unverified`, and the connected account is refused with `CONNECTION_UNAVAILABLE`
+as for a directory that could not be read, never as the confirmed loss that stops the
+account. No retry changes either answer: each stands until fewer than eight accounts name
+the subject.
 
 ### Restricted namespaces
 
@@ -2920,6 +2921,13 @@ the account's claims and is still reached by a subject revocation
 (`/v1/admin/revoke_subject`), where reaching further fails closed. So revoking the subject
 of an account that registered someone else's address also revokes that address; release
 such an account instead.
+
+A subject revocation, a user erasure and each other change keyed by exact spelling take
+the spellings from one read of every account that names the subject
+(`aliases.spellings`): each pair of handle and address once, its email verified or not,
+the subject first, then its lower case, then the tied spellings sorted. The read takes
+1000 pairs. A subject that more pairs name raises (`aliases.TooManySpellings`) and the
+call changes nothing, as for a directory that cannot be read.
 
 The mirrored-reader identity resolver reads verified contact rows without an alias
 cache. A canonical owner remains identifiable without a verified email; neither a raw
