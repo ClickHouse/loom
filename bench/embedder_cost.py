@@ -43,11 +43,6 @@ QUERY_P99_MS = 30.0
 HARNESS_CPU_SHARE = 0.8
 # Below this share of --queries-a-second sent, the server took a lighter load than asked.
 OFFERED_SHARE = 0.95
-# The exit code of a GPU run above the line that costs less than the provider and meets the
-# p99: no failure, so the self-hosted model stays and only its cost line is repriced.
-REPRICE = 4
-# The exit code of a GPU run with no verdict.
-NO_VERDICT = 3
 # The exit code of a refused command or settings, as argparse exits on a refused flag.
 REFUSED = 2
 PROVIDER_SMALL = "text-embedding-3-small"
@@ -259,12 +254,13 @@ OUTCOMES = {
     "from queries sent below {offered_share_line:.0%} of the asked rate; run it again from a "
     "faster core",
 }
+# A reprice is no failure: the self-hosted model stays and only its cost line changes.
+EXIT_CODES = {"pass": 0, "provider": 1, "slow": 1, "harness": 3, "reprice": 4}
 
 
 def finish(result: dict[str, Any], out: Path | None) -> int:
-    """Write the report to `out`, print it and its outcome; 0 when a GPU run passes or a CPU
-    run answered every input, `REPRICE` on a reprice, `NO_VERDICT` when a GPU run gives none,
-    else 1."""
+    """Write the report to `out`, print it and its outcome; return 0 for a CPU run that
+    answered every input, else the GPU outcome's code in `EXIT_CODES`."""
     if out:
         out.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps(result, indent=1))
@@ -274,11 +270,7 @@ def finish(result: dict[str, Any], out: Path | None) -> int:
         return 0
     outcome = judged["outcome"]
     print(OUTCOMES[outcome].format(**judged), file=sys.stderr)
-    if outcome == "reprice":
-        return REPRICE
-    if outcome == "harness":
-        return NO_VERDICT
-    return 0 if outcome == "pass" else 1
+    return EXIT_CODES[outcome]
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
