@@ -3787,6 +3787,97 @@ async def test_a_shared_reading_cannot_decide_when_the_next_event_starts(
     assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "unrelated", "contradiction"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The limit changed from 20 to 40. The next review is due on March 12.",
+            "The limit changed from 20 to 40. The next review is due on March 18.",
+        ),
+        (
+            "The retry delay changed from 1ms to 2ms for billing. On Tuesday we stop.",
+            "The retry delay changed from 1ms to 2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The retry delay is currently 2ms for billing. On Tuesday we stop.",
+            "The retry delay is currently 2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The retry delay changed from 1ms to 2ms for billing. On Tuesday we stop.",
+            "The retry delay is 2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The retry delay was 3ms for billing. It is now 2ms. On Tuesday we stop.",
+            "The retry delay is 2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The retry delay is +2ms for billing. On Tuesday we stop.",
+            "The retry delay is +2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The retry delay is 2ms for billing. In production the maintenance window starts on Tuesday.",
+            "The retry delay is 2ms for billing. In production the maintenance window starts on Friday.",
+        ),
+        (
+            "The retry delay is 2ms for billing. In production transactions stop at 08:00.",
+            "The retry delay is 2ms for billing. In production transactions stop at 09:00.",
+        ),
+        (
+            "The retry delay is 2ms for billing at 8 a.m. in production. On Tuesday we stop.",
+            "The retry delay is 2ms for billing at 08:00 in production. On Friday we stop.",
+        ),
+        (
+            "The retry delay is 2 ms for billing. On Tuesday we stop.",
+            "The retry delay is 2ms for billing. On Friday we stop.",
+        ),
+    ],
+)
+async def test_a_new_schedule_after_a_shared_amount_stays_for_review(
+    row_env: NS, first: str, second: str, reverse: bool, verdict: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    a, b = (second, first) if reverse else (first, second)
+    _pair_values(row_env, a, b)
+    if verdict == "unrelated":
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+    assert not intra_batch_supersessions([json.dumps(a), json.dumps(b)], ["reports/a", "reports/b"])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "contradiction"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("On Tuesday the limit is 1ms.", "On Tuesday the limit is 1 ms."),
+        ("On Tuesday the limit is 40 ms.", "On Tuesday the limit is 40.0 ms."),
+        (
+            "On Tuesday we stop at 8 a.m. Tickets stay open.",
+            "On Tuesday we stop at 08:00. Tickets stay open.",
+        ),
+        ("At 8 AM, the batch starts.", "At 08:00, the batch starts."),
+    ],
+)
+async def test_a_spelling_change_after_the_shared_reading_changes_no_schedule(
+    row_env: NS, reverse: bool, verdict: str, before: str, after: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions, several_changes
+
+    intro = "The retry delay is 2ms for billing. "
+    a, b = (intro + after, intro + before) if reverse else (intro + before, intro + after)
+    _pair_values(row_env, a, b)
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert not several_changes(a, b)
+    assert not intra_batch_supersessions([json.dumps(a), json.dumps(b)], ["reports/a", "reports/b"])
+
+
 @pytest.mark.parametrize("intro", ["The policy is active.", "The account limit is 5."])
 @pytest.mark.parametrize("reverse", [True, False])
 async def test_a_shared_intro_does_not_merge_different_service_schedules(
@@ -4983,10 +5074,6 @@ async def test_a_verdict_cannot_replace_the_limit_of_another_service(
         (
             "The retry limit changed from 12 to 40, then rolled back.",
             "The retry limit changed from 18 to 40, then rolled back.",
-        ),
-        (
-            "The limit changed from 20 to 40. The next review is due on March 12.",
-            "The limit changed from 20 to 40. The next review is due on March 18.",
         ),
         (
             "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",

@@ -1582,7 +1582,7 @@ def several_changes(left: str, right: str) -> bool:
     """A shared baseline still leaves one change. An unrelated delay
     beside a dispute about a gate cannot settle the whole record."""
     if multiple_targets(left) or multiple_targets(right):
-        return True
+        return not _same_clock_text(left, right)
     gap = _SERVICE_GAP if _names_service(left) or _names_service(right) else _CLAUSE_GAP
     if not (gap.search(left) or gap.search(right)):
         return False
@@ -1637,6 +1637,8 @@ def _service_differences(left: str, right: str) -> Iterator[tuple[str, str]]:
 
 def _separate_readings(left: str, right: str, *, schedule_changed: bool) -> bool:
     """A shared reading does not account for a second, independent claim."""
+    if _same_clock_text(left, right):
+        return False
     if _names_service(left) and _names_service(right):
         distinct = False
         disputed = 0
@@ -1933,41 +1935,48 @@ def _review_times(text: str) -> str:
     return _REVIEW_TIME.sub(_review_clock, text) if _names_service(text) else text
 
 
+# The stop in “8 a.m.” can end the first statement or the clock alone.
+# Compare the same local time in both spellings, including a following stop.
+_EVENT_CLOCK = re.compile(_REVIEW_TIME.pattern + r"(?:\.(?=\s|$))?", re.I)
 _EVENT_TIME = re.compile(rf"{_REVIEW_TIME.pattern}|{_SERVICE_DAY.pattern}|\s+{_WEEKDAY}\b", re.I)
 
 
+def _clock_text(text: str) -> str:
+    return _EVENT_CLOCK.sub(lambda m: _review_clock(m) + ".", text)
+
+
+def _same_clock_text(a: str, b: str) -> bool:
+    return bool(
+        _SERVICE_TIME.search(a) and _SERVICE_TIME.search(b) and _clock_text(a) == _clock_text(b)
+    )
+
+
 def _scheduled_event(text: str) -> str | None:
-    """A clock and a date can go before or after the event they describe."""
-    body, count = _EVENT_TIME.subn("", text)
-    if not count or not _UNIT_WORD.search(body) or _TRAILING_SITE.fullmatch(body.rstrip(".!?")):
+    """Keep the first amount with its statement and compare the rest as a whole."""
+    # Normalizing a clock must not invent a second statement.
+    if not _SENTENCE_GAP.search(text):
         return None
-    return _REVIEW_TIME.sub(_review_clock, text).casefold().rstrip(".!?")
-
-
-def _scheduled_claim(text: str) -> tuple[str, str] | None:
-    """Separate the first measurement from a later event without splitting a clock."""
-    reading = _READING.search(text)
+    text = _clock_text(text)
+    reading = _VALUE_RE.search(text)
     if not reading or not (gap := _SENTENCE_GAP.search(text, reading.end())):
         return None
-    # The last stop in “8 a.m. On Tuesday” ends the sentence. Neither
-    # stop in “8 a. m. UTC” does.
-    for clock in _SERVICE_TIME.finditer(text):
-        if clock.start() >= gap.start():
-            break
-        if clock.end() > gap.start():
-            gap = _SENTENCE_GAP.search(text, clock.end() - 1)
-            if not gap:
-                return None
-    event = _scheduled_event(text[gap.start() :])
-    if not event:
+    # A service restriction belongs to the measurement above it.
+    while applies := _APPLIES.match(text, gap.start()):
+        if not (gap := _SENTENCE_GAP.search(text, applies.end())):
+            return None
+    event = text[gap.start() :]
+    body, count = _EVENT_TIME.subn("", event)
+    if not count or not _UNIT_WORD.search(body):
         return None
-    return _REVIEW_TIME.sub(_review_clock, text[: gap.start()]).rstrip(".!?"), event
+    return _symbol_case(event).rstrip(".!?")
 
 
 def _schedule_changed(left: str, right: str) -> bool:
     """A shared measurement cannot decide when a later event happens."""
-    a, b = _scheduled_claim(left), _scheduled_claim(right)
-    return a is not None and b is not None and a[0] == b[0] and a[1] != b[1]
+    a, b = _scheduled_event(left), _scheduled_event(right)
+    if not a or not b or a == b:
+        return False
+    return _compare_amounts(*_after_intro(a, b), allow_history=False) != "same_current_value"
 
 
 # A sentence boundary wins over “On Tuesday” or “At 08:00” at the
@@ -2723,6 +2732,8 @@ def reading_change(a: str, b: str) -> _Reading | None:
         return None
     if change := mixed_unit_change(a, b):
         return change
+    if _same_clock_text(a, b):
+        return "same_current_value"
     compact = bool(_ATTACHED_UNIT.search(a) or _ATTACHED_UNIT.search(b)) and _compact_values(
         a
     ) != _compact_values(b)
