@@ -402,6 +402,9 @@ not finish inside the fan-out's deadline. Except for a symbol-shaped question or
 refused `pattern`, the count is a lower bound on what the search would have read there
 whenever the vector leg would fill its pool of 200, and otherwise for a search without
 `expand` ([audiences and code](../architecture/sharing.md#audiences-and-code)).
+A `live.query` reply also counts one under `audience` for each `live` part of a composite
+call that the audience cut
+([running a composite read](../features/knowledge.md#running-a-composite-read)).
 
 `label` counts the rows of a namespace's derived shadow that a read under an audience
 left out for their label: one that names a namespace the caller reads and the audience

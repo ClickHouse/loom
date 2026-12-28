@@ -8951,8 +8951,10 @@ class RateLimitSettings(BaseModel):
     # gets 429 (RATE_LIMITED, or JSON-RPC -32000 on a listen stream). 0 = no cap.
     tenant_max_concurrent_held: Annotated[int, LIVE] = Field(default=256, ge=0)
     # Share of each per-process pool (request and held slots, body bytes, uploads,
-    # ClickHouse slots) that only orgs holding at most an eighth of that share may take;
-    # a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
+    # ClickHouse and document bucket slots, and the pools listed with them in
+    # docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth
+    # of that share may take; a Postgres web process adds 2 such connections beside
+    # pg_pool_max_size. 0 = none.
     tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
     # The rate of an upstream budget with no declared, header or learned limit, requests
     # a second, shared by every process (docs/architecture/upstream-budgets.md).

@@ -3206,17 +3206,29 @@ statement or a merge is logged on the replica that ran it; without a cluster the
 ClickHouse knows, they read the connected one alone.
 
 **Admission.** After the legs, the report's `admission` lists every row's verdict, the
-rows that do not count, the legs that did not run and the settings a sweep could not set
-back (`unrestored`). `class_legs_pass` is true only when every leg that runs at the class
-ran on an admitting corpus, every row that counts passed and no setting was left moved,
+rows that do not count, the legs that did not run, the settings a sweep could not set
+back (`unrestored`), the memory authorities a passing failover row proved and where
+(`authorities`) and those still needed (`needs`). `class_legs_pass` is true only when
+every leg that runs at the class ran on an admitting corpus, the failover, labelled and
+governance legs included, every row that counts passed and no setting was left moved,
 which fails the run whatever its rows say. It does not admit the class: only the
 `admissible` of an `--admission` run's block does, once every published target was also
-measured and met and the restore drill passed
-([documents class run](./running.md#documents-class-run)). A row that does not count
-carries `applies: false`: `ivf-vs-scan`'s arms that are reported with no bar, and the
-`copy` row of a build with nothing to upgrade. Such a row leaves the run's exit status
-alone too. Any other withheld row counts, so a run that could not measure a row exits 3.
-A run in which no row counts measured nothing: it is withheld and exits 3 as well.
+measured and met, a failover row passed on each memory authority and the restore drill
+passed ([documents class run](./running.md#documents-class-run)). The failover leg
+proves the memory authority of the deployment it runs against, so a class is admitted by
+two admission runs, one against a deployment of each authority: the second names the
+first's report with `--other-authority-report`, and admits the class only when that
+report holds what the second holds itself to: a passing failover row of the same class
+on the other authority, a corpus that admits, the reference shape, the build the
+second's server serves, every leg of the class passed, every target met, a passing run
+verdict and a passed restore drill of its own deployment by that build. The drill is
+each deployment's own, since what it restores and times depends on the memory authority
+([failover leg](./running.md#failover-leg)); `needs` names each authority not proved,
+then each of these a refused report lacks. A row that does not count carries
+`applies: false`: `ivf-vs-scan`'s arms that are reported with no bar, and the `copy` row
+of a build with nothing to upgrade. Such a row leaves the run's exit status alone too.
+Any other withheld row counts, so a run that could not measure a row exits 3. A run in
+which no row counts measured nothing: it is withheld and exits 3 as well.
 
 **The restart hook.** The cold leg runs `--restart-command` once for each name of
 `--replicas`, through a shell with `{replica}` replaced by that name, as the load mix

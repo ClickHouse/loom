@@ -1499,10 +1499,11 @@ published SLOs still read `admitted` up to the bound and `not_admitted` past it.
 deployment with no class admitted reports no share and never fires.
 
 First step: `loom doctor --capacity` names the class, the bound used and the class run
-the next class needs. Run that class run on the reference shape
-([class run](../benchmarks/running.md#documents-class-run)), and set `capacity_class` to
-the next class only after its report reads admissible. A class that is not built, `1b`
-or larger, has no class run yet. No class admits more namespaces than `10m`: when the
+the next class needs. Run that class run on the reference shape against a deployment of
+each memory authority ([class run](../benchmarks/running.md#documents-class-run)), and
+set `capacity_class` to the next class only after the second run's report, which reads
+the first's, reads admissible. A class that is not built, `1b` or larger, has no class
+run yet. No class admits more namespaces than `10m`: when the
 doctor says none is defined, or that the next class does not raise the namespaces bound,
 keep the namespaces under that bound.
 

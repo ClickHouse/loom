@@ -7,7 +7,10 @@ cluster's centroid may still be computed from a vector no row holds any more, wh
 later erasure of its writer could not find. Each delete therefore records the clusters
 that hold one of its rows on the namespace's `recentre` state row, before it runs and
 again after it, and the upkeep of the clusters and every user erasure re-centre them
-from the rows left, then settle the record (`vector_ivf_maintenance`).
+from the rows left, then settle the record (`vector_ivf_maintenance`). A derived shadow's
+row is its target's `recentre/documents/derived` (`methods.SHADOW_RECENTRE_SLOT`), as no
+state row is written under a shadow's name; its clusters are trained within its label
+sets (`shadow_clusters`), and their upkeep re-centres them, or an erasure drops them.
 
 The row's detail is a counter and, per cluster, the count it was last recorded at. A
 re-centre settles only the clusters it moved, at counts up to the one it read: a delete
@@ -35,7 +38,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from server.core import leases
+from server.core import leases, naming
 from server.core.ch import decision_reads, own_write_reads
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import methods
@@ -148,19 +151,32 @@ async def settle(org: str, namespace: str, read: Due) -> None:
         await _write(org, namespace, held.seq, left)
 
 
+def _address(namespace: str) -> tuple[str, str]:
+    """The (namespace, slot) of the namespace's `recentre` row: a derived shadow's is its
+    target's scope `derived` (`methods.state_address`)."""
+    held, scope = methods.state_address(namespace)
+    return held, methods.SHADOW_RECENTRE_SLOT if scope else methods.RECENTRE_SLOT
+
+
 async def due_in(org: str, namespace: str) -> Due:
     """The namespace's `recentre` row, read now."""
-    rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [methods.RECENTRE_SLOT], org=org, namespace=namespace
-    )
+    held, slot = _address(namespace)
+    rows = await index_state.read_slots(DOCUMENT_INDEX, [slot], org=org, namespace=held)
     return _due(rows[0]["detail"]) if rows else Due()
 
 
 async def due(org: str, namespaces: Collection[str] | None = None) -> dict[str, Due]:
     """Each namespace of the org (of `namespaces` alone, when given) with a cluster to
-    re-centre, read now."""
-    rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.RECENTRE_SLOT], org=org)
-    found = {str(r["namespace"]): _due(r["detail"]) for r in rows}
+    re-centre, read now, a derived shadow under its own name."""
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.RECENTRE_SLOT, methods.SHADOW_RECENTRE_SLOT], org=org
+    )
+    found = {
+        naming.shadow_of(str(r["namespace"]))
+        if r["slot"] == methods.SHADOW_RECENTRE_SLOT
+        else str(r["namespace"]): _due(r["detail"])
+        for r in rows
+    }
     return {
         ns: d for ns, d in found.items() if d.clusters and (namespaces is None or ns in namespaces)
     }
@@ -173,11 +189,12 @@ def _due(detail: Mapping[str, Any]) -> Due:
 
 
 async def _write(org: str, namespace: str, seq: int, clusters: Mapping[int, int]) -> None:
+    held, slot = _address(namespace)
     await index_state.write_slot(
         DOCUMENT_INDEX,
         org,
-        namespace,
-        methods.RECENTRE_SLOT,
+        held,
+        slot,
         str(len(clusters)) if clusters else "",
         detail=json.dumps({"seq": seq, "clusters": sorted(clusters.items())}),
         actor=DOCUMENT_INDEX.actor,

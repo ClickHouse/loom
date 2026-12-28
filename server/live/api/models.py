@@ -443,6 +443,9 @@ class LiveCallResult(BaseModel):
     coverage: Coverage | None = None
     # A composite call's parts, each its own answer, in the declaration's order.
     parts: list[CompositePart] | None = None
+    # Never on the wire: the call's router found that the request's audience alone kept
+    # this composite call from `ok`, so its leg in the reply's coverage reads `audience`.
+    _audience_alone: bool = PrivateAttr(default=False)
 
     @model_serializer(mode="wrap")
     def _drop_composite_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
