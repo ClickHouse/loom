@@ -164,7 +164,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    class the request names, or another trace, decides the class as on any write. The pin
    keeps the version's `grounding` and `evidence` (`_stored_support`) when it names no
    other trace and no other resource id; a pin that names one sets neither, and any other
-   revision resets them.
+   revision resets them. For the rest of the write a value sent as a read serves it is a
+   changed value: a `read_only` lock refuses it, the reinforcement count restarts, and
+   the tags and `evidence_class` are the request's.
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
