@@ -73,11 +73,11 @@ def record(
         if request_work.mirror_marked() or not public_diagnostics():
             _count(basis, kept, "private")
             return 0
-        mirrors = [i for i in kept if is_reserved_name(i.namespace)]
-        if mirrors:
+        reserved = [i for i in kept if is_reserved_name(i.namespace)]
+        if reserved:
             # Dropped before the queue: the table refuses every reserved name, and one
             # refused row fails the whole batch insert.
-            _count(basis, mirrors, "mirror")
+            _count(basis, reserved, "mirror")
             kept = [i for i in kept if not is_reserved_name(i.namespace)]
             if not kept:
                 return 0

@@ -2535,8 +2535,8 @@ answer.
 
 A credit never fails its call, and is written like a receipt: it joins the process's read
 batch, so a slow store loses credits, never a call. None is written for an answer made
-under private work or for a mirrored session, and none for an item under a reserved name,
-a mirror's, a code store's, a derived shadow's or the org layer's `_org`: the table
+under private work or for a mirrored session, and none for an item under a reserved name
+(a mirror's, a code store's, a derived shadow's or the org layer's `_org`): the table
 refuses such a row with every row of its insert (`CONSTRAINT ordinary_namespaces_only`,
 the reserved forms of `naming.not_reserved_sql`), so the writer drops the item before it
 queues the credit. Nothing is written until every live replica runs the table's migration
