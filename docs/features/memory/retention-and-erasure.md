@@ -800,8 +800,8 @@ flowchart TD
   account stores unverified selects by that address and by nothing of the account. A
   spelling left out, an email an account stores unverified among them, is selected by an
   `erasure.request` with that spelling as its `user_id`. Where one account holds that
-  spelling, the request is that account's erasure, and selects by its login handle and
-  its other spellings too. Each step that selects by a spelling, the census, a replay,
+  spelling, the request is that account's erasure, and selects by the spellings of that
+  id, read as above. Each step that selects by a spelling, the census, a replay,
   `loom erasure-re-verify` and the receipts of `erasure.export` read the spellings when
   they run, in at most two directory reads; a read that fails stops the step, and
   `erasure_recovery` runs it again. The entity step and the census find the user's entity
@@ -1013,16 +1013,16 @@ flowchart TD
   the first 199 characters and `…` of a value of more than 200, and the digest of that
   call's arguments (`_sha256`). Those spellings are the user's id and, where exactly one
   account holds the id as its login handle or a verified email, the login handle of that
-  account and each verified email of it, where no other account holds them, and, while
-  the account holds a verified email, each address it holds as a verified alias that no
-  other account holds. The account is read whether it is active or deactivated, and an
-  email it stores unverified is one of them only where it is such an alias. Such a row
-  keeps its caller's `user_id` and `subject`, its `memory_key`, every other entry and
-  its cost. One mutation per ledger table rewrites both kinds of row and reads the
-  `args` and the identity columns of every row of the org, and the step's
-  `rows_affected` counts both. The count before the mutation reads them too, so it runs
-  under the DDL statement deadline, `LOOM_CH_TIMEOUT_DDL_S`, and under the read deadline
-  when that is 0.
+  account and, where the id is that handle, each verified email of the account, where no
+  other account holds them, and, while the account holds a verified email, each address
+  it holds as a verified alias that no other account holds. The account is read whether
+  it is active or deactivated, and an email it stores unverified is one of them only
+  where it is such an alias. Such a row keeps its caller's `user_id` and `subject`, its
+  `memory_key`, every other entry and its cost. One mutation per ledger table rewrites
+  both kinds of row and reads the `args` and the identity columns of every row of the
+  org, and the step's `rows_affected` counts both. The count before the mutation reads
+  them too, so it runs under the DDL statement deadline, `LOOM_CH_TIMEOUT_DDL_S`, and
+  under the read deadline when that is 0.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
   `LOOM_MENTOR_TTL_SECONDS`, built from the deployment's read of the agent

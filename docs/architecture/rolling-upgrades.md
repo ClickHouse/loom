@@ -6840,12 +6840,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      Postgres head and keeps the ClickHouse table as the head's mirror (rule 445),
      `table_copied:sso_links`, which copies every single sign-on link, unlinked ones too,
      `table_copied:person_aliases`, which copies every person's email alias, removed ones
-     too, these three before the task copy because that copy reads from their heads the
-     spellings of the users of unfinished erasures (rule 980), `tasks_copied`, which copies
-     the live tasks and empties the lease KeeperMap (rule 428),
-     `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
-     `learnings_copied`, which copies the learnings queue (rule 370),
-     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
+     too, these three before the task copy because that copy reads the spellings of the
+     users of unfinished erasures (rule 980) from the heads of the first two, in a read that
+     requires the third's copy, `tasks_copied`, which copies the live tasks and empties the
+     lease KeeperMap (rule 428), `queue_carried:knowledge_uploads`, which copies the
+     knowledge uploads (rule 356), `learnings_copied`, which copies the learnings queue
+     (rule 370), `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `heads_copied:knowledge_reports`, the knowledge reports' copy (rule 561),
      `heads_copied:corrections`, the corrections' copy (rule 572),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
@@ -23328,28 +23328,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      a row by the `user_id` that is the user's id, the `subject` `user:<id>` or the
      `audience` that names the user, as N-1's does, and also by a `subject` that does
      not start with `user:` and is a spelling that names the user and nobody else (the
-     user's id, the login handle of their account, active or deactivated, a verified
-     email of that account that no other account holds, or, while their account holds a
-     verified email, an address they hold as a verified alias that no other account
-     holds; an email their account stores unverified is one only as such an alias), in
-     any letter case, by an `impersonated_by` that is such a spelling on a row whose
-     `subject` is the user's own `user:<id>` or no end user's, and by an entry under
-     `subject`, `read_user_id`, `out_subject` or `out_read_user_id` whose value is such
-     a spelling, alone or after `user:`, in any letter case, whole or as the ledger
-     stored it (the first 199 characters and `…` of a value of more than 200). On a row
-     it selects by its `subject` or its `impersonated_by`, N writes `<erased>` over that
-     column and over what the row pointed at, and keeps a `user_id` that is not the
-     user's id. On a row it selects by an entry alone, N writes `<erased>` over each
-     such entry and over `_sha256`, and keeps the caller's `user_id` and `subject`, the
-     `memory_key` and every other entry. N-1's step selects by the `user_id`, the
-     `subject` `user:<id>` and the `audience`. Each build's step runs its own statement
-     and both builds read a rewritten column or entry as any other value: nothing is
-     gated. Where N's form is wanted for an erasure, request it once every replica runs
-     N: a request made after an erasure of the same user selects by the spellings the
-     directory ties to the user when its step runs. A rollback needs no step and
-     rewrites nothing back. `tests/unit/test_ledger_scrub_args.py`,
-     `tests/unit/test_alias_erasure.py` and `tests/integration/test_erasure.py` check N;
-     the mixed-version gate does not check this rule.
+     user's id, the login handle of their account, active or deactivated, or, where
+     their id is that handle, a verified email of that account that no other account
+     holds, or, while their account holds a verified email, an address they hold as a
+     verified alias that no other account holds; an email their account stores
+     unverified is one only as such an alias), in any letter case, by an
+     `impersonated_by` that is such a spelling on a row whose `subject` is the user's
+     own `user:<id>` or no end user's, and by an entry under `subject`, `read_user_id`,
+     `out_subject` or `out_read_user_id` whose value is such a spelling, alone or after
+     `user:`, in any letter case, whole or as the ledger stored it (the first 199
+     characters and `…` of a value of more than 200). On a row it selects by its
+     `subject` or its `impersonated_by`, N writes `<erased>` over that column and over
+     what the row pointed at, and keeps a `user_id` that is not the user's id. On a row
+     it selects by an entry alone, N writes `<erased>` over each such entry and over
+     `_sha256`, and keeps the caller's `user_id` and `subject`, the `memory_key` and
+     every other entry. N-1's step selects by the `user_id`, the `subject` `user:<id>`
+     and the `audience`. Each build's step runs its own statement and both builds read a
+     rewritten column or entry as any other value: nothing is gated. Where N's form is
+     wanted for an erasure, request it once every replica runs N: a request made after
+     an erasure of the same user selects by the spellings the directory ties to the user
+     when its step runs. A rollback needs no step and rewrites nothing back.
+     `tests/unit/test_ledger_scrub_args.py`, `tests/unit/test_alias_erasure.py` and
+     `tests/integration/test_erasure.py` check N; the mixed-version gate does not check
+     this rule.
 
 950. **Citation credits** (`loom.citation_credits`, migration `476_citation_credits.sql`):
      N-1's erasure saga has no step for the table, and neither its census nor its
@@ -24295,13 +24296,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `erasure.export` select a row by the user id and by each spelling the directory
      ties to the id that the user's account alone holds: where exactly one account holds
      the id as its login handle or its verified email, that account's login handle and
-     each verified email of it, where no other account holds them, and never an email an
-     account stores unverified; the id alone where no account or more than one holds the
-     id, or the directory ties nothing to it. Each build reads its own list when its
-     step or its census runs, and the build that resumes a saga runs the steps again by
-     its own list. A user saga keys the person hashes its row pins, whichever build
-     pinned them. Nothing is gated. Where N's list is wanted for an erasure, request it
-     once every replica runs N. A rollback needs no step.
+     each verified email of it, where no other account holds them, and never an email
+     that account stores unverified; the id alone where no account or more than one
+     holds the id, or the directory ties nothing to it. Each build reads its own list
+     when its step or its census runs, and the build that resumes a saga runs the steps
+     again by its own list. A user saga keys the person hashes its row pins, whichever
+     build pinned them. Nothing is gated. Where N's list is wanted for an erasure,
+     request it once every replica runs N. A rollback needs no step.
      `tests/unit/test_alias_erasure.py` checks N; the mixed-version gate does not check
      this rule.
 
