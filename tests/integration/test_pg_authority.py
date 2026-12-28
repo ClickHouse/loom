@@ -6874,7 +6874,9 @@ async def test_a_writer_with_follow_ups_hands_its_lease_over_ended_as_far_back_a
         assert await pg_memory.claim_due(10, scope=(org, ns), refused=[]) == []
         await pg_memory.hand_over(committed.seqs, returned=returned)
         (claim,) = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
-        await pg_memory.complete(committed.seqs, claim.targets, tokens=claim.lease_token)
+        async with pg.transaction() as conn:
+            token = claim.lease_token
+            await pg_memory.complete_in(conn, committed.seqs, claim.targets, tokens=token)
         kept = await pg.fetchval(
             "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND settled", org
         )
