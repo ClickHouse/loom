@@ -609,6 +609,22 @@ def test_a_public_repository_outside_the_installation_is_read(
     assert _health(world, "acme/hidden") == ("rate_limited", "rate_limited")
 
 
+def test_a_refused_credential_on_a_repository_s_lookup_leaves_its_container_as_stored(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when a turn a refused credential ended at a repository's own lookup records
+    the status an earlier turn left as this turn's, counting one more failure."""
+    hub.repo("acme/hidden", private=True, installed=False)
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item("acme/hidden")])]
+    _sync()
+    before = _containers(world)["acme/hidden"]
+    assert (before["health"], before["error"], before["failures"]) == ("no_access", "http_404", 1)
+    hub.queue("/repos/acme/hidden", httpx.Response(401, json={"message": "Bad credentials"}))
+    _sync()
+    assert _detail(world)["status"] == "credential_invalid"
+    assert _containers(world)["acme/hidden"] == before
+
+
 def test_a_repository_removed_from_the_items_has_its_issues_retired_then_its_entry_dropped(
     world: _World, hub: FakeGitHub
 ) -> None:

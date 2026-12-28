@@ -113,6 +113,10 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
+    ("server/knowledge/store/decision_mining.py", "ask_compare"): (
+        "the decision mining queue, outside namespace retention: another link scope's ask "
+        "writes each asked row again whole in its own (org, namespace)"
+    ),
     ("server/knowledge/store/decision_mining.py", "queue_ripe"): (
         "the decision mining queue, outside namespace retention: a held budget writes each "
         "pending or requeued ripe row again whole in its own (org, namespace)"

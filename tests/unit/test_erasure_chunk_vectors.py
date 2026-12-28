@@ -211,13 +211,14 @@ def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row(
     for saga in (saga_steps.USER_STEPS, saga_steps.NAMESPACE_STEPS):
         names = [name for name, _ in saga]
         at, drop = names.index("chunks.supersede"), names.index("chunk_vectors.drop")
-        # The postings, copy and centroid steps are between the two: none reads the
-        # index table, so the drop still follows the chunks its rows are copies of.
+        # The postings, copy, centroid and access set steps are between the two: none
+        # reads the index table, so the drop still follows the chunks its rows are copies of.
         assert at < drop
         assert set(names[at + 1 : drop]) <= {
             "chunk_terms.erase",
             "chunk_ivf.recentre",
             "vector_centroids.delete",
+            "vector_access_sets.delete",
         }
     assert (
         dict(saga_steps.USER_STEPS)["chunk_vectors.drop"]

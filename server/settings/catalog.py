@@ -4229,7 +4229,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds between two scheduled probes: of one approved operation of a ready live source
     # (the live_registration_check worker), and of one document source whose last turn
     # failed or whose upstream API is turned off (knowledge_source_probes). Both workers pass
-    # every 60 s and probe what this spacing makes due.
+    # every 60 s and probe what this spacing makes due. A source's state notice
+    # (source.state_changed) of one transition is not sent again within it, save a worker
+    # source's move into a status that waits for a person.
     source_probe_interval_seconds: Annotated[int, LIVE] = Field(default=300, ge=60, le=86_400)
     # Seconds one scheduled probe of a document source may take in all; past it the probe's
     # status is timeout. A request's probe (add, update, check, rotate) keeps
@@ -4540,7 +4542,8 @@ class KnowledgeSettings(BaseModel):
     knowledge_relations_max: Annotated[int, LIVE] = Field(default=256, ge=16, le=RELATIONS_CEILING)
     # The most typed attributes one relation declares, 1 to 64; more is refused with 422
     # `relation_attributes_max`. Also the most a link of a relation with an attribute
-    # family (`member_of`'s `field.*`) carries; a board's fields past it are left off.
+    # family (`member_of`'s `field.*`) carries; a board's fields past it are left off; and
+    # the most a search's `linked_to.attributes` names, more refused with `limit_exceeded`.
     knowledge_relation_attributes_max: Annotated[int, LIVE] = Field(
         default=16, ge=1, le=RELATION_ATTRIBUTES_CEILING
     )

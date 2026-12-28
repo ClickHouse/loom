@@ -14824,6 +14824,7 @@ type KnowledgeSourceDocument struct {
 // KnowledgeSourceEntry is a model used by Loom operations.
 type KnowledgeSourceEntry struct {
 	Name                    string                                 `json:"name"`
+	SourceID                *string                                `json:"source_id,omitempty"`
 	Kind                    string                                 `json:"kind"`
 	CredentialMode          *string                                `json:"credential_mode,omitempty"`
 	OwnedByCaller           *bool                                  `json:"owned_by_caller,omitempty"`
@@ -17528,11 +17529,12 @@ type LinkedRun struct {
 
 // LinkedTo is a model used by Loom operations.
 type LinkedTo struct {
-	Address   string             `json:"address"`
-	Namespace Optional[string]   `json:"namespace,omitempty"`
-	Relations Optional[[]string] `json:"relations,omitempty"`
-	Direction *string            `json:"direction,omitempty"`
-	Authority *string            `json:"authority,omitempty"`
+	Address    string                               `json:"address"`
+	Namespace  Optional[string]                     `json:"namespace,omitempty"`
+	Relations  Optional[[]string]                   `json:"relations,omitempty"`
+	Direction  *string                              `json:"direction,omitempty"`
+	Authority  *string                              `json:"authority,omitempty"`
+	Attributes Optional[map[string]json.RawMessage] `json:"attributes,omitempty"`
 }
 
 // LinksRequest is a model used by Loom operations.
@@ -33962,18 +33964,21 @@ type WebhookDeliveriesOutput struct {
 
 // WebhookDelivery is a model used by Loom operations.
 type WebhookDelivery struct {
-	EventID       string `json:"event_id"`
-	WebhookID     string `json:"webhook_id"`
-	EventType     string `json:"event_type"`
-	MemoryKey     string `json:"memory_key"`
-	MemoryID      string `json:"memory_id"`
-	Version       int64  `json:"version"`
-	OccurredAt    string `json:"occurred_at"`
-	Status        string `json:"status"`
-	Attempts      int64  `json:"attempts"`
-	NextAttemptAt string `json:"next_attempt_at"`
-	LastStatus    int64  `json:"last_status"`
-	LastError     string `json:"last_error"`
+	EventID       string  `json:"event_id"`
+	WebhookID     string  `json:"webhook_id"`
+	EventType     string  `json:"event_type"`
+	MemoryKey     string  `json:"memory_key"`
+	MemoryID      string  `json:"memory_id"`
+	Version       int64   `json:"version"`
+	SourceID      *string `json:"source_id,omitempty"`
+	SourceState   *string `json:"source_state,omitempty"`
+	PreviousState *string `json:"previous_state,omitempty"`
+	OccurredAt    string  `json:"occurred_at"`
+	Status        string  `json:"status"`
+	Attempts      int64   `json:"attempts"`
+	NextAttemptAt string  `json:"next_attempt_at"`
+	LastStatus    int64   `json:"last_status"`
+	LastError     string  `json:"last_error"`
 }
 
 // WebhookInfo is a model used by Loom operations.

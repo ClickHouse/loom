@@ -4815,7 +4815,9 @@ settings:
   # Seconds between two scheduled probes: of one approved operation of a ready live
   # source (the live_registration_check worker), and of one document source whose last
   # turn failed or whose upstream API is turned off (knowledge_source_probes). Both
-  # workers pass every 60 s and probe what this spacing makes due. [live]
+  # workers pass every 60 s and probe what this spacing makes due. A source's state
+  # notice (source.state_changed) of one transition is not sent again within it, save a
+  # worker source's move into a status that waits for a person. [live]
   # source_probe_interval_seconds: 300
 
   # Seconds one scheduled probe of a document source may take in all; past it the
@@ -5200,8 +5202,9 @@ settings:
 
   # The most typed attributes one relation declares, 1 to 64; more is refused with 422
   # `relation_attributes_max`. Also the most a link of a relation with an attribute
-  # family (`member_of`'s `field.*`) carries; a board's fields past it are left off.
-  # [live]
+  # family (`member_of`'s `field.*`) carries; a board's fields past it are left off; and
+  # the most a search's `linked_to.attributes` names, more refused with
+  # `limit_exceeded`. [live]
   # knowledge_relation_attributes_max: 16
 
   # The link rows one item may own over all its asserters, 100 to 20,000. Past it a

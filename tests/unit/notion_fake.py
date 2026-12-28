@@ -94,6 +94,11 @@ class PageStore:
         # Ids the search leaves out, though the store has them.
         self.unlisted: set[str] = set()
         self.search_incomplete = False
+        # A person's own token -> the pages shared with them: such a token opens and lists
+        # those alone (`share`); any other token is the integration's.
+        self.shared: dict[str, set[str]] = {}
+        # The search answers the integration whole objects too, as the store's mostly does.
+        self.whole_search = False
         # A query matching more rows than this answers only these, incomplete; 0: never.
         self.window_rows = 0
         # A response, or a callable that answers, by request path, before anything else.
@@ -112,12 +117,13 @@ class PageStore:
         edited: str = EDITED,
         creator: str = AUTHOR,
         title: str = "",
+        url: str = "",
     ) -> dict[str, Any]:
         """A page; under a page, it is also a `child_page` block of that page."""
         found = {
             "object": "page",
             "id": page_id,
-            "url": f"https://pages.example.com/{page_id.replace('-', '')}",
+            "url": url or f"https://pages.example.com/{page_id.replace('-', '')}",
             "created_time": created,
             "last_edited_time": edited,
             "created_by": {"object": "user", "id": creator},
@@ -165,6 +171,10 @@ class PageStore:
         }
         return self.add_page(row_id, parent, created=created, **kw)
 
+    def share(self, page_id: str, user_token: str) -> None:
+        """Share a page with the person whose own token is `user_token`."""
+        self.shared.setdefault(user_token, set()).add(page_id)
+
     def edit(self, page_id: str, edited: str, text: str = "") -> None:
         self.pages[page_id] = {**self.pages[page_id], "last_edited_time": edited}
         if text:
@@ -202,18 +212,19 @@ class PageStore:
             given = self.answers[path]
             return given(request) if callable(given) else given
         parts = path.strip("/").split("/")
+        person = self._person(request)
         if parts == ["search"]:
-            return self._search(body)
+            return self._search(body, person)
         if len(parts) == 2 and parts[0] == "pages":
-            return self._found(self.pages, parts[1])
+            return self._found(self.pages, parts[1], person)
         if len(parts) == 2 and parts[0] == "databases":
-            return self._found(self.databases, parts[1])
+            return self._found(self.databases, parts[1], person)
         if len(parts) == 2 and parts[0] == "data_sources":
-            return self._found(self.data_sources, parts[1])
+            return self._found(self.data_sources, parts[1], person)
         if len(parts) == 3 and parts[0] == "data_sources" and parts[2] == "query":
             return self._query(parts[1], body)
         if len(parts) == 3 and parts[0] == "blocks" and parts[2] == "children":
-            return self._children(parts[1], request)
+            return self._children(parts[1], request, person)
         if len(parts) == 2 and parts[0] == "blocks":
             parent = self.block_parents.get(parts[1])
             if parent is None or parts[1] in self.unshared:
@@ -221,13 +232,29 @@ class PageStore:
             return httpx.Response(200, json={"object": "block", "id": parts[1], "parent": parent})
         return httpx.Response(404)
 
-    def _found(self, held: dict[str, dict[str, Any]], object_id: str) -> httpx.Response:
+    def _person(self, request: httpx.Request) -> set[str] | None:
+        """The pages a person's own token opens; None for the integration's token."""
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        return self.shared.get(token)
+
+    def _opens(self, object_id: str, person: set[str] | None) -> bool:
+        """Whether the token opens `object_id`: the integration's, what is still shared
+        with it; a person's, what is shared with them. The store answers either 404."""
+        return object_id not in self.unshared if person is None else object_id in person
+
+    def _found(
+        self, held: dict[str, dict[str, Any]], object_id: str, person: set[str] | None = None
+    ) -> httpx.Response:
         found = held.get(object_id)
-        if found is None or object_id in self.unshared:
+        if found is None or not self._opens(object_id, person):
             return httpx.Response(404, json={"object": "error", "code": "object_not_found"})
         return httpx.Response(200, json=found)
 
-    def _children(self, block_id: str, request: httpx.Request) -> httpx.Response:
+    def _children(
+        self, block_id: str, request: httpx.Request, person: set[str] | None = None
+    ) -> httpx.Response:
+        if block_id in self.pages and not self._opens(block_id, person):
+            return httpx.Response(404)
         if block_id in self.unshared:
             return httpx.Response(404)
         # A page's blocks, else a block's own children when a test gives them.
@@ -253,12 +280,15 @@ class PageStore:
     def _status(self, incomplete: bool) -> dict[str, str]:
         return {"type": "incomplete" if incomplete else "complete"}
 
-    def _search(self, body: dict[str, Any]) -> httpx.Response:
+    def _search(self, body: dict[str, Any], person: set[str] | None = None) -> httpx.Response:
         wanted = body["filter"]["value"]
         held = self.pages if wanted == "page" else self.data_sources
         found = [
-            # A search may answer partial objects: the id and little else.
-            {
+            # A search may answer the integration partial objects: the id and little
+            # else. A person's search answers whole ones.
+            dict(o)
+            if person is not None or self.whole_search
+            else {
                 "object": wanted,
                 "id": o["id"],
                 "last_edited_time": o["last_edited_time"],
@@ -266,7 +296,7 @@ class PageStore:
                 **({"database_parent": o["database_parent"]} if wanted != "page" else {}),
             }
             for o in held.values()
-            if o["id"] not in self.unshared and o["id"] not in self.unlisted
+            if self._opens(o["id"], person) and o["id"] not in self.unlisted
         ]
         found.sort(key=lambda o: (o["last_edited_time"], o["id"]), reverse=True)
         start = int(body.get("start_cursor") or 0)

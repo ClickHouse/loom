@@ -40,6 +40,8 @@ REVOKED = "revoked"
 NEEDS_PERSON = frozenset({NEEDS_RECONNECT, BLOCKED, REVOKED, UPSTREAM_DISABLED})
 # What a turn that ended without an error leaves.
 HEALTHY = frozenset({OK, IMPORTING})
+# The code of a turn its upstream rate-limited, kept as the reason of its `failed` status.
+RATE_LIMITED = "rate_limited"
 
 # What a turn's error code leaves: the status, and whether the code is its reason.
 _ERRORS: dict[str, tuple[str, bool]] = {
@@ -50,7 +52,7 @@ _ERRORS: dict[str, tuple[str, bool]] = {
     # The upstream reports another API version than the profile's mapping was reviewed
     # against: a person assigns the source a profile whose mapping names it.
     "api_version_changed": (BLOCKED, True),
-    "rate_limited": (FAILED, True),
+    RATE_LIMITED: (FAILED, True),
     "upstream_unavailable": (FAILED, True),
     "timeout": (FAILED, True),
     "protocol": (FAILED, True),
@@ -733,9 +735,16 @@ def cut_reason_of(state: TurnState) -> str:
         return CUT_READER_BOUND
     if state.turn_absence_cut:
         return CUT_ABSENCE_CHECK
-    if state.status == FAILED and state.reason == "rate_limited":
+    if rate_limited(state.status, state.reason):
         return CUT_RATE_LIMITED
     return ""
+
+
+def rate_limited(status: str, reason: object) -> bool:
+    """Whether a turn ended on its upstream's rate limit: `failed`, with the code as its
+    reason. The source waits out the limit, as a native turn that reads `rate_limited`
+    does."""
+    return status == FAILED and reason == RATE_LIMITED
 
 
 def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime) -> dict[str, Any]:
@@ -1182,6 +1191,7 @@ __all__ = [
     "NO_IDENTITY_READER",
     "OK",
     "QUALIFY_REQUESTED_KEY",
+    "RATE_LIMITED",
     "REVOKED",
     "SILENT_SECONDS",
     "IdentityState",
@@ -1214,6 +1224,7 @@ __all__ = [
     "own_request",
     "parsed_time",
     "profile_noted",
+    "rate_limited",
     "reader_options",
     "reader_stats",
     "shown",

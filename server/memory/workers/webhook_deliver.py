@@ -323,9 +323,9 @@ async def _skip(row: Mapping[str, Any], started: datetime) -> tuple[str, datetim
     # The pass read the registrations once; a webhook.remove since then stops its sends.
     if await store.webhook_removed_since(_hook(row), started):
         return REMOVED_REASON, None
-    # memory.erased names no key, and a notice names a source; any other event names the
-    # memory it is about. Read right before the POST: only an erasure during the POST can
-    # let it out.
+    # memory.erased and a source's state change name no key, and a notice names a source;
+    # any other event names the memory it is about. Read right before the POST: only an
+    # erasure during the POST can let it out.
     if (
         row["event_type"] != ERASURE_NOTICE
         and row["memory_key"]

@@ -10667,6 +10667,28 @@ pub enum LinkedToAuthority {
     All,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
+#[serde(untagged)]
+pub enum LinkedToAttributesValue {
+    Variant0(String),
+    Variant1(Vec<String>),
+}
+impl<'de> Deserialize<'de> for LinkedToAttributesValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<Vec<String>>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for LinkedToAttributesValue",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LinkedTo {
@@ -10695,6 +10717,12 @@ pub struct LinkedTo {
         deserialize_with = "present_value"
     )]
     pub authority: Option<LinkedToAuthority>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub attributes: Option<Option<std::collections::HashMap<String, LinkedToAttributesValue>>>,
 }
 impl LinkedTo {
     pub fn new(address: impl Into<String>) -> Self {
@@ -10704,6 +10732,7 @@ impl LinkedTo {
             relations: None,
             direction: None,
             authority: None,
+            attributes: None,
         }
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
@@ -10728,6 +10757,17 @@ impl LinkedTo {
     }
     pub fn authority(mut self, authority: LinkedToAuthority) -> Self {
         self.authority = Some(authority);
+        self
+    }
+    pub fn attributes(
+        mut self,
+        attributes: std::collections::HashMap<String, LinkedToAttributesValue>,
+    ) -> Self {
+        self.attributes = Some(Some(attributes));
+        self
+    }
+    pub fn attributes_null(mut self) -> Self {
+        self.attributes = Some(None);
         self
     }
 }
@@ -82830,6 +82870,8 @@ pub struct KnowledgeSourceUnresolved {
 #[non_exhaustive]
 pub struct KnowledgeSourceEntry {
     pub name: String,
+    #[serde(default = "default_knowledge_source_entry_source_id")]
+    pub source_id: String,
     pub kind: String,
     #[serde(default = "default_knowledge_source_entry_credential_mode")]
     pub credential_mode: String,
@@ -170210,6 +170252,12 @@ pub struct WebhookDelivery {
     pub memory_key: String,
     pub memory_id: String,
     pub version: Integer,
+    #[serde(default = "default_webhook_delivery_source_id")]
+    pub source_id: String,
+    #[serde(default = "default_webhook_delivery_source_state")]
+    pub source_state: String,
+    #[serde(default = "default_webhook_delivery_previous_state")]
+    pub previous_state: String,
     pub occurred_at: String,
     pub status: WebhookDeliveryStatus,
     pub attempts: Integer,
@@ -170335,6 +170383,8 @@ pub enum WebhookInfoEventsItem {
     MemoryErased,
     #[serde(rename = "source.erasure_notice")]
     SourceErasureNotice,
+    #[serde(rename = "source.state_changed")]
+    SourceStateChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170426,6 +170476,8 @@ pub enum WebhookRegisterInputEvents0Item {
     MemoryErased,
     #[serde(rename = "source.erasure_notice")]
     SourceErasureNotice,
+    #[serde(rename = "source.state_changed")]
+    SourceStateChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186610,6 +186662,9 @@ fn default_knowledge_source_inspect_output_unfurl() -> Option<UnfurlView> {
 fn default_knowledge_source_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_entry_source_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_entry_credential_mode() -> String {
     serde_json::from_str("\"shared\"").expect("schema default")
 }
@@ -198547,6 +198602,15 @@ fn default_usage_org_dollars() -> Option<UsageLines> {
 }
 fn default_usage_org_total_usd() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_webhook_delivery_source_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_webhook_delivery_source_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_webhook_delivery_previous_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_webhook_deliveries_output_deliveries() -> Vec<WebhookDelivery> {
     serde_json::from_str("[]").expect("schema default")
