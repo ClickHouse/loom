@@ -516,7 +516,9 @@ checks the helper’s return values and follows each item into the list
 passed to `urlencode`. For multipart uploads, ask “How is the filename
 inferred from the file object, and where does it become the multipart
 part’s filename?” The catalog follows the basename into the field’s
-`filename` argument.
+`filename` argument. A report can describe the submitted values or the
+file object first. A repeated key must agree with the list in the report.
+The name must come from the file object passed to the helper.
 
 For a length calculation, describe both the saved position and the sum.
 For example, “I attach a binary stream as an image. Which helper measures
