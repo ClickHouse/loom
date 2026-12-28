@@ -519,6 +519,53 @@ second in a row not again until the profile's digest changes: the live checks of
 finish them. The catalogue shows each word declared and proven, and to a namespace admin
 the reason a word is not.
 
+### Prove person listing
+
+`person_listing` says that each person's own credential lists only what that person may
+open ([person listing](../architecture/source-contract.md#person-listing)). A turn holds
+one credential, so the word is proven on recordings made under test persons' own
+credentials, and the turn's report keeps that offline result.
+
+The recorder records the tool calls of a protocol server, so these steps prove the word
+for a profile read through such a server's tools (`mcp_mapped`,
+[an upstream read through a mapping](#an-upstream-read-through-a-mapping)) or for a read
+mapping whose calls are tool calls (`qualify --offline --mapping`). A profile whose
+reader sends HTTP requests (`pages`, `sitemap`, `http_mapped`, `table`) has no
+per-person recorder. Its fixtures' manifest names `transport: http`, and the loader reads
+every recording in that transport, so `--neutralize` refuses to write tool calls beside
+it: they would refuse the manifest and fail every word the profile claims.
+
+1. Make a test workspace of made-up pages with at least two test persons who have
+   different rights, each able to open more pages than one listing page holds and no
+   more than one listing call reads, the mapping's `max_pages_per_turn` pages: a person
+   whose listing fits one page, or goes on past one call, leaves the proof enumeration
+   incomplete. Write `ground_truth.json` from the upstream's own record of who may open
+   each page, never from a listing.
+2. Record each person's `e0` with `record_mapped.py --person`, remove the revoked
+   person's access to the revoked page, record that person's `e1`, and neutralize the
+   tree into the profile's fixtures directory with `--neutralize`
+   ([recording per person](../architecture/source-mapping.md#recording-per-person)).
+3. Add `person_listing` to the block's `words`, pin the new `fixtures_sha256`, and qualify:
+
+   ```bash
+   loom-source-sync qualify --offline --profile /etc/loom-source-sync/profiles/wiki.json
+   ```
+
+   ```text
+   person_listing         proven · enumeration incomplete  (fixtures)
+   ```
+
+`enumeration complete` means every person's listing equals what that person can open,
+so an item missing from it is not open to them; `enumeration incomplete` means a listing
+may miss items, so its absence says nothing. A failure names the probe and its rule, such
+as `soundness:listed_denied`. The worker sends the result in a turn's report only once
+the claim lists `person_listing` among its `server_features`, which Loom does when every
+replica runs a build that reads it; until then the report leaves the word out. A report
+stored before then keeps it out, and Loom does not ask for another on that account, so
+the source shows the word as not claimed until it is qualified again: once every replica
+runs the build, run `loom knowledge source sync-now --qualify`, or **Qualify** in the
+source's [Contract section](../features/knowledge.md#the-contract-section-and-qualify).
+
 ## Qualify and approve a revision
 
 A new profile for an assigned source, with other fixtures, words, contract or link

@@ -427,7 +427,7 @@ def test_an_aggregate_over_document_sets_is_charted_from_its_receipt(
     assert filtered["rows"] == [[set_read["documents"]]]
 
     # The answer queries again and declares a bar chart over each result.
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     text = (
         f"Counts by month and by quarter.\n\n```sql\n{BY_MONTH}\n```\n\n```sql\n{BY_QUARTER}\n```"
     )

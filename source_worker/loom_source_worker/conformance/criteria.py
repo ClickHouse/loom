@@ -6,7 +6,8 @@ of the recording (the first, `e0`, is the upstream before the seeded changes, th
 second after them) with the faults it injects. Each answers '' when the word holds and
 otherwise the rule it broke, a code. A transient failure (a 5xx, a 429, a timeout, a
 refusal) is never evidence of a removal: `removal_evidence` injects each kind where a
-reader would read one as such.
+reader would read one as such. `person_listing` reads each person's own recording
+instead (`persons/<person>/<epoch>/`), one fresh reader per person and epoch.
 
 `listing` and `list_changes` also check how a cursor resumes: from the checkpoints of a
 walk, across writes the upstream took between two pages, past an item modified after
@@ -17,18 +18,20 @@ are absent is skipped. The steps that read through the sync engine are `watermar
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from jsonschema import Draft202012Validator, SchemaError
 
-from .._syntax import has_cc_control, link_origin
+from .._syntax import canonical, has_cc_control, link_origin
 from ..link_pattern import link_id
+from ..person_listing import GroundTruth, PersonObservation, judge
 from ..sync_types import (
     FACET_VALUE_CHARS,
     MAX_FACETS,
@@ -66,6 +69,9 @@ WALK_PAGES_MAX: Final = FIXTURE_FILES_MAX + IDS_MAX
 _READ_TOKENS: Final = frozenset({"read", "readonly", "view", "list"})
 _WRITE_TOKENS: Final = frozenset({"write", "admin", "manage", "delete", "create", "update"})
 _SCOPE_SPLIT = re.compile(r"[:._\-/]")
+# The codes a fetch answers when the upstream refuses a person the item. Any other code is
+# transient, and a transient answer is never a refusal.
+REFUSED: Final = frozenset({"denied", "access_revoked", "not_found"})
 
 
 class NoEvidence(Exception):
@@ -103,12 +109,22 @@ class Bench:
         return await self.subject.make_reader(upstream, faults)
 
 
+@dataclass(frozen=True, slots=True)
+class Held:
+    """A word that holds, with what its criterion found beside it: for `person_listing`,
+    whether every person's listing enumerates everything that person may open."""
+
+    enumeration_complete: bool
+
+
 Check = Callable[[Bench], Awaitable[str]]
+# A criterion's check on the fixtures, which may hold with what it found.
+OfflineCheck = Callable[[Bench], Awaitable[str | Held]]
 
 
 @dataclass(frozen=True, slots=True)
 class Criterion:
-    offline: Check
+    offline: OfflineCheck
     live: Check | None = None  # None: the offline proof stands
 
 
@@ -388,11 +404,18 @@ async def _complete(bench: Bench) -> str:
     pages = await walk(bench, await bench.reader(0))
     if not pages or not pages[-1].complete or set(ids_of(pages)) != set(bench.expect.ids):
         return "not_complete"
+    return "complete_after_error" if await _complete_after_error(bench, bench.epoch(0)) else ""
+
+
+async def _complete_after_error(bench: Bench, upstream: Recorded) -> bool:
+    """Whether a walk of `upstream` whose second listing call fails still reads a page
+    that says the listing is complete. A listing of one page makes no second call, so it
+    reads complete here too: how the reader answers a page error is then unproven."""
     failed: list[Page] = []
     with suppress(ReaderError):
         faults = Faults((Fault("server_error", "listing", nth=1),))
-        await walk(bench, await bench.reader(0, faults), into=failed)
-    return "complete_after_error" if any(page.complete for page in failed) else ""
+        await walk(bench, await bench.subject.make_reader(upstream, faults), into=failed)
+    return any(page.complete for page in failed)
 
 
 def _principals(access: SyncAccess) -> frozenset[str]:
@@ -623,6 +646,73 @@ async def _facets(bench: Bench) -> str:
     return ""
 
 
+def _content_digest(document: SyncDocument) -> str:
+    """The SHA-256 of what Loom stores as an item's content: its title, text and type."""
+    content = {"title": document.title, "text": document.text, "mime_type": document.mime_type}
+    return hashlib.sha256(canonical(content)).hexdigest()
+
+
+async def _observed(bench: Bench, person: str, truth: GroundTruth) -> PersonObservation | str:
+    """What `person`'s own credential listed and fetched: a full walk of `e0`, a walk whose
+    second listing call fails, and for an invariant person the item's content digest; for
+    the revoked person a walk of `e1` and an open of the revoked item there. A transient
+    answer to that open fails the word `transient_open`."""
+    epochs, make = bench.fixtures.persons[person], bench.subject.make_reader
+    reader = await make(epochs["e0"], NO_FAULTS)
+    pages = await walk(bench, reader)
+    complete_after_error = await _complete_after_error(bench, epochs["e0"])
+    item = truth.invariant.item
+    digests = {}
+    if person in truth.invariant.persons:
+        digests[item] = _content_digest(await _fetch(bench, reader, item))
+    observation = PersonObservation(
+        person,
+        frozenset(ids_of(pages)),
+        complete=bool(pages) and pages[-1].complete,
+        complete_after_error=complete_after_error,
+        digests=digests,
+    )
+    if person != truth.revoked.person:
+        return observation
+    after = await make(epochs["e1"], NO_FAULTS)
+    listed_after = frozenset(ids_of(await walk(bench, after)))
+    opened: Literal["refused", "opened"] = "opened"
+    try:
+        await _fetch(bench, after, truth.revoked.item)
+    except ReaderError as e:
+        if e.code not in REFUSED:
+            return "transient_open"
+        opened = "refused"
+    return replace(observation, listed_after=listed_after, opened_after=opened)
+
+
+async def _person_listing(bench: Bench) -> str | Held:
+    """Each person of the manifest's ground truth, read through the spec over that
+    person's own recording, judged by `person_listing.judge` against that ground truth
+    alone: a successful open under a person's credential proves nothing. A failure names
+    its probe, `<probe>:<rule>`; a proof says whether enumeration is complete. A manifest
+    without a ground truth, a person without `e0` or the revoked person without `e1`
+    fails `no_person_fixtures`."""
+    expect, persons = bench.expect.person_listing, bench.fixtures.persons
+    if expect is None:
+        return "no_person_fixtures"
+    truth = expect.truth()
+    if "e1" not in persons.get(truth.revoked.person, {}) or any(
+        "e0" not in persons.get(person, {}) for person in truth.opens
+    ):
+        return "no_person_fixtures"
+    observations = []
+    for person in sorted(truth.opens):
+        observed = await _observed(bench, person, truth)
+        if isinstance(observed, str):
+            return observed
+        observations.append(observed)
+    verdict = judge(truth, observations)
+    if verdict.outcome == "failed":
+        return verdict.reason
+    return Held(verdict.enumeration_complete)
+
+
 # The words with a criterion; any other claimed word fails `no_criterion`.
 CRITERIA: Final[Mapping[Word, Criterion]] = MappingProxyType(
     {
@@ -637,5 +727,6 @@ CRITERIA: Final[Mapping[Word, Criterion]] = MappingProxyType(
         "live_ops": Criterion(_live_ops_offline, _live_ops_live),
         "relations": Criterion(_relations),
         "facets": Criterion(_facets),
+        "person_listing": Criterion(_person_listing),
     }
 )

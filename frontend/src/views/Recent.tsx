@@ -120,8 +120,8 @@ const ApplyReview = lazy(() => import("../flows/ApplyReview").then((m) => ({ def
 const FIRST_SCREEN_CARDS = 12; // A screen shows eight or nine
 
 /** What the Status select shows. Pinned, Conflicted, Undecided, the two instruction-file
- *  statuses and the four "Applies to" statuses are server filters; Verified reads the
- *  newest 1,000 and keeps the matching rows.
+ *  statuses, the four "Applies to" statuses and Kept for you are server filters; Verified
+ *  reads the newest 1,000 and keeps the matching rows.
  *  "Verified by another person" is the search's filter: the list is read as Live, and the
  *  rows shown are a search's hits. */
 type Status =
@@ -137,6 +137,7 @@ type Status =
   | "branch_only"
   | "person_only"
   | "scope_ended"
+  | "kept"
   | "deleted";
 const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "live", label: "Live" },
@@ -151,6 +152,7 @@ const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "branch_only", label: "Applies to: branch-only" },
   { value: "person_only", label: "Applies to: one person" },
   { value: "scope_ended", label: "Applies to: ended" },
+  { value: "kept", label: "Kept for you" },
   { value: "deleted", label: "Recently deleted" },
 ];
 /** How the note on a list cut short names a status's rows, where its label does not read
@@ -162,7 +164,25 @@ const STATUS_ROWS: Partial<Record<Status, string>> = {
   branch_only: "memories kept for one branch",
   person_only: "memories kept for one person",
   scope_ended: "memories whose session or branch ended",
+  kept: "memories kept for you",
 };
+/** What the list says in place of rows under a status only the server can tell, when the
+ *  server, a release behind, did not apply it. */
+const NEEDS_NEWER_SERVER: Partial<Record<Status, { title: string; description: string }>> = {
+  scope_ended: {
+    title: "Ended memories need a newer server",
+    description: "This server cannot tell which session or branch memories ended. Try again after the upgrade.",
+  },
+  kept: {
+    title: "Kept memories need a newer server",
+    description: "This server cannot tell which memories are kept for you. Try again after the upgrade.",
+  },
+};
+/** The Status a link sets: `stage=proposed` is Undecided and `status=kept` Kept for you. */
+function linkedStatus(): Status | null {
+  if (urlParam("stage") === "proposed") return "undecided";
+  return urlParam("status") === "kept" ? "kept" : null;
+}
 const EVERY_AGENT = "*";
 /** Why a search's passage hit (`chunk:` key) opens no drawer: it is a piece of a conversation,
  *  with no writer and no revision, so the drawer has no row to read or act on. */
@@ -362,10 +382,13 @@ function MemoryList({
   // FIRST_SCREEN_CARDS).
   const [firstScreenOnly, setFirstScreenOnly] = useState(true);
   const [busy, setBusy] = useState(false);
-  // A link opens on Undecided with `stage=proposed`, and the address names Undecided while it
-  // is picked, so a reload keeps what the page shows.
-  const [status, setStatus] = useState<Status>(() => (urlParam("stage") === "proposed" ? "undecided" : "live"));
-  useEffect(() => setViewParam("stage", status === "undecided" ? "proposed" : null), [status]);
+  // A link opens on Undecided with `stage=proposed` and on Kept for you with `status=kept`,
+  // and the address names either while it is picked, so a reload keeps what the page shows.
+  const [status, setStatus] = useState<Status>(() => linkedStatus() ?? "live");
+  useEffect(() => {
+    setViewParam("stage", status === "undecided" ? "proposed" : null);
+    setViewParam("status", status === "kept" ? "kept" : null);
+  }, [status]);
   // Lists the tombstoned rows, each with a Restore: it brings the row back within 14 days,
   // unless the row's text is refused.
   const showDeleted = status === "deleted";
@@ -470,19 +493,20 @@ function MemoryList({
     applyQuery(`${query} tag:${memoryTagFilter}`.trim());
   }, [memoryTagFilter, setMemoryTagFilter, query, typedNow, applyQuery]);
   // A link followed (a navigation, a second Review click) or an entry reached by Back or
-  // Forward sets Status and the tag filter from the address: Undecided with `stage=proposed`
-  // and Live in its place without it; the link's `tag:` token, the last link's leaving once
-  // the address names it no more. The page's own address writes (setViewParam) are not
-  // navigations and are not followed: an effect keyed on the address's values would see each
-  // one a render late and, after two quick toggles, flip Status back and forth.
+  // Forward sets Status and the tag filter from the address: Undecided with `stage=proposed`,
+  // Kept for you with `status=kept`, and Live in place of either without its key; the link's
+  // `tag:` token, the last link's leaving once the address names it no more. The page's own
+  // address writes (setViewParam) are not navigations and are not followed: an effect keyed
+  // on the address's values would see each one a render late and, after two quick toggles,
+  // flip Status back and forth.
   const linkedTag = useRef(urlParam("tag"));
   const navSeq = useStore((s) => s.navSeq);
   useEffect(() => {
     const follow = () => {
       // Back to another page's entry is that page's to read.
       if (pathnameView() !== "memories") return;
-      const proposed = urlParam("stage") === "proposed";
-      setStatus((s) => (proposed ? "undecided" : s === "undecided" ? "live" : s));
+      const linked = linkedStatus();
+      setStatus((s) => linked ?? (s === "undecided" || s === "kept" ? "live" : s));
       setEntityType(urlParam("entity_type") ?? "");
       const tag = urlParam("tag");
       const left = linkedTag.current;
@@ -663,8 +687,9 @@ function MemoryList({
     if (searchOnly && (searchHits == null || reviewFilter != null || typeFilter != null)) return [];
     let all = held ?? [];
     // Fold in search hits fetched from outside the preloaded window so the
-    // same filters + ranking below apply to them uniformly.
-    if (searchHits != null && searchExtra.size > 0) {
+    // same filters + ranking below apply to them uniformly. Under Kept for you only the
+    // server's list tells a kept row, so a hit from outside it is not one.
+    if (searchHits != null && searchExtra.size > 0 && status !== "kept") {
       const have = new Set(all.map((e) => rowIdOf(identity.namespace, e)));
       const extras = [...searchExtra.values()].filter((e) => !have.has(rowIdOf(identity.namespace, e)));
       if (extras.length > 0) all = [...all, ...extras];
@@ -689,6 +714,8 @@ function MemoryList({
     else if (status === "scope_ended") all = all.filter((e) => e.fact_scope_ended);
     // By each row's scope, or its tags from a server a release behind, which lists every row.
     else if (APPLIES[status] !== undefined) all = all.filter((e) => factScopeOf(e) === APPLIES[status]);
+    // The rows of the server's Kept read alone: one a release behind lists every row.
+    else if (status === "kept" && !(statusServed && filterRead)) all = [];
     // The agent chip and the `agent:` / `tag:` query syntax. What was typed keeps its case,
     // so a typed tag or agent and the rows' compare lowercased (humans and agents both
     // write tags).
@@ -717,6 +744,8 @@ function MemoryList({
     searchHits,
     searchExtra,
     status,
+    statusServed,
+    filterRead,
     showDeleted,
     searchOnly,
     reviewFilter,
@@ -984,9 +1013,9 @@ function MemoryList({
     !listFiltered &&
     !filterPending &&
     !showDeleted;
-  // A server a release behind ignored or refused "Applies to: ended": it cannot tell which
-  // memories ended.
-  const endedUnknown = status === "scope_ended" && filterRead && !filterPending && !statusServed;
+  // A server a release behind ignored or refused "Applies to: ended" or Kept for you: it
+  // cannot tell which memories ended, or which are kept for the reader.
+  const statusUnknown = filterRead && !filterPending && !statusServed ? NEEDS_NEWER_SERVER[status] : undefined;
   useEffect(() => {
     if (readEmpty && checklist) setChecklistOpenFor(namespaceKey);
   }, [readEmpty, checklist, namespaceKey]);
@@ -1651,13 +1680,8 @@ function MemoryList({
               description="It may be in another namespace you can read; switch namespace and paste the marker again."
             />
           )}
-          {entries !== null && !failed && !emptyNamespace && endedUnknown && (
-            <ListState
-              kind="empty"
-              icon="search"
-              title="Ended memories need a newer server"
-              description="This server cannot tell which session or branch memories ended. Try again after the upgrade."
-            />
+          {entries !== null && !failed && !emptyNamespace && statusUnknown && (
+            <ListState kind="empty" icon="search" title={statusUnknown.title} description={statusUnknown.description} />
           )}
           {entries !== null &&
             !failed &&
@@ -1665,7 +1689,7 @@ function MemoryList({
             !hiddenProfiles &&
             !searchOnly &&
             !markerMissing &&
-            !endedUnknown &&
+            !statusUnknown &&
             listed.length === 0 &&
             !searching &&
             !ranking &&

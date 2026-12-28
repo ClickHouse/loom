@@ -838,7 +838,9 @@ The outbox holds no memory content, and is classified as such in the erasure cen
 and subject ids, an erasure's scope and a blacklist pattern stay plain in a row until the
 row is journalled and sealed, and an org's deletion keeps them: a row stays until its day
 ended 8 days ago and the journal holds each of its rows, when the day leaves the outbox. In
-the journal those values are sealed under the month's data key, and the journal's tables are
+Postgres the day's delete leaves out the rows of an org a move fences at the cell, which
+stay until the move has ended there ([moving an org](cells.md#moving-an-org)). In the
+journal those values are sealed under the month's data key, and the journal's tables are
 classified with no memory content. The erasure saga's own record goes to the outbox before
 the saga's first write, and its receipt before its completed row. `loom reconcile` writes an
 erasure's record before it runs the erasure again or requeues it (after a Postgres restore,

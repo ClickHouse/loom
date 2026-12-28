@@ -56,7 +56,7 @@ import bisect
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.tree_walk import named_descendants
@@ -69,6 +69,9 @@ from server.code.domain.extract.treesitter import (
     file_unit,
     node_text,
 )
+
+if TYPE_CHECKING:
+    from server.code.domain.extract.py_member_reads import CallBindings
 
 # Call names that are language noise, never useful edges.
 _NOISE_CPP = {
@@ -184,24 +187,22 @@ _NOISE_JAVA: frozenset[str] = frozenset({
     "error", "close", "next", "getString", "getInt", "getLong", "setString", "setInt",
     "setLong", "setObject",
 })
-def _import_keys(pf: ParsedFile) -> frozenset[str]:
-    """The local names a TypeScript / JavaScript file imports.
-    A noise-named call (`parse`, `get`) whose bare name or receiver is one of
-    them is a call about the repository's own `parse` — it stays a site and
-    climbs the import rung instead of being dropped as a builtin."""
-    if pf.tree is None:
-        return frozenset()
+def _call_imports(pf: ParsedFile) -> tuple[frozenset[str], dict[str, tuple[str, str]]]:
+    """Imported keys that keep a call out of the noise filter and Python alias targets."""
     if pf.lang == "python":
-        # Every imported name may be the repository's; the
-        # rung itself tells a library's (no present path) from the repo's
         from server.code.domain.extract.lang_python import py_import_bindings
 
-        return frozenset(py_import_bindings(pf))
+        bindings = py_import_bindings(pf)
+        renamed = {
+            local: (spec, member) for local, (spec, member) in bindings.items()
+            if member and member != local
+        }
+        return frozenset(bindings), renamed
     if pf.lang not in ("typescript", "javascript"):
-        return frozenset()
+        return frozenset(), {}
     from server.code.domain.extract.lang_typescript_imports import import_bindings
 
-    return frozenset(k for k, v in import_bindings(pf).items() if _repo_shaped(v))
+    return frozenset(k for k, v in import_bindings(pf).items() if _repo_shaped(v)), {}
 
 
 def _repo_shaped(spec: str) -> bool:
@@ -223,7 +224,7 @@ def _imported_noise(
         key = bare if receiver == "" else receiver.split(".", 1)[0]
         return bool(
             key in resolver.py_bindings
-            and isinstance(resolver.import_bound(receiver, bare, rows), tuple)
+            and isinstance(resolver.imported_call(receiver, bare, rows), tuple)
         )
     keys = resolver.repo_import_keys()
     return bool(
@@ -1521,7 +1522,7 @@ def call_sites(pf: ParsedFile) -> list[tuple[int, str]]:
 
 
 def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set[str]:
-    """Bare callee names referenced in this file — the exact set the caller
+    """Names of callees and their renamed imports — the set the caller
     should look up via CodeRepo.name_candidates() before extract_edges(),
     so per-merge ingest never loads the whole symbol table. `header`: the
     declarations the ingest resolved for this file, so the
@@ -1535,8 +1536,8 @@ def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set
     if call_node is None:
         return names
     go_aliases = _go_aliases_of(pf)
-    import_keys = _import_keys(pf)
-
+    import_keys, renamed = _call_imports(pf)
+    aliases: dict[str, tuple[str, str]] = {}
     for child in named_descendants(pf.tree.root_node):
         if _is_call(child, call_node, pf.lang):
             name = _call_name(child, source)
@@ -1546,6 +1547,17 @@ def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set
                 or _import_exempt(_receiver_text(child, source), bare, import_keys)
             ):
                 names.add(bare)
+                if bare in renamed:
+                    fn = _unwrapped_callee(child.child_by_field_name("function"))
+                    if fn.type == "identifier":
+                        aliases[bare] = renamed[bare]
+    if aliases:
+        # The import rung resolves a renamed call by its declared name. Keep the
+        # written name too, since a file can call a method with the same name.
+        from server.code.domain.extract.py_member_reads import call_bindings
+
+        imports = call_bindings(pf.path, pf.source).imports
+        names.update(pair[1] for local, pair in aliases.items() if imports.get(local) == pair)
     if pf.inherits:
         # A derived class's method names, so the base's rows
         # are in the table for the `overrides` edges and `super.m()` calls
@@ -2258,6 +2270,7 @@ class _CallResolver:
         )
 
         self.python = True
+        self._py_source = pf.source
         self.py_bindings = py_import_bindings(pf)
         self.py_star = py_star_imports(pf)
         present = (lane_context or {}).get("py_present")
@@ -2266,6 +2279,7 @@ class _CallResolver:
             self.present = set(self.py_present)
         # The texts of the packages this file imports from,
         # for the re-export chain (`from fastapi import Depends`)
+        self._py_inexact = set((lane_context or {}).get("py_inexact", ()))
         self.py_init_texts = dict((lane_context or {}).get("py_init_texts", {}))
         # The roots the checkout's manifests declare for this importer
         self.py_roots = tuple((lane_context or {}).get("py_roots") or ())
@@ -2878,6 +2892,78 @@ class _CallResolver:
         }
         self.go_type_aliases.update((lane_context or {}).get("go_type_aliases", {}))
 
+    def _py_renamed_call(
+        self, bare: str, binding: tuple[str, str],
+    ) -> tuple[str, str, float] | Literal[False]:
+        """Require an exact declaration for a bare call to a renamed import."""
+        from server.code.domain.extract.lang_python import first_present_candidate
+        from server.code.domain.extract.py_member_reads import call_bindings
+
+        # Other calls can supply the same declaration. Recheck the local
+        # binding even if the per-file candidate table contains the name.
+        imports = self._once(("py unshadowed",), lambda: call_bindings(
+            self.path, self._py_source
+        )).imports
+        if imports.get(bare) != binding:
+            return False
+        spec, name = binding
+        path = self._py_path_of(spec)
+        # Ingest caps the read. Missing text is not evidence of an
+        # unshadowed definition, even when the name table has a hit.
+        if not path or path not in self.py_init_texts or path in self._py_inexact:
+            return False
+        hits = self._py_call_pairs(name, path)
+        if not hits:
+            # A second import can supply the destination's text. Without
+            # it a name match cannot rule out a replaced declaration.
+            target = self._py_exports(path).imports.get(name)
+            if not target:
+                return False
+            dest = first_present_candidate(path, target[0], self.py_resolved, self.py_roots)
+            if dest not in self.py_init_texts or dest in self._py_inexact:
+                return False
+            hits = self._py_call_pairs(target[1], dest)
+        if len(hits) != 1:
+            return False
+        cid, qualified = next(iter(hits))
+        return cid, qualified, IMPORT_BOUND_CONFIDENCE
+
+    def _py_exports(self, path: str) -> CallBindings:
+        from server.code.domain.extract.py_member_reads import call_bindings
+
+        return self._once(("py exports", path), lambda: call_bindings(
+            path, self.py_init_texts[path]
+        ))
+
+    def _py_call_pairs(self, name: str, path: str) -> set[tuple[str, str]]:
+        from server.code.domain.extract.lang_python import module_scope
+
+        if name not in self._py_exports(path).definitions:
+            return set()
+        scope = module_scope(path)
+        rows = self._once(("py callable", name), lambda: [
+            row for row in self.candidates(name, name)
+            if row[2] not in _PY_NOT_CALLABLE and row[2] not in _NEVER_CALLABLE
+        ])
+        return self._pairs(rows, f"{scope}::{name}")
+
+    def renamed_import(self, receiver: str, bare: str) -> tuple[str, str] | None:
+        if self.python and not receiver:
+            binding = self.py_bindings.get(bare)
+            if binding and binding[1] and binding[1] != bare:
+                return binding
+        return None
+
+    def imported_call(
+        self, receiver: str, bare: str, candidates: list[tuple[str, str, str]],
+    ) -> tuple[str, str, float] | None | bool:
+        """Resolve calls separately from import reads and base types."""
+        if binding := self.renamed_import(receiver, bare):
+            return self._once(
+                ("py renamed", bare), lambda: self._py_renamed_call(bare, binding)
+            )
+        return self.import_bound(receiver, bare, candidates)
+
     def import_bound(
         self, receiver: str, bare: str, candidates: list[tuple[str, str, str]],
     ) -> tuple[str, str, float] | None | bool:
@@ -3404,7 +3490,7 @@ class _CallResolver:
         if bound is None:
             bound = self.go_clause_bound(receiver, bare, candidates)
         if bound is None:
-            bound = self.import_bound(receiver, bare, candidates)
+            bound = self.imported_call(receiver, bare, candidates)
         if bound is False:
             return None
         if isinstance(bound, tuple):
@@ -3496,7 +3582,7 @@ def callee_targets(
         if bound is None:
             bound = resolver.go_clause_bound(receiver, bare, candidates)
         if bound is None:
-            bound = resolver.import_bound(receiver, bare, candidates)
+            bound = resolver.imported_call(receiver, bare, candidates)
         if bound is False:
             continue
         if isinstance(bound, tuple):
@@ -3688,7 +3774,9 @@ def extract_edges_and_misses(
                     ranges = ((child.start_byte, child.end_byte),)
                     if edge is not None:
                         edges.append(replace(edge, site_ranges=ranges))
-                    elif not (
+                    # A local alias is not a missing repository name. Direct
+                    # closure repair would attach an unrelated namesake.
+                    elif not resolver.renamed_import(receiver, bare) and not (
                         # `Widget(5)` / `DB::Widget(5)`, the temporary form: a
                         # name the ladder could not bind as a function but
                         # that names a class is a construction

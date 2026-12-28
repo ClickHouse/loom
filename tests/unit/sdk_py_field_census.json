@@ -595,6 +595,7 @@
   "memory.list::include_superseded": 1,
   "memory.list::include_tombstoned": 1,
   "memory.list::instruction_state": 1,
+  "memory.list::kept_only": 1,
   "memory.list::known_version": 1,
   "memory.list::marker": 1,
   "memory.list::pinned_only": 1,

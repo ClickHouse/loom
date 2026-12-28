@@ -1768,7 +1768,7 @@ Import items another memory system distilled, through every check a write makes.
 | `valid_to_written` | `int \| None` | Entries written with a `valid_to` (on a dry run, that would be). |
 | `skipped_protected` | `list[str]` | The keys of the entries refused with reason `memory_protected`: a person pinned or verified the memory they would change, and the namespace's `memory_protection` lets only a person change one. |
 | `labels_applied` | `int` | How many entries sent `labels` and had their label computed from them, on a dry run too; a server that does not take per-entry labels answers none. |
-| `chunked` | `int` | Entries written whose stored JSON, where a non-ASCII character takes six, runs past their excerpt and whose verbatim chunks, which search reads, were stored, as a long memory.set value's are; on a dry run, those whose chunks would be. |
+| `chunked` | `int` | Entries written whose stored JSON, where a non-ASCII character takes six, runs past 1,200 characters and whose verbatim chunks, which search reads, were stored, as a long memory.set value's are; on a dry run, those whose chunks would be. |
 | `clipped` | `int` | Of the `chunked` entries, those whose text runs past the chunk cap (LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS): no search finds a passage past it. |
 
 ## `memory.import_curated`
@@ -1964,7 +1964,7 @@ The identity and key of every row memory.list serves with `include_superseded` a
 | --- | --- | --- |
 | `keys` | `list[MemoryKeyRef]` | The identity and key of every row memory.list serves with every identity at "*", `include_superseded` and `include_duplicates`, read by one statement, so the set is the namespace at one moment (memory.list reads a page at a time). |
 | `truncated` | `bool` | True when the namespace holds more than `limit` such rows. |
-| `applied` | `list[Applied]` | The `include_per_item` entry: `left_out` counts the documents of the rows carrying per-item entries that the read's label scope leaves out and the caller's per-item check admits, where memory.list counts those rows themselves. |
+| `applied` | `list[Applied]` | The `include_per_item` entry: `left_out` counts the documents of the rows carrying per-item entries that the read's label scope leaves out and the caller's per-item check admits, where memory.list under `own` or `false` counts those rows… |
 
 ## `memory.lineage`
 
@@ -2100,6 +2100,7 @@ List memory keys under this identity, optionally filtered.
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
+| `kept_only` | `bool` | `False` | Only the rows kept in your own scope, whoever wrote them: those of the namespace's derived shadow whose label holds your person's kept entry and that you still read, as the session-start line counts them. |
 | `deleted_only` | `bool` | `False` | Only deleted rows within the 14-day grace window, and rows past an expiry that deletes them (`expired`), newest first whatever `sort_by` says; `restore_refused` marks a row a restore would refuse, for a caller with the role a restore needs. |
 | `fields` | `list[str]` | *(computed)* | Fields to keep; each entry also keeps `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the scope and code state fields and a copied row's `source_class`. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
@@ -2558,7 +2559,7 @@ Resolve a memory's origin for user-facing provenance.
 
 Decline a publication request that names you; its person sees it declined.
 
-`POST /v1/memory.publish_decline` · not served over MCP · role `viewer` · idempotent · experimental
+`POST /v1/memory.publish_decline` · not served over MCP · role `viewer` · idempotent, no replay · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2573,7 +2574,7 @@ Decline a publication request that names you; its person sees it declined.
 
 Ask the people who could publish your kept memory to publish it to a namespace you name.
 
-`POST /v1/memory.publish_request` · not served over MCP · role `viewer` · idempotent · experimental
+`POST /v1/memory.publish_request` · not served over MCP · role `viewer` · idempotent, no replay · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -3346,6 +3347,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `count_user_corrections` | `bool` | `False` | True records the turns where the user corrects the agent as that person's user-correction events, for a coding session's capture; default false. |
 | `served_keys` | `list[str]` | *(computed)* | The memory keys the session was served, first served first, which the corrections call sees when count_user_corrections is true; default none. |
 | `max_tokens` | `int` | `4096` | Ceiling on the extraction call; default gives headroom for ~40+ facts. |
+| `extract_profile` | `Literal['balanced', 'quality', 'compact'] \| None` | `None` | Select "quality" for more detail or "compact" for shorter facts, or omit to use memory_extract_profile (default "balanced"), except with record_schema, which rejects any explicit profile. |
 | `judge_extraction` | `bool` | `False` | Optional second-pass extractor judge (adds an LLM call); off by default. |
 | `record_schema` | `dict[str, str \| list[str]] \| None` | `None` | Typed extraction. |
 | `memory_key` | `str \| None` | `None` | required iff record_schema is set |

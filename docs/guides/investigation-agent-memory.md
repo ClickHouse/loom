@@ -10,58 +10,88 @@ call unlisted operations by name through `loom_op`.
 
 ## Hand off a support case
 
-1. Save a short finding with `loom_memory_set` in a team namespace. Use a stable
-   key unique to that case and finding, such as `support/case/42/finding`.
-   Keep the default `memory_type: semantic` for findings other tickets should
-   match. An [episodic entry](../features/memory/writing.md) can be read
-   by key but never appears in memory search. Keep sensitive material out of
-   the finding. High-sensitivity rows are also excluded from search.
-   Give independent investigations distinct keys. Lead with the confirmed result. Include
-   the affected component and version, evidence references, completed checks,
-   and what the next engineer must verify. Label open hypotheses separately.
-   Store the full report as a document.
-2. Use a viewer token scoped to the team namespace for the reading session.
-   Give the reader one plain MCP entry at [`/mcp?toolset=recall`](../reference/mcp.md#the-recall-toolset).
-   Verify that `tools/list` returns just `loom_memory_get` and `loom_search`.
-   Keep the writer connection out of the reader session. A separate plugin
-   entry or startup hook can still add its own context. For a case-only search,
-   omit `X-Loom-Code-Scope` so repository decisions do not join the results.
-3. For the same case, call `loom_memory_get` once with the key and namespace.
-   Pass the writer's `agent` when known. For a note scoped to a user or session,
-   include the writer's `agent`, `user_id` and `session_id` in the handoff and
-   the read. If the addressed row is missing, the lookup can return another
-   readable row with the same key from a different writer or session. Check
-   the case and scope in the finding itself. A miss ends the exact lookup.
-4. For a different ticket, search by symptom, component and version with
-   `loom_search` on a connection whose default namespace holds the team's
-   findings. Use a component tag shared across incidents. An exact case tag
-   would exclude other tickets.
-5. Reuse only team findings. With access to personal notes a reader can get
-   a private note when the team key is absent. Exclude `private: true` results
-   and keep `memory.private_results` from a search out of the handoff.
-6. Compare the finding with current evidence. Reuse a completed check only if
-   its scope, inputs and evidence still match. Always verify mutable state and
-   required runbook checks. On a miss, conflict or stale finding, follow the
-   normal investigation.
+No code index is required. Connect the writer and reader to the same server
+and team namespace. Give each its own token. The [client setup table](../features/integrations/mcp-clients.md#which-settings-do-i-need)
+shows what to set for each client.
 
-For example, a handoff can say “Replica recovery stopped on a full disk.
-The recovery log in case 42 records the failed allocation. Check free space
-and the latest allocation error before investigating network latency.”
+### Save the finding
+
+Use a writer token with `toolset=coding` or `toolset=core`. Call
+`loom_memory_set` with a stable key for the finding. For example, in the
+team's default namespace, save this lead for a single case.
+
+```json
+{
+  "memory_key": "cases/OPS-42",
+  "memory_type": "semantic",
+  "value": {
+    "topic": "OPS-42",
+    "lead": "Replica recovery stopped on a full disk. Check free space and the latest allocation error.",
+    "evidence": "Recovery log, failed allocation during replica startup"
+  }
+}
+```
+
+Use `semantic` for findings other tickets should match. An [episodic
+entry](../features/memory/writing.md) can be read by key but stays out of
+memory search. Keep the lead short. Put the affected component and version,
+evidence references, completed checks and open hypotheses in separate fields.
+Keep sensitive material out. Give independent investigations distinct keys and
+store full reports as documents.
+
+### Choose one way to read
+
+- **The agent chooses when to look up a finding.** Give it a viewer token and one
+  plain [`/mcp?toolset=recall` entry](../features/integrations/mcp-clients.md#choosing-a-toolset).
+  Check that `tools/list` returns only `loom_memory_get` and `loom_search`. Keep
+  the writer connection and plugin hooks out of this session. Omit
+  `X-Loom-Code-Scope` to keep repository decisions out of the results.
+- **The plugin loads a known case.** Set the [Claude Code](../features/integrations/claude-code.md#one-case-per-session)
+  or [Codex](../features/integrations/codex.md#one-case-per-session) plugin to memory
+  mode and pass `LOOM_CASE_KEY=cases/OPS-42` for that session. Start the prompt
+  with a request such as “Investigate OPS-42. Writes have stopped.” The first
+  qualifying prompt naming just that case triggers one exact read. The plugin
+  quotes the matching `lead` as unverified and adds nothing on a miss. It skips
+  broad startup recall. Other hooks, including capture, keep their own settings.
+- **The launcher loads a known case.** If the launcher already reads Loom, use
+  [one lookup before starting the agent](#look-up-a-known-case-before-starting-the-agent).
+  This also works for keys that lack the case ID format the plugin expects.
+
+For the same case on plain MCP, call `loom_memory_get` once with
+`{"memory_key":"cases/OPS-42"}` in the team's default namespace. Pass the
+writer's `agent` when known. For a user or session key, include the writer's
+`agent`, `user_id` and `session_id`. If the addressed row is missing, the lookup
+can return another readable row with the same key from another writer or
+session. Check the case and scope in the finding. A miss ends the exact lookup.
+
+For a different ticket, call `loom_search` on a connection whose default
+namespace holds the team's findings. For example, try
+`{"query":"replica recovery failed allocation disk full"}`. Include the
+component and version when known. Use a component tag shared across
+incidents. An exact case tag would exclude other tickets.
+
+### Check the handoff
+
+Reuse only team findings. A reader with access to personal notes can get a
+private note when the team key is absent. Exclude `private: true` results and
+`memory.private_results` from a search. Compare the lead with current evidence.
+Reuse a completed check only when its scope, inputs and evidence still match.
+Always verify mutable state and required runbook checks. On a miss, conflict or
+stale finding, follow the normal investigation.
 
 ### Look up a known case before starting the agent
 
-The `recall` URL selects tools. The host decides when to look up a key.
-If the host already knows the case key, it can call `loom_memory_get` once
-with the reader's permissions before starting the agent. For a team finding
-in the reader's default namespace, the arguments can be as short as
-`{"memory_key":"support/case/42/finding"}`.
+The launcher can call `loom_memory_get` once with the reader's permissions
+and the full key, such as `{"memory_key":"cases/OPS-42"}`. Pass a short,
+clearly marked lead only on a matching team hit. Keep the original prompt
+on a miss or private result and record errors separately. Remove any
+instruction to look up the key again. If the agent needs only the case files
+after this read, start it without an MCP connection or recall hooks.
 
-Pass a short, clearly marked lead only on a matching team hit. Keep the
-original prompt on a miss or private result and record errors separately.
-Remove any instruction to look up the key again. If the agent needs only
-the case files after this read, start it without an MCP connection or recall
-hooks. When the agent would otherwise look up the case, this saves a model
-turn even on a miss. Count the host's lookup time in the investigation.
+Count the launcher's lookup time. A lookup before the first prompt can save
+a model turn when the agent would otherwise wait for the lookup alone.
+An agent that asks for the finding and the first file together may take the
+same number of turns.
 
 When evaluating a handoff, score applicable findings, misleading leads and
 misses separately. Compare repeated checks, model requests, elapsed time and

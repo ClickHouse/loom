@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a qualification report naming the `person_listing` capability word
+-- (`PERSON_LISTING_MIGRATION` in server/knowledge/app/conformance.py). A worker claim
+-- lists `person_listing` among its `server_features`, and a worker sends that word's
+-- result only then, once every live process runs this version (`machines.fleet_at`): an
+-- older build reads a stored report that names a word it does not know as unreadable, and
+-- its commit model refuses the word.

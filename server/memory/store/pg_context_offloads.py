@@ -19,7 +19,7 @@ from dataclasses import astuple, dataclass, fields
 from datetime import datetime
 from typing import Any
 
-from server.core import object_store, pg
+from server.core import object_store, org_registry, pg
 
 CH_LOCATION = "ch:"
 # The key of a ClickHouse row holding an offload's bytes: '#' is outside the caller's key
@@ -140,10 +140,14 @@ async def write(head: Head) -> str | None:
 
 # --- retention: the memory plane's Postgres retention worker ------------------------------
 
+# An org a move fences keeps its heads and objects until it ends: the fence would refuse
+# the heads' delete after their objects went.
+_UNFENCED = org_registry.pg_unfenced_sql("context_offloads.org")
 _EXPIRED = (
     "SELECT org, namespace, blob_key, location, expires_at "
     "FROM loom.context_offloads WHERE expires_at < now() "
-    "AND expires_at >= coalesce($2::timestamptz, '-infinity') ORDER BY expires_at LIMIT $1"
+    f"AND expires_at >= coalesce($2::timestamptz, '-infinity') AND {_UNFENCED} "
+    "ORDER BY expires_at LIMIT $1"
 )
 # The heads picked that are still expired: a write since replaced the head with one that
 # expires later.
@@ -183,7 +187,7 @@ async def expired_age(after: datetime | None = None) -> float:
     age = await pg.fetchval(
         "SELECT extract(epoch FROM now() - expires_at) FROM loom.context_offloads "
         "WHERE expires_at < now() AND expires_at >= coalesce($1::timestamptz, '-infinity') "
-        "ORDER BY expires_at LIMIT 1",
+        f"AND {_UNFENCED} ORDER BY expires_at LIMIT 1",
         after,
     )
     return float(age or 0)

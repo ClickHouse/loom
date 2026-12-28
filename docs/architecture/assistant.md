@@ -170,9 +170,10 @@ reinforcement, arbitrary run ids and recursive assistant calls. An answer offers
 model one of two fixed rosters of read operations, whatever its question: `ROSTER` in
 `server/assistant/domain/context.py` (20 operations), or in [corpus mode](#corpus-mode)
 `ROSTER` in `server/assistant/domain/corpus.py` (12 operations), each with the SQL tool
-only where each statement runs as its own database user. Each comes with a bounded
-schema, without provider overrides, and with one sentence on what the tool does that
-names no other tool, since a deployment may not offer that other tool.
+only where `insights.query` is switched on and each statement runs as its own database
+user. Each comes with a bounded schema, without provider overrides, and with one sentence
+on what the tool does that names no other tool, since a deployment may not offer that
+other tool.
 Tool results and history are untrusted data and confer no authority. The roster is
 fixed before any tool result exists, and no tool on it takes an address argument
 (`operation`, `spec`, `endpoint`, `url`). A model call to a tool outside it, one with an
@@ -1382,9 +1383,9 @@ counts each error once by its reason
 `server/assistant/domain/instructions.py` holds the instructions. An answer is sent an
 instruction that names a tool only when it is offered that tool (`instructions.for_tools`):
 the SQL sentence with `insights.query`, and the worklist paragraph, after the rest, with
-`namespace.worklist`. A deployment whose statements cannot run as their own database user
-offers no SQL tool, and an answer under a narrowed audience is offered neither
-([audiences](answer-sets.md#audiences)). The host selects
+`namespace.worklist`. A deployment where `insights.query` does not run, switched off or
+without a database user per statement, offers no SQL tool, and an answer under a narrowed
+audience is offered neither ([audiences](answer-sets.md#audiences)). The host selects
 bounded initial context before the first model request, from the asker's questions
 (`server/assistant/domain/context.py`): the question and each earlier `user` message
 whose `speaker` is `asker`, so a person's or a bot's message is history the model reads,
@@ -1846,15 +1847,29 @@ using it, and examples are not deployment facts.
 
 ## The analysis op
 
-`insights.query` runs one read-only SQL statement over an allowlisted set of Loom
-tables and returns its rows, capped. The agent uses it for questions no other read
-answers, such as which agents wrote the most contradicted facts last week or what a
-namespace holds by kind and age. A statement can also read named document sets, which
-Loom resolves as the caller before it runs ([what it can read](#what-it-can-read)). Any
-token with `viewer` on the namespaces it names can call it directly, on any transport, and it joins the
-[assistant toolset](../reference/mcp.md#the-assistant-toolset). A token whose
-`read_scope` is narrower than its namespaces is refused it, as every op outside
-`SCOPED_OPS` and `NARROW_SAFE_OPS` is.
+`insights.query` is off by default. HTTP calls return `ANALYSIS_UNAVAILABLE` before
+Loom reads documents or runs a statement. MCP omits the tool and its help entry, and
+the assistant receives no SQL tool or instructions for it. Loom skips analyst setup,
+probes and health findings. `insights.catalog` still describes the tables and limits.
+
+Set `LOOM_CH_ANALYSIS_ENABLED=true` on every server and restart to allow viewers to
+submit SQL. This grants that ability to every viewer with namespace access, including
+direct API clients. A token with a narrower `read_scope` cannot use it. Each statement
+runs as a separate ClickHouse user. ClickHouse enforces the table and column grants,
+row policies and resource limits. Leave the setting off where callers should only
+run the queries Loom builds, such as `knowledge.query` for document facets.
+
+When enabled, `insights.query` runs one read-only SQL statement over the allowed tables
+and caps the result. A statement can read named sets of documents, which Loom resolves
+as the caller ([what it can read](#what-it-can-read)).
+
+Turning SQL off leaves existing ClickHouse users, profiles, policies and views in
+place. Wait until every replica has stopped serving SQL before removing analyst
+objects. Drop the analyst user first so it retains its row restrictions for as long
+as it exists. Remove its `loom_analyst_scope` policies next and the
+`loom_analyst_others` policies last. Where `users_without_row_policies_can_read_rows`
+is false, a table with a scope policy and no `loom_analyst_others` policy serves
+Loom's own user no rows.
 
 The event catalog has two views. Use `loom.analysis_ordinary_agent_events` for ordinary
 requests and worker events, or `loom.analysis_agent_events` for the request ledger with
@@ -2924,8 +2939,9 @@ cache point. The tools carry no marker. The `openai`, `local` and `vertex` route
 no marker: those providers cache a stable prefix by themselves. The provider ignores a
 prefix shorter than its model's minimum, at most 4,096 tokens. At four characters a
 token the corpus prefix is about 6,700 tokens and the default one longer, and
-`tests/unit/test_assistant_corpus.py` keeps the corpus prefix above that minimum. On
-chDB storage ([Loom Lite](loom-lite.md)) a statement cannot run as the analyst user, so
+`tests/unit/test_assistant_corpus.py` keeps the corpus prefix above that minimum. Where
+`insights.query` does not run, switched off (`LOOM_CH_ANALYSIS_ENABLED=false`) or on chDB
+storage ([Loom Lite](loom-lite.md)), whose statements cannot run as the analyst user,
 an answer is sent no SQL tool and no SQL instruction, and the corpus prefix is about
 5,500 tokens, also above that minimum. A route whose endpoint refuses the markers, such
 as a Bedrock model without prompt caching, fails its answers with `provider_refused`

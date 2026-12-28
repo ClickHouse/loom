@@ -243,7 +243,11 @@ class KeptCount(BaseModel):
     count: int = 0
     # True when there are more than 10,000.
     capped: bool = False
-    # The dashboard's Memories page, in the namespace that holds them when one does.
+    # How many namespaces hold them; when there are more than 10,000, how many hold a label
+    # set they are counted under.
+    namespaces: int = 0
+    # The dashboard's Memories page on its Kept status, which lists them, in the namespace
+    # that holds the most of them.
     link: str = ""
 
 

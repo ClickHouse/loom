@@ -18,7 +18,7 @@ import { fmtDuration } from "./duration";
 import { fmtInt } from "./format";
 import { kindLabel } from "./knowledgeSources";
 import { stateWords } from "./sourceHealthWords";
-import { rungText, rungWords, wordLine } from "./sourceContract";
+import { rungText, rungWords, wordLine, wordTitle } from "./sourceContract";
 import { usd } from "./usd";
 
 /** A code's label and what it means, the label's title. */
@@ -87,6 +87,7 @@ export const WORD_LABELS: Readonly<Record<string, string>> = {
   live_ops: "Live operations",
   relations: "Relations",
   facets: "Facets",
+  person_listing: "Lists only what each person may open",
 };
 
 /** The grades an admin gives a source, each to its label and what it tells a reader. */
@@ -260,10 +261,18 @@ export function wordLabels(words: readonly string[]): string[] {
   return inLabelOrder(words).map(wordLabel);
 }
 
-/** The capability words a source claims, each as "<label>: <state>", in `wordRows` order;
- *  a word it does not claim has no line. */
+/** The capability words a source claims, each as "<label>: <state>" titled by `wordTitle`,
+ *  in `wordRows` order; a word it does not claim has no line. */
+export function wordItems(words: Record<string, WordView>): Worded[] {
+  return wordRows(words).claimed.map((row) => ({
+    word: `${row.label}: ${wordLine(row.word, row.view)}`,
+    title: wordTitle(row.word, row.view),
+  }));
+}
+
+/** `wordItems`' lines alone. */
 export function wordLines(words: Record<string, WordView>): string[] {
-  return wordRows(words).claimed.map((row) => `${row.label}: ${wordLine(row.view)}`);
+  return wordItems(words).map((item) => item.word);
 }
 
 /** The lines of the clocks the answer carries, in their fixed order; a clock left out has

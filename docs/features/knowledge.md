@@ -768,6 +768,43 @@ error as it came back. A shared credential is typed into a password field, sent 
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
 
+Add a source and Edit items draw each native kind's fields from the same form parts, so a
+field both offer reads the same in both. Add a source sets what a new source reads and the
+options it takes. Edit items lists what a source holds, adds repositories and links in
+fields of its own, and sends only what changed. It offers the other fields of Add a source
+but three: a `slack` source's contact for its notice, which Loom does not store; who reads
+a `linear` source's private teams, which is fixed when the source is added; and a `linear`
+team to add.
+
+| Kind     | Add a source                                                                                                                                      | Edit items                                                                                                                                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `github` | **Repositories**, **Pull requests** and **Filters** (the issue labels and logins left out), with the checklist Check answers                      | **Repositories to add** with the **Pull requests** and **Filters** they take, each held repository's **Pull requests** switch, **Filters** and boards, **Board rules**, and a refused save's checklist |
+| `notion` | **Pages** and **Databases**, or, for a shared source of the whole workspace, **Excluded data sources** and **Excluded creators**                  | the held exclusions as items to remove, and **Excluded data sources** and **Excluded creators** to add                                                                                                 |
+| `slack`  | **Follow channels** and **Propose channels by name** with their patterns, **Channels**, the days of earlier threads, and a contact for the notice | the channels to remove, channel links to add, **Follow channels**, **Propose channels by name** and the days of earlier threads                                                                        |
+| `linear` | **Projects**, or **Teams** or the whole workspace with the **Data sets to read**, **Private teams** and **Archived issues**                       | each team's data sets, **Archived issues**, and who reads its private teams, shown without a control                                                                                                   |
+
+Both forms offer customer requests on a restricted namespace only, and Add a source draws
+**Private channels** only on a restricted namespace whose deployment allows them. Off a
+restricted namespace, Add a source in Library → Sources has **Route customer requests to
+another source…** under a Linear team's or workspace's **Data sets to read**: a second Add a
+source opens over the first with the same teams or workspace and credential and only
+**Customer requests** checked. Pick the restricted collection it goes to; its Check waits
+until that collection reads as restricted, and offers **Retry** when that read fails. The
+first dialog keeps what was typed under it. Add a source from a repository's Sources list
+has a fixed place and no such link.
+
+![Add a source over Library → Sources: a GitHub source's repositories, its Pull requests switch and Filters, and the source's options](../images/dashboard-add-source.png)
+
+Edit items opens from a source's row menu and from its details, whose **Content** section,
+for the namespace's administrator, has **Edit items and options** (**Edit settings** for a
+`recording` source) where the row menu offers Edit items; **Sync now** is in the details'
+**Last sync** row for whoever the row menu offers it. Each opens over the details, which
+read the source again when it closes, so a namespace admin sets up a source without
+leaving Library → Sources. The details also hold **Check a link** in **Coverage**,
+**Privacy and retention…** in **Access** and the spec revision in **Contract**. A save an
+older server answered without a field it sent, such as `kind_options`, says which one and
+keeps it in the form for Save to send again.
+
 A `gdrive` source's **File types to pull** field holds the `include` it sends as file
 patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx` by
 default. A pattern may be written `*.pdf`, `.pdf` or `pdf`, in any case, and the
@@ -4380,7 +4417,8 @@ worker subject to qualify the source's spec at its next claim
 reads `knowledge.source.inspect` every 10 seconds, and once more when `--wait` seconds
 have passed (600 by default, at most 3600), and once the report lands it prints each
 declared capability word as `proven <day>`, `failed: <rule>`, `not proven: <reason>` or
-`declared, not proven yet`, then the link pattern's fixture check:
+`declared, not proven yet`, then the link pattern's fixture check. A proven
+`person_listing` adds `· enumeration complete` or `· enumeration incomplete`:
 
 ```bash
 loom knowledge source sync-now --namespace docs --name decks --qualify
@@ -4443,8 +4481,9 @@ wiki: contract: proven listing (2026-12-01), list_changes (2026-12-01); failed r
 wiki: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min (bound 2 h); failures: 3 failed (item) · 12 failed (dependency) · 5 queued
 ```
 
-The contract line adds the link pattern's check, `requalify` when a run lost a word an
-earlier run proved, and whether a pending revision is approvable. The success age runs
+The contract line adds `enumeration complete` or `enumeration incomplete` beside the day
+of a proven `person_listing`, the link pattern's check, `requalify` when a run lost a word
+an earlier run proved, and whether a pending revision is approvable. The success age runs
 from the source's registration when no turn has succeeded yet. The health line adds
 `paused until <time>` while the upstream budget holds the source back, and the failures
 when the entry counts them.

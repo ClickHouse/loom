@@ -214,6 +214,30 @@ def _request(query: str) -> tuple[_Route, str] | None:
     return None
 
 
+# Go retains historical OS and architecture names in filename matching.
+_PLATFORM = frozenset(
+    "aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 "
+    "solaris wasip1 windows zos 386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle "
+    "mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc "
+    "sparc64 wasm".split()
+)
+
+
+def _constrained(path: str) -> bool:
+    name = path.rpartition("/")[2]
+    prefix = name.partition(".")[0].removesuffix("_test")
+    return name.startswith((".", "_")) or ("_" in prefix and prefix.rpartition("_")[2] in _PLATFORM)
+
+
+def go_variants(sources: Mapping[str, str]) -> frozenset[str]:
+    """Names in build-specific files can compete, but cannot establish a match."""
+    return frozenset(
+        path
+        for path, source in sources.items()
+        if _constrained(path) or re.search(r"//[^\S\n]*(?:go:build|\+build)\b", source)
+    )
+
+
 def go_package(catalog: FileCatalog) -> bool:
     modules = catalog._modules
     return (

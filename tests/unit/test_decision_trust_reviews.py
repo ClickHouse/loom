@@ -676,6 +676,7 @@ def _proposal(row: dict[str, Any], base: str = "rec-1") -> Any:
         proposal_id="p1",
         base_record_id=base,
         record_json=json.dumps({"outcome": "Ship on Friday", "owner": "Ann"}),
+        source_class="derived",
         said_at=said,
         doc_namespace="team",
         source_uri="zoom://m",
