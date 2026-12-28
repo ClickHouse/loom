@@ -1605,7 +1605,8 @@ so during a rolling upgrade only the token limits the connection: point a client
   agent holds no rows, and a read that names no `agent` is not narrowed to it:
   `memory.ask` reads across agents and `mentor.brief` briefs the namespace's top writer,
   as `memory.search`, `memory.list` and `memory.history` already read across agents.
-  `insights.query` answers open analytical questions in SQL over the tables
+  On a full server with `LOOM_CH_ANALYSIS_ENABLED=true`,
+  `insights.query` answers analytical questions in SQL over the tables
   `insights.catalog` lists, held to the token's org and namespace by ClickHouse
   ([assistant design](../architecture/assistant.md#the-analysis-op)). A
   read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for a

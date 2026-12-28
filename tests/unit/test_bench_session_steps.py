@@ -269,6 +269,12 @@ def test_a_session_that_ends_the_loop_keeps_its_row(
     assert len(prompts) == run.TURNS and "leaves out the first book" in prompts[0]
 
 
+def test_session_server_settings_allow_the_context_pack_check(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(sys, "argv", ["run.py", "settings"])
+    assert run.main() == 0
+    assert "LOOM_CH_ANALYSIS_ENABLED=true" in capsys.readouterr().out.splitlines()
+
+
 def test_irrelevant_text_has_the_same_length() -> None:
     node = shutil.which("node") or pytest.skip("needs node")
     body = f'- [memory:steps/{FIX["memory_key"]}] "{FIX["value"]}" é\n- another line'
