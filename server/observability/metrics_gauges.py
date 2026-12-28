@@ -2558,11 +2558,9 @@ def _register_governance_journal_gauges(meter: Any) -> None:
             from server.workers import governance_journal_drainer as drainer
             from server.workers import leader
 
-            # A process whose workers lease went stale runs no more passes: the holder's
-            # reading counts, until the supervisor's stop drops this one's. `fresh`, not
-            # `held`: a workers child, where the drainer runs by default, never holds it.
-            lease = leader.current()
-            if lease is not None and not lease.fresh():
+            # A process that runs no more passes: the holder's reading counts, until the
+            # supervisor's stop drops this one's.
+            if leader.lost_workers_lease():
                 return []
             state = drainer.state()
             return [Observation(int(getattr(state, name)))] if state.measured else []
@@ -3039,22 +3037,13 @@ def _aged_lag(levels: list[tuple[float, float]]) -> Callable[[Any], Any]:
     return cb
 
 
-def _lost_workers_lease() -> bool:
-    """True on a process whose workers' lease is no longer fresh: it runs no more passes,
-    so their last readings here are not the deployment's, and the holder's are the ones
-    that count. `fresh`, not `held`: a workers child, where the passes run by default,
-    never holds the lease, and runs them while its parent's is fresh."""
-    from server.workers import leader
-
-    lease = leader.current()
-    return lease is not None and not lease.fresh()
-
-
 def _capture_inbox_readings() -> list[tuple[int, float | None, float]]:
     """The capture sweep's last reading, (entries, oldest age, when), while fresh; none once
     this process lost the workers' lease: the holder's sweep reads the inbox now, and a
     former holder's age, counting on, would hold the alert."""
-    if _lost_workers_lease():
+    from server.workers import leader
+
+    if leader.lost_workers_lease():
         return []
     with _worker_failure_lock:
         items = list(_capture_inbox)
@@ -3218,7 +3207,9 @@ def _erasure_saga_readings() -> (
     the pass read) and how long ago it read them; None once stale, or once this process
     lost the workers' lease: the holder's pass reads the sagas now, and a former holder's
     last reading (a saga failed then, or one in flight aging on) would hold the alert."""
-    if _lost_workers_lease():
+    from server.workers import leader
+
+    if leader.lost_workers_lease():
         return None
     with _worker_failure_lock:
         readings, at = dict(_erasure_sagas), _erasure_sagas_at
@@ -3261,7 +3252,9 @@ def _erasure_oldest_in_flight(_options: Any) -> Any:
 def _compaction_overdue(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
-    if _lost_workers_lease():
+    from server.workers import leader
+
+    if leader.lost_workers_lease():
         return []
     with _worker_failure_lock:
         if time.monotonic() >= _compaction_due_until:
@@ -3273,7 +3266,9 @@ def _compaction_overdue(_options: Any) -> Any:
 def _live_probe_failing_reading(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
-    if _lost_workers_lease():
+    from server.workers import leader
+
+    if leader.lost_workers_lease():
         return []
     with _worker_failure_lock:
         if time.monotonic() >= _live_probe_failing_until:
@@ -3295,9 +3290,11 @@ def _oldest_steps(_options: Any) -> Any:
 
 
 def _fresh_derived_shares() -> list[tuple[str, float, int]]:
-    """(table, share, tombstone rows) read within _DERIVED_SHARE_FRESH_S, on a process whose
-    workers' lease is fresh or that runs without one; nothing on a process that lost it."""
-    if _lost_workers_lease():
+    """(table, share, tombstone rows) read within _DERIVED_SHARE_FRESH_S; nothing on a
+    process that no longer runs the passes (`leader.lost_workers_lease`)."""
+    from server.workers import leader
+
+    if leader.lost_workers_lease():
         return []
     now = time.time()
     with _worker_failure_lock:
@@ -3331,8 +3328,8 @@ def _register_derived_share_gauges(meter: Any) -> None:
         description="Share of a link, alias, facet or entity table's rows that are tombstones "
         "(a retracted link, a removed alias or facet, a retired entity record), over every row "
         "in its active parts, by table, as the knowledge_derived_share pass last read it. "
-        "Reported for three hours after that pass by the process that ran it, while the "
-        "workers' lease is fresh.",
+        "Reported for three hours after that pass by the process that ran it, while it "
+        "still runs the workers.",
         # an annotation unit: an OTLP-to-Prometheus export names it loom_derived_table_deleted_share
         unit="{share}",
     )

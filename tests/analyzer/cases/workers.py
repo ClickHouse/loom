@@ -1301,8 +1301,28 @@ async def _label_item_upkeep(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await store.rows_carrying(ORG, shadow, [7, 9])
 
 
+def _share_rows(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+    """An aggregate with no GROUP BY answers one row."""
+    return [{"row_count": 0, "deleted_rows": 0}]
+
+
+async def _derived_share(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The deleted-row share's read of each derived table: its rows and tombstone rows."""
+    from server.knowledge.store import derived_share
+
+    for table in derived_share.DERIVED_TABLES:
+        await derived_share.table_share(table, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
+        Case(
+            "workers.derived_share",
+            "server.knowledge.store.derived_share",
+            _derived_share,
+            {},
+            rows=_share_rows,
+        ),
         Case(
             "memory.summary_pages",
             "server.memory.store.summary_pages",

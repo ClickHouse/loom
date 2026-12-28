@@ -1,6 +1,6 @@
 """An operator reads a source's link health on four surfaces in turn, in this process on
-the test's own ClickHouse, each op's answer read back from its wire JSON by the op's
-output model (`server.operations.registry`):
+the suite's ClickHouse, each op's answer read back from its wire JSON by the op's output
+model (`server.operations.registry`):
 
 1. Container freshness. tracker_b of the linked corpus (`tests/fixtures/linked_corpus.py`)
    records three channels over two turns, the second with one channel failing. A reader
@@ -8,9 +8,10 @@ output model (`server.operations.registry`):
    named as its lagging container, and an org admin's org-wide list names it on the
    source's row.
 2. Derived-table health. Tombstone links of the org are written into `loom.item_links`
-   until its tombstone share passes `knowledge_derived_deleted_share_alert`, and the
-   deleted-share pass runs. The workers status read (`/v1/admin/workers.status`) shows the
-   pass's row with the share the table holds, over the threshold and counted so.
+   until its tombstone share passes `knowledge_derived_deleted_share_alert`, at most
+   MAX_TOMBSTONES of them, and the deleted-share pass runs. The workers status read
+   (`/v1/admin/workers.status`) shows the pass's row with the share the table holds, over
+   the threshold and counted so.
 3. Unresolved references. A namespace admin lists `eng` with `unresolved`: tracker_b's five
    links to the missing issue are one unresolved group with its sample, and its thirty
    legacy tickets are counted apart. `loom knowledge source list --unresolved --json`,
@@ -78,6 +79,9 @@ RETIRED_NS = "archive"
 # How far over the threshold the tombstones put item_links' share, so the rows other
 # writers add meanwhile keep it over.
 MARGIN = 0.05
+# The most tombstone links the share step writes: the suite's own writes leave item_links
+# far smaller than a table that needs more to pass the threshold.
+MAX_TOMBSTONES = 100_000
 
 
 def _admin(org: str) -> AuthInfo:
@@ -161,10 +165,11 @@ def _item_links_counts(ch_client: Any) -> tuple[int, int]:
 
 def _tombstones_over(ch_client: Any, org: str, share: float) -> None:
     """Tombstone links of `org` in RETIRED_NS, as many as put the tombstone share of
-    `loom.item_links` over `share` at this read, and at least 100: the suite's ClickHouse
-    is shared, so the rows the table already holds decide how many."""
+    `loom.item_links` over `share` at this read, at least 100 and at most MAX_TOMBSTONES:
+    the suite's ClickHouse is shared, so the rows the table already holds decide how many."""
     rows, deleted = _item_links_counts(ch_client)
     n = max(100, math.floor((share * rows - deleted) / (1 - share)) + 1)
+    assert n <= MAX_TOMBSTONES, f"item_links holds {rows} rows: {n} tombstones to pass {share}"
     ch_client.command(
         "INSERT INTO loom.item_links (org, namespace, owner_uri, asserter, relation, "
         "to_address, to_key, basis, authority, actor, source_class, removed) "
