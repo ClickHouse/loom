@@ -10,6 +10,7 @@ import { axeViolations } from "../test/axe";
 import { renderAsRoles, ROLE_NAMESPACE, roleState } from "../test/renderAsRoles";
 import { act, fireEvent, render, screen, within } from "../test/rtl";
 import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
+import { REPOSITORY_GOVERNANCE } from "./namespaceSettings/tabs";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -51,6 +52,7 @@ const info: NamespaceInfo = {
   attribution_opt_out: [],
   label_person_writes: false,
   decision_categories: [],
+  mine_uploads: false,
   label_settings: null,
   created_at: "",
   updated_at: "",
@@ -146,7 +148,7 @@ describe("NamespaceSettingsDialog tabs", () => {
     // Nor does it hold an archive or a meeting to govern.
     expect(screen.queryByLabelText("Archived since")).toBeNull();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
-    expect(screen.getByRole("tabpanel", { name: "Governance" })).toHaveTextContent("Nothing to set here yet.");
+    expect(screen.getByRole("tabpanel", { name: "Governance" })).toHaveTextContent(REPOSITORY_GOVERNANCE);
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
     expect(screen.getByRole("tabpanel", { name: "Vector search" })).toHaveTextContent("Nothing to set here yet.");
     expect(api.vectorSearchStatus).not.toHaveBeenCalled();

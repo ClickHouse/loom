@@ -50,6 +50,7 @@ from server.knowledge.domain.sealed_documents import (
     source_key_ref,
 )
 from server.knowledge.domain.serving import Serving
+from server.knowledge.domain.source_fields import PARTS_INLINE_KEY
 from server.observability import pg_pipeline
 from server.settings import settings
 
@@ -460,6 +461,37 @@ async def head_lists(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
     return {str(r["source_uri"]): str(pg.restore_text(r["access_json"]) or "") for r in got}
 
 
+async def head_lists_with_metadata(
+    org: str, namespace: str, uris: Sequence[str]
+) -> dict[str, tuple[str, str]]:
+    """`head_lists`, each list with the head's `metadata` (a JSON object as text) where it
+    may name the embedded parts its text holds (`PARTS_INLINE_KEY`), '' elsewhere, from
+    the same read: a list refresh reads every copy of a source, and a copy that names none
+    ships only its list. Text Postgres cannot store is kept encoded (`pg.keep_text`), so
+    such metadata is read whole."""
+    uris = [u for u in uris if not pg.unstorable(u)]
+    if not uris or pg.unstorable([org, namespace]):
+        return {}
+    got = await pg.fetch(
+        "SELECT source_uri, row->'access_json' AS access_json, "
+        "CASE WHEN jsonb_typeof(row->'metadata') = 'object' "
+        "OR strpos(row->>'metadata', $4) > 0 THEN row->'metadata' END AS metadata "
+        "FROM loom.knowledge_heads "
+        "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[]) AND NOT deleted",
+        org,
+        namespace,
+        sorted(set(uris)),
+        PARTS_INLINE_KEY,
+    )
+    return {
+        str(r["source_uri"]): (
+            str(pg.restore_text(r["access_json"]) or ""),
+            str(pg.restore_text(r["metadata"]) or ""),
+        )
+        for r in got
+    }
+
+
 class HeadRevision(NamedTuple):
     """A head's identifiers, and the bytes of its text when it was measured."""
 
@@ -503,28 +535,32 @@ async def head_revisions(
 
 class HeadHash(NamedTuple):
     """A head's version, the user it belongs to, the revision its text was last
-    written as and, when it was read, the `content_sha256` its row stores."""
+    written as and, when it was read, the `content_sha256` its row stores and the
+    removals it carries."""
 
     version: int
     deleted: bool
     content_sha256: str
     user_id: str
     revision: int
+    reach_removed: tuple[str, ...] = ()
 
 
 async def head_hashes(org: str, namespace: str, held: Mapping[str, int]) -> dict[str, HeadHash]:
     """The version, the user and the revision of each head among the sources of `held`
     (deleted ones included). `held` gives the version ClickHouse holds of each source (0
     for none):
-    the stored content hash is read only for a head newer than that, and is '' otherwise.
-    Postgres reads a head's whole row, title and text included, to answer one key of it."""
+    the stored content hash and the removals are read only for a head newer than that, and
+    are '' and () otherwise, since ClickHouse's copy answers for the others. Postgres reads
+    a head's whole row, title and text included, to answer one key of it."""
     uris = sorted(u for u in held if not pg.unstorable(u))
     if not uris or pg.unstorable([org, namespace]):
         return {}
     got = await pg.fetch(
         "SELECT h.source_uri, h.version, h.deleted, h.user_id, h.revision, "
-        "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END "
-        "AS content_sha256 FROM loom.knowledge_heads h "
+        "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END AS content_sha256, "
+        "CASE WHEN h.version > s.version THEN h.row->'reach_removed' END AS reach_removed "
+        "FROM loom.knowledge_heads h "
         "JOIN unnest($3::text[], $4::bigint[]) AS s(source_uri, version) "
         "ON h.source_uri = s.source_uri WHERE h.org = $1 AND h.namespace = $2",
         org,
@@ -539,6 +575,7 @@ async def head_hashes(org: str, namespace: str, held: Mapping[str, int]) -> dict
             str(r["content_sha256"] or ""),
             str(r["user_id"]),
             int(r["revision"]),
+            tuple(str(e) for e in r["reach_removed"] or ()),
         )
         for r in got
     }
@@ -568,6 +605,16 @@ async def serving(org: str, sources: Sequence[tuple[str, str]]) -> dict[tuple[st
         )
         for r in got
     }
+
+
+async def heads_answer(org: str) -> None:
+    """One read of the org's heads, whose row is not used: it raises the store's error,
+    503 POSTGRES_UNAVAILABLE when Postgres does not answer. A search, grep or covering
+    page that names no source asks it in place of `serving`, as its answer rests on the
+    heads all the same."""
+    if pg.unstorable(org):
+        return
+    await pg.fetchval("SELECT 1 FROM loom.knowledge_heads WHERE org = $1 LIMIT 1", org)
 
 
 async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int) -> bool:

@@ -636,7 +636,7 @@ describe("A correction's plan", () => {
       "Report r1 stays open: item second was not published",
       "Report r2 stays open: the procedure revision is still under test",
       "Report r3 stays open: the corrected fact is not promoted yet",
-      "Report r4 stays open: readers are served another revision",
+      "Report r4 stays open: readers are served another revision, or a procedure write refuses the procedure's row",
       "Report r5 stays open: the procedure serves another graph",
       "Report r6 stays open: resolving failed; accept again to retry",
       "Report r7 stays open: target_gone",

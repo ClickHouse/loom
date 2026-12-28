@@ -494,6 +494,11 @@ async def test_a_user_census_binds_the_contact_keys_and_cannot_leave_them_out(
 
 
 class Directory:
+    """One account's directory: `verified` are its verified emails, and `CLAIMED` an email
+    it stores that no provider vouched for. No other account holds a spelling of it."""
+
+    CLAIMED = "ana@old.example.com"
+
     def __init__(self, monkeypatch: pytest.MonkeyPatch, verified: list[str]) -> None:
         from server.auth import aliases
 
@@ -505,7 +510,10 @@ class Directory:
             return [subject, *self.verified]
 
         async def spellings(org: str, subject: str, **kw: Any) -> list[str]:
-            raise AssertionError("an unverified tie reaches no one's entity rows")
+            return [subject, *self.verified, self.CLAIMED]
+
+        async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+            return {name: {"ana"} for name in names}  # one account holds each spelling
 
         async def ensure() -> None:
             self.ensured += 1
@@ -514,6 +522,7 @@ class Directory:
 
         monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
         monkeypatch.setattr(aliases, "spellings", spellings)
+        monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
         monkeypatch.setattr(entity_key, "ensure", ensure)
 
 
@@ -523,6 +532,8 @@ async def test_the_keys_are_the_verified_emails_and_match_a_record_and_a_speaker
     Directory(monkeypatch, ["Ana@Acme.com"])
     keys = await saga_steps.verified_contact_keys(sw.ORG, "ana")
     assert keys == keyed_hash.contact_keys([person_hash(sw.ORG, "email", "ana@acme.com")])
+    # The user's spellings hold the email the account only claims; no key is drawn from it.
+    assert Directory.CLAIMED in await saga_steps.folded_spellings(sw.ORG, "ana")
     assert await saga_steps.census_contact_keys(sw.ORG, "user_id", "ana") == keys
     assert await saga_steps.census_contact_keys(sw.ORG, "namespace", "eng") == []
     spec = ek.EntitySpec(
@@ -564,6 +575,8 @@ async def test_a_root_rotation_keeps_the_keys_a_record_written_before_it_holds(
 
     monkeypatch.setattr(sealed_keys, "stored", stored)
     monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
+    # The user's spellings keep the verified email: no other account holds it.
+    monkeypatch.setattr(saga_steps, "folded_spellings", verified_spellings)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     spec = ek.EntitySpec(
         key_pattern="[a-z]+",
@@ -676,7 +689,7 @@ async def test_a_user_saga_pins_its_keys_so_its_census_counts_a_record_left_afte
         return {"loom.entity_records": int(bool(kw["contact_keys"]))}
 
     async def folded(org: str, user_id: str) -> list[str]:
-        return [user_id]
+        return [user_id, *directory.verified]  # the verified email, until the retire
 
     async def checkpoint(**kw: Any) -> None:
         rows.append(dict(kw["row"]))

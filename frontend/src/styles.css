@@ -368,8 +368,13 @@ body {
     color: inherit;
     cursor: pointer;
   }
-  .dialog-close:hover {
+  .dialog-close:hover:not(:disabled) {
     background: var(--click-button-iconButton-color-primary-background-hover);
+  }
+  .dialog-close:disabled {
+    background: var(--click-button-iconButton-color-disabled-background-default);
+    color: var(--click-button-iconButton-color-disabled-text-default);
+    cursor: not-allowed;
   }
 
   /* Click UI's navigation title: 12 px medium, sentence case, muted. It labels a group
@@ -748,8 +753,9 @@ textarea[aria-invalid="true"]:focus-visible {
 /* A row that spans a box clipping its overflow draws its ring inset: the Explorer outline
    tree's items, a task lane's header and rows, the namespace picker's arrow-key items
    (options, group buttons, a group's "Show all"), the Library's text preview, which
-   fills its pane, and a tall diff's lines, which fill the diff's frame. Inbox items stack
-   flush, where an outset ring would cover the next one.
+   fills its pane, a tall diff's lines, which fill the diff's frame, and an ontology review
+   table's refused row, which "show it" focuses inside Click UI's scrolling table wrapper.
+   Inbox items stack flush, where an outset ring would cover the next one.
    A clipping box that holds other controls leaves them 4 px of room instead: a lane's
    "Show all" (.tq-more), the picker's withdraw and "Find public namespaces to join" buttons
    (e2e/focus-rings.spec.ts walks every page for a clipped ring). */
@@ -759,7 +765,8 @@ textarea[aria-invalid="true"]:focus-visible {
 .tq-ghead:focus-visible,
 .tq-row:focus-visible,
 .tq-inbox:focus-visible,
-.scroll-fade [data-nav]:focus-visible {
+.scroll-fade [data-nav]:focus-visible,
+tr[data-row]:focus-visible {
   outline-offset: -2px;
 }
 /* Click UI's split button clips its halves (overflow: hidden), so its focus ring is drawn

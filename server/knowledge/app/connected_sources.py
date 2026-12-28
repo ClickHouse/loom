@@ -147,6 +147,8 @@ async def _add(
             source_id=str(uuid.uuid4()),
             config=config,
             items=items,
+            # Mirrored, so never mined: no default, and the switch stored off.
+            mine_decisions=False,
             access=domain.MIRRORED_ACCESS,
             credential_mode="connected",
             owner_subject=owner,

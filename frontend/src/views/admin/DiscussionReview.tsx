@@ -2,21 +2,35 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { ApiError, type DecisionQuote } from "../../api";
-import { listReviewQueue, type QueueQuote, type QueueRow, type ReviewQueueFilters } from "../../api/reviewQueue";
+import type { WorklistEntry } from "../../api/assistant";
+import {
+  DECISION_ENTRY_KINDS,
+  type DecisionEntries,
+  listDecisionEntries,
+  listReviewQueue,
+  type QueueQuote,
+  type QueueRow,
+  type ReviewQueueFilters,
+} from "../../api/reviewQueue";
+import type { ReviewWork } from "../../api/reviewWork";
 import {
   CheckFlagChips,
   ConfirmationLabel,
+  type FilteredKind,
+  isFilteredKind,
   OriginBadge,
   QuoteWords,
   SaidBy,
   useQuoteIds,
 } from "../../components/DecisionTrust";
+import { DecisionPeople } from "../../components/DecisionPeople";
 import { DecisionReviewActions } from "../../components/DecisionReviewActions";
 import { TableSkeleton } from "../../components/Skeleton";
 import { Chip } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { toastError } from "../../components/Toast";
 import { type FlagSpan, flagSpans } from "../../lib/checkFlags";
+import { ORIGIN_WORDS, type MinedOrigin } from "../../lib/decisionWords";
 import { listTimeTitle, SENSITIVE_LABEL, utcDate } from "../../lib/format";
 import { actorName } from "../../lib/grantSubject";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -28,19 +42,21 @@ import { useUrlParam } from "../../lib/useUrlParam";
 import type { LabelItem } from "../../api/decisionStrata";
 import { DecisionSampleMode } from "./DecisionSample";
 
-// The Review queue's Meetings and chat tab: the decisions of meetings and threads that wait for
-// a person (decision.review_queue), newest meeting or conversation first, and in the Marked
-// wrong view the decisions whose mark stands. Every filter is the server's: the list is never
-// filtered here, so a page, its count and its cursor agree. Its Sample mode is a decision
-// sample's precision half (DecisionSample.tsx), whose meeting and chat decisions open as
-// this tab's rows and the others in the memory drawer.
+// The Review queue's Decisions tab: the decisions that wait for a person
+// (decision.review_queue), mined from meetings, chats, email threads, issues and documents
+// or recorded with an owner no person confirmed, newest said first, each shown by what it
+// waits for; above them, the people who left with open decisions they own; and in the
+// Marked wrong view the decisions whose mark stands. Every filter is the server's: the list
+// is never filtered here, so a page, its count and its cursor agree. Its Sample mode is a
+// decision sample's precision half (DecisionSample.tsx), whose decisions open as this tab's
+// rows while they wait and in the memory drawer once they no longer do.
 
 const PAGE = 20;
 /** The default window, in days: the server's. */
 export const WINDOW_DAYS = 30;
 
 type View = "waiting" | "marked";
-type Origin = "all" | "meeting" | "chat";
+type Origin = "all" | MinedOrigin;
 
 const VIEWS: { value: View; label: string }[] = [
   { value: "waiting", label: "Waiting" },
@@ -49,36 +65,71 @@ const VIEWS: { value: View; label: string }[] = [
 const ORIGINS: { value: Origin; label: string }[] = [
   { value: "all", label: "All" },
   { value: "meeting", label: "Meetings" },
-  { value: "chat", label: "Slack" },
+  { value: "chat", label: "Chat" },
+  { value: "email", label: "Email" },
+  { value: "issue", label: "Issues" },
+  { value: "document", label: "Documents" },
 ];
 
-/** What the origin control picks the words of each empty state and chip by. */
-const WORDS: Record<Origin, { mine: string; noneMine: string; none: string; noneMarked: string }> = {
+/** What the origin control picks the words of each empty state by; `loom review list`
+ *  prints the same lines. */
+const WORDS: Record<Origin, { noneMine: string; none: string; noneMarked: string }> = {
   all: {
-    mine: "From conversations I was in",
-    noneMine: "Nothing from conversations you were in.",
-    none: "No decisions of meetings or threads wait for review.",
+    noneMine: "Nothing you took part in, own or confirmed.",
+    none: "No decisions wait for review.",
     noneMarked: "No decision is marked wrong.",
   },
   meeting: {
-    mine: "From meetings I attended",
-    noneMine: "Nothing from meetings you attended.",
+    noneMine: "Nothing from meetings you attended, own or confirmed.",
     none: "No meeting decisions wait for review.",
     noneMarked: "No meeting decision is marked wrong.",
   },
   chat: {
-    mine: "From Slack conversations I was in",
-    noneMine: "Nothing from Slack conversations you were in.",
-    none: "No Slack decisions wait for review.",
-    noneMarked: "No Slack decision is marked wrong.",
+    noneMine: "Nothing from conversations you took part in, own or confirmed.",
+    none: "No chat decisions wait for review.",
+    noneMarked: "No chat decision is marked wrong.",
+  },
+  email: {
+    noneMine: "Nothing from email threads you took part in, own or confirmed.",
+    none: "No email decisions wait for review.",
+    noneMarked: "No email decision is marked wrong.",
+  },
+  issue: {
+    noneMine: "Nothing from issues you took part in, own or confirmed.",
+    none: "No issue decisions wait for review.",
+    noneMarked: "No issue decision is marked wrong.",
+  },
+  document: {
+    noneMine: "Nothing from documents you own or confirmed.",
+    none: "No document decisions wait for review.",
+    noneMarked: "No document decision is marked wrong.",
   },
 };
+export const MINE_CHIP = "Decisions I took part in, own or confirmed";
 export const MARKED_CAPTION =
-  "Decisions marked wrong in a review, newest mark first, from meetings, chat, email and issue threads, documents and recorded decisions.";
+  "Decisions marked wrong in a review, newest mark first, from every origin and from recorded decisions.";
+/** The kind filters the address may hold, one for each kind the tab lists only under its own
+ *  filter, each as its removable chip, and the empty line of its list. */
+const KIND_FILTERS: Record<FilteredKind, { chip: string; none: string }> = {
+  owner_inactive: { chip: "Owner left: everyone", none: "No open decision's owner has left." },
+};
+export const SHOW_OWNER_LEFT = "Show decisions whose owner left";
 export const ACTIONS_UNREAD =
   "Couldn't check which reviews you may make on some of these decisions. Reload to try again.";
 const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", "decision_trust: roles_unread"];
 const OLDER_CHIP = `Include older than ${WINDOW_DAYS} days`;
+const NO_ENTRIES: DecisionEntries = { entries: [], more: 0 };
+
+/** Whether the Review queue's counts (`work`) leave the decision entries to be read: not
+ *  while each entry kind is hidden from the caller's role or counted at none, and yes while
+ *  a count is not known. */
+export function entriesWait(work: ReviewWork | "failed" | undefined): boolean {
+  if (work === undefined || work === "failed") return true;
+  return DECISION_ENTRY_KINDS.some((kind) => {
+    const count = work.counts[kind];
+    return !work.hidden.includes(kind) && (count === undefined || count.n > 0 || count.capped);
+  });
+}
 
 interface Listed {
   rows: QueueRow[];
@@ -98,10 +149,10 @@ const MODES = [
 ] as const;
 const MODE_IDS = MODES.map((m) => m.value);
 
-/** The Meetings and chat tab, in one of two modes: Queue, the decisions that wait for a
- *  person, read on the header's namespace; Sample, a namespace's decision sample, read on
- *  the shared collection `sample_of` names, else the header's namespace. Sample is
- *  unavailable to a role that cannot label there. Switching to Queue drops `sample_of`. */
+/** The Decisions tab, in one of two modes: Queue, the decisions that wait for a person,
+ *  read on the header's namespace; Sample, a namespace's decision sample, read on the shared
+ *  collection `sample_of` names, else the header's namespace. Sample is unavailable to a
+ *  role that cannot label there. Switching to Queue drops `sample_of`. */
 export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; onReviewed?: () => void }) {
   const scope = useSampleScope();
   const reason = useSuitesReason("knowledge.suites.decision_label", scope);
@@ -194,9 +245,9 @@ function QueueMode({ marked, onReviewed }: { marked?: boolean; onReviewed?: () =
   );
 }
 
-/** The Meetings and chat tab's list. `probe` is the tab's count: its participant count
- *  turns the participant filter on, and "N others wait" is its total less that count.
- *  `onReviewed` follows each review made here, so the count is read again. */
+/** The Decisions tab's list. `probe` is the tab's count: its participant count turns the
+ *  participant filter on, and "N others wait" is its total less that count. `onReviewed`
+ *  follows each review made here, so the count is read again. */
 export function DiscussionReviewPanel({
   probe,
   marked: openMarked = false,
@@ -209,9 +260,13 @@ export function DiscussionReviewPanel({
   const identity = useIdentity();
   const sourceUri = useUrlParam("source_uri") ?? "";
   const memoryKey = useUrlParam("key") ?? "";
+  const kindParam = useUrlParam("kind") ?? "";
+  const kind = isFilteredKind(kindParam) ? kindParam : undefined;
   const [view, setView] = useState<View>(openMarked ? "marked" : "waiting");
   const [origin, setOrigin] = useState<Origin>("all");
-  const [mine, setMine] = useState(probe.participant_items > 0);
+  // A kind filter lists every such decision, whoever took part: it opens with the
+  // participant filter off.
+  const [mine, setMine] = useState(probe.participant_items > 0 && !kind);
   const [withFlags, setWithFlags] = useState(false);
   const [needsEvidence, setNeedsEvidence] = useState(false);
   const [older, setOlder] = useState(false);
@@ -219,6 +274,12 @@ export function DiscussionReviewPanel({
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const [more, setMore] = useState(false);
+  const [entries, setEntries] = useState<DecisionEntries>(NO_ENTRIES);
+  // Reviews made here: the entries are read again, fresh, after each.
+  const [reviews, setReviews] = useState(0);
+  // The worklist read that lists the entries counts every kind: it is made only while the
+  // Review queue's counts, read again after each review, say an entry waits.
+  const ownersLeft = useStore((s) => entriesWait(s.reviewWork[`${identity.org}/${identity.namespace}`]));
   // Bumped by each list read: a later page read for an earlier list is dropped.
   const generation = useRef(0);
   const marked = view === "marked";
@@ -231,6 +292,11 @@ export function DiscussionReviewPanel({
     setViewParam("key", key);
     setPins((n) => n + 1);
   };
+  const filterKind = (k: FilteredKind | null) => {
+    setViewParam("kind", k);
+    if (k) setMine(false);
+    setPins((n) => n + 1);
+  };
 
   const filters = useCallback(
     (): ReviewQueueFilters => ({
@@ -240,6 +306,7 @@ export function DiscussionReviewPanel({
       ...(marked
         ? {}
         : {
+            kind,
             participantMine: mine && !pinned,
             hasCheckFlags: withFlags || undefined,
             needsEvidence: needsEvidence || undefined,
@@ -248,7 +315,28 @@ export function DiscussionReviewPanel({
           }),
       limit: PAGE,
     }),
-    [origin, marked, memoryKey, mine, pinned, withFlags, needsEvidence, sourceUri, older],
+    [origin, marked, memoryKey, kind, mine, pinned, withFlags, needsEvidence, sourceUri, older],
+  );
+
+  // One read of the worklist's decision entries, made only while the list they head shows:
+  // not on Marked wrong, under a kind filter or pinned to one item or decision. A failed read
+  // lists none.
+  const entriesShow = ownersLeft && !marked && !kind && !pinned;
+  useAbortableEffect(
+    (signal, live) => {
+      if (!entriesShow) {
+        setEntries(NO_ENTRIES);
+        return;
+      }
+      listDecisionEntries(identity, { fresh: reviews > 0, signal })
+        .then((e) => {
+          if (live()) setEntries(e);
+        })
+        .catch(() => {
+          if (live()) setEntries(NO_ENTRIES);
+        });
+    },
+    [identity.org, identity.namespace, reviews, entriesShow],
   );
 
   useAbortableEffect(
@@ -303,10 +391,10 @@ export function DiscussionReviewPanel({
   };
   const reviewed = () => {
     setReload((n) => n + 1);
+    setReviews((n) => n + 1);
     onReviewed?.();
   };
-  // A row opened by its key offers every decision of its meeting or conversation, at every
-  // date.
+  // A row opened by its key offers every decision of the item it came from, at every date.
   const showAll = memoryKey && !sourceUri && !marked ? (uri: string) => pin(uri, null) : null;
 
   const words = WORDS[origin];
@@ -319,8 +407,12 @@ export function DiscussionReviewPanel({
           options={VIEWS}
           selected={view}
           onClick={(v) => {
-            // Marked wrong lists by the mark, every meeting at once: a meeting's filter goes.
-            if (v === "marked") setViewParam("source_uri", null);
+            // Marked wrong lists by the mark, every item at once: an item's filter and a kind
+            // filter go.
+            if (v === "marked") {
+              setViewParam("source_uri", null);
+              setViewParam("kind", null);
+            }
             setView(v === "marked" ? "marked" : "waiting");
           }}
         />
@@ -331,14 +423,26 @@ export function DiscussionReviewPanel({
           onClick={(v) => setOrigin(ORIGINS.find((o) => o.value === v)?.value ?? "all")}
         />
       </div>
-      {pinned && (
+      {(pinned || (kind && !marked)) && (
         <div className="flex flex-wrap items-center gap-2">
-          <Chip
-            label={pinLabel(sourceUri, listed?.rows[0])}
-            onRemove={() => pin(null, null)}
-            removeLabel="Show every decision"
-          />
+          {pinned && (
+            <Chip
+              label={pinLabel(sourceUri, listed?.rows[0])}
+              onRemove={() => pin(null, null)}
+              removeLabel="Show every decision"
+            />
+          )}
+          {kind && !marked && (
+            <Chip
+              label={KIND_FILTERS[kind].chip}
+              onRemove={() => filterKind(null)}
+              removeLabel="Show every decision that waits"
+            />
+          )}
         </div>
+      )}
+      {entriesShow && entries.entries.length > 0 && (
+        <OwnerLeftEntries listed={entries} onShow={() => filterKind("owner_inactive")} />
       )}
       {marked ? (
         <p className="m-0 text-sm text-text-muted">{MARKED_CAPTION}</p>
@@ -346,7 +450,7 @@ export function DiscussionReviewPanel({
         !pinned && (
           <fieldset className="m-0 flex min-w-0 flex-wrap items-center gap-2 border-0 p-0">
             <legend className="sr-only">Filters</legend>
-            <Chip label={words.mine} selected={mine} onClick={() => setMine(!mine)} />
+            <Chip label={MINE_CHIP} selected={mine} onClick={() => setMine(!mine)} />
             <Chip label="With check flags" selected={withFlags} onClick={() => setWithFlags(!withFlags)} />
             <Chip label="Needs evidence" selected={needsEvidence} onClick={() => setNeedsEvidence(!needsEvidence)} />
             <Chip label={OLDER_CHIP} selected={older} onClick={() => setOlder(!older)} />
@@ -374,9 +478,11 @@ export function DiscussionReviewPanel({
                   ? words.noneMarked
                   : mine && !pinned
                     ? words.noneMine
-                    : listed.olderTotal > 0 && !older
-                      ? `None from the last ${WINDOW_DAYS} days. ${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`
-                      : words.none
+                    : kind
+                      ? KIND_FILTERS[kind].none
+                      : listed.olderTotal > 0 && !older
+                        ? `None from the last ${WINDOW_DAYS} days. ${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`
+                        : words.none
               }
               action={
                 marked
@@ -389,7 +495,7 @@ export function DiscussionReviewPanel({
                           run: () => setMine(false),
                         }
                       : null
-                    : listed.olderTotal > 0 && !older
+                    : listed.olderTotal > 0 && !older && !kind
                       ? { label: "Show older", run: () => setOlder(true) }
                       : null
               }
@@ -420,17 +526,50 @@ export function DiscussionReviewPanel({
   );
 }
 
-/** "Show all from Weekly planning": the row's meeting or conversation by its title, or by
- *  what it is when its title cannot be read. */
+/** "Show all from Weekly planning": the item the row came from by its title, or by what it
+ *  is when its title cannot be read. */
 export function showAllLabel(row: QueueRow): string {
-  const item = row.item.title || (row.origin === "chat" ? "this Slack conversation" : "this meeting");
-  return `Show all from ${item}`;
+  return `Show all from ${row.item.title || ORIGIN_WORDS[row.origin].item}`;
 }
 
+/** "One meeting: Weekly planning" for an item's pin, by what its first row came from; "One
+ *  source" before a row says what it is. */
 function pinLabel(sourceUri: string, first: QueueRow | undefined): string {
   if (!sourceUri) return "One decision";
   const title = first?.item.title || sourceUri;
-  return first?.origin === "chat" ? `One Slack conversation: ${title}` : `One meeting: ${title}`;
+  return `${first ? ORIGIN_WORDS[first.origin].one : "One source"}: ${title}`;
+}
+
+/** "Dana Lee left. 3 open decisions they own need a new owner.", from a worklist entry whose
+ *  label is the person. */
+export function ownerLeftLine(e: WorklistEntry): string {
+  const n = e.open_count;
+  if (n === undefined) return `${e.label} left. Open decisions they own need a new owner.`;
+  return n === 1
+    ? `${e.label} left. 1 open decision they own needs a new owner.`
+    : `${e.label} left. ${n} open decisions they own need a new owner.`;
+}
+
+/** "3 more people who left own open decisions.", for the entries past the list's limit. */
+export const moreOwnersLine = (n: number) =>
+  n === 1 ? "1 more person who left owns open decisions." : `${n} more people who left own open decisions.`;
+
+/** The people who left with open decisions they own, those past the limit counted, then the
+ *  one filter that lists every such decision, each naming its owner. */
+function OwnerLeftEntries({ listed, onShow }: { listed: DecisionEntries; onShow: () => void }) {
+  return (
+    <div className="space-y-2">
+      <ul className="m-0 list-none space-y-1 p-0 text-sm">
+        {listed.entries.map((e) => (
+          <li key={`${e.label}:${e.target_key}`}>{ownerLeftLine(e)}</li>
+        ))}
+        {listed.more > 0 && <li className="text-text-muted">{moreOwnersLine(listed.more)}</li>}
+      </ul>
+      <Button type="secondary" htmlType="button" onClick={onShow}>
+        {SHOW_OWNER_LEFT}
+      </Button>
+    </div>
+  );
 }
 
 function EmptyLine({
@@ -453,8 +592,9 @@ function EmptyLine({
 }
 
 /** One decision: where it came from and when, its outcome, the quote with the turns around
- *  it, its confirmation and the review actions it offers the caller. `scope` is the one its
- *  list was read with. */
+ *  it, its people, what it waits for (`kind`), its confirmation and the review actions it
+ *  offers the caller, with a pending proposed revision's Accept… and Decline…. `scope` is
+ *  the one its list was read with. */
 function QueueRowView({
   row,
   scope,
@@ -476,6 +616,9 @@ function QueueRowView({
   const uri = row.item.source_uri;
   const ids = useQuoteIds(row.memory_id);
   const spans = row.quote && row.sensitivity !== "high" ? flagSpans(ids.flags, row.check_flags, row.quote) : [];
+  // A row is shown as its first kind: an unconfirmed decision whose owner left is listed
+  // as unconfirmed, and still names the owner who left.
+  const ownerLeft = !!row.kinds?.includes("owner_inactive");
   return (
     <li className="rounded border border-border p-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
@@ -517,6 +660,8 @@ function QueueRowView({
           {showAllLabel(row)}
         </Button>
       )}
+      {ownerLeft && row.owner && <p className="m-0 mt-2 text-sm font-medium">{`Owner left: ${row.owner}`}</p>}
+      <DecisionPeople people={row} degraded={degraded} leads={!!row.kinds?.includes("people_lead")} />
       <div className="mt-2 flex flex-wrap gap-1">
         {/* A marked row's head line names its marker: its head is rejected. */}
         <ConfirmationLabel
@@ -536,6 +681,9 @@ function QueueRowView({
         status={marked ? "rejected" : null}
         contentSha256={row.content_sha256}
         fields={row}
+        revision={row.proposed_revision ?? null}
+        revisionMasked={row.sensitivity === "high"}
+        editFocus={ownerLeft ? "owner" : undefined}
         onReviewed={onReviewed}
       />
     </li>
@@ -613,12 +761,9 @@ function MoreQuotes({
   );
 }
 
-/** The origins whose waiting decisions the queue lists (decision.review_queue). */
-const QUEUE_ORIGINS: readonly string[] = ["meeting", "chat"];
-
-/** A sampled decision in Sample mode: **Open decision** reads a meeting or chat decision
- *  as the tab's own row, by its key at every date on the mode's scope, with its review
- *  actions. A decision the queue does not list (another origin's, or one that no longer
+/** A sampled decision in Sample mode: **Open decision** reads it as the tab's own row, by
+ *  its key at every date on the mode's scope, with its review actions; the queue lists
+ *  every origin a sample draws from. A decision the queue does not list (one that no longer
  *  waits) opens in the memory drawer, which offers the same review actions. A review made
  *  in the row calls `onReviewed`, which reads the sample again and the tab's counts; the
  *  mode reads the sample again after a drawer's write. */
@@ -636,7 +781,6 @@ function SampledDecision({
   const [busy, setBusy] = useState(false);
   const inDrawer = () => inspect(item.memory_key, { agent: "*", namespace: scope.namespace });
   const open = () => {
-    if (!QUEUE_ORIGINS.includes(item.origin)) return inDrawer();
     setBusy(true);
     listReviewQueue(scope, { memoryKey: item.memory_key, windowDays: 0, limit: 1 })
       .then((p) => {

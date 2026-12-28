@@ -94,10 +94,12 @@ NOT_STORING: dict[str, str] = {
     ),
     "code.reindex": _CODE,
     "code.repo.add": _CODE,
+    "code.repo.add_branch": _CODE,
     "code.repo.remove": "erases a repository's index and copies, keeping no new text",
     "code.repo.remove_all": "erases every repository's index and copies, keeping no new text",
     "code.repo.set_access": _CODE,
     "code.repo.set_documents": _CODE,
+    "code.repo.update": _CODE,
     "code.repo_group.delete": _CODE,
     "code.repo_group.set": _CODE,
     "code.scip_ingest": _CODE,
@@ -299,13 +301,24 @@ NOT_STORING: dict[str, str] = {
         "runs failed projections of stored rows again; what they write takes each row's "
         "label columns"
     ),
+    "org.apply_ontology": (
+        "stores an ontology file's terms in the org layer and its applied version, no "
+        "labelled table"
+    ),
     "org.domain.add": _ORG,
     "org.domain.remove": _ORG,
     "org.domain.verify": _ORG,
+    "org.export_ontology": _READS,
     "org.issuers.delete": _ORG,
     "org.issuers.set": _ORG,
     "org.list": _READS,
+    "org.list_ontology": _READS,
     "org.model_calls": _READS,
+    "org.plan_ontology": _READS,
+    "org.register_ontology": "stores an org layer's term in loom.namespace_ontology",
+    "org.set_inherited_ontology": (
+        "stores the org layer's choices over seed terms in loom.namespace_ontology"
+    ),
     "org.set_model_calls": _ORG,
     "org.sso.set": _ORG,
     "org.update": _ORG,
@@ -355,20 +368,32 @@ NOT_STORING: dict[str, str] = {
     ),
 }
 
+# Ops that store a conversation turn (`Operation.stores_turns`) with the per-item outcome of
+# the reads that attribute it alone (`labels.turn_label`) and no namespace entry: a turn no
+# item attributes is stored in the thread's namespace, one drawn from per-item reads in its
+# derived shadow.
+TURNS: dict[str, str] = {
+    "conversation.append": "stores a turn",
+    "conversation.import": "stores imported turns",
+    "conversation.save_message": "stores a turn the transcript does not hold",
+}
 # Ops that store content in a labelled table with no label computed from the writer's
 # reads yet: each row is stored in the namespace itself. Shrinks as each one is labelled.
 # The copies, the forks and the move take no content field and write a row read from
 # another namespace, so the content check does not find them: they are listed here by name.
 UNLABELLED: dict[str, str] = {
-    "conversation.append": "stores a turn in the thread's namespace",
-    "conversation.import": "stores imported turns in the thread's namespace",
-    "conversation.save_message": "stores a turn in the thread's namespace",
-    "decision.outcome": "rewrites a decision with the outcome it sends, under its row's label",
+    "decision.outcome": (
+        "rewrites a decision with the outcome it sends, under its row's label; an outcome "
+        "per-item reads attribute is refused"
+    ),
     "decision.record": (
         "stores a decision's scenario, reasoning and alternatives as a record and a memory "
-        "in the namespace"
+        "in the namespace; a decision per-item reads attribute is refused"
     ),
-    "decision.review": "rewrites a decision's fields from a person's correction",
+    "decision.review": (
+        "rewrites a decision's fields from a person's correction; a correction, note or "
+        "reject reason per-item reads attribute is refused"
+    ),
     "experiment.record": "stores an experiment's record and memory in the namespace",
     "hypothesis.record": "stores a hypothesis's record and memory in the namespace",
     "knowledge.add": "stores a document in the namespace; knowledge.upsert labels it",
@@ -381,7 +406,10 @@ UNLABELLED: dict[str, str] = {
     "knowledge.update_metadata": "rewrites a document's title and tags in place",
     "learnings.review": "stores an accepted learning as a memory in the namespace",
     "memory.amend": "rewrites a memory in place under its row's label",
-    "memory.append_batch": "appends memories in the namespace",
+    "memory.append_batch": (
+        "appends memories in the namespace; a batch per-item reads attribute is stored whole "
+        "in its derived shadow, labelled with their items or kept in its person's own scope"
+    ),
     "memory.change_request_decide": (
         "an accept revises the memory with the asked text as the person, as "
         "memory.update_by_id revises it in the namespace"
@@ -393,14 +421,17 @@ UNLABELLED: dict[str, str] = {
         "writes each decided proposal again with every column of its row; a reject stores "
         "the reason it sends, under its row's label"
     ),
-    "memory.record.write": "stores a record in the namespace",
     "memory.set_aside": "rewrites a row with the set-aside note it sends, under its row's label",
-    "memory.set_from_messages": "stores extracted memories in the namespace",
+    "memory.set_from_messages": (
+        "stores extracted memories in the namespace; one per-item reads attribute is "
+        "labelled with their items or kept in its person's own scope"
+    ),
     "memory.update": "revises a memory in the namespace",
     "memory.update_by_id": "revises a memory in the namespace",
     "namespace.restore": (
-        "restores a snapshot's memories with the labels they were stored with, a labelled "
-        "row in the namespace's derived shadow; it adds no label of the restorer's reads"
+        "restores a snapshot's memories with the labels of the stored versions or seals "
+        "they match, a labelled row in the namespace's derived shadow; a row neither "
+        "verifies takes only the per-item labels of the restorer's reads"
     ),
     "observe.record": (
         "stores a tool call's input and output as an episodic memory in the namespace"
@@ -422,6 +453,17 @@ UNLABELLED: dict[str, str] = {
         "copies a skill of another namespace into the namespace with no label; a source with a default label is refused"
     ),
     "skill.save": "stores a skill in the namespace",
+}
+
+# Ops that compute their write's label from the writer's reads and declarations, as an op
+# that stores content does but without per-item reads, and store the row in the namespace
+# itself, never in its derived shadow: the row carries the label's removals, and a label
+# that names a namespace or a person, or text per-item reads attribute, is refused.
+IN_NAMESPACE: dict[str, str] = {
+    "memory.record.write": (
+        "stores a record with its label's removals; refuses a label that names a namespace "
+        "or a person, and record text per-item reads attribute"
+    ),
 }
 
 # Ops that take no content but store rows built from rows they read in a content table:
@@ -546,18 +588,22 @@ def test_each_listed_op_site_names_a_marked_or_unlabelled_op() -> None:
         kind, _, name = why.partition(":")
         if kind == "op":
             assert name in OPERATIONS_BY_NAME, where
-            assert _marked(name) or name in UNLABELLED, f"{where}: {name}"
+            assert _marked(name) or name in {**UNLABELLED, **IN_NAMESPACE, **TURNS}, (
+                f"{where}: {name}"
+            )
         elif kind == "worker":
             assert DERIVATION_CENSUS[name][0] != "no_content", where
 
 
 def test_every_op_that_takes_content_is_marked_or_listed() -> None:
-    listed = {**NOT_STORING, **UNLABELLED, **DERIVES}
+    listed = {**NOT_STORING, **UNLABELLED, **IN_NAMESPACE, **DERIVES, **TURNS}
     missing = _unaccounted(ALL_OPERATIONS, listed)
     assert missing == [], "mark stores_content or ingest, or list the op with its reason"
     assert all(why for why in listed.values())
-    assert len(listed) == len(NOT_STORING) + len(UNLABELLED) + len(DERIVES), "listed twice"
+    registries = (NOT_STORING, UNLABELLED, IN_NAMESPACE, DERIVES, TURNS)
+    assert len(listed) == sum(map(len, registries)), "listed twice"
     assert not [n for n in listed if n not in OPERATIONS_BY_NAME or _marked(n)]
+    assert set(TURNS) == {op.name for op in ALL_OPERATIONS if op.stores_turns}
 
 
 def test_an_unlisted_op_with_text_under_an_unregistered_name_fails() -> None:

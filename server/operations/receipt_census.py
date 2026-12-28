@@ -87,13 +87,14 @@ _ASSISTANT_OPS: Final = ("assistant.ask",)
 # memory.append_batch stores episodic rows, which carry no embedding, so its write runs no
 # conflict check and serves no peers to receipt.
 _WRITE_OPS: Final = (
-    "context.offload", "entity.decide", "experiment.record", "hypothesis.record", "knowledge.add",
-    "knowledge.bulk_add", "knowledge.dataset_approve", "knowledge.delete", "knowledge.draft_decide",
-    "knowledge.update_metadata", "knowledge.upsert", "memory.append_batch", "memory.consolidate",
-    "memory.import_curated", "memory.move", "memory.record.write", "memory.set_aside",
-    "namespace.guide_set", "observe.record", "procedure.evolve", "procedure.fork",
-    "procedure.revise", "question.answer", "question.ask", "requirement.record", "run.intent",
-    "session.brief_save", "skill.decide", "skill.fork", "skill.save", "stewardship.review",
+    "context.offload", "decision.review", "entity.decide", "experiment.record", "hypothesis.record",
+    "knowledge.add", "knowledge.bulk_add", "knowledge.dataset_approve", "knowledge.delete",
+    "knowledge.draft_decide", "knowledge.update_metadata", "knowledge.upsert",
+    "memory.append_batch", "memory.consolidate", "memory.import_curated", "memory.move",
+    "memory.record.write", "memory.set_aside", "namespace.guide_set", "observe.record",
+    "procedure.evolve", "procedure.fork", "procedure.revise", "question.answer", "question.ask",
+    "requirement.record", "run.intent", "session.brief_save", "skill.decide", "skill.fork",
+    "skill.save", "stewardship.review",
 )  # fmt: skip
 
 # knowledge.source.update receipts the items its dry run's preview lists, around that branch
@@ -112,7 +113,9 @@ _CONFIG_OPS: Final = (
     "namespace.export_ontology", "namespace.guide_get", "namespace.guide_history",
     "namespace.list_ontology", "namespace.register_ontology", "namespace.set_inherited_ontology",
     "namespace.plan_ontology", "namespace.apply_ontology",
-    "org.model_calls",
+    "org.model_calls", "org.register_ontology", "org.list_ontology",
+    "org.set_inherited_ontology", "org.export_ontology", "org.plan_ontology",
+    "org.apply_ontology",
     "org.set_model_calls", "policy.list", "policy.set", "stewardship.assign", "stewardship.get",
     "stewardship.list",
 )  # fmt: skip

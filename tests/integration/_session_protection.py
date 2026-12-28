@@ -17,8 +17,8 @@ them before any mirror is made.
 The server binds the header's declaration where it owns the request
 (`server.transport.request_scope.HTTPApplication`), so an application that serves a
 session-content op in this process is that class: a bare `FastAPI` binds none, and its
-session-content calls are refused with the header on them. A client whose requests do not
-leave this process through httpx declares itself: one in a process a case starts sends
+session-content calls are refused with the header on them. A client whose requests this
+process does not send through httpx declares itself: one in a process a case starts sends
 `DECLARED` as its headers, and a call of a transport's function with no request around it
 runs inside `declared_request()`.
 """

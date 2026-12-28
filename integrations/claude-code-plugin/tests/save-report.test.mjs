@@ -14,6 +14,7 @@ import {
   asideKeys,
   asideLine,
   dueNotices,
+  keptHomes,
   keptLine,
   keptOf,
   noticeBytes,
@@ -161,6 +162,16 @@ test("rows kept in the person's own memories are named by the write's answer and
   assert.deepEqual(asideKeys({ written: [{ memory_key: "k2" }] }), []);
   assert.deepEqual(asideKeys({ withheld: { reason: "x" } }), []);
   assert.deepEqual(asideKeys(null), []);
+  // Where they were kept, each place once; a place that is no namespace and user is none.
+  const elsewhere = { memory_key: "k4", withheld: { kept_in: { namespace: "me", user_id: "v" } } };
+  const odd = { memory_key: "k5", withheld: { kept_in: { namespace: "me" } } };
+  assert.deepEqual(keptHomes({ written: [kept("k1"), elsewhere, kept("k3"), odd, { memory_key: "k2" }] }), [
+    { namespace: "me", user_id: "u" },
+    { namespace: "me", user_id: "v" },
+  ]);
+  assert.deepEqual(keptHomes(kept("k1")), [{ namespace: "me", user_id: "u" }]);
+  assert.deepEqual(keptHomes({ written: [{ memory_key: "k2" }] }), []);
+  assert.deepEqual(keptHomes(null), []);
   // The list returned the kept row (`own`): one memory, said once where it went.
   const listed = keptOf([{ memory_key: "k1", value: "A" }], ["k1"]);
   assert.deepEqual([listed.n, listed.aside, listed.unlisted], [1, 1, undefined]);

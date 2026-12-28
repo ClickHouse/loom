@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
@@ -36,20 +35,14 @@ import {
   channelLabel,
   channelName,
   detailsHidden,
-  hasMiningSwitch,
   hoursMinutes,
   isNotionExclusion,
-  isRolling,
   isTrackerItem,
   LINEAR_DATA_SETS,
   MAX_BACKFILL_DAYS,
-  MINE_DECISIONS_HELP,
-  MINE_DECISIONS_LABEL,
-  miningPending,
-  miningWaitLine,
   notionExclusionProblems,
   notionExclusions,
-  okChannelNames,
+  orderedFields,
   patternItemChanged,
   privateRepositoriesLabel,
   proposeItem,
@@ -65,9 +58,9 @@ import {
   ROLLING_DAYS_MAX,
   ROLLING_DAYS_MIN,
   ROLLING_DAYS_PROBLEM,
-  ROLLING_NOT_MINED,
   ROLLING_REDERIVE_HELP,
   ROLLING_REDERIVE_LABEL,
+  sameFields,
   slackChannelsOf,
   slackRefusalLines,
   SOURCE_FIELD_LABELS,
@@ -75,6 +68,7 @@ import {
   sourceLinkProblems,
   sourceLinks,
   storedFollowItem,
+  storedHistoryFields,
   storedPatternItem,
   toggleLinearInclude,
   trackerItemSets,
@@ -104,12 +98,13 @@ import {
   type KnowledgeSourceProposedBoard,
 } from "../lib/sourceBoards";
 import { RecordingSettingsEdit } from "./RecordingSettingsEdit";
-import { NoticeChanged, SlackAttestation, SlackRefusal } from "./SlackNotice";
+import { SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { useClassification } from "./SlackPrivateChannels";
 import { useStore } from "../lib/state";
 import { Alert } from "../components/ui/Alert";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 import { FollowPatterns } from "./FollowPatterns";
+import { IssueHistoryFields } from "./IssueHistoryFields";
 import { LinearArchived, LinearPrivateTeamsFixed } from "./LinearTeamOptions";
 import {
   DatabaseRefusal,
@@ -132,9 +127,6 @@ interface Props {
   onClose: () => void;
   onUpdated: () => void;
   onCloseAutoFocus?: (event: Event) => void;
-  /** Closes the dialog and opens the source's waiting list at its channels waiting for the
-   *  mining notice; absent where the page offers no details. */
-  onShowWaiting?: () => void;
 }
 
 /** The hours field's top: the bound's, 7 days. */
@@ -179,16 +171,7 @@ export function EditSourceItemsDialog(props: Props) {
   return <EditSourceItems key={key} {...props} />;
 }
 
-function EditSourceItems({
-  org,
-  namespace,
-  source,
-  canManage,
-  onClose,
-  onUpdated,
-  onCloseAutoFocus,
-  onShowWaiting,
-}: Props) {
+function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated, onCloseAutoFocus }: Props) {
   const mounted = useMounted();
   const whoami = useStore((s) => s.whoami);
   // An ended session keeps the dialog and its input; changes wait for sign-in.
@@ -212,10 +195,6 @@ function EditSourceItems({
   const github = source.kind === "github";
   const [channels, setChannels] = useState(() => slackChannelsOf(source));
   const [removed, setRemoved] = useState<number[]>([]);
-  // The switch as the server holds it, and as the form has it; null: the source has none.
-  const [storedMining, setStoredMining] = useState(hasMiningSwitch(source) ? source.mine_decisions === true : null);
-  const [mining, setMining] = useState(storedMining);
-  const miningChanged = mining !== storedMining;
   // A slack source's follow item as the server holds it (null: none), and the switch and
   // its patterns as the form has them. A changed item replaces the stored one in
   // `add_items`; the switch turned off removes it.
@@ -275,6 +254,11 @@ function EditSourceItems({
   const [storedArchived, setStoredArchived] = useState(lifecycle?.archived ?? null);
   const [archived, setArchived] = useState(storedArchived);
   const archivedChanged = archived !== storedArchived;
+  // Its history fields as the entry answers them, and as the form has them; null: the
+  // source reads no issue history, or the server does not answer them.
+  const [storedHistory, setStoredHistory] = useState(() => storedHistoryFields(source));
+  const [history, setHistory] = useState(storedHistory?.fields ?? null);
+  const historyChanged = storedHistory !== null && history !== null && !sameFields(history, storedHistory.fields);
   // A page store source that reads its workspace takes exclusions to add; the held ones are
   // rows, removed as any item is.
   const workspace = source.kind === "notion" && items.some((item) => item.type === "workspace");
@@ -362,16 +346,15 @@ function EditSourceItems({
     ...(unshareSent !== null ? { unshare_bound_s: unshareSent } : {}),
     ...(archivedChanged && archived !== null ? { archived } : {}),
     ...(rulesChanged ? { board_rules: rules } : {}),
+    ...(historyChanged && storedHistory ? { issue_event_fields: orderedFields(storedHistory.kind, history) } : {}),
   };
   const switched = {
-    ...(miningChanged && mining !== null ? { mine_decisions: mining } : {}),
     ...(Object.keys(options).length ? { kind_options: options } : {}),
     ...(daysChanged ? { backfill_days: days } : {}),
   };
   const switchedWords = [
     followChanged && (following ? "channels followed by name" : "channels no longer followed by name"),
     proposeChanged && (proposing ? "channels proposed by name" : "channels no longer proposed by name"),
-    miningChanged && `decision mining turned ${mining ? "on" : "off"}`,
     daysChanged && `threads read back ${fmtInt(days)} ${days === 1 ? "day" : "days"}`,
     tagsChanged && `author tags turned ${tags}`,
     commentsChanged && `comments turned ${comments ? "on" : "off"}`,
@@ -381,6 +364,7 @@ function EditSourceItems({
     setsChanged && `data sets changed for ${setChanges.length} ${setChanges.length === 1 ? "item" : "items"}`,
     archivedChanged && `archived issues ${archived === "retire" ? "retired" : "kept"}`,
     rulesChanged && (rules.length ? "board rules changed" : "board rules cleared"),
+    historyChanged && (history.length ? `history fields set to ${history.join(", ")}` : "issue history turned off"),
     ...repositoryChanges.flatMap(({ item, pullsMoved, boardsMoved }) => {
       const id = String(item.id ?? "");
       const chosen = itemBoards(item);
@@ -409,18 +393,12 @@ function EditSourceItems({
   const [ticked, setTicked] = useState<string | null>(null);
   const [busy, setBusy] = useState<"preview" | "save" | "reload" | "approve" | null>(null);
   const [needsReload, setNeedsReload] = useState(false);
-  // A slack source's notice the mining switch rewrote, to post again; Done closes.
-  const [changedNotice, setChangedNotice] = useState("");
-  // A save that turned mining on while read channels wait for the notice that names it:
-  // the answer's step left and how many wait.
-  const [miningWait, setMiningWait] = useState<{ hint: string; n: number } | null>(null);
   const links = github ? [] : sourceLinks(linksText);
   const added = github ? githubRepositories(linksText) : [];
   const stamp = JSON.stringify([
     links,
     added,
     removed,
-    mining,
     tags,
     comments,
     days,
@@ -436,6 +414,7 @@ function EditSourceItems({
     pulls,
     boards,
     rules,
+    history,
   ]);
   const rows = slack ? channels.length : items.length;
   const selected = items.filter((_, index) => !slack && removed.includes(index));
@@ -445,7 +424,6 @@ function EditSourceItems({
     links.length > 0 ||
     added.length > 0 ||
     removals > 0 ||
-    miningChanged ||
     tagsChanged ||
     commentsChanged ||
     daysChanged ||
@@ -458,7 +436,8 @@ function EditSourceItems({
     archivedChanged ||
     addedExclusions.length > 0 ||
     repositoriesChanged ||
-    rulesChanged;
+    rulesChanged ||
+    historyChanged;
   // A slack source's added channels and a wider window need the check's notice and the
   // person's statement; a removal, a narrower window or a switch alone needs neither.
   const needsNotice = slack && (links.length > 0 || widens);
@@ -568,18 +547,6 @@ function EditSourceItems({
           return;
         }
         onUpdated();
-        // The notice says whether a language model reads the channels: a switch alone
-        // rewrote it after the members were told (added channels showed it before). Mining
-        // turned on, links added or not, also answers the read channels left waiting for it.
-        const notice = out.notice ?? "";
-        const hint = slack ? (out.hint ?? "") : "";
-        const waiting = hint ? (out.channels ?? []).filter(miningPending).length : 0;
-        const rewrote = slack && !links.length && miningChanged && notice !== (source.notice ?? "");
-        if (notice && (rewrote || waiting)) {
-          setMiningWait(waiting ? { hint, n: waiting } : null);
-          setChangedNotice(notice);
-          return;
-        }
         onClose();
       }
     } catch (e) {
@@ -624,7 +591,6 @@ function EditSourceItems({
     setChannels(fresh);
     setRemoved(fresh.flatMap((c, index) => (unsent.includes(c.id) ? [index] : [])));
     if (!missed.includes(github ? "add_items" : "add_links")) setLinksText("");
-    if (!missed.includes("mine_decisions")) setStoredMining(mining);
     if (!missed.includes("kind_options")) {
       setStoredTags(tags);
       setStoredComments(comments);
@@ -633,6 +599,7 @@ function EditSourceItems({
       if (unshareSent !== null) setStoredUnshare(unshareSent);
       setStoredArchived(archived);
       if (storedRules !== null) setStoredRules(rules);
+      if (storedHistory !== null && history !== null) setStoredHistory({ ...storedHistory, fields: history });
     }
     if (!missed.includes("backfill_days")) setStoredDays(days ?? storedDays);
     if (!missed.includes("add_items") && !missed.includes("remove_items")) {
@@ -740,9 +707,6 @@ function EditSourceItems({
       setStoredRules(freshRules);
       setRulesText((freshRules ?? []).join("\n"));
       setBoardsRead((n) => n + 1);
-      const freshMining = hasMiningSwitch(fresh) ? fresh.mine_decisions === true : null;
-      setStoredMining(freshMining);
-      setMining(freshMining);
       const freshTags = fresh.kind_options ? authorTagsChoice(fresh.kind_options) : null;
       setStoredTags(freshTags);
       setTags(freshTags);
@@ -760,6 +724,9 @@ function EditSourceItems({
       const freshArchived = trackerOptions(fresh)?.archived ?? null;
       setStoredArchived(freshArchived);
       setArchived(freshArchived);
+      const freshHistory = storedHistoryFields(fresh);
+      setStoredHistory(freshHistory);
+      setHistory(freshHistory?.fields ?? null);
       const freshDays = slack ? (fresh.backfill_days ?? null) : null;
       setStoredDays(freshDays);
       setDaysText(freshDays === null ? "" : String(freshDays));
@@ -827,31 +794,6 @@ function EditSourceItems({
     }
   };
 
-  if (changedNotice)
-    return (
-      <DialogFrame
-        open
-        onCloseAutoFocus={onCloseAutoFocus}
-        onOpenChange={(open) => {
-          if (!open) onClose();
-        }}
-        title={`Edit items · ${source.name}`}
-      >
-        {miningWait && (
-          <p className="text-sm" role="status">
-            {miningWait.hint}{" "}
-            {onShowWaiting ? (
-              <Link component="button" type="button" size="sm" onClick={onShowWaiting}>
-                {miningWaitLine(miningWait.n)}
-              </Link>
-            ) : (
-              `${miningWaitLine(miningWait.n)}.`
-            )}
-          </p>
-        )}
-        <NoticeChanged notice={changedNotice} names={okChannelNames(source.channels)} onDone={onClose} />
-      </DialogFrame>
-    );
   return (
     <DialogFrame
       open
@@ -862,16 +804,10 @@ function EditSourceItems({
       title={`Edit items · ${source.name}`}
       description={
         slack
-          ? mining === null
-            ? "Add channel links, remove selected channels, follow or propose channels by name, or change how far back this source reads."
-            : "Add channel links, remove selected channels, follow or propose channels by name, change how far back this source reads, or turn decision mining on or off."
+          ? "Add channel links, remove selected channels, follow or propose channels by name, or change how far back this source reads."
           : github
-            ? mining === null
-              ? "Add repositories, remove selected ones, turn a repository's pull requests on or off, or choose the boards it reads."
-              : "Add repositories, remove selected ones, turn a repository's pull requests on or off, choose the boards it reads, or turn decision mining on or off for this source."
-            : mining === null
-              ? "Add content links or remove selected items from this source."
-              : "Add content links, remove selected items, or turn decision mining on or off for this source."
+            ? "Add repositories, remove selected ones, turn a repository's pull requests on or off, or choose the boards it reads."
+            : "Add content links or remove selected items from this source."
       }
       footer={
         <>
@@ -1101,19 +1037,6 @@ function EditSourceItems({
             </p>
           </div>
         )}
-        {mining !== null && (
-          <div>
-            <Switch
-              label={MINE_DECISIONS_LABEL}
-              checked={mining}
-              onCheckedChange={(on) => setMining(on === true)}
-              aria-describedby="source-mining-help"
-            />
-            <p id="source-mining-help" className="mt-1 text-xs text-text-muted">
-              {MINE_DECISIONS_HELP}
-            </p>
-          </div>
-        )}
         {tags !== null && storedTags !== null && (
           <SourceAuthorTags
             value={tags}
@@ -1124,18 +1047,15 @@ function EditSourceItems({
           />
         )}
         {archived !== null && <LinearArchived value={archived} onChange={setArchived} />}
+        {storedHistory && history !== null && (
+          <IssueHistoryFields
+            id="source-history-fields"
+            kind={storedHistory.kind}
+            value={history}
+            onChange={setHistory}
+          />
+        )}
         {lifecycle && <LinearPrivateTeamsFixed access={lifecycle.privateTeams} />}
-        {mining === null &&
-          source.credential_mode === "shared" &&
-          source.access === "namespace" &&
-          isRolling(source) && (
-            <div>
-              <Switch label={MINE_DECISIONS_LABEL} checked={false} disabled aria-describedby="source-mining-help" />
-              <p id="source-mining-help" className="mt-1 text-xs text-text-muted">
-                {ROLLING_NOT_MINED}
-              </p>
-            </div>
-          )}
         {comments !== null && <SourceComments checked={comments} onChange={setComments} id="source-comments" />}
         {storedRolling !== null && (
           <div>

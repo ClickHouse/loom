@@ -32,6 +32,7 @@ from server.insights.api.models_ops import (
 )
 from server.insights.app.incidents import org_whole_read
 from server.insights.store import ops as ops_store
+from server.knowledge.app import mirror_readiness
 from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF
 from server.memory.app.projection_failures import ABANDONED_SEP, TEXT_REASON
 
@@ -1226,7 +1227,7 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         ),
         egress=await egress.egress_state(),
         access_lists="enforced" if await assigned_sources.access_lists_stored() else "pending",
-        mirrored_sources=bool(settings.knowledge_mirrored_sources_enabled),
+        mirrored_sources=await mirror_readiness.serving(),
         bot_flags=await bot_flags.state(),
         audience=await reach.state(),
         assistant_audience="enforced",

@@ -4,7 +4,9 @@ catalogue Loom did not answer each get the welcome and a line saying why."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 from conftest import eventually
@@ -129,6 +131,37 @@ async def test_a_catalogue_loom_did_not_answer_counts_failed(
         f"{WELCOME}\nI couldn't list your sources right now.",
     )
     assert home_views == ["failed"]
+
+
+@pytest.mark.parametrize(
+    ("who", "logged"),
+    [
+        # Loom could not read the grants: a Home is not tried again, so it warns.
+        ({"holds_own_grant": None}, ("warning", "whoami")),
+        # The app's own setup, logged as a question's grant check logs it.
+        ({"impersonated_by": ""}, ("error", "not_trusted_caller")),
+    ],
+    ids=["unread", "untrusted"],
+)
+async def test_a_person_loom_could_not_confirm_reads_that_the_sources_are_unread(
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    home_views: list[str],
+    capsys: pytest.CaptureFixture[str],
+    who: dict[str, Any],
+    logged: tuple[str, str],
+) -> None:
+    fake_loom.who = who
+    await make_runner().home.home_opened(home_opened(platform))
+    assert home(platform) == (
+        "home_limited",
+        f"{WELCOME}\nI couldn't list your sources right now.",
+    )
+    assert (home_views, fake_loom.ops) == (["failed"], [])
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    events = [(line["event"], line["level"], line.get("reason")) for line in lines]
+    assert [e[1:] for e in events if e[0] == "grant_check_failed"] == [logged]
 
 
 async def test_a_person_refused_the_home_namespace_reads_that_there_is_none(

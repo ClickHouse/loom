@@ -18,10 +18,13 @@ table it carries. A region's name picks its renderer:
 - `schema`: the tables, views and materialized views in `schemas/schema.sql`
 - `status_ops`, `status_switches`: each op group's stable and experimental ops (op
   `maturity`), and every boolean setting in `server/settings/catalog.py` that loads false
+- `admin_routes`: the operator routes under `/v1/admin/`, from their routers
 - `journalled_removals`: every delete path on a content table and its class, from
   `server.core.governance_journal.REMOVAL_PATHS`
 - `journalled_fields`: every governed field of a governance table and setting, its rule and
   where its record is filed, from `server.core.governance_fields`
+- `widening_redo`: how each kind of widening change is made again after a restore that
+  did not re-apply it, from `server.core.governance_fields.REDO`
 - `mcp_footprint`: the size of the `tools` array each MCP connection lists, from the
   listing `server.transport.mcp_tools` builds for it
 - `deprecations`: the wire fields an op is retiring or changing at a contract, from
@@ -339,13 +342,23 @@ def _type_name(annotation: object) -> str:
     return getattr(annotation, "__name__", str(annotation).replace("typing.", ""))
 
 
+# A trailing comment that is a tool's pragma, not a meaning.
+_PRAGMA = re.compile(r"noqa\b|type:\s*ignore\b")
+
+
 def _class_comments(cls: type) -> dict[str, str]:
     """Field name → the comment written above it (and after it) in the model's source,
-    for the class and every base class defined under server/."""
+    for the class and every base class defined under server/, a subclass's comment over its
+    base's. A model built from another's fields (`fields_from`, as
+    `models_org_ontology._org_input` builds one) has no class statement of them, so that
+    other model and its bases are read last: its own comment on a field wins over a base
+    both models share."""
     import inspect
 
     out: dict[str, str] = {}
-    for klass in reversed(cls.__mro__):
+    source = getattr(cls, "fields_from", None)
+    copied = reversed(source.__mro__) if isinstance(source, type) else ()
+    for klass in [*reversed(cls.__mro__), *copied]:
         module = getattr(klass, "__module__", "")
         if not module.startswith("server."):
             continue
@@ -370,7 +383,9 @@ def _class_comments(cls: type) -> dict[str, str]:
                     above.append(lines[i].strip().lstrip("#").strip())
                     i -= 1
                 tail = re.search(r"\s#\s?(.*)$", lines[(stmt.end_lineno or stmt.lineno) - 1])
-                trailing = tail.group(1).strip() if tail and "noqa" not in tail.group(1) else ""
+                trailing = (
+                    tail.group(1).strip() if tail and not _PRAGMA.search(tail.group(1)) else ""
+                )
                 text = " ".join([*reversed(above), trailing]).strip()
                 if text:
                     out[stmt.target.id] = text
@@ -962,16 +977,18 @@ def render_deprecations() -> str:
 
 
 def render_stable_routes() -> str:
-    """Each route with a contract number, by key, and the sides its contract pins."""
+    """Each route with a contract number, by key, and the sides its contract pins, a
+    response that only some requests answer named with them."""
     from server.operations.route_contracts import ROUTE_CONTRACTS
 
     rows = []
     for route in sorted(ROUTE_CONTRACTS, key=lambda r: r.key):
+        response = f"response ({route.response_of})" if route.response_of else "response"
         sides = [
             side
             for side, model in (
                 ("request", route.request),
-                ("response", route.response),
+                (response, route.response),
                 ("error", route.error),
             )
             if model is not None
@@ -1201,6 +1218,7 @@ FOOTPRINT_LISTINGS: tuple[_Listing, ...] = (
     _Listing("coding", "plugin"),
     _Listing("coding", "plugin", mode="memory"),
     _Listing("coding", "plugin", mode="code"),
+    _Listing("recall"),  # Both profiles carry the same short descriptions.
     *(_Listing(toolset) for toolset in _STANDARD_ONLY),
 )
 # What the other selectors make of those listings.

@@ -1,0 +1,132 @@
+{
+  "op": "memory.chain",
+  "request": {
+    "org": "acme",
+    "namespace": "team",
+    "memory_key": "parity-note",
+    "direction": "why",
+    "depth": 3
+  },
+  "answer": {
+    "seed": "parity-note",
+    "seed_decision": null,
+    "nodes": [
+      {
+        "memory_key": "parity-note",
+        "hop": 0,
+        "direction": "seed",
+        "rows": [
+          {
+            "memory_id": "0c7e5a31-2b4d-4e8f-9a61-5d3c2b1a0f9e",
+            "agent": "loom-decisions",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_type": "decision",
+            "label": "",
+            "excerpt": "Deploys to the staging cluster run every Tuesday and Thursday.",
+            "source_class": "",
+            "written_by": "worker:knowledge-source-sync",
+            "written_at": "2026-12-18T09:00:00Z",
+            "state_by": "",
+            "state_at": null,
+            "assessments": []
+          }
+        ]
+      },
+      {
+        "memory_key": "parity-note",
+        "hop": 1,
+        "direction": "why",
+        "rows": [
+          {
+            "memory_id": "0c7e5a31-2b4d-4e8f-9a61-5d3c2b1a0f9e",
+            "agent": "loom-decisions",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_type": "decision",
+            "label": "",
+            "excerpt": "Deploys to the staging cluster run every Tuesday and Thursday.",
+            "source_class": "",
+            "written_by": "",
+            "written_at": "2026-12-18T09:00:00Z",
+            "state_by": "",
+            "state_at": null,
+            "assessments": []
+          }
+        ],
+        "version_id": "5e1a7c93-2f4b-4d86-a0c1-9b3e7d2f6a58"
+      },
+      {
+        "memory_key": "parity-note",
+        "hop": 1,
+        "direction": "why",
+        "rows": [
+          {
+            "memory_id": "4a9d1f62-7c3e-4b58-8e2a-1f6b0c9d3e47",
+            "agent": "loom-decisions",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_type": "decision",
+            "label": "",
+            "excerpt": "Deploys to the staging cluster run every Tuesday.",
+            "source_class": "",
+            "written_by": "worker:knowledge-source-sync",
+            "written_at": "2026-12-11T09:00:00Z",
+            "state_by": "",
+            "state_at": null,
+            "assessments": []
+          }
+        ],
+        "namespace": "company"
+      },
+      {
+        "memory_key": "parity-note",
+        "hop": 2,
+        "direction": "why",
+        "rows": [
+          {
+            "memory_id": "0c7e5a31-2b4d-4e8f-9a61-5d3c2b1a0f9e",
+            "agent": "loom-decisions",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_type": "decision",
+            "label": "",
+            "excerpt": "Deploys to the staging cluster run every Thursday.",
+            "source_class": "",
+            "written_by": "",
+            "written_at": "2026-12-04T09:00:00Z",
+            "state_by": "",
+            "state_at": null,
+            "assessments": []
+          }
+        ],
+        "version_id": "2c9d4b17-8e3a-4f05-b6d2-71a0e5c3f948"
+      }
+    ],
+    "edges": [
+      {
+        "from_key": "parity-note",
+        "to_key": "parity-note",
+        "relation": "supersedes",
+        "from_version": "5e1a7c93-2f4b-4d86-a0c1-9b3e7d2f6a58",
+        "to_version": "2c9d4b17-8e3a-4f05-b6d2-71a0e5c3f948",
+        "author": "",
+        "at": "2026-12-18T09:05:00Z",
+        "sentence": "parity-note as said 18 Dec (decision) replaces parity-note as said 4 Dec (decision): \"Deploys to the staging cluster run every Tuesday and Thursday.\" (18 Dec)."
+      },
+      {
+        "from_key": "parity-note",
+        "to_key": "parity-note",
+        "relation": "revises",
+        "to_namespace": "company",
+        "author": "",
+        "at": "2026-12-18T09:05:00Z",
+        "sentence": "parity-note (decision, decided) revises parity-note in company (decision, decided): \"Deploys to the staging cluster run every Tuesday and Thursday.\" (18 Dec)."
+      }
+    ],
+    "suggested": [],
+    "not_shown": 0,
+    "cut": false
+  },
+  "volatile": []
+}

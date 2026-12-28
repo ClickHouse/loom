@@ -258,10 +258,10 @@ class Adapter(Protocol):
 
     async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
         """The thread's messages, the app's own included, oldest first from its root, at
-        most `THREAD_MAX`; [] once the thread is gone. Of the others' messages, only the
-        newest `keep` with text sent before `before` need their text and author's name:
-        an adapter may leave both "" on the rest rather than look up the names they
-        show."""
+        most `THREAD_MAX`; once the thread is gone, those read before it went ([] when it
+        was gone from the first read). Of the others' messages, only the newest `keep`
+        with text sent before `before` need their text and author's name: an adapter may
+        leave both "" on the rest rather than look up the names they show."""
 
     async def count_since(
         self, conversation: str, thread_key: str, after: datetime, *, limit: int
@@ -358,4 +358,5 @@ class Adapter(Protocol):
         view is no message: it carries no metadata, and replaces the Home shown before."""
 
     async def set_prompts(self, ref: ThreadRef, prompts: Sequence[Prompt]) -> None:
-        """Offer `prompts`, at most `PROMPTS_MAX`, in the new conversation's thread."""
+        """Offer `prompts`, at most `PROMPTS_MAX` as the config bounds them, in the new
+        conversation's thread."""

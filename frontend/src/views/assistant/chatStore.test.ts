@@ -20,6 +20,11 @@ import {
   type Turn,
 } from "./chatStore";
 import { stepsOf } from "../../api/assistantChat";
+import { decisionLines, historyCitations, servedHistoryCitations } from "../../test/decisionLines";
+
+// The decision lines every client shows (null in a frontend-only checkout, which has no
+// tests tree).
+const lines = await decisionLines();
 
 // Every panel ask's `loom` object asks for the correction turn and lets the answer ask
 // which reading is meant, beside any set it sends.
@@ -129,6 +134,40 @@ describe("an answer's completion", () => {
     const plain = await answered();
     expect(plain).not.toHaveProperty("charts");
     expect(plain).not.toHaveProperty("chartsDropped");
+  });
+
+  it.skipIf(lines === null)("keeps the decisions and change histories its citations carry", async () => {
+    if (lines === null) return;
+    const citations = servedHistoryCitations(lines);
+    const body = [
+      { id: "msg-1", choices: [{ delta: { content: citations.map((c) => c.text).join(" ") } }] },
+      {
+        object: "loom.citations",
+        id: "msg-1",
+        choices: [],
+        citations,
+        support: "supported",
+        decision_history: [lines.history],
+      },
+    ]
+      .map((e) => `data: ${JSON.stringify(e)}\n\n`)
+      .join("");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(`${body}data: [DONE]\n\n`, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+      ),
+    );
+    ask("Who owns the launch?", "team");
+    await vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
+    const turn = useChat.getState().turns.at(-1);
+    expect(turn?.decisionHistory).toEqual([
+      { versions: lines.history.versions.map(({ citation, line }) => ({ citation, line })) },
+    ]);
+    expect(turn?.citations?.map((c) => c.decision)).toEqual(historyCitations(lines).map((c) => c.decision));
+    // A server that sends none leaves the turn without one.
+    expect(await answered()).not.toHaveProperty("decisionHistory");
   });
 });
 

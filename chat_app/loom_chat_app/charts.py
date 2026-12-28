@@ -442,7 +442,7 @@ def _x_axis(model: Checked, left: float, right: float) -> _XAxis:
     if model.x_type == "quantitative":
         ticks = nice_ticks(placed[0], placed[-1]) if placed else [0.0, 1.0]
         linear = _linear(ticks, left, right)
-        labels = tuple((linear(t), _number_label(t)) for t in ticks)
+        labels = _placed([linear(t) for t in ticks], [_number_label(t) for t in ticks])
         return _XAxis(tuple(None if v is None else linear(v) for v in values), labels, 0)
     lo, hi = (placed[0], placed[-1]) if placed else (0.0, 0.0)
 

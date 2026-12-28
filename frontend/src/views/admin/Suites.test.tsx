@@ -183,7 +183,7 @@ const MISSING: SuiteDetail = {
   written_at: null,
 };
 
-const absent = () => new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" });
+const absent = () => new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" });
 
 /** A shared collection the signed-in person administers, as `collection.list` lists it. */
 const HANDBOOK: CollectionEntry = {

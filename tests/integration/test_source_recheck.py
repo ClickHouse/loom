@@ -21,6 +21,8 @@ from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
+# The subject of the admin, the owner of each namespace it registers.
+ADMIN = "survey-admin"
 QUERY = "harbour survey of the breakwater buoys"
 # Each source's live answer, by its name. A namespace binds its one mirror, so each
 # source is the one source of its own namespace.
@@ -66,7 +68,9 @@ async def test_a_copy_past_its_sources_recheck_age_is_served_once_the_source_adm
         )
 
     monkeypatch.setattr(fresh, "verify", verify)
-    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=ADMIN
+    )
     reader = mint_test_token(
         org=org,
         namespaces=[f"survey-{name}" for name in ANSWERS],
@@ -94,7 +98,7 @@ async def test_a_copy_past_its_sources_recheck_age_is_served_once_the_source_adm
                 await call(
                     admin,
                     "namespace.register",
-                    {"org": org, "namespace": namespace, "owner_email": "test-suite"},
+                    {"org": org, "namespace": namespace, "owner_email": ADMIN},
                 )
                 # The sync's own copy, which the source's live reader reads again.
                 copy = await _mirrored_copy.install(

@@ -36,14 +36,18 @@ async def _failed() -> None:
 
 
 async def _left_out(
-    monkeypatch: pytest.MonkeyPatch, knowledge: Awaitable[Any], *, deadline: float | None
+    monkeypatch: pytest.MonkeyPatch,
+    section: Awaitable[Any],
+    *,
+    deadline: float | None,
+    name: str = "knowledge",
 ) -> tuple[int | None, list[str]]:
-    """The pack's count and its cut sections, with `knowledge` as its knowledge section
-    beside a memory stack that counts and finishes."""
+    """The pack's count and its cut sections, with `section` as its `name` section beside
+    a memory stack that counts and finishes."""
     monkeypatch.setattr(
         context_pack,
         "_section_work",
-        lambda st, request, plan: {"memory_stack": _counted(), "knowledge": knowledge},
+        lambda st, request, plan: {"memory_stack": _counted(), name: section},
     )
     st = context_pack._PackState(ContextPackInput(org="acme", namespace="docs", agent="a"), {})
     until = None if deadline is None else asyncio.get_running_loop().time() + deadline
@@ -62,6 +66,15 @@ async def test_a_knowledge_section_the_deadline_cuts_leaves_no_count(
 
 async def test_a_failed_knowledge_section_leaves_no_count(monkeypatch: pytest.MonkeyPatch) -> None:
     assert await _left_out(monkeypatch, _failed(), deadline=None) == (None, [])
+
+
+async def test_a_profile_section_the_deadline_cuts_before_its_read_leaves_no_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The profile render counts the sections it leaves out from its one statement: cut
+    before that statement, it counted none."""
+    cut = _left_out(monkeypatch, asyncio.sleep(3600), deadline=0.05, name="profile")
+    assert await cut == (None, ["profile"])
 
 
 @pytest.mark.parametrize("deadline", [None, 30.0])

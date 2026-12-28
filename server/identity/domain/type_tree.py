@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple
 
-from server.identity.domain.vocabulary_fold import char_mask, key_text
+from server.identity.domain.vocabulary_fold import char_mask, key_text, stored_key
 
 # schemas/migrations/409_ontology_types.sql: the first build that stores `parent_type`
 # and `source`.
@@ -144,9 +144,9 @@ def build(entries: Iterable[TypeEntry]) -> TypeTree:
     pending_claims: dict[str, str] = {}
     declared: dict[str, str] = {}
     for e in sorted(entries):
-        keys = {key_text(e.name), *map(key_text, e.aliases)} - {""}
+        keys = {stored_key(e.name), *map(stored_key, e.aliases)} - {""}
         if e.status == "accepted":
-            name_key = key_text(e.name)
+            name_key = stored_key(e.name)
             accepted[e.name] = (name_key, char_mask(name_key))
             for key in keys:
                 claims.setdefault(key, set()).add(e.name)

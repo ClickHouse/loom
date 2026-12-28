@@ -101,6 +101,7 @@ CODE_NO_CONTENT: Mapping[str, str] = {
     "code.repo.set_access": "answers the repository's classification and join policy",
     "code.repo.set_pr_decisions": "answers the pull request settings and their effects",
     "code.repo.set_source": "answers the tracker namespaces the repository reads",
+    "code.repo.update": "answers the repository's names and which of its fields were written and when each applies",
     "code.repo_group.delete": "answers the group's name and its members",
     "code.scip_ingest": "answers the upload batch's progress",
     "code.scip_status": "answers the upload batch's state",

@@ -13,7 +13,7 @@ import {
 } from "../api/tasks";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
-import { isOpAbsentNotMissing } from "../lib/opAbsent";
+import { isOpAbsent } from "../lib/opAbsent";
 import { notReusedNote, reuseNote, type QuestionBrief } from "../lib/questions";
 import { Alert, ChoiceGroup, fieldError, Unavailable } from "../components/ui";
 import { KeptNotice } from "../components/KeptNotice";
@@ -33,8 +33,7 @@ function refusal(e: unknown): { text: string; stale: boolean } {
     return { text: "This question was dismissed.", stale: true };
   if (e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND")
     return { text: "No question you can read has this id.", stale: false };
-  if (isOpAbsentNotMissing(e))
-    return { text: "Answering needs a newer server. Try again after the upgrade.", stale: false };
+  if (isOpAbsent(e)) return { text: "Answering needs a newer server. Try again after the upgrade.", stale: false };
   return { text: humanizeError(e), stale: false };
 }
 

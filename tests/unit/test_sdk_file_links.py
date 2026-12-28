@@ -447,3 +447,452 @@ def test_two_explicit_owners_in_one_file_cannot_be_split_across_clauses():
     catalog = _catalog(first, second)
     query = "Where is send_batch defined and where does write_entry handle the packet encoder?"
     assert not catalog.shortlist(query, expected_commit=_HEAD)
+
+
+_DELEGATION = (
+    "A malformed packet sent to PublishFrames leaves the stream in an error state. "
+    "Where does dispatch delegate packet validation, and which helper returns the decoding error?"
+)
+_PUBLISH = """// PublishFrames dispatches a packet.
+func (s *Stream) PublishFrames(b []byte) {
+    s.frames, s.err = unpack(b)
+}
+"""
+_UNPACK = """// unpack validates a packet.
+func unpack(b []byte) ([]Frame, error) {
+    frames, err := wire.DecodeFrames(b)
+    if err != nil {
+        return nil, err
+    }
+    return frames, nil
+}
+"""
+
+
+def _delegation_files(
+    caller: str = _PUBLISH, helper: str = _UNPACK
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    files = [
+        _entry("stream.go", "PublishFrames", [0, 1, 0, "calls"]),
+        _entry("wire.go", "unpack"),
+    ]
+    sources = {"stream.go": caller, "wire.go": helper}
+    for file, name in zip(files, ("Stream::PublishFrames", "unpack"), strict=True):
+        source = sources[file["path"]]
+        loc = source.count("\n") + 1
+        file.update(size_bytes=len(source.encode()), loc=loc)
+        file["declarations"][0].update(
+            qualified_name="/.stream::" + name, start_line=2, end_line=loc - 1
+        )
+    return files, sources
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _DELEGATION,
+        "Where does Stream.PublishFrames delegate frame validation and what function propagates the decode error?",
+    ],
+)
+def test_a_delegated_error_needs_the_link_and_both_function_bodies(query: str):
+    files, sources = _delegation_files()
+    catalog = _catalog(*files)
+    eager = catalog.with_sources(sources, expected_commit=_HEAD)
+    reads = []
+
+    def read(commit: str, paths: tuple[str, ...]) -> dict[str, str]:
+        reads.append((commit, paths))
+        return sources
+
+    deferred = catalog.defer_sources(read, expected_commit=_HEAD)
+    assert eager and deferred
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+    assert catalog.source_paths_for(query, expected_commit=_HEAD) == tuple(sources)
+    for client in (eager, deferred):
+        assert not client.shortlist(query, expected_commit="a" * 40)
+        assert client.shortlist(query, expected_commit=_HEAD) == ("stream.go", "wire.go")
+    assert reads == [(_HEAD, tuple(sources))]
+
+
+@pytest.mark.parametrize("receiver", ["Reader", "Writer"])
+def test_a_method_call_must_bind_to_the_receiver_that_returns_the_error(receiver: str):
+    caller = _PUBLISH.replace("b []byte", f"r *{receiver}, b []byte").replace(
+        "unpack(b)", "r.unpack(b)\n    _, _ = report(s.err)"
+    )
+    helper = _UNPACK.replace("func unpack", "func (r *Reader) unpack").replace(
+        "wire.DecodeFrames", "frameDecodeFunc"
+    )
+    files, sources = _delegation_files(caller, helper)
+    files[1]["declarations"][0]["qualified_name"] = "/.stream::Reader::unpack"
+    local = _catalog(*files).with_sources(sources, expected_commit=_HEAD)
+    assert local
+    expected = ("stream.go", "wire.go") if receiver == "Reader" else ()
+    assert local.shortlist(_DELEGATION, expected_commit=_HEAD) == expected
+    assert not local.shortlist(_DELEGATION.replace("decoding", "frame"), expected_commit=_HEAD)
+
+
+def test_an_oversized_listing_cannot_trigger_reads_for_delegation():
+    files, sources = _delegation_files()
+    blank = "\n" * 65_536
+    extra = _entry("empty.go", "empty")
+    extra.update(loc=len(blank) + 1, size_bytes=len(blank), declarations=[])
+    files.append(extra)
+    sources["empty.go"] = blank
+    catalog = _catalog(*files)
+    assert catalog.source_paths
+    assert not catalog.source_paths_for(_DELEGATION, expected_commit=_HEAD)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_DELEGATION, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _DELEGATION.replace("decoding", "encoding"),
+        _DELEGATION.replace("decoding", "frame"),
+        _DELEGATION.replace("sent to", "sent from"),
+        _DELEGATION.replace("sent to", "unrelated to"),
+        _DELEGATION.replace("malformed", "valid"),
+        _DELEGATION.replace("stream", "warehouse"),
+        _DELEGATION.replace("error state", "successful state"),
+        _DELEGATION.replace("error state", "error state while flushing"),
+        _DELEGATION.replace("sent to", "provided by"),
+        _DELEGATION.replace("dispatch", "billing"),
+        _DELEGATION.replace("packet validation", "packet deletion"),
+        _DELEGATION.replace("packet validation", "packet format"),
+        _DELEGATION.replace("packet validation", "packet validation and logging"),
+        _DELEGATION.replace("packet validation", "stream validation"),
+        _DELEGATION.replace("error state", "error state and sends a receipt"),
+        _DELEGATION.replace("packet", "invoice"),
+        _DELEGATION.replace("packet validation", "invoice validation"),
+        _DELEGATION.replace("delegate", "skip"),
+        _DELEGATION.replace("delegate", "not delegate"),
+        _DELEGATION.replace("which helper", "which test helper"),
+        _DELEGATION.replace("which helper", "which caller"),
+        _DELEGATION.replace("which helper", "which helper in BatchQueue"),
+        _DELEGATION + " Where are the tests?",
+        "Where does PublishFrames delegate validation?",
+        "Where does PublishFrames delegate validation and decoding?",
+        "Where does unpack delegate validation and which helper returns the decoding error?",
+    ],
+)
+def test_a_direct_call_cannot_explain_a_different_delegation(query: str):
+    files, sources = _delegation_files()
+    local = _catalog(*files).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("caller", "helper"),
+    [
+        (_PUBLISH.replace("unpack(b)", "other(b)"), _UNPACK),
+        (_PUBLISH.replace("unpack(b)", "other.unpack(b)"), _UNPACK),
+        (_PUBLISH.replace("    s.frames", "    s.other, s.err = second(b)\n    s.frames"), _UNPACK),
+        (_PUBLISH.replace("s.err", "_"), _UNPACK),
+        (_PUBLISH, _UNPACK.replace("err != nil", "err == nil")),
+        (_PUBLISH, _UNPACK.replace("frames, err :=", "if true {\n        frames, err :=")),
+        (_PUBLISH, _UNPACK.replace("frames, err :=", "try := func() {\n        frames, err :=")),
+        (_PUBLISH, _UNPACK.replace("unpack validates", "another validates")),
+        (_PUBLISH, _UNPACK.replace("unpack validates", "unpack deletes")),
+        (_PUBLISH, _UNPACK.replace("unpack validates", "unpack never validates")),
+        (_PUBLISH, _UNPACK.replace("unpack validates", "unpack encodes or validates")),
+        (_PUBLISH, _UNPACK.replace("unpack validates", "unpack handles code which validates")),
+        (_PUBLISH, _UNPACK.replace("a packet.", "a packet format.").replace("validates", "reads")),
+        (_PUBLISH, _UNPACK.replace("return nil, err", "return nil, other")),
+        (_PUBLISH, _UNPACK.replace("wire.DecodeFrames", "wire.ValidateFrames // DecodeFrames")),
+        (_PUBLISH, _UNPACK.replace("frames, err :=", "// frames, err :=")),
+        (
+            _PUBLISH,
+            _UNPACK.replace("frames, err :=", "/* frames, err :=").replace(
+                "return frames", "*/ return frames"
+            ),
+        ),
+    ],
+)
+def test_a_delegated_error_cannot_come_from_a_comment_or_a_different_value(caller, helper):
+    files, sources = _delegation_files(caller, helper)
+    local = _catalog(*files).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_DELEGATION, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("case", ["bare", "tier", "short", "owner", "nested", "package"])
+def test_a_call_requires_a_qualified_owner_and_complete_parser_spans(case: str):
+    files, sources = _delegation_files()
+    caller, target = [f["declarations"][0] for f in files]
+    if case == "bare":
+        caller["qualified_name"] = "PublishFrames"
+    elif case == "tier":
+        target["tier"] = "scip"
+    elif case == "short":
+        target["end_line"] -= 1
+    elif case == "owner":
+        caller["qualified_name"] = "/.stream::Other::PublishFrames"
+    elif case == "nested":
+        target["qualified_name"] = "/.stream::Receiver::unpack"
+    else:
+        target["qualified_name"] = "/.other::unpack"
+    catalog = _catalog(*files)
+    if case == "bare":
+        assert not catalog.source_paths_for(_DELEGATION, expected_commit=_HEAD)
+    assert not catalog.source_paths_for(_DELEGATION, expected_commit="0" * 40)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_DELEGATION, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("case", ["absent", "reverse", "multiple", "same_name", "same_target"])
+def test_unresolved_or_competing_delegation_does_not_even_plan_a_source_read(case: str):
+    files, sources = _delegation_files()
+    if case in ("absent", "reverse"):
+        files[0]["links"] = []
+        if case == "reverse":
+            files[1]["links"] = [[0, 0, 0, "calls"]]
+    else:
+        extra = _delegation_files()[0][0 if case == "same_name" else 1]
+        other = extra["path"]
+        extra.update(path="other.go", links=[])
+        files.append(extra)
+        sources["other.go"] = sources[other]
+        if case == "multiple":
+            extra["declarations"][0].update(qualified_name="/.stream::send", name="send")
+            files[0]["links"].append([0, 2, 0, "calls"])
+    catalog = _catalog(*files)
+    assert not catalog.source_paths_for(_DELEGATION, expected_commit=_HEAD)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_DELEGATION, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        "s.other, s.err = second(b) // also parse",
+        "s.other, s.err = second(trim(b))",
+        "s.other,s.err=second(b)",
+        "if x,err := second(b); err != nil { return }",
+        "x, err := load(b); _ = x",
+        "s.other, s.err =\n         second(b)",
+        "s.other,\n         s.err = second(b)",
+        "s.err = second(b)",
+    ],
+)
+def test_other_error_assignments_cannot_hide_behind_their_right_hand_side(second):
+    files, sources = _delegation_files(
+        _PUBLISH.replace("    s.frames", f"    {second}\n    s.frames")
+    )
+    local = _catalog(*files).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_DELEGATION, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("old", ["packet", "dispatch"])
+def test_the_caller_supplies_the_context_instead_of_an_unrelated_method(old):
+    files, sources = _delegation_files(_PUBLISH + "func (s *Stream) BillInvoice() {}\n")
+    rows = files[0]["declarations"]
+    rows[0]["end_line"] = 4
+    rows.append(
+        dict(
+            rows[0],
+            name="BillInvoice",
+            qualified_name="/.stream::Stream::BillInvoice",
+            start_line=5,
+            end_line=5,
+        )
+    )
+    local = _catalog(*files).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_DELEGATION.replace(old, "invoice"), expected_commit=_HEAD)
+
+
+def test_an_ignored_result_does_not_compete_with_the_observed_error():
+    files, sources = _delegation_files(
+        _PUBLISH.replace("    s.frames", "    s.last, _ = previous(b)\n    s.frames")
+    )
+    local = _catalog(*files).with_sources(sources, expected_commit=_HEAD)
+    assert local and local.shortlist(_DELEGATION, expected_commit=_HEAD) == ("stream.go", "wire.go")
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "returns packets without validation",
+        "returns no validation errors",
+        "returns packet validation failures",
+        "skips packet validation",
+    ],
+)
+def test_only_a_positive_action_on_the_helper_counts(description):
+    files, sources = _delegation_files(helper=_UNPACK.replace("validates a packet", description))
+    local = _catalog(*files).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_DELEGATION, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["prevents a stream failure", "clears the stream error", "leaves the stream with no error"],
+)
+def test_a_failure_in_the_helper_does_not_establish_recovery(outcome):
+    files, sources = _delegation_files()
+    local = _catalog(*files).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(
+        _DELEGATION.replace("leaves the stream in an error state", outcome), expected_commit=_HEAD
+    )
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "_, _ = unpack(b)\n    unpack := s.fallback",
+        "_, _ = unpack(b)\n    var unpack decoder",
+        "_, _ = unpack(b)\n    const unpack = other",
+    ],
+)
+def test_a_shadowed_helper_may_have_a_different_error(before):
+    files, sources = _delegation_files(
+        _PUBLISH.replace("    s.frames", f"    {before}\n    s.frames")
+    )
+    local = _catalog(*files).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_DELEGATION, expected_commit=_HEAD)
+
+
+def test_the_call_that_returns_the_error_must_be_on_the_same_receiver():
+    caller = _PUBLISH.replace("b []byte", "r *Reader, w *Writer, b []byte").replace(
+        "    s.frames, s.err = unpack(b)",
+        "    _, _ = r.unpack(b)\n    if r := w; r != nil {\n        s.frames, s.err = r.unpack(b)\n    }",
+    )
+    files, sources = _delegation_files(
+        caller, _UNPACK.replace("func unpack", "func (r *Reader) unpack")
+    )
+    files[1]["declarations"][0]["qualified_name"] = "/.stream::Reader::unpack"
+    local = _catalog(*files).with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_DELEGATION, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "action, expected",
+    [
+        ("return s.addRule(r)", True),
+        ("return s.addRule(newRule(r))", True),
+        ("r, _ = previous(b)\n    return s.addRule(r)", False),
+        ("other, _ = previous(b)\n    return s.addRule(r)", True),
+        (
+            "if s.err != nil {\n        var r []Frame\n        return s.addRule(r)\n    }\n    return s",
+            False,
+        ),
+        ("if s.err != nil {\n        return s\n    }\n    return s.addRule(r)", True),
+        ("return s.addRule(oldRule)", False),
+        ("return s.deleteRule(r)", False),
+        ("return s.addRule(oldRule) // s.addRule(r)", False),
+    ],
+)
+def test_registering_a_pattern_requires_adding_the_returned_value(action, expected):
+    caller = (
+        "// LoadRules accepts a regex.\n"
+        "func (s *Stream) LoadRules(b []byte) *Stream {\n"
+        "    var r []Frame\n"
+        "    r, s.err = unpack(b)\n"
+        f"    {action}\n"
+        "}\n"
+    )
+    files, sources = _delegation_files(caller)
+    files[0]["declarations"][0].update(
+        name="LoadRules", qualified_name="/.stream::Stream::LoadRules"
+    )
+    local = _catalog(*files).with_sources(sources, expected_commit=_HEAD)
+    assert local
+    q = (
+        "A bad pattern given to LoadRules. Where does registration delegate pattern validation "
+        "and what function returns a decoding error?"
+    )
+    assert local.shortlist(q, expected_commit=_HEAD) == (
+        ("stream.go", "wire.go") if expected else ()
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Find the tests for send_batch and packet_encoder.",
+        "Find the caller of send_batch and packet_encoder.",
+        "Find the callers of send_batch and packet_encoder.",
+        "Locate the documentation for send_batch and packet_encoder.",
+        "Who calls send_batch and packet_encoder?",
+        "Show me the examples for send_batch and packet_encoder.",
+        "Where are send_batch and packet_encoder used?",
+        "Show me references to send_batch and packet_encoder.",
+        "Which function invokes send_batch and packet_encoder?",
+        "Find the callers of packet_encoder and send_batch.",
+        "Where are both send_batch and packet_encoder tested?",
+    ],
+)
+def test_naming_an_operation_and_its_helper_does_not_find_other_artifacts(question: str) -> None:
+    catalog = _catalog(*_entries())
+    assert not catalog.shortlist(question, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Find the send_batch and packet_encoder implementations.",
+        "Trace send_batch to packet_encoder.",
+        "Where does send_batch invoke packet_encoder?",
+        "Which files define send_batch and packet_encoder?",
+        "Show the caller send_batch and its callee packet_encoder.",
+        "Show send_batch, the caller of packet_encoder.",
+        "Find send_batch and its helper packet_encoder.",
+        "Trace send_batch to packet_encoder, its callee.",
+    ],
+)
+def test_a_named_call_can_still_identify_both_endpoints(question: str) -> None:
+    catalog = _catalog(*_entries())
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "The documentation is outdated. Where are send_batch and packet_encoder implemented?",
+        "Where are send_batch and packet_encoder defined? I saw them used together.",
+        "Our tests don't build. Find the declarations of send_batch and packet_encoder.",
+        "Find send_batch and packet_encoder. The examples don't work.",
+    ],
+)
+def test_the_requested_files_are_distinct_from_a_problem_report(question: str) -> None:
+    catalog = _catalog(*_entries())
+    assert catalog.shortlist(question, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
+
+
+def test_a_named_caller_can_have_two_named_callees() -> None:
+    a, b = _entries()
+    a["links"].append([0, 2, 0, "calls"])
+    catalog = _catalog(a, b, _entry("lib/log.py", "log_result"))
+    query = "Find send_batch, the caller of packet_encoder and log_result."
+    assert catalog.shortlist(query, expected_commit=_HEAD) == (
+        "lib/send.py",
+        "lib/frame.py",
+        "lib/log.py",
+    )
+
+
+@pytest.mark.parametrize(
+    "report,action,wants_files",
+    [
+        (
+            "The tests call send_batch and packet_encoder.",
+            "Where are send_batch and packet_encoder implemented?",
+            True,
+        ),
+        (
+            "The documentation names send_batch and packet_encoder.",
+            "Please show me where they are defined.",
+            True,
+        ),
+        ("I saw send_batch and packet_encoder.", "Where are their tests?", False),
+        ("I saw send_batch and packet_encoder.", "Who calls them?", False),
+        ("I saw send_batch and packet_encoder.", "Show me the documentation.", False),
+        ("I use send_batch and packet_encoder.", "Find references to both.", False),
+    ],
+)
+def test_the_request_sets_the_role_of_names_in_a_report(
+    report: str, action: str, wants_files: bool
+) -> None:
+    catalog = _catalog(*_entries())
+    query = f"{report} {action}"
+    expected = ("lib/send.py", "lib/frame.py") if wants_files else ()
+    assert catalog.shortlist(query, expected_commit=_HEAD) == expected

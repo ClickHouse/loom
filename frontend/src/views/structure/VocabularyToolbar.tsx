@@ -2,9 +2,11 @@ import type { RefObject } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Select } from "@clickhouse/click-ui/Select";
+import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import type { OntologyEntry } from "../../api/structure";
+import { isOrgScope, type OntologyEntry } from "../../api/structure";
 import { ChoiceGroup, type ChoiceOption, Unavailable } from "../../components/ui";
+import { Chip } from "../../components/ui/Chip";
 import { toastError } from "../../components/Toast";
 import { MenuTrigger } from "../../components/ui/Menu";
 import { openAssistantSoon, useDock } from "../../lib/assistantDock";
@@ -15,23 +17,42 @@ import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { useIdentity, useStore } from "../../lib/state";
 
 export type Filter = "live" | "stale" | "retired";
-/** The filters, Possibly stale with its count. */
-const filters = (stale: number): ChoiceOption<Filter>[] => [
+/** The filters, Possibly stale with its count; the org scope has no Possibly stale, as an
+ *  org term holds no code refs. */
+const filters = (stale: number, orgScope: boolean): ChoiceOption<Filter>[] => [
   { value: "live", label: docsText("ui.structure.filter.live") },
-  { value: "stale", label: docsText("ui.trust.possibly_stale", { n: fmtInt(stale) }) },
+  ...(orgScope ? [] : [{ value: "stale" as const, label: docsText("ui.trust.possibly_stale", { n: fmtInt(stale) }) }]),
   { value: "retired", label: docsText("ui.structure.filter.retired") },
 ];
-/** The filter the address names (`?filter=stale`, `?filter=retired`), else the default. */
-export const filterOf = (value: string | null): Filter => (value === "stale" || value === "retired" ? value : "live");
+/** The filter the address names (`?filter=stale`, `?filter=retired`), else the default; at
+ *  the org scope `stale`, which it does not offer, reads as the default. */
+export const filterOf = (value: string | null, orgScope = false): Filter =>
+  (value === "stale" && !orgScope) || value === "retired" ? value : "live";
 
-/** Where the listed terms come from: any, the namespace's own, or Loom's seed. */
-export type Origin = "all" | "namespace" | "seed";
-const ORIGINS: readonly Origin[] = ["all", "namespace", "seed"];
-/** The origin the address names (`?origin=namespace`, `?origin=seed`), else All. */
-export const originOf = (value: string | null): Origin => (value === "namespace" || value === "seed" ? value : "all");
+/** Where the listed terms come from: any, the namespace's own, the org's, or Loom's seed.
+ *  At the org scope the org's terms are its own, and no term is a namespace's. */
+export type Origin = "all" | "namespace" | "org" | "seed";
+/** The origin the address names (`?origin=namespace|org|seed`), else All; at the org scope
+ *  `namespace`, which it lists none of, reads as All. */
+export function originOf(value: string | null, orgScope = false): Origin {
+  if (value === "namespace") return orgScope ? "all" : value;
+  return value === "org" || value === "seed" ? value : "all";
+}
 /** Whether `origin` lists the term: one from a server that serves no origin is the namespace's own. */
 export const fromOrigin = (e: OntologyEntry, origin: Origin) =>
   origin === "all" || (e.origin ?? "namespace") === origin;
+
+/** The Origin options of the scope, each with its label. */
+function origins(scope: { org: string; namespace: string }): [Origin, string][] {
+  const words = { namespace: scope.namespace, org: scope.org };
+  const own: [Origin, string][] = isOrgScope(scope)
+    ? [["org", docsText("ui.structure.origin.org_own", words)]]
+    : [
+        ["namespace", docsText("ui.structure.origin.namespace", words)],
+        ["org", docsText("ui.structure.origin.org", words)],
+      ];
+  return [["all", docsText("ui.structure.origin.all")], ...own, ["seed", docsText("ui.structure.origin.seed")]];
+}
 
 /** Add term: the register's, so unavailable with its role reason to anyone else. */
 export function AddTermButton({
@@ -112,12 +133,13 @@ function MoreMenu({
   );
 }
 
-/** The team vocabulary's toolbar, on one row: Find, Show, Origin, Add term, Draft from code
- *  and More. The page owns every value; `filterBox` holds Show, whose checked choice takes
- *  the focus when the last possibly stale row leaves, and `more` holds More's button, which
- *  takes it after an apply. */
+/** The team vocabulary's toolbar, on one row: Find, Show, Origin, the Changed in the last 7
+ *  days chip while it filters, Add term, Draft from code and More, and at the org scope Show
+ *  reach. The page owns every value; `filterBox` holds Show, whose checked choice takes the
+ *  focus when the last possibly stale row leaves, `more` holds More's button, which takes it
+ *  after an apply, and `changedChip` holds the chip, which the org notice's Show them focuses. */
 export function VocabularyToolbar({
-  namespace,
+  scope,
   find,
   onFind,
   filter,
@@ -132,8 +154,13 @@ export function VocabularyToolbar({
   onStarter,
   onExport,
   onApply,
+  reach,
+  changed = false,
+  onChangedRemove,
+  changedChip,
 }: {
-  namespace: string;
+  /** The scope listed: the org's at the org scope, which names it as the org. */
+  scope: { org: string; namespace: string };
   find: string;
   onFind: (text: string) => void;
   filter: Filter;
@@ -148,6 +175,13 @@ export function VocabularyToolbar({
   onStarter: () => void;
   onExport: () => void;
   onApply: () => void;
+  /** The org scope's Show reach: each term the org layer holds a row of then counts the
+   *  namespaces that copy, hide or shadow it. */
+  reach?: { on: boolean; onChange: (on: boolean) => void };
+  /** The list holds only the terms the org changed in the last 7 days (`?changed=7d`). */
+  changed?: boolean;
+  onChangedRemove?: () => void;
+  changedChip?: RefObject<HTMLDivElement>;
 }) {
   return (
     <div className="mt-3 flex flex-wrap items-end gap-x-4 gap-y-2">
@@ -160,20 +194,43 @@ export function VocabularyToolbar({
           label={docsText("ui.structure.filter")}
           value={filter}
           onChange={onFilter}
-          options={filters(staleCount)}
+          options={filters(staleCount, isOrgScope(scope))}
         />
       </div>
       <div className="w-44">
-        <Select label={docsText("ui.structure.origin")} value={origin} onSelect={(v) => onOrigin(originOf(v))}>
-          {ORIGINS.map((o) => (
+        <Select
+          label={docsText("ui.structure.origin")}
+          value={origin}
+          onSelect={(v) => onOrigin(originOf(v, isOrgScope(scope)))}
+        >
+          {origins(scope).map(([o, label]) => (
             <Select.Item key={o} value={o}>
-              {docsText(`ui.structure.origin.${o}`, { namespace })}
+              {label}
             </Select.Item>
           ))}
         </Select>
       </div>
+      {changed && (
+        <div ref={changedChip} className="self-center">
+          <Chip
+            label={docsText("ui.structure.changed_chip")}
+            onRemove={onChangedRemove}
+            removeLabel={docsText("ui.structure.changed_chip_remove")}
+          />
+        </div>
+      )}
+      {reach && (
+        <Switch
+          checked={reach.on}
+          onCheckedChange={reach.onChange}
+          label={docsText("ui.structure.reach_show")}
+          orientation="horizontal"
+          dir="start"
+        />
+      )}
       <AddTermButton reason={registerReason} onAdd={onAdd} />
-      <DraftFromCode />
+      {/* Code drafts a namespace's terms from its repositories; the org's hold no code refs. */}
+      {!isOrgScope(scope) && <DraftFromCode />}
       <MoreMenu more={more} onStarter={onStarter} onExport={onExport} onApply={onApply} />
     </div>
   );

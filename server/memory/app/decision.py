@@ -13,7 +13,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, datetime
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, Protocol
 
 from fastapi import HTTPException
 
@@ -58,6 +58,7 @@ from server.memory.app import (
     decision_gates,
     decision_lineage_links,
     decision_people_resolve,
+    labels,
     upstream_settle,
 )
 from server.memory.app import decisions as svc
@@ -122,8 +123,8 @@ from server.memory.domain.labels import LabelSet
 from server.memory.domain.provenance import (
     DeclaredSourceClass,
     copied_of,
-    fenced_class,
     is_declarable,
+    strictest_of,
 )
 from server.memory.domain.record_kinds import KINDS, state_writer
 from server.memory.domain.sensitivity import (
@@ -173,10 +174,45 @@ async def _decision_records(
         rec["record_id"] = r.record_id
         # The writer's, read by `_row`, `_decision_rows` and `decisions_at_keys`.
         rec["_identity"] = r.identity
-        # The class the record stores, which `_decision_rows` reads with no writer's row.
+        # The class the record stores, which a read of its text names (`read_class`).
         rec["_source_class"] = r.source_class
         out[r.memory_key] = rec
     return out
+
+
+class _Classed(Protocol):
+    """What stores a class: a memory row, a kind's head, or a record as read."""
+
+    @property
+    def source_class(self) -> str: ...
+
+
+def read_class(record_class: str, row: _Classed | None) -> str:
+    """The class a decision's text is read by, the copied class only (`copied_of`), from
+    the class its record stores (`record_class`) and its writer's live row at the key
+    (`row`): the row's class and, where the record stores one, the record's too, so a
+    record a copy wrote stays copied after a write in Loom replaced its row, and a record
+    that stores none is read by the row alone. With no writer's row (a record written
+    with none, or one a failed retire left behind its deleted row) the record's class
+    alone, `imported` for a record that stores none."""
+    if row is None:
+        return copied_of(record_class)
+    return copied_of(row.source_class, record_class or row.source_class)
+
+
+def kept_class(
+    own: DeclaredSourceClass | None, row: _Classed, record: _Classed
+) -> DeclaredSourceClass | None:
+    """The class a write stores text of the decision `row` with, when it keeps text of
+    the decision's record `record` (the live one a version is written over, or the one a
+    settle makes current): the strictest (`strictest_of`) of the row's class, the class
+    the record stores, when it stores one, and the class the write declares for its own
+    text (`own`, None for a write that adds no source's text). So text a copy wrote is
+    not stored as written in Loom, nor a model's inference as a statement. None when that
+    class is one no write may declare: the write then takes the class of its op."""
+    stated = [c for c in (own, record.source_class) if c]
+    kept = strictest_of(row.source_class, *stated)
+    return kept if is_declarable(kept) else None
 
 
 async def _decision_rows(
@@ -186,18 +222,16 @@ async def _decision_rows(
     sims: Mapping[str, float],
     heads: Mapping[str, MemoryRow] | None = None,
 ) -> dict[str, DecisionRow]:
-    """The decisions read from `recs` with their writers' live rows' ids, the class of a
-    row copied from outside Loom (`copied_class`), `imported` for a row that stores no
-    class or one Loom does not know (`fenced_class`), and trust fields: one `trust_fields`
-    call for the page, over `heads` (`writer_heads` of `recs`, read here when None), which
-    reads no record again: each row's people fields are its record's (`_row`), and its
-    sources speak by that record (`decision_trust.own_edge`). A record with no head
-    serves `memory_id` '', and its origin from its edges when the extractor wrote it. A
-    record whose writer's row the read or label scope leaves out still takes its class
-    from that row, so a copied record's text is fenced, and the row's id is not served.
-    One with no writer's row (a record written with none, or one a failed retire left
-    behind its deleted row) takes the class its own record stores, read the same way:
-    `imported` for a record that stores none."""
+    """The decisions read from `recs` with their writers' live rows' ids, the copied class
+    their text is read by (`read_class`: the writer's row's and the record's own,
+    `imported` for a row that stores no class or one Loom does not know), and trust
+    fields: one `trust_fields` call for the page, over `heads` (`writer_heads` of `recs`,
+    read here when None), which reads no record again: each row's people fields are its
+    record's (`_row`), and its sources speak by that record (`decision_trust.own_edge`).
+    A record with no head serves `memory_id` '', and its origin from its edges when the
+    extractor wrote it. A record whose writer's row the read or label scope leaves out
+    still takes that row's class, so a copied record's text is fenced, and the row's id
+    is not served."""
     from server.memory.app.decision_trust import (
         PEOPLE_WIRE,
         TRUST_WIRE,
@@ -232,9 +266,7 @@ async def _decision_rows(
         rows[key] = row = _row(
             key, rec, sims.get(key, 0.0), namespace=namespace, people=of_rec, addresses=found
         )
-        writer = writers.get(key)
-        stored = rec.get("_source_class", "") if writer is None else writer.source_class
-        row.source_class = copied_of(str(stored or ""))
+        row.source_class = read_class(str(rec.get("_source_class") or ""), writers.get(key))
         head = heads.get(key)
         if head is None:
             apply_trust(row, unread.get(headless[key]))
@@ -333,10 +365,10 @@ async def decision_versions(
     """The decision record versions `refs` name as `(memory_key, record_id)` pairs, by
     record id as `refs` spell it: active or superseded, never tombstoned. Each is the
     version one answer wrote, which a later answer to the same question text supersedes
-    but leaves readable, and names the class of its writer's live row at the key, or with
-    no such row the class its own record stores, when that class is copied or none Loom
-    knows (`_writer_classes`). A plain read first; the ids it missed are read once more
-    with sequential consistency, for a version written a moment ago on another replica."""
+    but leaves readable, and names the copied class its text is read by, from its own
+    record and its writer's live row at the key (`_writer_classes`). A plain read first;
+    the ids it missed are read once more with sequential consistency, for a version
+    written a moment ago on another replica."""
     wanted = {(k, r) for k, r in refs if k and r}
     if not wanted:
         return {}
@@ -362,19 +394,18 @@ async def decision_versions(
 async def _writer_classes(
     org: str, namespace: str, found: Sequence[DecisionRecord]
 ) -> dict[str, str]:
-    """record id -> the class of its writer's live row at its key, or of the version's
-    own record when the writer has no row there, for a class copied from outside Loom
-    (`copied_class`) or none Loom knows (`fenced_class`), in one read, whatever the
+    """record id -> the copied class the version's text is read by (`read_class`), from
+    its own record and its writer's live row at its key, in one read, whatever the
     caller's scopes: the class alone, of a version whose text the read serves, as
-    `_decision_rows` takes it."""
+    `_decision_rows` takes it. A version read by none (text written in Loom) has no
+    entry."""
     if not found:
         return {}
     idents = {v.record_id: (org, namespace, *v.identity, v.memory_key) for v in found}
     rows = await memory_rows_by_identity_keys(sorted(set(idents.values())))
     classes: dict[str, str] = {}
     for v in found:
-        row = rows.get(idents[v.record_id])
-        if cls := copied_of(v.source_class if row is None else row.source_class):
+        if cls := read_class(v.source_class, rows.get(idents[v.record_id])):
             classes[v.record_id] = cls
     return classes
 
@@ -700,13 +731,17 @@ async def write_version(
     keeps (`svc.kept_names`), at most MAX_ROW_ENTITIES. A history version (said before the
     current one) writes no memory row: a closed record whose interval runs to the next
     version by said time, the one before it closed at `said_at` (moved since its read, it
-    refuses), and the key's revision kept, read inside the write's own consistency."""
+    refuses), and the key's revision kept, read inside the write's own consistency. Either
+    version keeps the category and scenario of `writer`'s record (`version_payload`), so
+    it is stored with the strictest of its source's class, the row's and that record's
+    (`kept_class`), its row and its record alike."""
     from server.memory.app.write import served_sha256
 
     target = svc.parse_record_json(writer.record_json)
     payload = version_payload(inp, people, target, said_at=said_at)
+    source_class = kept_class(inp.source_class, row, writer)
     if history:
-        return await _write_history(row, writer, payload, said_at, inp.source_class)
+        return await _write_history(row, writer, payload, said_at, source_class)
     kept = svc.kept_names(row.entities, svc.label_fields(target), svc.label_fields(payload))
     caller_tags = [t for t in inp.tags if t and t.strip().lower() != PROPOSED_TAG]
     repo_tags = [t for t in row.tags if t.startswith("repo:") and t not in caller_tags]
@@ -723,7 +758,7 @@ async def write_version(
         tags=[*_decision_tags(payload["category"]), *caller_tags, *repo_tags, *stage_tags],
         valid_at=said_at,
         files=inp.files if inp.files is not None else svc.decision_files(payload),
-        source_class=inp.source_class,
+        source_class=source_class,
         source_resource_id=inp.source_resource_id,
         if_match_sha256=served_sha256(row),
         revises=writer,
@@ -745,10 +780,11 @@ async def _write_history(
 ) -> str:
     """The closed record of a version said before the key's current one (`write_version`),
     stored as a current version's record is: with its class (`source_class`, a declared
-    downgrade), the removals the decision's `row` carries, and no memory id. A record the
-    blacklist refuses raises first. The version said just before it is closed at
-    `said_at` first, over the version read, so the intervals never overlap; one that moved
-    since its read refuses, writing nothing, and the caller reads the decision again."""
+    downgrade, as `kept_class` names it), the removals the decision's `row` carries, and
+    no memory id. A record the blacklist refuses raises first. The version said just
+    before it is closed at `said_at` first, over the version read, so the intervals never
+    overlap; one that moved since its read refuses, writing nothing, and the caller reads
+    the decision again."""
     from server.memory.app.records import RecordChange, restamp_records, write_closed_record
     from server.memory.domain.decision_versions import (
         VersionStamp,
@@ -891,6 +927,16 @@ def _key_of(input: DecisionRecordInput) -> str:
             },
         )
     return svc.decision_key(input.category, input.scenario)
+
+
+async def handle_decision_record_op(input: DecisionRecordInput) -> DecisionRecordOutput:
+    """decision.record over the wire: refused 422 `derived_from_mirror` when per-item reads
+    attribute it (`labels.refuse_drawn_from_items`), since a decision is served to every
+    reader of its namespace and rendered into pull requests, and its record lives beside
+    its row in the namespace itself, where no item's list is checked; else recorded."""
+    ctx = labels.WriteContext.current(input.org, input.namespace, "decision.record")
+    await labels.refuse_drawn_from_items(ctx)
+    return await handle_decision_record(input)
 
 
 async def handle_decision_record(
@@ -1047,8 +1093,8 @@ _EVIDENCE_UNREAD = (
     "`evidence` again to have them checked."
 )
 _EVIDENCE_CALLS_OFF = (
-    "The evidence was not checked: model calls are switched off for this org, so no "
-    "people field was stored as stated."
+    "The evidence was not checked: model calls are switched off for this org or the whole "
+    "deployment, so no people field was stored as stated."
 )
 
 
@@ -1062,10 +1108,10 @@ async def _people(
     `decision_maker` the one stored, which is `self` when `maker_is_writer`. Before a model
     is sent the evidence, the record's fields with the owner pass the blacklist the row
     write applies, so a refused call pays for no model call; a person address is never
-    sent, since no turn says one. A decision maker or owner the call sent is stored with
-    the person keys of the person it names verifiably
-    (`decision_people_resolve.identify_sent`, beside the model call), else as a name; a
-    `decision_maker` of '' stores none."""
+    sent, since no turn says one. A decision maker or owner the call sent is stored as
+    sent, with the person keys of the person it names verifiably
+    (`decision_people_resolve.identify_sent`, beside the model call); a `decision_maker`
+    of '' stores none."""
     maker: str = payload["decision_maker"]
     owner = input.owner.strip()
     if not await decision_gates.people_ready():
@@ -1446,27 +1492,30 @@ async def rewrite_decision(
     *,
     tags: list[str],
     if_match_sha256: str,
+    valid_at: datetime | None = None,
 ) -> WrittenDecision:
     """Write `payload` as a new version of the decision `row`, under the identity of its
     live record `writer`, committed only over the hash `if_match_sha256` of `row`.
-    When the decision took effect (a mined meeting decision: when it was said) stays, and
-    so do its files, source and pin: the record holds none of them, so a rewrite of its
-    text cannot swap them. decision.outcome and a reviewer's correction (decision.review)
-    write through it. Returns what it wrote, a pending publication included. A record
-    retired or replaced since `writer` was read, found before the row write or the record
-    write, refuses with NoActiveDecisionError or DecisionChangedError; memory.set's hash
-    check or fence, or a row found deleted once the record is written, refuses with
-    HTTPException 409 PRECONDITION_FAILED. Each caller answers them in its own terms.
+    When the decision took effect (a mined meeting decision: when it was said) stays
+    unless `valid_at` names another time, and so do its files, source and pin: the record
+    holds none of them, so a rewrite of its text cannot swap them. decision.outcome and a
+    reviewer's correction (decision.review) write through it. Returns what it wrote, a
+    pending publication included. A record retired or replaced since `writer` was read,
+    found before the row write or the record write, refuses with NoActiveDecisionError or
+    DecisionChangedError; memory.set's hash check or fence, or a row found deleted once the
+    record is written, refuses with HTTPException 409 PRECONDITION_FAILED. Each caller
+    answers them in its own terms.
 
     The row keeps its names but those the rewrite takes out of the record's text
     (`svc.kept_names`). A rewrite leaves the decision's quotes alone, so a name only a
     quote writes, such as a speaker's, stays; with none sent, the new text would store
     none and the entity extractor would tag it from the statement alone.
 
-    The version keeps the class the row is read by when a write may declare it
-    (`fenced_class`): a copied row's, a model's inference, and `imported` for a row that
-    stores no class or one Loom does not know, whose text the rewrite keeps."""
-    read_by = fenced_class(row.source_class)
+    The version keeps text of `writer`'s record, so it stores the stricter of the row's
+    class and that record's (`kept_class`): the copied class the decision is read by,
+    `imported` for a row that stores no class or one Loom does not know, else `derived`
+    when either is a model's inference. A record that stores no class is read by the row
+    alone."""
     before = svc.label_fields(svc.parse_record_json(writer.record_json))
     return await _write_decision(
         org=row.org,
@@ -1478,9 +1527,9 @@ async def rewrite_decision(
         key=row.memory_key,
         payload=payload,
         tags=tags,
-        valid_at=row.valid_at,
+        valid_at=row.valid_at if valid_at is None else valid_at,
         files=row.files,
-        source_class=read_by if is_declarable(read_by) else None,
+        source_class=kept_class(None, row, writer),
         source_resource_id=row.source_resource_id,
         if_match_sha256=if_match_sha256,
         carried_pin=await app_provenance.carried_pin(row),
@@ -1536,6 +1585,9 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
     row = await read_row()
     if row is None:
         raise _no_active_decision(input.org, input.namespace, input.memory_key)
+    # The outcome is served with its decision to every reader of the namespace.
+    ctx = labels.WriteContext.current(input.org, input.namespace, "decision.outcome")
+    await labels.refuse_drawn_from_items(ctx)
     # Conditional on the row read with the record, so a delete since then is not written back.
     try:
         written = await rewrite_decision(

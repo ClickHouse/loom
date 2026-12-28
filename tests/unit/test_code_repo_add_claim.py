@@ -265,6 +265,23 @@ def test_the_fleet_gate_of_a_custom_name_is_the_migration_that_adds_the_stem() -
     assert [int(f.name[:3]) for f in files] == [CODE_REPO_NAME_STEM_MIGRATION]
 
 
+def test_the_fleet_gate_of_a_rows_settings_is_the_migration_that_adds_them() -> None:
+    """The gate, the governance field's first migration and the file move together through a
+    renumber, and the gate asks for each column the file adds."""
+    import re
+    from pathlib import Path
+
+    from server.code.app.repo_admin import _SETTINGS_DEFAULTS
+    from server.code.domain.index.repos import CODE_REPO_SETTINGS_MIGRATION
+    from server.core.governance_fields import _ORG_READABLE_SINCE
+
+    journal = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    (file,) = journal.glob("*_code_repo_entry_settings.sql")
+    assert int(file.name[:3]) == CODE_REPO_SETTINGS_MIGRATION == _ORG_READABLE_SINCE
+    added = re.findall(r"ADD COLUMN IF NOT EXISTS\s+`?(\w+)", file.read_text())
+    assert sorted(added) == sorted(_SETTINGS_DEFAULTS)
+
+
 def _entry(repo: str, branch: str, stem: str, namespace: str) -> Any:
     return SimpleNamespace(repo=repo, git_branch=branch, name_stem=stem, namespace=namespace)
 

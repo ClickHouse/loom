@@ -38,6 +38,7 @@ from server.erasure.app import handlers, hold_waits, speaker_derived, speaker_sa
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.scopes import PERSON_DERIVED_MIGRATION
 from server.erasure.store import census, speaker_items
+from server.erasure.store import hold_waits as waits_store
 from server.knowledge.app import document_removals, document_state, speaker_documents
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.removals import Removal
@@ -270,7 +271,7 @@ async def test_a_held_document_is_left_with_a_wait_and_not_counted(d: DerivedWor
     assert d.items()[dw.doc_key(NOTES)]["held"] is True
     assert not any(c.startswith("erase_document") for c in d.calls)
     [wait] = d.waits
-    assert wait["scope_type"] == speaker_derived.WAIT_ERASE and wait["docs"] == {NOTES: (7,)}
+    assert wait["scope_type"] == waits_store.DERIVED_ERASE and wait["docs"] == {NOTES: (7,)}
     assert run.counts["derived_erased_document"] == 0
     # The census skips it: its hold keeps every row until the release.
     assert await speaker_derived.residue(run) == {}
@@ -289,7 +290,7 @@ async def test_a_kept_held_document_waits_with_the_revisions_its_release_deletes
     item = d.items()[dw.doc_key(NOTES)]
     assert item["action"] == "scrub" and item["revisions"] == [1] and item["held"] is True
     [wait] = d.waits
-    assert wait["scope_type"] == speaker_derived.WAIT_SCRUB
+    assert wait["scope_type"] == waits_store.DERIVED_SCRUB
     assert wait["decision_keys"] == {NOTES: ["revision:1"]}
     assert not any(c.startswith("purge_revisions") for c in d.calls)
     assert run.counts["derived_scrubbed_document"] == 0

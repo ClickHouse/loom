@@ -342,9 +342,11 @@ server at `mcp_path`, and its operations, each written as a read mapping writes 
 operation: the call, the parameter schema, the kind (`query`, `get`, `status` or
 `search`), whose credential it is sent with, the columns of its rows and its bounds. The
 worker refuses to start on a profile whose origin is not `https://host[:port]` or whose
-`bearer_audience` is not an `https` URL, an operation over the other transport, an
-operation that admits more bytes than one read (`content_bytes`), or one past the read
-mapping's complexity budget.
+`bearer_audience` is not an `https` URL at that origin, an operation over the other
+transport, an operation whose HTTP request names a `result` that contradicts the
+operation's (`json` for a `text` operation, `text` for a `structured` one), an operation
+that admits more bytes than one read (`content_bytes`), or one past the read mapping's
+complexity budget.
 
 A profile holds no secret. A `service` operation is sent with the record its
 `service_records` names for the caller's organization: an operator's record owned by
@@ -356,6 +358,40 @@ that account, and its record must be the current one, owned by the person the gr
 names. A `none` operation reads no record and sends no credential. The profile's digest
 is the SHA-256 of its canonical JSON without `service_records`, so a record for one
 more organization changes no digest Loom approved.
+
+An upstream that takes its keys in named headers in place of a bearer token, sometimes
+two of them such as an API key and an application key, takes `service_headers` in
+place of `service_records`: one to four header names, each mapping each organization to
+the record whose token goes in that header. Each record is held to a service record's
+rules and is a `bearer` one for the profile's `bearer_audience`, which such a profile
+names. Every record is read before anything is sent, so a missing or refused one answers
+`denied`, an expired one `reconnect`, and nothing goes upstream. The request carries the
+headers and no `Authorization`, to the profile's origin alone and on no redirect, and a
+`401` to it is not sent again. The worker refuses a service header named as a credential
+header (`Authorization`, `Proxy-Authorization`, `Cookie`), as a header a request sets
+itself (`Host`, `User-Agent`, `Accept`, `Accept-Encoding`, `Content-Type`,
+`Content-Length`, `Transfer-Encoding`, `Mcp-Protocol-Version`, `Mcp-Session-Id`) or as
+one an operation's call names, in any spelling, since the token would replace that
+header or be replaced by it; and it refuses service headers beside service records or a
+credential block, which would leave whose credential a call sends to the order of the
+code. The digest holds the header names and leaves their records out: a record for one
+more organization changes no digest Loom approved, and a renamed header does.
+
+A record holds a token as it was written, so an upstream whose service credential is a
+short-lived token minted from a long-lived secret, such as an OAuth client's or a
+GitHub App's installation token, which lasts an hour, would be read for one token's life
+and then answer `reconnect`. Such a profile names a `credential` block in place of
+`service_records`, `service_headers` and `bearer_audience`, never beside them: the block a service profile
+takes ([client credentials](../guides/document-worker-as-a-service.md#client-credentials)),
+which names files and identifiers only and which the digest covers. Its `service`
+operations read no record. The worker keeps one `TokenSource` per profile digest in its
+memory, shared by every call, and sends that source as the operation's token: the token
+is minted before a call's first request and again before it expires, and once more when
+the origin answers `401`, the request then sent once again with the new token. A refused
+client, an unreadable file and a GitHub App grant that holds a permission beyond `read`
+answer `reconnect`. The token is the operator's for every organization the profile
+names, as a service profile's credential is; organizations that read with credentials of
+their own each take a service record.
 
 A request is checked in this order, and each refusal sends nothing upstream: the grant
 (`denied`), the SHA-256 of the body against the grant's (`400`), the profile and the
@@ -388,9 +424,9 @@ The rows of a result are its elements when it is a list, else the one value: at 
 JSON type is the column's type, and null otherwise. A `json` cell holds the compact JSON
 text of its value, whatever its type, so a string and the object its text spells stay
 apart; a JSON null leaves it null, as no value does. A `string` cell holds an object or a
-list as its compact JSON text. Such text past 4,096 characters leaves the cell null and
-the reply `truncated`. With no columns, a row holds the element's compact JSON text in
-one `json` column, `value`, null for a null element.
+list as its compact JSON text. The JSON text of a `json` or `string` cell past 4,096
+characters leaves the cell null and the reply `truncated`. With no columns, a row holds
+the element's compact JSON text in one `json` column, `value`, null for a null element.
 An upstream answer past `max_result_bytes`, or a tool call's answers past the slot's
 share, are `cut_off: bytes`; rows past the bound, or past what keeps the encoded reply
 within `max_result_bytes`, are dropped from the end and the reply says `truncated`.

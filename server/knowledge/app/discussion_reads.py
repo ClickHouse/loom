@@ -51,6 +51,9 @@ class ItemFacts:
     # The newest turn map's recording files: more than 1 for a meeting stopped and
     # started, 1 for one recording, 0 for chat, a Meet export or no map.
     recording_files: int
+    # The person keys of the newest turn map's participants; for matching a caller, never
+    # served.
+    participant_keys: frozenset[str] = frozenset()
 
 
 def _metadata(head: dict[str, Any]) -> dict[str, Any]:
@@ -73,6 +76,7 @@ def _facts(uri: str, head: dict[str, Any], turn: dict[str, Any] | None) -> ItemF
         recording_link=str(turn.get("recording_link") or ""),
         participant_emails=frozenset(str(e).lower() for e in turn.get("participant_emails") or ()),
         recording_files=int(turn.get("recording_files") or 0),
+        participant_keys=frozenset(str(k) for k in turn.get("person_keys") or ()),
     )
 
 

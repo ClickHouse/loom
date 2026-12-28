@@ -3,7 +3,9 @@ live block, written in one transaction and read by key (schemas/pg_migrations/
 083_working_memory.sql). A delete removes the row. ClickHouse holds none of these writes.
 
 A block has one row across its namespace and the namespace's derived shadow, where a block
-whose label names a namespace is stored (docs/architecture/labels.md, "Working memory").
+whose label names a namespace is stored (docs/architecture/labels.md, "Working memory"),
+but a person's kept block, which stands in the shadow beside the shared one under the
+namespace: a write or a delete spares the row its decision names (`Decided.spared`).
 A write takes the refusal locks of both names and of the block's user
 (`refusals.lock_postgres`, so an erasure running a page refuses it at once), then holds the
 block's row under its namespace locked from its read to its commit: concurrent writes to
@@ -75,17 +77,20 @@ _DELETE = f"DELETE FROM loom.working_memory WHERE {_NAMES_WHERE}"
 
 class Decided[T](NamedTuple):
     """A write's decision over the block's rows: `row`, stored under the name its
-    `namespace` holds (None: the block deleted under both names), after its label set
-    when `new_set` (a set the label state may lack, stored in the row's transaction so
-    the two commit together, with the item set it carries and that set's size, `items`),
-    and `out`, what else its caller takes from it. `write` sets `set_stored`: whether it
-    stored that set or made it live again."""
+    `namespace` holds (None: the block deleted), after its label set when `new_set` (a set
+    the label state may lack, stored in the row's transaction so the two commit together,
+    with the item set it carries and that set's size, `items`), and `out`, what else its
+    caller takes from it. `spared` names the block's names whose committed row stays as it
+    was: a person's kept row beside the shared one, or the shared one beside a kept row;
+    the block's row under every other name than `row`'s is deleted. `write` sets
+    `set_stored`: whether it stored that set or made it live again."""
 
     row: dict[str, Any] | None
     out: T
     new_set: bool = False
     items: tuple[int, int] = (0, 0)
     set_stored: bool = False
+    spared: tuple[str, ...] = ()
 
 
 # A write's decision from the block's committed rows under its namespace and its shadow
@@ -129,10 +134,11 @@ async def write[T](
 ) -> Decided[T]:
     """Write the block in one transaction from its committed rows under both names:
     `decide(rows)`, then its row stored under its name and the block deleted under the
-    other, or with no row the block deleted under both. Returns the decision. A
-    write whose commit's answer was lost raises `pg.PostgresUnavailableError` with
-    `outcome_unknown`; every other failure wrote nothing. The content is checked for what
-    Postgres cannot store before the row."""
+    other, or with no row the block deleted under both, but under a name the decision
+    spares (`Decided.spared`). Returns the decision. A write whose commit's answer was
+    lost raises `pg.PostgresUnavailableError` with `outcome_unknown`; every other failure
+    wrote nothing. The content is checked for what Postgres cannot store before the
+    row."""
     key = _key(identity, block_key)
     names = _names(identity)
     async with pg.transaction() as conn:
@@ -143,7 +149,9 @@ async def write[T](
         decided = decide(rows)
         row = decided.row
         if row is None:
-            await conn.execute(_DELETE, *_identity_args(identity, names), block_key)
+            # A spared name holds a committed row, so the placeholder is never under it.
+            gone = [n for n in names if n not in decided.spared]
+            await conn.execute(_DELETE, *_identity_args(identity, gone), block_key)
             return decided
         if pg.unstorable(row["content"]):
             raise ValidationError(
@@ -169,9 +177,10 @@ async def write[T](
             )
             decided = decided._replace(set_stored=stored_set)
         await conn.execute(_PUT, *_put_args(identity, block_key, row))
-        # The placeholder or a row under the other name: the block keeps one row.
-        others = [n for n in names if n != home]
-        if home != names[0] or any(r["namespace"] in others for r in rows):
+        # The placeholder or a row under the other name: the block keeps one row, but where
+        # the decision spares one, which holds a committed row and so no placeholder.
+        others = [n for n in names if n != home and n not in decided.spared]
+        if others and (home != names[0] or any(r["namespace"] in others for r in rows)):
             await _drop_other(conn, identity, others, block_key)
     return decided
 
@@ -205,12 +214,14 @@ def _put_args(identity: Mapping[str, Any], block_key: str, row: Mapping[str, Any
 
 async def heads(identity: Mapping[str, Any], block_key: str) -> list[dict[str, Any]]:
     """The block's rows under its namespace and the namespace's derived shadow, with their
-    label columns, for the request's label scope to split (`labels.pair_of`); none for a
-    missing block or a key no row can hold."""
+    label columns and entries, for the request's label scope to split
+    (`labels.pair_versions`, whose kept side is served to the person its entries name); none
+    for a missing block or a key no row can hold."""
     if unstorable_key(identity, block_key):
         return []
     rows = await pg.fetch(
-        f"SELECT block_key, content, char_limit, version, created_at, updated_at, {_LABEL} "
+        "SELECT block_key, content, char_limit, version, created_at, updated_at, "
+        f"input_namespaces, {_LABEL} "
         f"FROM loom.working_memory WHERE {_NAMES_WHERE}",
         *_identity_args(identity, _names(identity)),
         block_key,

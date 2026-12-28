@@ -27,6 +27,12 @@ class Turn(BaseModel):
         description="Who wrote the turn: person, bot (an integration, app or webhook account) or "
         "agent; '' when unknown, as for a meeting.",
     )
+    turn_kind: Literal["message", "event"] = Field(
+        default="message",
+        description="message for a comment, a chat message or a spoken turn; event for a "
+        "tracker's field change, whose text names the field, its old and new value and who "
+        "changed it, under the History line after an issue's comments.",
+    )
     offset_start_ms: int | None = Field(
         default=None,
         description="Milliseconds from the start of the recording file the turn is in "

@@ -99,6 +99,8 @@ ROWS = [
     _row("open-bo", [_owner(BO[0])], said=None),
     _row("superseded", [_owner(ANN[0])], status="superseded"),
     _row("rejected", [_owner(ANN[0])], status="rejected"),
+    # Served, but waiting on its conflict: the review queue lists no conflicted decision.
+    _row("conflicted", [_owner(ANN[0])], status="conflicted"),
     _row("deleted", [_owner(ANN[0])], tombstoned=True),
     _row("known", [_owner(ANN[0]), OUTCOME_KNOWN_TAG]),
     _row("expired", [_owner(ANN[0])], expires="2026-01-10 00:00:00"),
@@ -127,14 +129,15 @@ OWNERS = {**{_owner(k): 1 for k in ANN}, _owner(BO[0]): 2}
 async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the_org(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a decision that is no longer open counts (replaced, rejected, deleted,
-    with a known outcome, expired, past its stated validity, not a decision, or owned by a
-    tag its newest version dropped), when a person holding two keys counts one decision twice, when a same-key
-    row of another writer clears the row it restates, when the oldest decision is not
-    named by its key, id and whole writer, when another namespace counts in the
-    namespace's read, when the rows of its derived shadow the request reads are not
-    counted in the person's one entry for the namespace, or when the org's read does not
-    count each namespace apart or counts an internal namespace or another org."""
+    """Fails when a decision that is not open counts (replaced, rejected, conflicted,
+    deleted, with a known outcome, expired, past its stated validity, not a decision, or
+    owned by a tag its newest version dropped), when a person holding two keys counts one
+    decision twice, when a same-key row of another writer clears the row it restates,
+    when the oldest decision is not named by its key, id and whole writer, when another
+    namespace counts in the namespace's read, when the rows of its derived shadow the
+    request reads are not counted in the person's one entry for the namespace, or when
+    the org's read does not count each namespace apart or counts an internal namespace or
+    another org."""
 
     async def scope(org: str, targets: Any) -> LabelScope:
         return LabelScope(targets=targets, shadows={"n~derived": (7,)} if targets else {})

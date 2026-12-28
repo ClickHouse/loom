@@ -148,6 +148,9 @@ var parityCalls = map[string]parityCall{
 	"live.source.list": typedCall(func(ctx context.Context, c *Client, in LiveSourceListInput) (*LiveSourceListOutput, error) {
 		return c.Live.SourceList(ctx, WithInput(in))
 	}),
+	"memory.chain": typedCall(func(ctx context.Context, c *Client, in MemoryChainInput) (*MemoryChainOutput, error) {
+		return c.Memory.Chain(ctx, in.MemoryKey, WithInput(in))
+	}),
 	"memory.history": typedCall(func(ctx context.Context, c *Client, in MemoryHistoryInput) (*MemoryHistoryOutput, error) {
 		return c.Memory.History(ctx, in.MemoryKey, WithInput(in))
 	}),

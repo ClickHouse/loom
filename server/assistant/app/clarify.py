@@ -15,6 +15,7 @@ from typing import Any, Final
 from pydantic import ValidationError
 
 from server.assistant.api.models import Clarification
+from server.operations.base import strip_titles
 
 CLARIFY_TOOL: Final = "loom_clarify"
 DESCRIPTION: Final = (
@@ -39,14 +40,16 @@ def _sorted(value: Any) -> Any:
 
 
 # One constant, so the tool is sent byte for byte the same on every turn of every answer
-# that offers it; it holds no setting, so none moves the provider's cached prefix.
+# that offers it; it holds no setting, so none moves the provider's cached prefix. Its
+# schema holds no `title` pydantic generates, as an op tool's holds none
+# (`Tools.descriptors`).
 _DESCRIPTOR: Final[dict[str, Any]] = _sorted(
     {
         "type": "function",
         "function": {
             "name": CLARIFY_TOOL,
             "description": DESCRIPTION,
-            "parameters": Clarification.model_json_schema(),
+            "parameters": strip_titles(Clarification.model_json_schema()),
         },
     }
 )

@@ -59,8 +59,8 @@ def _on(monkeypatch: pytest.MonkeyPatch):
 def _cached(*rows: dict[str, Any]) -> None:
     """The org's state as this process last read it, of both memory indexes: they keep
     one state table."""
-    state = index_state._State(list(rows), frozenset(), 0)
     for spec in MEMORY_SPECS:
+        state = index_state._State(spec, list(rows), frozenset(), 0)
         index_state._cache[(spec, "o")] = (math.inf, state)
 
 

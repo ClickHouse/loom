@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 
+from server.core.naming import not_reserved_sql
 from server.insights.app.reads import DEFAULT_WINDOW
 from server.insights.store import receipts
 from server.insights.store.receipts import ReadsScope
@@ -44,8 +45,7 @@ SINCE, UNTIL = datetime(2026, 10, 12, tzinfo=UTC), datetime(2026, 11, 21, tzinfo
 PERSON = "x@example.com"
 # A platform admin's org-level view: both stores.
 PLATFORM = ReadsScope(
-    " AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')"
-    " AND namespace NOT IN {ns_hidden:Array(String)}",
+    f" AND {not_reserved_sql()} AND namespace NOT IN {{ns_hidden:Array(String)}}",
     {"ns_hidden": ["r1"]},
     private=True,
 )

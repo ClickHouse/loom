@@ -18,8 +18,13 @@ hash and the command that applies it; --confirm HASH applies it. A selection tha
 since the dry run is refused: run --dry-run again. Each namespace dropped needs its
 declassify role.
 
---json prints the operation's answer. Exit 0 on an answer, 1 when the server refuses, 2 on
-a usage error.
+--json prints the operation's answer. An answer without a field the command sent prints
+nothing on standard output: standard error gets `not applied by this server: <field>; try
+again after the upgrade`, or, for a --confirm that rewrote rows or marked a run reviewed,
+whose write stands, `...; the server stored the call without it`.
+
+Exit 0 on an answer, 1 when the server refuses or answers without a field sent, 2 on a
+usage error.
 """  # noqa: E501 — the usage line is the command as typed
 
 from __future__ import annotations
@@ -174,14 +179,20 @@ def render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     count = int(answer.get("count") or 0)
     if not answer.get("dry_run"):
         if args.reviewed:
-            return [f"marked {count} Declared complete writes of run {_line(args.run)} reviewed"]
+            # A review marks a bounded number of writes, the oldest first, and none of the
+            # last minute: the answer does not say whether it left any.
+            return [
+                f"marked {count} Declared complete writes of run {_line(args.run)} reviewed",
+                "writes past the review's bound or from the last minute wait for the next "
+                "review: run --dry-run again to see them",
+            ]
         moved = int(answer.get("moved_to_target") or 0)
         done = int(answer.get("declassified") or 0)
         lines = [f"declassified {done} of {count} rows ({moved} moved to the target)"]
         if done < count:
             lines.append(
-                f"{count - done} rows changed since the selection was read and were left as "
-                "they were: run --dry-run again"
+                f"{count - done} rows changed since the selection was read, or another write "
+                "held them, and were left as they were: run --dry-run again"
             )
         return lines
     lines = [f"{count} Declared complete writes of this run" if args.reviewed else f"{count} rows"]
@@ -211,7 +222,9 @@ async def _call(args: argparse.Namespace, base_url: str | None, request: dict[st
 def run_declassify(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom compliance declassify`; a refusal prints `loom compliance: <code>:
     <message>` on standard error and exits 1, a stale preview the line that says to run
-    --dry-run again."""
+    --dry-run again. An answer that names a field of the request in `ignored_args` prints
+    the not-applied line alone and exits 1: the transport checks only `audience` of this
+    op (`APPLIED_FIELDS`), and a preview made without a field is not the one asked for."""
     try:
         request = body(args)
     except ValueError as e:
@@ -225,6 +238,16 @@ def run_declassify(args: argparse.Namespace, base_url: str | None) -> int:
         else:
             print(f"loom compliance: {e.code}: {e.detail.get('message') or e}", file=sys.stderr)
         return 1
+    # A confirm that rewrote rows, or a review the server read, which writes its audit row,
+    # stood without the field, so its line never asks for the write again. A dry run, a
+    # confirm that rewrote no row, and a review on a server that did not read `reviewed`,
+    # which recorded no review, stored nothing.
+    missed = cli_output.unapplied(answer, request)
+    wrote = (args.reviewed and "reviewed" not in missed) or int(answer.get("declassified") or 0) > 0
+    stood = answer.get("dry_run") is False and wrote
+    then = cli_output.stored_without(missed) if stood else cli_output.THEN_RETRY
+    if (code := cli_output.refuse_unapplied(answer, request, then=then)) is not None:
+        return code
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:

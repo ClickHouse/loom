@@ -30,7 +30,7 @@ from loom.file_selection import (
     preview_request,
     shortlist,
 )
-from loom.file_sources import DeferredSources, SourceCatalog
+from loom.file_sources import DeferredSources, SourceCatalog, check_classes
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
 
 if TYPE_CHECKING:
@@ -152,7 +152,8 @@ class CodeClient:
         """Fetch declaration owners once for repeated questions about a small repository.
 
         Restrict suggestions to one directory (for example, src/) or extension (.go).
-        With `include_links`, ask for observed calls and base types between files.
+        With `include_links`, ask for observed calls, base types between files
+        and scoped JavaScript and TypeScript functions.
         Returns None for an incomplete or stale listing. Use file_selection for a
         single question or whenever the catalog has no clear suggestion.
         """
@@ -179,8 +180,8 @@ class CodeClient:
         ambiguity or a question, inspect the returned search preview before
         selecting files. For quick triage, shortlist suggests files where the
         query and rank agree. A suggestion can miss other relevant files.
-        Pass sources from the same checkout and reader to check for a pair of
-        files when the question describes two stages. The source stays local.
+        Pass sources from the same checkout and reader to check one behavior
+        or two stages against local code. The source stays local.
         A deferred reader runs in a worker thread only for an eligible preview.
         Keep both replies for their trace IDs. A definition
         is an index location, not verification of the current working tree.
@@ -203,11 +204,13 @@ class CodeClient:
             "/v1/code.search", {**scope, **preview_request(query)}
         )
         paths = shortlist(query, namespace, preview)
-        if not paths and sources is not None:
+        if sources is not None and (
+            not paths or check_classes(sources, query, scope["org"], namespace, preview, paths)
+        ):
             if isinstance(sources, DeferredSources):
-                paths = await sources._preview_pair(query, scope["org"], namespace, preview)
+                paths = await sources._check_preview(query, scope["org"], namespace, preview)
             else:
-                paths = sources._preview_pair(query, scope["org"], namespace, preview)
+                paths = sources._check_preview(query, scope["org"], namespace, preview)
         return FileSelection(None, definition, preview, paths)
 
     async def pointer_block(

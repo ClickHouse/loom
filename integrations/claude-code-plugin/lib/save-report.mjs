@@ -12,7 +12,8 @@
 //                                           the person's own memories alone; unlisted:
 //                                           such rows the list did not return
 //   failed  {id, reason, denied?, at}       a save the server refused (denied: a 401
-//                                           or 403) or was never reached
+//                                           or a 403 other than review_required) or
+//                                           was never reached
 //   unknown {id, at}                        a save whose outcome could not be learned
 //   brief   {id, key, text, at}             a workstream the session now continues: its
 //                                           brief for the agent (lib/switch-actions.mjs)
@@ -137,20 +138,39 @@ function titleOf(entry) {
   return { t: chars.length > TITLE_CHARS ? `${chars.slice(0, TITLE_CHARS).join("")}…` : chars.join(""), scope };
 }
 
-/** The keys of the rows a write's answer `body` says were kept in the person's own
- *  memories alone (`withheld.kept_in`): its written rows', else the answer's own. */
+const keptIn = (row) => row?.withheld?.kept_in;
+
+/** The rows a write's answer `body` says were kept in the person's own memories
+ *  alone (`withheld.kept_in`): its written rows, else the answer itself. */
+function keptRows(body) {
+  const rows = (Array.isArray(body?.written) ? body.written : []).filter(keptIn);
+  return rows.length ? rows : [body].filter(keptIn);
+}
+
+/** The keys of the rows keptRows finds in a write's answer `body`. */
 export function asideKeys(body) {
-  const keptAside = (row) => Boolean(row?.withheld?.kept_in);
-  const rows = (Array.isArray(body?.written) ? body.written : []).filter(keptAside);
-  return (rows.length ? rows : [body].filter(keptAside)).map(keyOf);
+  return keptRows(body).map(keyOf);
+}
+
+/** Each {namespace, user_id} the `withheld.kept_in` of keptRows names in a write's
+ *  answer `body`, once. */
+export function keptHomes(body) {
+  const homes = new Map();
+  for (const { namespace, user_id } of keptRows(body).map(keptIn)) {
+    if (typeof namespace === "string" && typeof user_id === "string") {
+      homes.set(JSON.stringify([namespace, user_id]), { namespace, user_id });
+    }
+  }
+  return [...homes.values()];
 }
 
 /** A done event's fields for the memory.list `entries` of a save's rows:
  *  the rows kept and those held for review (`status: "proposed"`), and the
- *  first kept rows' titles and keys. Of the rows the write kept in the person's
- *  own memories alone (`aside`, asideKeys'), `aside` counts the kept rows listed
- *  and `unlisted` those the list did not return at all, which a list that reads
- *  no per-item rows leaves out; one held for review counts as held alone. */
+ *  first kept rows' titles and keys. The `aside` argument holds the keys of the
+ *  rows the write kept in the person's own memories alone (asideKeys). The
+ *  event's `aside` counts those the list returned as kept, and `unlisted` those
+ *  it did not return at all, which a list that reads no per-item rows leaves
+ *  out; one held for review counts as held alone. */
 export function keptOf(entries, aside = []) {
   const kept = entries.filter((e) => e?.status !== "proposed");
   const keptKeys = new Set(kept.map(keyOf));
@@ -205,7 +225,7 @@ const UNCONFIRMED_LINE =
   'Loom could not confirm what your save kept. Search for it, or type loom: save "<sentence>" to keep the key point as written.';
 export const failedLine = (reason) =>
   `Loom: the save failed (${reason}). Loom tries those turns again at this session's next capture; type loom: save to retry now.`;
-// A 401 or 403 fails again, so no retry is promised.
+// A 401, or a 403 other than review_required, fails again, so no retry is promised.
 const deniedLine = (reason) => `Loom: the save failed (${reason}); this token cannot save here, so nothing was kept.`;
 
 const DREW = "content not every reader here may see";

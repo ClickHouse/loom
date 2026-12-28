@@ -110,13 +110,14 @@ class HttpBinder:
         # a tool call is no request: either is a defect, refused.
         if not isinstance(call, HttpCall) or (call.method == "POST" and not call.read_post):
             raise ReaderError("tool_not_allowed")
-        target = request_target(call, values, marker)
         if link:
             # A next page the upstream named, which the walk resolved against the page
             # that named it: a page of the origin, never another.
             target = self._origin.path_of(link) or ""
             if not target:
                 raise ReaderError("protocol")
+        else:
+            target = request_target(call, values, marker)
         headers = request_headers(call)
         headers.update(self._asked)
         answer = await self._origin.request(

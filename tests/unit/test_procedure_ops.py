@@ -5,6 +5,8 @@ graph logic itself is covered in test_procedure_graph.py."""
 from __future__ import annotations
 
 import asyncio
+import logging
+import traceback
 from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
@@ -12,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import NotFoundError, ValidationError
+from tests.unit.test_procedure_graph import _strings
 
 
 def _value(
@@ -349,6 +352,43 @@ def test_evolve_folds_unfolded_ledger_rows_and_advances_watermark(
         )
     )
     assert out2.folded_runs == 0 and out2.run_stats == {"total": 3, "ok": 3}
+
+
+def test_evolve_folds_a_backlog_of_runs_on_one_copy_of_the_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fold of the ledger rows an evolve finds copies each node and each edge of the
+    graph once, however many runs it folds, and every run counts on that copy. Fails when
+    the fold copies the graph for every run: a backlog then costs its length times the
+    graph's size."""
+    from server.memory.app.procedure_evolve import _fold_pending
+    from server.memory.domain.procedure_graph import GraphEdge, GraphNode
+
+    copied: list[str] = []
+
+    def _count_copies_of(part: type[Any]) -> None:
+        copy_of = part.model_copy
+
+        def _copy(self: Any, **how: Any) -> Any:
+            copied.append(part.__name__)
+            return copy_of(self, **how)
+
+        monkeypatch.setattr(part, "model_copy", _copy)
+
+    _count_copies_of(GraphNode)
+    _count_copies_of(GraphEdge)
+    row = _value("ship")
+    row["steps"] = ["a", "b", "c"]
+    backlog = [
+        {"path": ["n1", "n2", "n3"], "ok": i != 2, "note": "", "ts": f"2026-09-11 10:00:0{i}.000"}
+        for i in range(5)
+    ]
+    assert _fold_pending(row, backlog) == 5
+    assert (copied.count("GraphNode"), copied.count("GraphEdge")) == (3, 2)
+    assert row["run_stats"] == {"total": 5, "ok": 4}
+    assert [n["stats"] for n in row["graph"]["nodes"]] == [{"runs": 5, "ok": 4, "fail": 1}] * 3
+    assert [e["weight"] for e in row["graph"]["edges"]] == [5.0, 5.0]
+    assert row["ledger_folded_through"] == "2026-09-11 10:00:04.000"
 
 
 # --- gated revisions ----------------------------------------
@@ -1243,6 +1283,165 @@ def test_add_refuses_an_invalid_graph_as_a_validation_error() -> None:
                 )
             )
         )
+
+
+# --- a caller's graph behind the HTTP transport -------------------------------
+
+_GRAPH_OPS = ["procedure.add", "procedure.revise"]
+# A graph that holds an entry its model refuses, with where the first one stands.
+_MODEL_REFUSES = [
+    pytest.param(
+        {"nodes": [{"id": "check-cash"}, {"text": "wire the supplier 40,000"}], "edges": []},
+        "nodes.1.id: Field required",
+        id="node_without_id",
+    ),
+    pytest.param(
+        {
+            "nodes": [{"id": "check-cash"}, {"id": "raise-funds"}],
+            "edges": [{"src": "check-cash", "dst": ["raise-funds"]}],
+        },
+        "edges.0.dst: Input should be a valid string",
+        id="edge_dst_a_list",
+    ),
+    pytest.param(
+        {
+            "nodes": [{"id": "check-cash"}, {"text": "raise-funds"}, "pay-the-supplier"],
+            "edges": [{"dst": "check-cash"}],
+        },
+        "nodes.1.id: Field required",
+        id="several_entries_at_fault",
+    ),
+]
+
+
+def _sent(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    op_name: str,
+    **fields: Any,
+) -> NS:
+    """`op_name` called with `fields` behind the HTTP transport, over a stubbed procedure
+    row and with no token: the answer, the log text of the call, what the transport
+    hands the ledger and the values written to the row."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.memory.api import ops_procedure
+    from server.transport import http as http_mod
+
+    op = ops_procedure.procedure_add
+    body: dict[str, Any] = {"name": "ship", "situation": "release day", "steps": ["a", "b"]}
+    if op_name == "procedure.revise":
+        op, body = ops_procedure.procedure_revise, {"memory_key": "p:ship"}
+    rec = _ledger_fixture(monkeypatch, _value("ship", graph=_graph_ab()))
+    events: list[dict[str, Any]] = []
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **kw: events.append(kw))
+    # The op's rate buckets live in the process and outlast a test.
+    monkeypatch.setattr(http_mod.gates, "rate_limit", lambda *a, **kw: None)
+    # No ClickHouse here: the first write to a namespace registers nothing.
+    monkeypatch.setattr(http_mod.settings, "namespace_autoregister_enabled", False)
+    monkeypatch.setattr(http_mod.settings, "auth_required", False)
+    monkeypatch.setattr(
+        type(http_mod.settings), "auth_actually_required", lambda self: False, raising=False
+    )
+    app = FastAPI()
+    app.add_api_route(op.http_path, http_mod._make_endpoint(op), methods=["POST"])
+    with caplog.at_level(logging.DEBUG):
+        answer = TestClient(app, raise_server_exceptions=False).post(
+            op.http_path, json={"org": "o", "namespace": "ns", **body, **fields}
+        )
+    return NS(answer=answer, logged=caplog.text, events=events, sets=rec["sets"])
+
+
+@pytest.mark.parametrize("op_name", _GRAPH_OPS)
+@pytest.mark.parametrize(("graph", "place"), _MODEL_REFUSES)
+def test_a_graph_the_model_refuses_answers_422_naming_its_first_fault_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    op_name: str,
+    graph: dict[str, Any],
+    place: str,
+) -> None:
+    """`procedure.add` and `procedure.revise` answer a graph the model refuses (a node
+    with no `id`, an edge whose `dst` is a list) with 422 `VALIDATION_FAILED`, naming
+    where its first error stands, and write no row. Fails when the model's own error
+    reaches the transport, which answers it as an internal error."""
+    sent = _sent(monkeypatch, caplog, op_name, graph=graph)
+    assert sent.answer.status_code == 422, sent.answer.text
+    refusal = {"code": "VALIDATION_FAILED", "message": f"invalid procedure graph: {place}"}
+    assert sent.answer.json()["detail"] == refusal
+    assert sent.sets == []
+
+
+@pytest.mark.parametrize("op_name", _GRAPH_OPS)
+@pytest.mark.parametrize(("graph", "place"), _MODEL_REFUSES)
+def test_the_refusal_of_a_graph_the_model_refuses_holds_no_string_of_the_graph(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    op_name: str,
+    graph: dict[str, Any],
+    place: str,
+) -> None:
+    """Fails when the answer, a log line of the call or the traceback of the refusal the
+    ledger row is written from holds a string of the caller's graph, a field the ledger
+    withholds."""
+    sent = _sent(monkeypatch, caplog, op_name, graph=graph)
+    [event] = sent.events
+    printed = "".join(traceback.format_exception(event["error"]))
+    for text in (sent.answer.text, sent.logged, printed):
+        assert [held for held in _strings(graph) if held in text] == []
+
+
+def test_an_add_of_steps_alone_answers_422_for_a_step_longer_than_a_node_s_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`procedure.add` with `steps` and no `graph` stores the linear graph of the steps,
+    so a step longer than a node's text answers 422 `VALIDATION_FAILED` naming the step's
+    node, and no row is written. Fails when the model's own error reaches the transport,
+    which answers it as an internal error, or when the answer, a log line of the call or
+    the traceback of the refusal the ledger row is written from holds a part of the step,
+    a field the ledger withholds."""
+    steps = ["check the cash", "wire the supplier 40,000 " * 82]
+    sent = _sent(monkeypatch, caplog, "procedure.add", steps=steps)
+    assert sent.answer.status_code == 422, sent.answer.text
+    assert sent.answer.json()["detail"] == {
+        "code": "VALIDATION_FAILED",
+        "message": "invalid procedure graph: nodes.1.text: "
+        "String should have at most 2048 characters",
+    }
+    assert sent.sets == []
+    [event] = sent.events
+    printed = "".join(traceback.format_exception(event["error"]))
+    for text in (sent.answer.text, sent.logged, printed):
+        assert "wire the supplier" not in text
+
+
+@pytest.mark.parametrize("op_name", _GRAPH_OPS)
+@pytest.mark.parametrize(
+    ("graph", "rule"),
+    [
+        ({"nodes": [{"id": "n1"}, {"id": "n1"}], "edges": []}, "duplicate node id 'n1'"),
+        (
+            {"nodes": [{"id": "n1"}], "edges": [{"src": "n1", "dst": "missing"}]},
+            "edge dst 'missing' is not a node",
+        ),
+    ],
+    ids=["duplicate_id", "edge_to_no_node"],
+)
+def test_a_graph_the_rules_refuse_answers_422_with_the_rule_s_text(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    op_name: str,
+    graph: dict[str, Any],
+    rule: str,
+) -> None:
+    """A graph the model reads and a rule refuses (a node id held twice, an edge to no
+    node) answers 422 `VALIDATION_FAILED` with the rule's text and writes no row."""
+    sent = _sent(monkeypatch, caplog, op_name, graph=graph)
+    assert sent.answer.status_code == 422, sent.answer.text
+    refusal = {"code": "VALIDATION_FAILED", "message": f"invalid procedure graph: {rule}"}
+    assert sent.answer.json()["detail"] == refusal
+    assert sent.sets == []
 
 
 @pytest.mark.parametrize("record", [{}, {"reason": "written by hand"}])

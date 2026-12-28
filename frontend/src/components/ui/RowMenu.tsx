@@ -1,10 +1,10 @@
-import { useId, useRef } from "react";
+import { useId } from "react";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { GatedItem, menuReasons } from "./GatedItem";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
-import { focusGivenBack } from "../../lib/place";
 import { IconButton } from "../IconButton";
 import { MenuTrigger } from "./Menu";
+import { useMenuFocusReturn } from "./useMenuFocusReturn";
 
 export interface RowMenuItem {
   label: string;
@@ -28,6 +28,9 @@ export interface RowMenuProps {
   tabIndex?: number;
   /** Called as the menu opens: an item that needs a read before it is offered asks here. */
   onOpen?: () => void;
+  /** What the row's action is waiting for ("Checking reach…"): the trigger is `aria-busy`
+   *  and named by it until the wait ends. */
+  busy?: string;
 }
 
 /**
@@ -40,12 +43,10 @@ export interface RowMenuProps {
  * closing menu gives back opens no tooltip: the person just used the button, and the
  * tooltip would cover the control beside it.
  */
-export function RowMenu({ name, items, tabIndex, onOpen }: RowMenuProps) {
+export function RowMenu({ name, items, tabIndex, onOpen, busy }: RowMenuProps) {
   const label = `Actions for ${name}`;
   const prefix = useId();
-  // Set while Radix gives the focus back (synchronously, in its own close handler, unless
-  // the person clicked outside): the trigger's focus then skips the tooltip's open.
-  const givingBack = useRef(false);
+  const { onTriggerFocus, onCloseAutoFocus } = useMenuFocusReturn();
   const { idOf, lines } = menuReasons(
     items.map((i) => i.reason),
     prefix,
@@ -56,29 +57,16 @@ export function RowMenu({ name, items, tabIndex, onOpen }: RowMenuProps) {
         {/* The default 32 px size, as Click UI's Table row actions. */}
         <IconButton
           icon="dots-vertical"
-          label={label}
+          label={busy ?? label}
+          aria-busy={busy ? true : undefined}
           tooltip="More actions"
           tabIndex={tabIndex}
           className="list-row-control"
-          onFocus={(event) => {
-            // Radix's tooltip skips a focus marked as handled: the one the closing menu gives
-            // back, and the one a closing dialog gives back when an item of the menu opened it.
-            if (givingBack.current || focusGivenBack()) event.preventDefault();
-          }}
+          onFocus={onTriggerFocus}
         />
       </MenuTrigger>
       {/* Radix names the menu after its trigger; the label names it instead. */}
-      <Dropdown.Content
-        align="end"
-        aria-label={label}
-        aria-labelledby={undefined}
-        onCloseAutoFocus={() => {
-          givingBack.current = true;
-          queueMicrotask(() => {
-            givingBack.current = false;
-          });
-        }}
-      >
+      <Dropdown.Content align="end" aria-label={label} aria-labelledby={undefined} onCloseAutoFocus={onCloseAutoFocus}>
         {items.map((item) => (
           <GatedItem
             key={item.label}

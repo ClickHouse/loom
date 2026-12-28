@@ -38,10 +38,12 @@ trusted caller acting for a person by attribution) a read also leaves out person
 collections, rows of one user, mirrored documents and live reads of a connected account.
 
 A bot registered to require an audience (`require_audience`) reads content only under
-one: a content read that names none is refused before anything is read for it. A bot
-registered to read as people with their consent may read for a person before they
-consent, with its own token under the person's audience: the reply's coverage then says
-`delegation: absent` (`coverage_delegation`).
+one: a content read that names none is refused before anything is read for it. A public
+client on a person's device reads for no other person: a person audience naming anyone
+but the person who signed in to it is refused. A bot registered to read as people with
+their consent may read for a person before they consent, with its own token under the
+person's audience: the reply's coverage then says `delegation: absent`
+(`coverage_delegation`).
 
 Nothing outside a request binds a reach, so a worker never narrows.
 """
@@ -125,6 +127,12 @@ _PINNED_REFUSED = (
 _PINNED_REFUSED_NO_PERSON = (
     "an audience-scoped read serves shared rows only, and this token reads one user's rows "
     "as no person: send it without an audience"
+)
+# A public client's refusal of a person audience but the person who signed in to it: an
+# answer for another person's reach would tell the device what that person reads.
+_PUBLIC_CLIENT_REFUSED = (
+    "a client on a person's device reads only for the person who signed in to it: send "
+    "user:<that person>, a group, everyone, public or no audience"
 )
 
 
@@ -322,7 +330,10 @@ async def resolve(
     the server resolves for reads of its own, which answer no request). A bot registered to
     require an audience whose request names none by field, header or claim is refused 400
     `audience_required` (`AudienceRequiredError`), which the caller counts in
-    `loom.auth.refusals`."""
+    `loom.auth.refusals`. A public client's token, which reads as the person who signed in
+    to the client, is refused 403 `audience_not_permitted` under a person audience that
+    resolves to anyone else: an answer bounded by another person's reach would tell the
+    device what that person reads. Its other audiences narrow it as any caller's."""
     quiet = _METERED.set(metered and _METERED.get())
     try:
         return await _resolve(auth, org, field, header, content=content, pinned=pinned)
@@ -374,7 +385,15 @@ async def _resolve(
     if pinned and not _names_the_caller(base, requested):
         words = _PINNED_REFUSED if _reads_as_a_person(base) else _PINNED_REFUSED_NO_PERSON
         raise _refused(AuthInsufficientError(words, reason="audience_user_rows"))
-    return await _resolved(base, requested)
+    resolved = await _resolved(base, requested)
+    if resolved.mode == "delegated" and resolved.audience.kind == "user" and resolved.narrowed:
+        from server.auth import bot_flags
+
+        if await bot_flags.is_public_client(org, resolved.bot):
+            raise _refused(
+                AuthInsufficientError(_PUBLIC_CLIENT_REFUSED, reason="audience_not_permitted")
+            )
+    return resolved
 
 
 def _reads_as_a_person(base: Reach) -> bool:
@@ -668,21 +687,25 @@ async def _person_reach(org: str, handle: str) -> set[str]:
     collections they, their groups (none past `knowledge_identity_max_groups_per_reader`),
     everyone and the public principal read, and the repositories whose audience grants
     name one of their groups or the public principal: a person reads what each audience
-    they belong to reads."""
+    they belong to reads. `handle` is an account, read under its own spellings
+    (`aliases.account_spellings`), whose direct grants are read under the subjects the
+    gate reads an account's by (`aliases.account_grant_subjects`): a row under `public`
+    is the public principal's, whatever the handle."""
     from server.auth import aliases, sharing
     from server.auth.directory import directory
     from server.core import grant_cache
     from server.settings import settings
 
-    spellings = await aliases.verified_spellings(org, handle)
+    spellings = await aliases.account_spellings(org, handle, fresh=True)
     groups = sorted({g for s in spellings for g in await sharing.groups_of(org, s)})
     if len(groups) > settings.knowledge_identity_max_groups_per_reader:
         _tick("groups_capped")
         groups = []
     found = await sharing.audience_collections(org, [*spellings, *groups, EVERYONE, PUBLIC])
-    for ns, rank in (await grant_cache.grant_map(org, handle)).ranks.items():
-        if rank > 0 and ns and not sharing.collection_kind(ns):
-            found.add(ns)
+    for subject in await aliases.account_grant_subjects(org, handle, tied=spellings):
+        for ns, rank in (await grant_cache.grant_map(org, subject)).ranks.items():
+            if rank > 0 and ns and not sharing.collection_kind(ns):
+                found.add(ns)
     found |= await directory().audience_granted(org, [*groups, PUBLIC])
     return found
 
@@ -704,16 +727,19 @@ def note_unlisted() -> None:
         held.unlisted = True
 
 
-# Marks partial the count open around this read of what the audience withheld
+# Marks the count open around this read of what the audience withheld
 # (`counting_uncounted`); None outside one.
-_UNCOUNTED: ContextVar[Callable[[], None] | None] = ContextVar("loom_reach_uncounted", default=None)
+_UNCOUNTED: ContextVar[Callable[[frozenset[str]], None] | None] = ContextVar(
+    "loom_reach_uncounted", default=None
+)
 
 
 @contextmanager
-def counting_uncounted(mark: Callable[[], None]) -> Iterator[None]:
-    """Call `mark` for each `note_uncounted` of a read inside the block, in the tasks it
-    starts too: the reads of one answer's leg, which count what the audience withheld
-    from them (`coverage_tally.collect`). An inner block marks its own count alone."""
+def counting_uncounted(mark: Callable[[frozenset[str]], None]) -> Iterator[None]:
+    """Call `mark` with the shadows of each `note_uncounted` of a read inside the block, in
+    the tasks it starts too: the reads of one answer's leg, which count what the audience
+    withheld from them (`coverage_tally.collect`). An inner block marks its own count
+    alone."""
     token = _UNCOUNTED.set(mark)
     try:
         yield
@@ -721,13 +747,16 @@ def counting_uncounted(mark: Callable[[], None]) -> Iterator[None]:
         _UNCOUNTED.reset(token)
 
 
-def note_uncounted() -> None:
-    """Note, on the count open around this read (`counting_uncounted`), that the audience
-    cut rows no read counts: the labelled rows of a label set that names a namespace the
-    caller reads and the audience does not. Nothing outside one."""
+def note_uncounted(shadows: frozenset[str] = frozenset()) -> None:
+    """Note, on the count open around this read (`counting_uncounted`), labelled rows the
+    audience cut: with no `shadows`, rows no read counts (those of a label set that carries
+    items, or of a shadow whose sets were read short); with `shadows`, the rows of their
+    label sets the caller reads and the audience does not, which stay uncounted until a
+    count of the answer reads them (`coverage_tally.labels_counted`). Nothing outside
+    one."""
     mark = _UNCOUNTED.get()
     if mark is not None:
-        mark()
+        mark(shadows)
 
 
 def withheld_namespaces(reason: WithheldReason | None = None) -> frozenset[str]:

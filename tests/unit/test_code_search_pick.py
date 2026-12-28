@@ -725,7 +725,10 @@ def test_a_later_page_searched_again_carries_no_word(monkeypatch: pytest.MonkeyP
 
     async def searched(request: CodeSearchInput) -> CodeSearchOutput:
         units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", body="b") for i in range(4)]
-        return CodeSearchOutput(results=units, route="hybrid", pick_confidence="high")
+        start = request._page_offset
+        return CodeSearchOutput(
+            results=units[start : start + request.top_k], route="hybrid", pick_confidence="high"
+        )
 
     monkeypatch.setattr(handler, "handle_code_search", searched)
     request = CodeSearchInput(org="o", namespace="n", query=ISSUE, top_k=2, rerank="builtin:pick")

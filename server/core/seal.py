@@ -34,15 +34,15 @@ KeyRef = tuple[str, str, UUID]
 WRAP_MODE = "aes-cbc/pad:none"
 
 
-def wrap_key_sql(row: str) -> str:
-    """The key of the wrap that the row `row` of `loom.content_keys` names, in a sub-select
-    of its own, which Postgres plans apart, run once a key row, as a probe of the wraps'
-    primary key (a seq scan while the table fits in a few pages, which costs less). A join
-    would let the planner hash the whole wraps table, or probe the key partition by org
-    alone, since the org is equal across the three relations."""
+def wrap_key_sql(row: str, generation: str) -> str:
+    """The key of the wrap that the row `row` of a table of keys names in its `generation`
+    column, in a sub-select of its own, which Postgres plans apart, run once a key row, as a
+    probe of the wraps' primary key (a seq scan while the table fits in a few pages, which
+    costs less). A join would let the planner hash the whole wraps table, or probe the key
+    partition by org alone, since the org is equal across the three relations."""
     return (
         f"(SELECT ckw.key FROM loom.content_key_wraps ckw "
-        f"WHERE ckw.org = {row}.org AND ckw.generation = {row}.wrap)"
+        f"WHERE ckw.org = {row}.org AND ckw.generation = {row}.{generation})"
     )
 
 
@@ -56,24 +56,25 @@ def unwrapped_key_sql(where: str) -> str:
     Merged, it would run in each partition's scan, with 64 copies of the wrap's sub-select
     in the plan every pooled session caches for the statement."""
     return (
-        f"(SELECT decrypt(ck.key, {wrap_key_sql('ck')}, '{WRAP_MODE}') FROM "
+        f"(SELECT decrypt(ck.key, {wrap_key_sql('ck', 'wrap')}, '{WRAP_MODE}') FROM "
         f"(SELECT ck.org, ck.wrap, ck.key FROM loom.content_keys ck WHERE {where} LIMIT 1) ck)"
     )
 
 
-def seal_content(content: Any, key: bytes) -> str:
-    """`content`'s JSON, compressed, sealed under `key` with a fresh nonce, in base64.
-    Compressed first: Postgres compresses a large plain value, but not ciphertext."""
+def seal_content(content: Any, key: bytes, aad: bytes | None = None) -> str:
+    """`content`'s JSON, compressed, sealed under `key` with a fresh nonce, in base64, its
+    tag also covering `aad` when given. Compressed first: Postgres compresses a large plain
+    value, but not ciphertext."""
     nonce = os.urandom(_NONCE_BYTES)
     # Level 1: a document's text can be megabytes, compressed on the event loop.
     plain = zlib.compress(json.dumps(content).encode(), 1)
-    return base64.b64encode(nonce + AESGCM(key).encrypt(nonce, plain, None)).decode()
+    return base64.b64encode(nonce + AESGCM(key).encrypt(nonce, plain, aad)).decode()
 
 
-def unseal_content(sealed: str, key: bytes) -> Any:
-    """`seal_content`'s content back."""
+def unseal_content(sealed: str, key: bytes, aad: bytes | None = None) -> Any:
+    """`seal_content`'s content back, sealed with the same `aad`."""
     blob = base64.b64decode(sealed)
-    plain = AESGCM(key).decrypt(blob[:_NONCE_BYTES], blob[_NONCE_BYTES:], None)
+    plain = AESGCM(key).decrypt(blob[:_NONCE_BYTES], blob[_NONCE_BYTES:], aad)
     return json.loads(zlib.decompress(plain))
 
 

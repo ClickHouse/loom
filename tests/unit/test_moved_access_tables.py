@@ -187,6 +187,7 @@ SITES = {
     "server/cli/consolidate_pg.py::own_retention": (
         "pg: an absorb's read of the source's head, its namespaces with retention of their own"
     ),
+    "server/cli/doctor.py::_doctor_org_layer_name_check": "ch_only: pg_registry.orgs_holding reads the head under Postgres",
     "server/cli/hygiene.py::_gc_candidates": "orgs: the command fails; beside memory",
     "server/cli/hygiene.py::_gc_memoryless_explicit": "ch_only: the head's writer or reader under Postgres",
     "server/cli/instance_export.py::_export": "ch_only: the head's writer or reader under Postgres",
@@ -213,6 +214,7 @@ SITES = {
     "server/core/pg_registry.py::fetch": "pg: the head's own statements",
     "server/core/pg_registry.py::matches": "pg: the head's own statements",
     "server/core/pg_registry.py::orgs": "pg: the head's own statements",
+    "server/core/pg_registry.py::orgs_holding": "pg: the head's own statements",
     "server/core/pg_registry.py::page": "copy: the boot copy",
     "server/core/pg_registry.py::patching": "builder: patching sites",
     "server/core/pg_registry.py::put": "pg: the head's own statements",
@@ -271,7 +273,6 @@ SITES = {
     "server/identity/store/namespace_census.py::unregistered_live": "patch: the command fails; beside memory",
     "server/identity/store/namespaces.py::account_handle": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::active_kind": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/store/namespaces.py::answer_defaults": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::classifications": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::directory_columns": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::fetch_row": "ch_only: the head's writer or reader under Postgres",
@@ -333,6 +334,7 @@ SITES = {
     "server/memory/store/conflicts.py::namespace_write_row": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/curator.py::opted_in": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/curator.py::pass_mode": "ch_only: the head's writer or reader under Postgres",
+    "server/memory/store/decision_owners.py::directory_orgs": "ch_only: pg_registry.orgs reads the head under Postgres",
     "server/memory/store/past_time.py::bounds_and_heads": "ch_only: no memory window under Postgres",
     "server/memory/store/private_notes.py::owned_namespaces": "ch_only: pg_registry.select reads the head under Postgres",
     "server/memory/store/protected_reads.py::namespaces_with_rule": "ch_only: pg_registry.select reads the head under Postgres",

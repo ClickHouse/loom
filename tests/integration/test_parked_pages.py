@@ -21,6 +21,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import eventually
+from tests.integration._parked import expire_page, parked_row
 from tests.integration._resources import auth_on, minted_identity, past_rate_limit, unique_org
 
 pytestmark = [pytest.mark.asyncio]
@@ -352,10 +353,10 @@ async def test_a_page_past_its_lifetime_answers_page_expired(
         unknown = await _post(
             http, "knowledge.search", {**arguments, "page": "page/0123456789abcdef0123@1"}
         )
-        row = _parked_row(ch_client, org, ns, arguments["page"])
+        row = parked_row(ch_client, org, ns, arguments["page"])
         # The list holds the hits' addresses and the call's arguments, none of their text.
         assert "lantern" not in row["content"] and "Ledger " not in row["content"]
-        _expired(ch_client, row)
+        expire_page(ch_client, row)
         expired = await _post(http, "knowledge.search", arguments)
         assert expired == unknown
         assert expired["results"] == [] and expired["abstain_code"] == "page_expired"
@@ -367,26 +368,6 @@ async def test_a_page_past_its_lifetime_answers_page_expired(
         )
         assert loom["abstain_code"] == "page_expired" and loom["knowledge"] == {}
         assert loom["coverage"]["complete"] is False
-
-
-def _parked_row(ch_client: Any, org: str, ns: str, handle: str) -> dict[str, Any]:
-    """The row of the list a page handle names, as stored."""
-    [row] = ch_client.query(
-        "SELECT * FROM loom.context_blobs FINAL WHERE org = {org:String}"
-        " AND namespace = {ns:String} AND blob_key = {key:String}",
-        parameters={"org": org, "ns": ns, "key": handle.rpartition("@")[0]},
-    ).named_results()
-    return dict(row)
-
-
-def _expired(ch_client: Any, row: dict[str, Any]) -> None:
-    """Expire the page `row` holds: a row of the same key at a later version and a past
-    expiry."""
-    ch_client.insert(
-        "loom.context_blobs",
-        [[*{**row, "version": row["version"] + 1, "expires_at": row["created_at"]}.values()]],
-        column_names=list(row),
-    )
 
 
 async def test_a_sources_access_bound_leaves_a_page_its_own_lifetime(
@@ -424,7 +405,7 @@ async def test_a_sources_access_bound_leaves_a_page_its_own_lifetime(
         )
         arguments = cut["cut"]["next"]["arguments"]
         assert (await _page(http, "knowledge.search", arguments))["results"]
-    row = _parked_row(ch_client, org, HOME, arguments["page"])
+    row = parked_row(ch_client, org, HOME, arguments["page"])
     assert (row["expires_at"] - row["created_at"]).total_seconds() == ttl
 
 

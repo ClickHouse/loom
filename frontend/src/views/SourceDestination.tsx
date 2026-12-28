@@ -139,7 +139,13 @@ export function AddSourceToDestination({
   onOpenChange: (open: boolean) => void;
   /** `shared`: everyone who can see `to` reads the source's copies. `complete`: false when
    *  the server stored the source without a field the form sent, which the dialog says. */
-  onAdded: (name: string, to: { namespace: string; title: string }, shared: boolean, complete: boolean) => void;
+  onAdded: (
+    name: string,
+    to: { namespace: string; title: string },
+    shared: boolean,
+    complete: boolean,
+    mining: string,
+  ) => void;
   /** A source was assigned to a worker subject at `to`. `answered`: the server answered the
    *  save; false when its answer was lost. */
   onAssigned?: (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => void;
@@ -559,10 +565,10 @@ export function AddSourceToDestination({
         destination={destination}
         linearPrivateTeamMembers={teamMembers}
         onOpenChange={onOpenChange}
-        onAdded={(name, to, shared, complete) => {
+        onAdded={(name, to, shared, complete, mining) => {
           if (!to) return;
           addedTo.current = to.namespace;
-          onAdded(name, to, shared, complete);
+          onAdded(name, to, shared, complete, mining);
         }}
         onAssigned={(name, to, answered) => {
           if (!to) return;

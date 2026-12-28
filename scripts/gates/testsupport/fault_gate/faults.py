@@ -53,7 +53,7 @@ class Runner:
         self.deleted: set[str] = set()
         self.background: list[asyncio.Task[Any]] = []
         self.violations: list[oracle.Violation] = []
-        # The spans in which a content shard's member may read a scanned part cold (I4).
+        # I4's spans in which a content shard's search service may read a scanned part cold.
         self.windows: list[cold_reads.Window] = []
         self.sender: Any = None
         self.phase = ""
@@ -540,13 +540,13 @@ class Runner:
 
     # -- content cases ----------------------------------------------------------------------
 
-    async def directory_case(self, case: str) -> None:
-        """A content directory case (directory_cases.py), run in a child on the run's
-        shards; each problem it finds is a violation of the invariant it judges."""
+    async def child_case(self, command: str, case: str) -> None:
+        """A content case run in a child on the run's shards (child.py `command`); each
+        problem it finds is a violation of the invariant it judges."""
         d = self.d
         assert isinstance(d, ContentDeployment), d.profile
         found = await self.blocking(
-            lambda: d.child("directory", {"case": case, "shards": d.shard_ports})
+            lambda: d.child(command, {"case": case, "shards": d.shard_ports})
         )
         self.fact(case, found["problems"])
         for problem in found["problems"]:

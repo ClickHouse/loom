@@ -1332,9 +1332,13 @@ def test_a_plugin_connection_that_loads_on_demand_lists_the_same_tools_with_none
 
     profiles = ("plugin", "plugin-code", "plugin-memory")
     eager = {profile: _listing("coding", False, profile) for profile in profiles}
+    recall = _listing("recall", False, "plugin")
     standard = _listing("coding", False)
     try:
         set_tool_loading("on-demand")
+        delayed = _listing("recall", False, "plugin")
+        assert unmarked(delayed) == unmarked(recall)
+        assert not [t for t in delayed if t.get("_meta", {}).get("anthropic/alwaysLoad")]
         for profile in profiles:
             assert loads_on_demand(profile)
             for repository in ("acme/code-app", None):

@@ -51,7 +51,7 @@ _INDEX_FILL = (
 )
 _CLEAR = (
     "the clear pass's count, a partition at a time, of the chunk rows that still carry a "
-    "vector their copy holds: it reads no vector's values"
+    "vector the chunk row need not keep: it reads no vector's values"
 )
 _KEYED_SHADOW = (
     "a column of a keyed read (`source_candidates.chunks_at`), which reads it FROM "
@@ -71,6 +71,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     # scan of a readable shadow, and of the copy's ranking, which reads it from the copy.
     ("server/knowledge/store/source_candidates.py", "query_distance_column"): _SHADOW,
     ("server/knowledge/store/vector_copy.py", "_chunk_vectors_sql"): _SHADOW,
+    ("server/knowledge/store/vector_copy.py", "_VECTORS_SQL"): _SHADOW,
     ("server/knowledge/store/lexical.py", "nearest_sql"): _SHADOW,
     ("server/knowledge/app/lexical_leg.py", "_CHUNK_DISTANCE"): _KEYED_SHADOW,
     ("server/knowledge/store/near_duplicates.py", "_page_chunks"): _SHADOW,
@@ -82,13 +83,10 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FLAGGED"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION_RELABELLED"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISIONS"): _COPY_MOVE,
-    ("server/knowledge/store/vector_index.py", "COPY_REVISION"): _INDEX_FILL,
-    ("server/knowledge/store/vector_index.py", "COPY_REVISION_SHOWN"): _INDEX_FILL,
-    ("server/knowledge/store/vector_index.py", "COPY_REVISIONS"): _INDEX_FILL,
-    ("server/knowledge/store/vector_index.py", "FILL_VERSIONS"): _INDEX_FILL,
-    ("server/knowledge/store/vector_index.py", "FILL_VERSIONS_UNEXPIRED"): _INDEX_FILL,
-    ("server/knowledge/store/vector_index.py", "FILL"): _INDEX_FILL,
-    ("server/knowledge/store/vector_index.py", "FILL_STAGING"): _INDEX_FILL,
+    # The copies and fills of each graph table and the staging table, kept per table.
+    ("server/knowledge/store/vector_index.py", "COPIES"): _INDEX_FILL,
+    ("server/knowledge/store/vector_index.py", "_BUILD_READS"): _INDEX_FILL,
+    ("server/knowledge/store/vector_index.py", "WALK_READS"): _INDEX_FILL,
     ("server/knowledge/store/chunk_vector_clear.py", "PENDING"): _CLEAR,
     # The fill `copy_backfill_complete` runs before the migration it guards.
     ("server/core/schema/prechecks.py", "FILL_COPY"): _UPGRADE_FILL,
@@ -160,15 +158,28 @@ def keyed_columns(source: str) -> set[str]:
     return _owners(source, _keyed_column) if _KEYED_READ.search(source) else set()
 
 
+def _strings(value: object) -> list[str]:
+    """`value` when it is a string, else the strings its mapping values or its tuple's
+    items hold, at any depth: a module's statements kept per table."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, Mapping):
+        return [s for item in value.values() for s in _strings(item)]
+    if isinstance(value, tuple):
+        return [s for item in value for s in _strings(item)]
+    return []
+
+
 def composed(source: str, values: Mapping[str, object]) -> set[str]:
     """The module-level names of `source` whose value in `values`, the module's namespace
-    once it ran, is a string that reads the chunks' vectors."""
+    once it ran, is a string that reads the chunks' vectors, or a mapping or tuple that
+    holds one."""
     names = set()
     for node in ast.parse(source).body:
         if isinstance(node, ast.Assign | ast.AnnAssign):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             names |= {t.id for t in targets if isinstance(t, ast.Name)}
-    return {n for n in names if isinstance(value := values.get(n), str) and _reads_vectors(value)}
+    return {n for n in names if any(map(_reads_vectors, _strings(values.get(n))))}
 
 
 @functools.cache
@@ -192,7 +203,9 @@ def _server_readers() -> frozenset[tuple[str, str]]:
 
 def test_every_read_of_a_chunks_vector_is_listed_with_its_reason() -> None:
     """Fails on a statement that reads `embedding` from `loom.chunks` and is not listed:
-    every namespace but a derived shadow reads its vectors from its copy."""
+    every read of a namespace's vectors takes them from its copy, but for the reads of a
+    derived shadow, which has none, an access mirror's per-item read, and the upgrade's
+    fill, which copies them into the copy before migration 441."""
     unlisted = sorted(_server_readers() - ALLOWED.keys())
     assert unlisted == [], "read the vector from the copy, or list the statement with why"
     assert all(ALLOWED.values())

@@ -1,14 +1,16 @@
 """knowledge.citations.check: whether each quote is in the document revision it cites.
 
 The check looks for the quote, on whole words, in the live document's text, both in one
-compared form (`server.knowledge.domain.citations`). It calls no model, stores nothing
-and returns no source text. Every path that cannot compare text answers `unchecked` with
-a reason: no path answers `found` without comparing text, and none answers
-`not_in_cited_revision` without holding the cited text. A store error fails the request.
+compared form (`server.knowledge.domain.citations`). It calls no model and returns no
+source text. Every path that cannot compare text answers `unchecked` with a reason: no
+path answers `found` without comparing text, and none answers `not_in_cited_revision`
+without holding the cited text. A store error fails the request.
 
 `check_citations` is what a caller inside the server uses; the op's handler wraps it, and
-sends a draft to `draft_citations`. Each answer carries its state (`state_of`). A row
-that keeps its citations calls `cite` when it is written and `recheck_pointers`
+sends a draft to `draft_citations`. Each answer carries its state (`state_of`). Only the
+op's `citations` check credits each `found` citation's document against the caller's run
+(`citation_credits`): a row that keeps references checks them for itself, not for a run.
+A row that keeps its citations calls `cite` when it is written and `recheck_pointers`
 when it is read: the first answers the references to store
 (`server.knowledge.domain.citation_pointer`), the second checks their tokens again for
 the reader. Both run under the current principal, never the one that wrote the row.
@@ -18,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -38,8 +40,15 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
-from server.knowledge.app import copy_freshness, discussion_hits, field_masking, hidden_reads
+from server.knowledge.app import (
+    citation_credits,
+    copy_freshness,
+    discussion_hits,
+    field_masking,
+    hidden_reads,
+)
 from server.knowledge.domain import citation_pointer, discussion, media
+from server.knowledge.domain.citation_credits import CreditItem
 from server.knowledge.domain.citations import (
     CITATION_STATES,
     compared_text,
@@ -134,7 +143,25 @@ async def handle_knowledge_citations_check(
     await discussion_hits.attach_discussion(input.org, found, include_turns=input.include_turns)
     cited = [((a._cited.namespace, a._cited.source_uri), a) for a in found if a._cited is not None]
     await field_masking.mask_answers(input.org, cited, "citations")
+    citation_credits.record("citation_check", _found_documents(input, output), org=input.org)
     return output
+
+
+def _found_documents(
+    input: KnowledgeCitationsCheckInput, output: KnowledgeCitationsCheckOutput
+) -> Iterator[CreditItem]:
+    """The document of each `found` citation, under the namespace of the row the check
+    compared, at the revision it cited, else the one it compared. Read by
+    `citation_credits.record`, which never raises."""
+    for citation, answer in zip(input.citations, output.citations, strict=True):
+        if answer.verdict == "found" and answer._stored_at is not None:
+            yield CreditItem(
+                "document",
+                answer._stored_at[0],
+                citation.ref.key,
+                citation.ref.version or answer._doc_revision,
+                doc_version=answer._doc_version,
+            )
 
 
 async def check_citations(
@@ -416,6 +443,7 @@ async def _compared(
                         # revision only when the row is that revision: a hash names
                         # the text, whichever revision holds it.
                         answer._doc_revision = row.revision
+                        answer._doc_version = row.version
                         answer._doc_actor = row.actor
                         answer._doc_source_class = fenced_class(row.source_class)
                         answer._doc_ingested_at = row.ingested_at

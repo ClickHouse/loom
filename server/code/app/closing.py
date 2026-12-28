@@ -69,8 +69,10 @@ Refetch = Callable[[Mapping[str, Any]], Awaitable[str | None]]
 def _owned(cfg: Any, row: Mapping[str, Any], body: str) -> item_links_write.Asserted:
     """What change `row` of the ledger states: its closing links from `body`, none for a
     tombstoned row, owned at its owner address and the row's version."""
-    change = pr_links.change_address(cfg.repo, int(row["pr_number"]))
-    refs = () if row.get("tombstoned_at") else pr_links.closing_refs(body, repository=cfg.repo)
+    change = pr_links.change_address(cfg.remote_repo, int(row["pr_number"]))
+    refs = (
+        () if row.get("tombstoned_at") else pr_links.closing_refs(body, repository=cfg.remote_repo)
+    )
     item = ItemRef(
         cfg.org,
         cfg.namespace,
@@ -79,7 +81,7 @@ def _owned(cfg: Any, row: Mapping[str, Any], body: str) -> item_links_write.Asse
         pr_links.CODE_SOURCE_KEY,
     )
     links = pr_links.assertions(
-        change, refs, repository=cfg.repo, author=str(row.get("author") or "")
+        change, refs, repository=cfg.remote_repo, author=str(row.get("author") or "")
     )
     return item_links_write.Asserted(item, links, content_sha256=sha256_text(body))
 
@@ -126,7 +128,11 @@ async def record(cfg: Any, rows: Sequence[Mapping[str, Any]], bodies: Mapping[in
     author an entry keeps out keeps no text (`KeepOut.blank`), and nothing is derived from
     its description. Never raises: the ledger write stands, and `catch_up` derives what
     this did not write."""
-    if not rows or not pr_links.closable(cfg.repo) or not await item_links_write.links_open():
+    if (
+        not rows
+        or not pr_links.closable(cfg.remote_repo)
+        or not await item_links_write.links_open()
+    ):
         return
     kept = (int(r["pr_number"]) for r in rows if r["body_excerpt"])
     try:
@@ -224,7 +230,7 @@ async def catch_up(
     the text there is. Once nothing is left the ledger's generation is kept: an unchanged
     ledger costs one aggregate read a pass, and one whose every row `record` derived under
     this rules digest costs a second over the records. How many changes it derived."""
-    if not pr_links.closable(cfg.repo):
+    if not pr_links.closable(cfg.remote_repo):
         return 0
     with query_step_tag("closing_catch_up"):
         if not await item_links_write.links_open():
@@ -238,7 +244,7 @@ async def catch_up(
         mark = f"{pr_links.rules_digest()}:{int(rereadable)}:{generation[0]}:{generation[1]}"
         if await repo.get_state(org, ns, STATE_KEY) == mark:
             return 0
-        prefix = pr_links.change_prefix(cfg.repo)
+        prefix = pr_links.change_prefix(cfg.remote_repo)
         # Every row holds a current record at its version: the count and the sum of
         # versions match. A cut change kept under an older digest fails it, and the rows
         # are read one by one.
@@ -249,7 +255,7 @@ async def catch_up(
         done = await item_links_read.derivations(org, ns, prefix)
 
         def owner(n: int) -> str:
-            return pr_links.owner_of(pr_links.change_address(cfg.repo, n))
+            return pr_links.owner_of(pr_links.change_address(cfg.remote_repo, n))
 
         # Newest first: the changes questions name most are derived first.
         stale = [
@@ -403,11 +409,11 @@ async def _closure(
     every reader of the namespace, a source's only for those who read it."""
     wanted = list(dict.fromkeys(int(n) for n in numbers if int(n) > 0))
     entry = repo_for_namespace(org, ns)
-    if not wanted or entry is None or not pr_links.closable(entry.repo):
+    if not wanted or entry is None or not pr_links.closable(entry.remote_repo):
         return {n: [] for n in wanted}
     at_issue = direction == "in"
     address = pr_links.issue_address if at_issue else pr_links.change_address
-    ends = {address(entry.repo, n): n for n in wanted}
+    ends = {address(entry.remote_repo, n): n for n in wanted}
     own, theirs = await asyncio.gather(
         item_links_read.owned_ends(
             org,
@@ -424,9 +430,9 @@ async def _closure(
     added = False
     for end, n in ends.items():
         mine = pr_links.numbers_in(
-            (e.other_address for e in own.get(end, ())), entry.repo, changes=at_issue
+            (e.other_address for e in own.get(end, ())), entry.remote_repo, changes=at_issue
         )
-        every = mine | pr_links.numbers_in(theirs.get(end, ()), entry.repo, changes=at_issue)
+        every = mine | pr_links.numbers_in(theirs.get(end, ()), entry.remote_repo, changes=at_issue)
         added = added or every != mine
         out[n] = sorted(every)
     if added:

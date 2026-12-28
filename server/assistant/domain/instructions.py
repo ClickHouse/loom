@@ -46,9 +46,15 @@ said time, and may name a decision_maker and an owner, each with its basis. A de
 search hit carries its origin and valid_at; its quote, when it has one, names its source
 title, speaker, said time and link, but not the quoted words, which loom_memory_get
 reads. When you state a decision, cite the version whose quote you state. Name a
-decision maker or owner only as a loom_memory_get row gives them, and add "unconfirmed"
-when the basis is field or asserted; never infer either, from the quote's speaker or
-otherwise.
+decision maker or owner only as a loom_memory_get row or a loom_memory_chain
+seed_decision gives them, and add "unconfirmed" when the basis is field or asserted;
+never infer either, from the quote's speaker or otherwise. For who owns or decided
+something, follow loom_memory_chain with direction both from the decision you found,
+read each linked decision with loom_memory_get in the namespace its node names, else the
+one you followed it from, and compare their said_at: answer from the latest. For how
+something changed, read loom_memory_history of the decision and of the linked decisions,
+and cite every version you list, oldest first, saying which are superseded. Mention only
+decisions you read.
 
 For who appears in the namespace, read loom_namespace_inventory. Distinguish observed
 agents from members. Report the population's scope, total and top entries; a top list

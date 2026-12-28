@@ -30,8 +30,8 @@ from server.code.app.search.shared import (
     _scope_of,
     page_plan,
 )
-from server.code.app.search.state import CodeSearchResult
-from server.code.app.search_cursor import ServedPool
+from server.code.app.search.state import _POOL_KEEP, CodeSearchResult
+from server.code.app.search_cursor import ServedPool, pool_cap
 from server.code.app.search_legs import MODEL_LEG_MIN_MS, resolve_deadline_ms
 from server.code.app.spans import (
     code_span,
@@ -117,12 +117,12 @@ async def _single_search(
 
     embedder, embedding_model = _search_embedder(input)
 
-    recent_dirs: list[str] = []
     # The transport's read-scope gate pins user_id to a narrowed token's user.
-    if input.user_id and input.user_id != "-":
-        recent_dirs = await _user_recent_dirs(org, input.user_id)
-
-    extra_terms, expand_calls = await _expand_query(input, org, ns, budget)
+    recent_dirs = (
+        await _user_recent_dirs(org, input.user_id)
+        if input.user_id and input.user_id != "-"
+        else []
+    )
 
     # Risk annotations are paid for INSIDE the request budget: reserve their
     # headroom before body-fill so the budget ceiling holds either way, then
@@ -131,6 +131,8 @@ async def _single_search(
     from server.code.app.search import search as run_search
 
     plan = page_plan(input)
+    offset = input._page_offset
+    depth = min(_POOL_KEEP, pool_cap(), offset + input.top_k) if offset else input.top_k
     token_budget, bodies, annotate, reserve = (
         plan.token_budget,
         plan.bodies,
@@ -146,11 +148,8 @@ async def _single_search(
     # commit disclosed.
     from server.code.app import search_memo as memo
 
-    rerank = await _request_rerank(input, org, ns)
-    memo_key = None
-    # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
-    if bodies not in ("preview", "paths") and memo.enabled(input) and not input.exclude_unit_ids:
-        memo_key = memo.key_for(
+    async def probe(rerank: str) -> tuple[str, CodeSearchOutput | None]:
+        key = memo.key_for(
             input.model_copy(update={"bodies": bodies}),
             embedding_model=embedding_model,
             rerank=rerank,
@@ -159,12 +158,27 @@ async def _single_search(
             thresholds=(abstain_threshold, noise_floor, confident_similarity),
             shipment=across.applied or "",
         )
-        with code_span("search.memo_probe"):
-            hit = await memo.get(org, ns, memo_key)
-        if hit is not None:
-            return await _replay_memo_hit(
-                hit, input, across, embedding_model=embedding_model, started=started, scope=scope
-            )
+        return key, await _probe_memo(
+            key, input, across, embedding_model=embedding_model, started=started, scope=scope
+        )
+
+    memo_key, hit = None, None
+    # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
+    if bodies not in ("preview", "paths") and memo.enabled(input) and not input.exclude_unit_ids:
+        rerank = await _request_rerank(input, org, ns)
+        memo_key, hit = await probe(rerank)
+    if hit is None:
+        extra_terms, expand_calls = await _expand_query(input, org, ns, budget)
+        if memo_key is None:
+            rerank = await _request_rerank(input, org, ns)
+        elif input.expand and input.rerank == BUILTIN_PICK:
+            # A cap can stop expansion or take effect after it. Check the pick in both cases.
+            current = await _request_rerank(input, org, ns)
+            if current != rerank:
+                rerank = current
+                memo_key, hit = await probe(rerank)
+    if hit is not None:
+        return hit
 
     async with read.prepare_preview(
         org, ns, enabled=bodies == "preview" and budget is None
@@ -177,7 +191,7 @@ async def _single_search(
             report=input.report,
             connectivity=input.connectivity,
             extra_terms=extra_terms,
-            top_k=input.top_k,
+            top_k=depth,
             token_budget=remaining_token_budget(token_budget, reserve),
             path_prefix=input.path_prefix,
             exclude_unit_ids=input.exclude_unit_ids or None,
@@ -203,7 +217,7 @@ async def _single_search(
             track_path=input.track_path,
             vector_model=input.vector_model,
             vector_shortlist=input.vector_shortlist,
-            risk_prefetch=prefetch,
+            risk_prefetch=None if offset else prefetch,
             llm_legs=input.llm_legs,
             deadline_ms=input.deadline_ms,
             budget=budget,
@@ -215,7 +229,6 @@ async def _single_search(
     # the cause sentence is the first page's, and a later page has none to lose.
     pool_noted = [note for note in degradations.current() if note not in res.cause_noted]
     if expand_calls:
-        # counted as an assist ("query_expand") by the retrieval metrics
         res.retrieval_work["llm_query_expand_calls"] = expand_calls
 
     if (
@@ -223,13 +236,15 @@ async def _single_search(
         and res.units
         and _budget_allows(budget, "risk annotation", _LATE_READ_MS)
     ):
+        if offset:
+            prefetch.start(res.units)
         res.tokens_returned += await _annotate_served(res, prefetch, reserve=reserve)
 
     # Generous-budget escalation: when plenty of budget survives body-fill,
     # expand the TOP hit's body toward its whole indexed file (measured
     # optimum serving grows toward whole-file at large budgets). Auto mode
     # only; the ceiling still binds; disclosed via granularity="file".
-    if bodies == "auto" and res.units and not res.abstain:
+    if not offset and bodies == "auto" and res.units and not res.abstain:
         await _escalate_top_to_file(repo, org, ns, res, token_budget, embedder, embedding_model)
 
     return await _finish_search(
@@ -525,29 +540,37 @@ async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:
         return 0
 
 
-async def _replay_memo_hit(
-    hit: dict[str, Any],
+async def _probe_memo(
+    key: str,
     input: CodeSearchInput,
     across: AsOfAcross,
     *,
     embedding_model: str,
     started: float,
     scope: SearchScope,
-) -> CodeSearchOutput:
-    """A memo hit replayed with the current freshness block, traced and stamped on the span like
-    a computed search."""
+) -> CodeSearchOutput | None:
+    """Reuse the ranked page only if this request can also follow its cursor."""
     from server.code.app import search_memo as memo
 
     org, ns = across.org, across.ns
+    with code_span("search.memo_probe"):
+        hit = await memo.get(org, ns, key)
+    if hit is None:
+        return None
+    out = CodeSearchOutput.model_validate_json(hit["payload"])
+    # Two requests can share a ranking but have different cursor parameters.
+    # A miss must leave the freshness window open until the new ranking is complete.
+    if out.has_more and not out.next_cursor:
+        return None
+    if out.next_cursor:
+        out._pool = _memo_pool(input, out, across, embedding_model=embedding_model, scope=scope)
+        if out._pool is None:
+            return None
 
     trace_run_id = new_trace_run_id()
-    out: CodeSearchOutput = memo.replay(
-        hit,
-        CodeSearchOutput,
-        as_of=await across.after(),
-        trace_run_id=trace_run_id,
-    )
-    out._pool = _memo_pool(input, out, across, embedding_model=embedding_model, scope=scope)
+    memo.replay(hit, out, as_of=await across.after(), trace_run_id=trace_run_id)
+    if not out.next_cursor:
+        out._pool = _memo_pool(input, out, across, embedding_model=embedding_model, scope=scope)
     # The coverage is this call's, not the stored search's
     out.note = await embedding_coverage_note(across.repo, org, ns)
     # this call's own wall (the memo probe), not the stored computation's
@@ -632,6 +655,8 @@ def _memo_pool(
         try:
             fields = paging.decode(out.next_cursor, kind="s", params=ph)
         except paging.CursorError:
+            return None
+        if str(fields["r"]).partition(".")[2] != paging.search_scope_digest(scope):
             return None
         return ServedPool(
             org=across.org,
@@ -724,8 +749,9 @@ def _issue_search_cursor(
     from server.code.app import search_cursor as paging
 
     pool = list(getattr(res, "pool", []) or [])
-    served = len(res.units)
-    if not paging.enabled() or res.abstain or res.failure_reason or not pool:
+    offset = input._page_offset
+    served = offset + len(res.units)
+    if not paging.enabled() or res.abstain or res.failure_reason or not pool or not res.units:
         return "", None
     ph = _search_params_hash(input, embedding_model)
     # Older replicas carry the opaque pool id through to the next cursor.
@@ -749,12 +775,11 @@ def _issue_search_cursor(
         pool_id=pool_id,
         params=ph,
         indexed_commit=indexed_commit,
-        # The served units are the head of the pool, in its order.
-        at=list(range(served)),
+        at=list(range(offset, served)),
         route=res.route,
         row=payload,
     )
-    if len(pool) <= served:
+    if len(payload["pool"]) <= served:
         return "", held
     return held.cursor_from(served), held
 
@@ -993,40 +1018,15 @@ def _page_pool(
 async def _page_by_research(
     input: CodeSearchInput, *, offset: int, reason: str
 ) -> CodeSearchOutput:
-    """The pool row is gone: compute the search again through the ordinary
-    path, deep enough to reach the requested offset (budget scaled with
-    the depth so the tail keeps its bodies), serve the slice past the
-    offset, and disclose why. The recomputed call issues its own cursor
-    for the page after this one."""
+    """Recompute the ranking with the requested page's budget and disclose the fallback."""
     from server.code.app import search_cursor as paging
-    from server.code.app.search import _POOL_KEEP
-    from server.code.domain.units import budget_units
 
-    size = input.top_k
-    want = max(size, min(_POOL_KEEP, offset + size))
-    plan = page_plan(input)
-    budget = plan.token_budget
+    # Delivery hints already bypass the memo. Their order and cursor depend on fresh.
     fresh = input.model_copy(
-        update={
-            "cursor": "",
-            "top_k": want,
-            "fresh": True,
-            "token_budget": budget * want // size,
-        }
+        update={"cursor": "", "fresh": input.fresh or not input.delivered_ranges}
     )
     fresh._page_offset = offset
     out = await handle_code_search(fresh)
-    out.history = code_history.fit_section_budget(out.history, budget)
-    history_tokens = int(out.history.get("tokens", 0))
-    out.results, out.tokens_returned = budget_units(
-        out.results[offset : offset + size],
-        remaining_token_budget(budget, history_tokens),
-        bodies=plan.bodies,
-    )
-    if isinstance(out._pool, ServedPool):
-        # The slice served stands where the offset put it in the pool searched again.
-        out._pool.at = out._pool.at[offset : offset + len(out.results)]
-    out.tokens_returned += history_tokens
     if offset:
         # the pick's word and its cause sentence are of the first units, on the first page
         out.pick_confidence = out.pick_cause = ""

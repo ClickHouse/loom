@@ -1,3 +1,4 @@
+import { withRequestBound } from "../api";
 import {
   applyOntology,
   exportOntology,
@@ -71,14 +72,19 @@ export async function applyRetried(
  * `only` naming them, the plan's `expect`, and each term's recorded source kept
  * (`keep_source`): the Structure page's multi-term actions (Accept service too, a retire
  * with its subtypes). A plan holding a refused or conflicting row throws `TermsRefused`
- * and writes nothing; a lease-busy apply goes once more after 1 s.
+ * and writes nothing; a lease-busy apply goes once more after 1 s. `confirm`, when given,
+ * is asked with the plan (an org plan carries its reach) before the apply, which a no
+ * answers with null. `signal` ends the export and the plan, as the dialog that asked for
+ * them closes: once the apply is sent it runs to its answer.
  */
 export async function applyTerms(
   id: { org: string; namespace: string },
   keys: readonly TermRef[],
   edit: (term: DocTerm) => DocTerm,
-): Promise<OntologyApplied> {
-  const exported = await exportOntology(id, { format: "json", withMeta: false });
+  confirm?: (plan: OntologyPlan) => Promise<boolean>,
+  signal?: AbortSignal,
+): Promise<OntologyApplied | null> {
+  const exported = await exportOntology(id, { format: "json", withMeta: false, signal: withRequestBound(signal) });
   const doc = JSON.parse(exported.document) as { terms?: DocTerm[] };
   const listed = new Set(keys.map((k) => `${k.kind}/${k.name}`));
   const terms = (doc.terms ?? []).filter((t) => listed.has(`${t.kind}/${t.name}`)).map(edit);
@@ -88,9 +94,10 @@ export async function applyTerms(
     only: [...keys],
     keepSource: true,
   };
-  const plan = await planOntology(id, request);
+  const plan = await planOntology(id, request, { signal: withRequestBound(signal) });
   const refused = blocking(plan.rows);
   if (refused) throw new TermsRefused(refused);
+  if (confirm && !(await confirm(plan))) return null;
   return applyRetried(id, request, plan.expect);
 }
 

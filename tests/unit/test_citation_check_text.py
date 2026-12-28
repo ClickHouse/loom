@@ -16,6 +16,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import ValidationError as PydanticValidationError
 
+from server.assistant.domain.citations import QUOTE_PARSE_CHARS
 from server.core import instances, label_scope, request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
@@ -189,6 +190,22 @@ def test_a_marker_inside_an_unclosed_one_is_read_on_its_own() -> None:
         ("memory", "[memory:j@v2]", "j"),
         ("code", "[code:c.py:3]", "c.py"),
     ]
+
+
+def test_a_marker_whose_quote_does_not_parse_names_no_source() -> None:
+    """A quote holding a double quote, or past the parse bound, is no quote, and an
+    address or a section never runs on into the `| "` that opens one: the marker is no
+    citation, and a link it holds reads as a bare link. A help marker takes no quote."""
+    long = "w" * (QUOTE_PARSE_CHARS + 1)
+    for text in (
+        '[doc:a.md | "the flag "strict" must be set"]',
+        f'[doc:a.md | "{long}"]',
+        '[doc:a.md § Setup | "the flag "strict" must be set"]',
+        '[help:guides/tokens.md § Setup | "mint one from the admin page"]',
+    ):
+        assert _found(text) == [], text
+    link = "https://docs.example.com/a"
+    assert _found(f'[doc:{link} | "the "x" flag"]') == [("link", link, link)]
 
 
 @pytest.mark.parametrize(

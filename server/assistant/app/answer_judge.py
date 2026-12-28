@@ -397,8 +397,8 @@ def _ready_config() -> JudgeConfig | Unready:
         return "no_model"
     model = config.models[0]
     provider = settings.provider_of(model)
-    # Without the key the client is the fake stand-in, whose verdicts would carry the
-    # judge's fingerprint.
+    # Without the key the client is the fake stand-in while the main model is fake, whose
+    # verdicts would carry the judge's fingerprint, and otherwise one that refuses every call.
     if provider_key_missing(provider):
         return "no_key"
     answering = service.current_definition()
@@ -669,47 +669,18 @@ async def _judge_one(item: QueuedAnswer) -> None:
         return
     label = scoring_label(verdicts)
     with pipeline_actor(JUDGE_ACTOR):
-        row = _judge_row(item, label, verdicts, stored=stored, judge=fingerprint(config))
+        row = feedback_store.judge_row(
+            item.org,
+            stored,
+            label=label,
+            verdicts=verdicts,
+            fingerprint=fingerprint(config),
+            actor=writer_actor(),
+        )
         await feedback_store.insert_rows([row])
     _judged += 1
     metrics.record_answer_judgment(outcome="judged", reason="")
     metrics.record_answer_feedback(label=label, labeler_kind="judge")
-
-
-def _judge_row(
-    item: QueuedAnswer,
-    label: str,
-    verdicts: Mapping[str, str],
-    *,
-    stored: Mapping[str, Any],
-    judge: str,
-) -> dict[str, Any]:
-    """The judge row: the label and each criterion's verdict under fingerprint `judge`,
-    written as the answer row is (its `answered_at`, the stored row's `ts` and
-    `retention_days`, its asker and namespaces read), so it replaces this judge's earlier
-    row of the run, expires with the run and is erased with the answer. Only the server
-    judged it, so it is `derived`. No draft and no credit follows from it."""
-    return {
-        "answered_at": item.answered_at,
-        "ts": stored["ts"],
-        "org": item.org,
-        "namespace": item.namespace,
-        "run_id": item.run_id,
-        "kind": "judge",
-        "labeler": "judge:" + judge,
-        "labeler_kind": "judge",
-        "label": label,
-        "criteria": dict(verdicts),
-        "answer_sha256": item.answer_sha256,
-        "fingerprint": judge,
-        "namespaces_read": list(item.namespaces_read),
-        "agent": "-",
-        "user_id": item.user_id,
-        "session_id": "-",
-        "actor": writer_actor(),
-        "source_class": "derived",
-        "retention_days": stored["retention_days"],
-    }
 
 
 async def _judge_counted(item: QueuedAnswer) -> None:

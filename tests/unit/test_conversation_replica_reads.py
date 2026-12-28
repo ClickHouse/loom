@@ -28,6 +28,14 @@ class _Replicas:
         target = self.transcript if table == "loom.conversations" else self.embeddings
         target.extend(rows)
 
+    async def query_all(self, sql, params=None):
+        assert "SELECT namespace, label_set_id" in sql, sql
+        visible = bool(query_settings().get("select_sequential_consistency"))
+        messages = self.transcript if visible else []
+        return [
+            {"namespace": row["namespace"], "label_set_id": 0, "own": 1} for row in messages[-1:]
+        ]
+
     async def query_one(self, sql, params=None):
         visible = bool(query_settings().get("select_sequential_consistency"))
         messages = self.transcript if visible else []
@@ -55,6 +63,7 @@ class _Replicas:
                 "unsaved": sum(not row["is_saved"] for row in vectors),
                 "foreign": 0,
                 "version_ts": vectors[-1]["ts"] if vectors else None,
+                "key_version_ts": vectors[-1]["ts"] if vectors else None,
             }
         if "max(tombstoned_at) AS gone" in sql:
             return {"n": len(messages), "gone": None}

@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,7 +22,9 @@ import pytest
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import ch_params, label_scope, naming
+from server.core.ch import sequential_reads_active
 from server.core.label_scope import LabelScope
+from server.erasure.app import saga_steps
 from server.erasure.store import steps_ledgers
 from server.erasure.store.predicates import STRATA_PERSON_UP_TO
 from server.identity.domain import relations
@@ -442,10 +444,7 @@ def _end(
 
 
 # The authority rule every link read takes, as a draw takes it: every row a read serves.
-EVERY_ROW = item_links_read.authority_terms(
-    SimpleNamespace(downgraded=item_links_read.EVERY_EXTRACTOR),  # type: ignore[arg-type]
-    "all",
-)
+EVERY_ROW = item_links_read.every_row_terms()
 
 
 async def test_a_draw_follows_no_link_the_readers_label_condition_leaves_out(
@@ -470,22 +469,36 @@ async def test_a_draw_follows_no_link_the_readers_label_condition_leaves_out(
 
 
 async def test_a_draw_follows_a_decision_relation_only_as_decision_lineage_stated_it(
-    hiding: LocalCH, monkeypatch: pytest.MonkeyPatch
+    hiding: LocalCH, monkeypatch: pytest.MonkeyPatch, as_principal: Callable[..., None]
 ) -> None:
-    """Fails when a draw follows a row stored under a decision relation's name by another
-    writer, which no link read serves: its set would take a document no read links."""
+    """Fails when a draw joins a document to a sampled document's set through a link
+    another writer stored under a decision relation's name, which no link read serves: its
+    set would take a document no read links."""
     reserved = sorted(relations.reserved_spellings())[0]
-    ends = LocalCH(
+    local = LocalCH(
+        ddl("documents"),
         ddl("item_link_ends"),
+        *(_doc(uri) for uri in ("doc://lineage", "doc://other-writer", "doc://lead")),
         _end("doc://lineage", relation=reserved, asserter=LINEAGE_ASSERTER),
         _end("doc://other-writer", relation=reserved, asserter="extractor:links-v1"),
         _end("doc://lead", asserter="extractor:links-v1"),
     )
-    monkeypatch.setattr(store.ch, "get_client", lambda: ends)
-    rows = await store.linked_addresses(
-        ORG, NS, [addresses.key(ORG, LINK)], seed=1, per=10, terms=EVERY_ROW
-    )
-    assert sorted(r["other_address"] for r in rows) == ["doc://lead", "doc://lineage"]
+
+    async def with_keys(org: str, refs: Sequence[item_links_read.SeedRef]) -> list[Any]:
+        return [replace(r, keys=(addresses.key(org, r.address),)) for r in refs]
+
+    async def live_heads(org: str, at: Iterable[tuple[str, str]]) -> dict[Any, Any]:
+        return {address: documents.RevisionHead(1, 1, 4) for address in at}
+
+    monkeypatch.setattr(store.ch, "get_client", lambda: local)
+    monkeypatch.setattr(app.item_links_read, "with_keys", with_keys)
+    monkeypatch.setattr(app, "live_heads", live_heads)
+    as_principal("ada@example.com")
+    out = app._Draw(ORG, NS, RULE, Withheld().sql)
+    await app._linked(out, [("set-1", LINK)], ["wiki"])
+    joined = [r for r in out.rows if r["row_kind"] == "item"]
+    assert sorted(r["source_uri"] for r in joined) == ["doc://lead", "doc://lineage"]
+    assert {r["set_id"] for r in joined} == {"set-1"}
 
 
 async def test_an_item_is_admitted_when_the_readers_label_condition_keeps_its_document(
@@ -562,6 +575,26 @@ RULE = SampleRule(
 )
 
 
+class _SequentialCH(KeptCH):
+    """A `KeptCH` that records whether each read ran with sequential consistency."""
+
+    def __init__(self, path: Path, *setup: str) -> None:
+        super().__init__(path, *setup)
+        self.sequential: list[bool] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        self.sequential.append(sequential_reads_active())
+        return await super().query_all(sql, params, **kw)
+
+    async def step(self, deleted: Awaitable[int]) -> int:
+        """What an erasure step answers, once every read it made ran with sequential
+        consistency: a count that missed a row just written would leave it behind."""
+        start = len(self.sequential)
+        n = await deleted
+        assert self.sequential[start:] and all(self.sequential[start:]), self.sequential
+        return n
+
+
 def _drawn_rows(namespace: str, *stored_in: str) -> list[dict[str, Any]]:
     """The rows of a draw in `namespace` by the bound principal: one document stored in
     each of `stored_in`, by default one in `namespace`."""
@@ -582,12 +615,13 @@ def _drawn_rows(namespace: str, *stored_in: str) -> list[dict[str, Any]]:
 
 
 async def test_a_user_erasure_deletes_the_rows_of_the_draws_made_by_or_for_the_user(
-    tmp_path: Path, as_principal: Callable[..., None]
+    tmp_path: Path, as_principal: Callable[..., None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a user erasure misses a row of a draw the user made (its `actor`) or one
     a process made for them as end user (its `user_id`), whatever case the token spells
     them in, a label that names them only as its labeller, or a row under another
-    spelling the directory ties to them, or deletes another person's draw."""
+    spelling the directory ties to them, or deletes another person's draw; or when its
+    step reads without sequential consistency."""
     as_principal("Ada@Example.com")
     rows = _drawn_rows(NS)
     as_principal("sync-bot", read_user_id="ADA@example.com", process=True)
@@ -606,7 +640,7 @@ async def test_a_user_erasure_deletes_the_rows_of_the_draws_made_by_or_for_the_u
         ("process:sync-bot", "ADA@example.com"),
         ("human:ada.l@example.com", "-"),
     }
-    ch = KeptCH(tmp_path, ddl("decision_strata"))
+    ch = _SequentialCH(tmp_path, ddl("decision_strata"))
     await ch.insert(store.TABLE, [*rows, *kept])
 
     census = (
@@ -619,9 +653,14 @@ async def test_a_user_erasure_deletes_the_rows_of_the_draws_made_by_or_for_the_u
         "recorded_at": datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=1),
     }
     assert (await ch.query_one(census, ada))["n"] == len(rows) == 7
-    deleted = await steps_ledgers.delete_decision_strata_by_user(  # type: ignore[arg-type]
-        ORG, ada["spellings"], ch=ch
-    )
+
+    async def folded_spellings(org: str, user_id: str) -> list[str]:
+        # The directory ties Ada's second spelling to her.
+        return [user_id.lower(), "ada.l@example.com"]
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", folded_spellings)
+    monkeypatch.setattr(store.ch, "get_client", lambda: ch)
+    deleted = await ch.step(saga_steps._step_delete_decision_strata_by_user(ORG, "Ada@Example.com"))
     assert deleted == len(rows)
     assert (await ch.query_one(census, ada))["n"] == 0
     left = await ch.query_all(f"SELECT actor FROM {store.TABLE}")
@@ -633,15 +672,17 @@ async def test_a_mirrors_erasure_deletes_its_items_and_the_namespaces_every_row(
 ) -> None:
     """Fails when an erasure of a mirror, by its name or in a list, keeps an item stored in
     it or deletes a row of the namespace's own, or when the namespace's erasure keeps a
-    row of its tasks."""
+    row of its tasks or reads without sequential consistency."""
     as_principal("ada@example.com")
     mirror = naming.new_mirror_name()
-    ch = KeptCH(tmp_path, ddl("decision_strata"))
+    ch = _SequentialCH(tmp_path, ddl("decision_strata"))
     await ch.insert(store.TABLE, _drawn_rows(NS, NS, mirror))
     rows = f"SELECT row_kind, item_namespace FROM {store.TABLE} ORDER BY row_kind, item_namespace"
     assert (
-        await steps_ledgers.delete_decision_strata_by_namespace(  # type: ignore[arg-type]
-            ORG, [mirror], ch=ch
+        await ch.step(
+            steps_ledgers.delete_decision_strata_by_namespace(  # type: ignore[arg-type]
+                ORG, [mirror], ch=ch
+            )
         )
         == 1
     )

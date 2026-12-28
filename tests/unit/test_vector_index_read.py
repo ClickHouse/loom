@@ -221,7 +221,7 @@ def _chunk(namespace: str, uri: str, idx: int = 0, version: int = 1) -> dict[str
         "context": "",
         "tags": [],
         "chunk_metadata": "{}",
-        "ingested_at": None,
+        "ingested_at": datetime(2026, 1, 1),
         "agent": "writer",
         "session_id": "-",
         "source_class": "asserted",
@@ -342,7 +342,8 @@ def _slots(*states: vi.IndexState) -> index_state._State:
         for slot, value in (("method", s.method), ("build", s.build))
     ]
     asked = frozenset(s.namespace for s in states if s.asks_graph())
-    return index_state._State(rows, frozenset(s.namespace for s in states), WIDTH, asked)
+    namespaces = frozenset(s.namespace for s in states)
+    return index_state._State(DOCUMENT_INDEX, rows, namespaces, WIDTH, asked)
 
 
 def _hold(
@@ -359,7 +360,7 @@ def _hold(
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, _slots(*states))
     index_state._fleet[DOCUMENT_INDEX] = (now, instances.Below(below_age_ms, default_ms, None))
     index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-        {s.namespace: s for s in states}, below_age_ms, default_ms, now - read_ago_s
+        {(s.namespace, s.scope): s for s in states}, below_age_ms, default_ms, now - read_ago_s
     )
 
 
@@ -379,7 +380,7 @@ def _hold_clustered(
     _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (
         math.inf,
-        index_state._State([*held.rows, *rows], held.indexed, WIDTH),
+        index_state._State(DOCUMENT_INDEX, [*held.rows, *rows], held.indexed, WIDTH),
     )
 
 
@@ -692,6 +693,7 @@ _NOT_A_FILTER = {
     "rows_after_fusion",  # when the lexical leg's rows are read; the vector leg reads its own
     "include_hidden",  # widens the scope past what an index holds: scanned, as a filter is
     "audience_withheld",  # namespaces an audience cut: ranked in a read of their own, unserved
+    "counts_labels",  # rows withheld for their label: ranked in a scan of their own, unserved
     "literals",  # the literal leg's terms: that leg is a scan of its own, the others read none
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
     "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`
@@ -1504,7 +1506,8 @@ async def test_a_cold_graph_keeps_any_other_reason_the_request_gives(
     reason it could not: a page past the candidate ceiling, or label removals or filters
     that keep less than `vector_filter_postfilter_min_share` of its rows. `cold`, from
     the replicas or from a read past its time limit, names only a scan the warm-up would
-    have spared, and only then reaches the ledger and the leg's tier."""
+    have spared, and only then reaches the leg's tier. The ledger notes the reason the
+    graph's fallback answered for, whichever it is."""
     if cause == "unloaded":
         replicas[0] = None
     else:
@@ -1527,9 +1530,8 @@ async def test_a_cold_graph_keeps_any_other_reason_the_request_gives(
 
     assert "candidates" not in ch.kinds()
     assert report.vector_index_skipped() == [("docs", reason)]
-    cold = reason == vi.SKIP_COLD
-    assert work.vector_fallback == ([vi.SKIP_COLD] if cold else [])
-    assert (report.tier() == "cold") == cold
+    assert work.vector_fallback == [reason]
+    assert (report.tier() == "cold") == (reason == vi.SKIP_COLD)
 
 
 async def test_a_cold_graph_counts_towards_the_rescoring_bound(clock: ManualClock) -> None:
@@ -1648,6 +1650,64 @@ async def test_the_rewrite_leg_leaves_the_report_to_the_vector_leg(clock: Manual
     assert ch.calls[2][2]["q"] == [0.25] * WIDTH and hit.source_uri == "doc://a"
     assert report.vector_methods() == ["hnsw"] and report.vector_index_skipped() == []
     assert degradations.current() == []
+
+
+async def test_the_ledger_names_a_would_skip_only_on_a_read_the_graph_does_not_serve(
+    clock: ManualClock,
+) -> None:
+    """A leg's ledger note names its would-skip on a filtered read the scan answered: one
+    whose filter keeps too few rows, or whose page its filter left short. A read the
+    graph served under its filter names none, nor does a graph read that failed."""
+    from server.core import request_work
+
+    async def noted(q: HybridSearchQuery, ch: _CH) -> list[str]:
+        bag = request_work.begin()
+        await _search(q, ch)
+        return bag.vector_legs
+
+    _hold(_state(detail={"rows": 1000}))
+    served = await noted(_q(tags=["policy"]), _filtered_index(live=1000))
+    assert served == ["docs|documents||hnsw|-|-|search"]
+    short = await noted(_q(tags=["policy"]), _filtered_index(live=3))
+    assert short == [f"docs|documents||{SCAN}|filtered|filtered|search"]
+    few = await noted(_q(tags=["draft"]), _CH(scan=[_scanned("doc://a", 0.4)], matches=299))
+    assert few == [f"docs|documents||{SCAN}|filtered|filtered|search"]
+    near = [_candidate(f"doc://{n:02d}", n / 100) for n in range(60)]
+    failed = await noted(_q(top_k=3), _CH(candidates=near, live=[], scan=[]))
+    assert failed == [f"docs|documents||{SCAN}|failed|-|search"]
+
+
+async def test_a_scan_counts_every_filter_and_a_serving_graph_only_its_own(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filtered read the plan takes from a serving graph for another reason (inside
+    its failure window, or past the candidate ceiling) is one the graph would serve: its
+    note names no would-skip. On a namespace a scan serves, a scan runs no share count:
+    a filter, or label removals the caller does not hold, name one."""
+    from server.core import request_work
+
+    async def noted(q: HybridSearchQuery) -> list[str]:
+        bag = request_work.begin()
+        await _search(q, _CH(scan=[_scanned("doc://a", 0.4)]))
+        return bag.vector_legs
+
+    _hold(_state(detail={"rows": 1000}))
+    vector_index_read._skips.put((ORG, "docs"), vi.SKIP_FAILED)
+    failing = await noted(_q(tags=["policy"]))
+    assert failing == [f"docs|documents||{SCAN}|failed|-|search"]
+    vector_index_read.reset_skips()
+    wide = await noted(_q(tags=["policy"], top_k=126))
+    assert wide == [f"docs|documents||{SCAN}|page_size|-|search"]
+
+    _hold(_state(method=vi.BRUTE_FORCE))
+    assert await noted(_q(tags=["policy"])) == [f"docs|documents||{SCAN}|-|filtered|search"]
+    assert await noted(_q()) == [f"docs|documents||{SCAN}|-|-|search"]
+
+    async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("docs",), unheld={"docs": ("acme/private",)})
+
+    monkeypatch.setattr(label_scope, "scope", scoped)
+    assert await noted(_q()) == [f"docs|documents||{SCAN}|-|permission|search"]
 
 
 async def test_the_rewrite_leg_reads_its_distances_as_many_at_once_as_its_rows() -> None:
@@ -2134,20 +2194,28 @@ async def test_a_namespace_the_label_condition_narrows_is_counted_or_scanned(
 
 
 def _hold_copied(
-    *namespaces: str, copy: str = vi.READY, method: str = "", model: str = MODEL, total: int = 0
+    *namespaces: str,
+    copy: str = vi.READY,
+    method: str = "",
+    model: str = MODEL,
+    total: int = 0,
+    generation: str = "",
 ) -> None:
     """Put a `copy/documents` row of `model` that counts `total` rows for each of
-    `namespaces` in the org's cached state, and a `method` row when `method` names one:
-    with none, a namespace is read as the class's scan."""
+    `namespaces` in the org's cached state, a `method` row when `method` names one (with
+    none, a namespace is read as the class's scan) and a `generation` row when
+    `generation` names one."""
     rows = []
     for ns in namespaces:
         rows.append(_copy_row(ns, copy, model, total))
         if method:
             rows.append({"namespace": ns, "slot": "method", "value": method})
+        if generation:
+            rows.append({"namespace": ns, "slot": "generation", "value": generation})
     _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (
         math.inf,
-        index_state._State([*held.rows, *rows], held.indexed, WIDTH),
+        index_state._State(DOCUMENT_INDEX, [*held.rows, *rows], held.indexed, WIDTH),
     )
 
 
@@ -2890,6 +2958,28 @@ async def test_a_namespace_with_no_method_row_reads_its_copy_as_the_documents_de
     sql, _params, _ = ch.of("clustered")
     assert ("vector_search_use_quantized_codes = 1" in sql) is codes
     assert report.ranked == {"kb": default} and report.vector_index_skipped() == []
+
+
+async def test_a_namespace_on_the_default_reads_its_copy_whatever_generation_is_left(
+    clock: ManualClock,
+) -> None:
+    """A namespace whose `method` row was cleared follows the documents default, `hnsw`,
+    whose graph no build begins below the graph minimum, so its scan serves it, through
+    its copy once complete, and names `below_min_size`. A `generation` row the method it
+    held before left, which only the `copy` fallback of a namespace whose graph is asked
+    for reads its clusters through, leaves it read through its copy all the same, never
+    by a scan of the chunks."""
+    _hold()
+    _hold_copied("kb", method=vi.DEFAULT, generation=methods.generation_value(3, "a1b2"))
+    ch = _CH(clustered=[_candidate("doc://k", 0.1, namespace="kb")])
+
+    hits, report = await _search(_q(namespaces=("kb",)), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://k"]
+    assert ch.kinds() == ["clustered", "keyed"]
+    _sql, params, _ = ch.of("clustered")
+    assert params["nss"] == ["kb"] and "cids" not in params
+    assert report.ranked == {"kb": SCAN} and report.vector_index_skipped() == [("kb", BELOW)]
 
 
 async def test_a_short_or_failed_copy_page_scans_and_says_failed(clock: ManualClock) -> None:

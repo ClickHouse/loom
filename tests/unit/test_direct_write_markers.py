@@ -561,6 +561,7 @@ def _locked(namespace: str, targets: int) -> dict[str, Any]:
         "committed_at": COMMITTED_AT,
         "targets": targets,
         "lease_token": pg_memory.FIRST_TOKEN,
+        "vectors_follow": False,
         "lag_ms": 1.0,
     }
 

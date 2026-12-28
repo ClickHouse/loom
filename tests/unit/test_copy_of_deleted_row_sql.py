@@ -195,8 +195,13 @@ async def test_a_session_end_flush_leaves_the_observation_deleted_after_it_read_
 ) -> None:
     """Fails when one expired observation keeps the rest of its write from the extraction
     worker."""
+
+    async def no_captures_left(**_scope: str) -> None:
+        pass
+
     await world.store(memory_type="episodic", tags=[OBSERVATION_TAG])
     world.monkeypatch.setattr(observe, "get_client", lambda: world.ch)
+    world.monkeypatch.setattr(observe.capture_landing, "land_session", no_captures_left)
     world.deleted_after((memory_repo, "get_many_by_keys"))
     out = await observe.handle_observe_crystallize(ObserveCrystallizeInput(**_ID))
     assert out.enqueued == 2 and world.reads == 2
@@ -276,14 +281,14 @@ async def _roll_back(world: _World) -> tuple[Any, namespace_rollback.Applied]:
         version_from=then.version + 1,
         version_to=then.version,
     )
+    plan, at = RollbackPlan(reinstate=[action], remove=[]), datetime.now(UTC)
     applied = namespace_rollback.Applied()
+    # Checked and then applied, as the handler runs them.
+    checked = await namespace_rollback.refuse_before_writes(
+        "o", [("n", plan)], applied_at=at, ch=world.ch
+    )
     await namespace_rollback.apply_rollback(
-        "o",
-        "n",
-        RollbackPlan(reinstate=[action], remove=[]),
-        applied_at=datetime.now(UTC),
-        ch=world.ch,
-        applied=applied,
+        "o", "n", plan, applied_at=at, ch=world.ch, applied=applied, checked=checked
     )
     return then, applied
 

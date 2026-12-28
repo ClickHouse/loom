@@ -1,7 +1,8 @@
 """When a write drawn from per-item reads may store its items (`labels.per_item_ready`):
 only once every live process records item reads, its person erasure tells per-item rows
-apart, and its writes over such a row keep the row's items, three marks of separate
-migrations; an unread fleet answers no."""
+apart, its writes over such a row keep the row's items, and none of its writes removes a
+person's kept version beside the shared one, four marks of separate migrations; an unread
+fleet answers no."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ MARKS = (
     label_scope.PER_ITEM_MIGRATION,
     PERSON_PER_ITEM_MIGRATION,
     label_scope.PER_ITEM_WRITE_MIGRATION,
+    label_scope.KEPT_SIDES_MIGRATION,
 )
 
 
@@ -42,8 +44,10 @@ async def test_an_unread_fleet_is_not_ready(monkeypatch: pytest.MonkeyPatch) -> 
     assert await labels.per_item_ready() is False
 
 
-def test_the_write_gate_names_its_file() -> None:
-    """A renumber that misses the constant would gate the writes on another file."""
+def test_the_write_gates_name_their_files() -> None:
+    """A renumber that misses a constant would gate the writes on another file."""
     migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
-    name = f"{label_scope.PER_ITEM_WRITE_MIGRATION}_per_item_write_gate.sql"
-    assert (migrations / name).is_file()
+    assert (
+        migrations / f"{label_scope.PER_ITEM_WRITE_MIGRATION}_per_item_write_gate.sql"
+    ).is_file()
+    assert (migrations / f"{label_scope.KEPT_SIDES_MIGRATION}_kept_sides_gate.sql").is_file()

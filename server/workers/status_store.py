@@ -35,6 +35,9 @@ from server.workers import pass_context
 log = logging.getLogger(__name__)
 
 TABLE = "loom.worker_status"
+# How long the table keeps a pass (its TTL): the window of a reader that wants the newest
+# pass whatever its age.
+KEPT = timedelta(days=30)
 STATUSES = ("ok", "failed", "timeout", "partial", "cancelled", "idle")
 # `manual`: an operator ran the pass outside the supervisor (`loom code
 # backfill`, the scip-delta subcommand). `overdue`: the last pass is older than

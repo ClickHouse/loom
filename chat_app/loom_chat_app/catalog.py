@@ -149,21 +149,27 @@ class Catalog:
         self._views: TtlCache[Reader, CatalogView] = TtlCache(
             CATALOG_CACHE_S, CACHE_MAX_ENTRIES, clock=monotonic
         )
-        # The view being read for each reader, which a second caller waits for.
-        self._reading: dict[Reader, asyncio.Task[CatalogView | Refused | None]] = {}
+        # The view being read for each reader, which a second caller waits for, and the
+        # request id it went out with, which a caller that joins it logs.
+        self._reading: dict[Reader, tuple[asyncio.Task[CatalogView | Refused | None], str]] = {}
 
     async def view(self, reader: Reader, *, request_id: str) -> CatalogView | Refused | None:
         """The reader's view, as kept or read now, one read at a time for each reader; the
         refusal when Loom refuses to act for the person; None when Loom did not answer.
-        Neither of the last two is kept."""
+        Neither of the last two is kept. A failed read is logged under the request it went
+        out with, and again under each other caller's, which that caller's reply names."""
         if (kept := self._views.get(reader)) is not None:
             return kept
-        if (reading := self._reading.get(reader)) is None:
-            reading = asyncio.create_task(self._read(reader, request_id))
-            self._reading[reader] = reading
-            reading.add_done_callback(lambda _: self._reading.pop(reader, None))
+        if (shared := self._reading.get(reader)) is None:
+            task = asyncio.create_task(self._read(reader, request_id))
+            shared = self._reading[reader] = (task, request_id)
+            task.add_done_callback(lambda _: self._reading.pop(reader, None))
+        reading, read_id = shared
         # A caller that stops waiting leaves the read to the others.
-        return await asyncio.shield(reading)
+        view = await asyncio.shield(reading)
+        if view is None and read_id != request_id:
+            logs.warning("catalog_read_failed", request_id=request_id, read_request_id=read_id)
+        return view
 
     async def _read(self, reader: Reader, request_id: str) -> CatalogView | Refused | None:
         try:

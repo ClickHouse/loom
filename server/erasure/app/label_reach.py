@@ -190,10 +190,11 @@ async def _erase(
 @asynccontextmanager
 async def _index_rebuilt(org: str, n: str) -> AsyncIterator[None]:
     """A block that erases documents or versions of `n`: the document index's rebuild,
-    which drops their vector copies, asked for once after it when one had copies
-    (`hold_waits.note_index_due`), as a document purge asks for it, also when the block
-    failed part way, since a rerun no longer finds what was erased before it. A request
-    refused after a failure is logged, so the block's own error is the one raised."""
+    which drops their vector copies, asked for once after it when one had copies or may
+    have them after a step or a read that failed (`hold_waits.note_index_due`), as a
+    document purge asks for it, also when the block failed part way, since a rerun no
+    longer finds what was erased before it. A request refused after a failure is logged, so
+    the block's own error is the one raised."""
     with hold_waits.index_due() as due:
         try:
             yield

@@ -181,7 +181,7 @@ def test_compound_question_retrieves_each_part(monkeypatch) -> None:
     monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
     monkeypatch.setattr(settings, "memory_ask_identifier_injection", False)
 
-    res = asyncio.run(ma.ask(_SI(), llm=None, allow_synthesis=False))
+    res = asyncio.run(ma.ask(_SI(), llm=None, allow_synthesis=False, held_out=True))
     assert (
         seen[0].startswith("How many events")
         and seen[1] == "How many people in my family are aged 34?"

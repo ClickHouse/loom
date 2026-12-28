@@ -521,15 +521,17 @@ caps.callable(namespace);                             // every served op this to
 ## Push documents from your own service
 
 A push source is a document source your own service sends to Loom; a namespace admin
-assigns it to the service account your service runs as, with reader `push` and
-`PUSH_PROFILE_DIGEST`. `PushSession.run` runs one turn: it skips each document already
-stored at its revision, sends the rest in batches and records the progress. A full
-session (`full: true`) replaces the source's set: `finish()` retires every copy it did
-not name. A turn lasts the server's `knowledge_source_sync_max_pass_seconds`, so load a
-large set with incremental sessions, then run one full session that names the unchanged
-documents with `keep()`. On a source assigned `mirrored`, `keep()` returns the ids whose
-stored access list is older than half the source's `permission_lag_bound_s`: send those
-again with `put()`, with their current `access`.
+assigns it to the service account your service runs as, with reader `push`,
+`PUSH_PROFILE_DIGEST` and a `max_documents` that holds the whole set: past it, 2,000 by
+default, a new document is counted `over_cap` and not stored. `PushSession.run` runs one
+turn: it skips each document already stored at its revision, sends the rest in batches
+and records the progress. A full session (`full: true`) replaces the source's set:
+`finish()` retires every copy it did not name. A turn lasts the server's
+`knowledge_source_sync_max_pass_seconds`, so load a large set with incremental sessions,
+then run one full session that names the unchanged documents with `keep()`. On a source
+assigned `mirrored`, `keep()` returns the ids whose stored access list is older than half
+the source's `permission_lag_bound_s`: send those again with `put()`, with their current
+`access`.
 
 ```ts
 import { type Agent, PushSession } from "@clickhouse/loom";

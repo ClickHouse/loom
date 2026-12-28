@@ -523,14 +523,18 @@ async def test_a_replay_after_an_interrupted_retirement_retires_the_rest_and_wri
     assert run["output_memory_id"] == world.summaries()[0]["memory_id"]
 
 
-@pytest.mark.parametrize("change", ["text", "disjoint repos", "different file"])
+@pytest.mark.parametrize(
+    "change", ["text", "disjoint repos", "different file", "added file", "added repo"]
+)
 @pytest.mark.asyncio
 async def test_a_replay_with_a_member_rewritten_since_is_changed_and_retires_nothing(
     monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     rows = _two_row_cluster()
-    if change == "different file":
+    if change in ("different file", "added file"):
         rows[0]["files"] = ["auth.py"]
+    if change == "added repo":
+        rows[0]["tags"] = ["repo:one"]
     world = _World(monkeypatch, rows)
     (cluster,) = await _previewed(world, _LLM(_DOG))
 
@@ -547,6 +551,10 @@ async def test_a_replay_with_a_member_rewritten_since_is_changed_and_retires_not
     elif change == "disjoint repos":
         world.ch.rows[0]["tags"] = ["repo:one"]
         world.ch.rows[1]["tags"] = ["repo:two"]
+    elif change == "added file":
+        world.ch.rows[0]["files"] = ["auth.py", "billing.py"]
+    elif change == "added repo":
+        world.ch.rows[0]["tags"] = ["repo:one", "repo:two"]
     else:
         world.ch.rows[0]["files"] = ["billing.py"]
     sent = len(world.ch.inserts)

@@ -6,7 +6,7 @@ into WHERE clauses + bound params.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 from server.core import bm25, label_scope
 from server.core.label_scope import LabelScope
@@ -158,20 +158,38 @@ def label_of(q: SearchQuery) -> LabelScope:
     return label_scope.every_row(q.namespace)
 
 
-def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
-    """`q`'s namespace condition over a table of memory rows (`alias.` on each column; ""
-    for none), its values bound in `params` (`label_scope.namespaces_sql`). It decides which
-    rows a read serves, so it goes where versions are resolved: a FINAL read's WHERE, or the
-    WHERE beside the fact leg's head test; never a PREWHERE, which the head set also takes."""
-    return label_scope.namespaces_sql(label_of(q), params, alias=alias)
+# The fact leg's table and the chunk leg's: a memory row's search documents, whose own-row
+# terms find the row's writer on the row (`label_scope.OWN_ACTOR_KEYS`).
+EMBEDDINGS: Final = "loom.memory_embeddings"
+CHUNKS: Final = "loom.memory_chunks"
+
+
+def names_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e", *, table: str) -> str:
+    """`q`'s namespace condition over `table`, a table of memory rows (`alias.` on each
+    column; "" for none), its values bound in `params` (`label_scope.namespaces_sql`): on a
+    table that names a row's writer, or whose rows are a memory row's documents, the
+    reader's own per-item rows are let in as `q`'s request serves them; `table` "" lets in
+    none of them. It decides which rows a read serves, so it goes where versions are
+    resolved: a FINAL read's WHERE, or the WHERE beside the fact leg's head test; never a
+    PREWHERE, which the head set also takes."""
+    return label_scope.namespaces_sql(label_of(q), params, alias=alias, table=table)
+
+
+def fact_table(q: SearchQuery) -> str:
+    """The table the fact leg's namespace condition lets the reader's own per-item rows in
+    through (`names_sql`): the embeddings, or none for a search at another time, whose
+    as-of set and other statements serve none of them (`store.past_time_search`), so its
+    vector leg ranks none either."""
+    return "" if q.as_of_set is not None else EMBEDDINGS
 
 
 def names_key_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> str:
     """`q`'s namespace names alone (`label_scope.key_sql`), the same for every version of a
     row: the pruning term of a PREWHERE, and the term of a read that serves no row of its
     own, which leaves the rows to `names_sql`: a key set (the parent keys a date join reads,
-    key match's pre-check) or an idf count."""
-    return label_scope.key_sql(label_of(q), params, alias=alias)
+    key match's pre-check) or an idf count. A shadow the reader reads its own rows of is
+    among the names, as `names_sql` lets them in."""
+    return label_scope.key_sql(label_of(q), params, alias=alias, table=fact_table(q))
 
 
 def identity_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
@@ -223,6 +241,43 @@ def identity_tests(q: SearchQuery) -> set[str]:
     return {_AGENT_TEST, _MODEL_TEST, *identity_bounds(q, {})}
 
 
+def memory_type_where(q: Any, params: dict[str, Any], alias: str = "e") -> str:
+    """The memory types eligible for this read, including the exclusions on an untyped read."""
+    from server.memory.domain.memory_types import excluded_from_unfiltered_search
+
+    col = f"{alias}.memory_type" if alias else "memory_type"
+    if kind := getattr(q, "memory_type", None):
+        params["type"] = kind
+        return f"{col} = {{type:String}}"
+    if kinds := getattr(q, "memory_types", ()):
+        params["types"] = list(kinds)
+        return f"{col} IN {{types:Array(String)}}"
+    params["non_searchable"] = excluded_from_unfiltered_search()
+    return f"{col} NOT IN {{non_searchable:Array(String)}}"
+
+
+def hard_category_where(q: Any, params: dict[str, Any], alias: str = "e") -> list[str]:
+    """Match a hard category in the namespace bound to `ns` for this leg."""
+    if not getattr(q, "category", "") or getattr(q, "category_soft", False):
+        return []
+    params["category"] = q.category
+    col = f"{alias}.memory_key" if alias else "memory_key"
+    return [
+        f"{col} IN ("
+        "  SELECT memory_key FROM loom.memory_categories FINAL"
+        "  WHERE org = {org:String} AND namespace = {ns:String}"
+        "    AND tombstoned_at IS NULL"
+        "    AND category_id = ("
+        "      SELECT category_id FROM loom.categories FINAL"
+        "      WHERE org = {org:String} AND namespace = {ns:String}"
+        "        AND name = {category:String}"
+        "        AND tombstoned_at IS NULL"
+        "      LIMIT 1"
+        "    )"
+        ")"
+    ]
+
+
 def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dict[str, Any]]:
     """The fact leg's WHERE over `loom.memory_embeddings AS e` and its params. `ranked`
     False leaves out what only ranking a vector needs (its model and dimension, the query
@@ -231,7 +286,8 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     vector = (_MODEL_TEST, "e.embedding_dim > 0") if ranked else ()
     # `ns` stays bound for the tables the legs read beside the rows (categories, digests).
     params: dict[str, Any] = {"org": q.org, "ns": q.namespace, "scope": q.scope}
-    identity = ["e.org = {org:String}", names_sql(q, params), "e.scope = {scope:String}"]
+    names = names_sql(q, params, table=fact_table(q))
+    identity = ["e.org = {org:String}", names, "e.scope = {scope:String}"]
     if ranked:
         params.update(model=q.embedding_model, q=q.query_vec, top_k=int(q.top_k))
     if q.as_of_set is not None:
@@ -283,22 +339,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     if q.scope == "private" and q.agent not in ("*", "-"):
         where.append(_AGENT_TEST)
         params["agent"] = q.agent
-    if q.memory_type:
-        where.append("e.memory_type = {type:String}")
-        params["type"] = q.memory_type
-    elif q.memory_types:
-        where.append("e.memory_type IN {types:Array(String)}")
-        params["types"] = list(q.memory_types)
-    else:
-        # NON_SEARCHABLE_TYPES (episodic = session replay, profile =
-        # always-loaded context) pollute NL-query ranking, and
-        # HIDDEN_FROM_UNFILTERED_SEARCH (reflection = process lessons, not
-        # facts) must not be synthesized into an answer as if they were
-        # claims; both are excluded unless a memory_type asks for them.
-        from server.memory.domain.memory_types import excluded_from_unfiltered_search
-
-        where.append("e.memory_type NOT IN {non_searchable:Array(String)}")
-        params["non_searchable"] = excluded_from_unfiltered_search()
+    where.append(memory_type_where(q, params))
     # Hard tag filter — `tags` unless tags_soft, in which case they become a ranking
     # boost (built in vector_search) rather than an eligibility gate. `exclude_tags` is
     # always a hard gate, tags_soft or not.
@@ -306,23 +347,5 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     where += decision_filter_where(q.decision_filter, label_of(q), params)
     where += read_bounds(q, params)
     where += entity_type_where(q.entity_names, params)
-    if q.category and not q.category_soft:
-        # Hard-filter to memory_keys linked to a category with this name;
-        # subquery resolves name → id then joins through memory_categories.
-        # (category_soft turns this into a rank boost instead — see vector_search.)
-        where.append(
-            "e.memory_key IN ("
-            "  SELECT memory_key FROM loom.memory_categories FINAL"
-            "  WHERE org = {org:String} AND namespace = {ns:String}"
-            "    AND tombstoned_at IS NULL"
-            "    AND category_id = ("
-            "      SELECT category_id FROM loom.categories FINAL"
-            "      WHERE org = {org:String} AND namespace = {ns:String}"
-            "        AND name = {category:String}"
-            "        AND tombstoned_at IS NULL"
-            "      LIMIT 1"
-            "    )"
-            ")"
-        )
-        params["category"] = q.category
+    where += hard_category_where(q, params)
     return where, params

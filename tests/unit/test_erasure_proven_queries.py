@@ -1,15 +1,14 @@
 """A user erasure's proven-query step: it finds the versions the live plane wrote for the
 user by the principal their actor names, under every spelling, in both ClickHouse tables
 and under the Postgres authority in its heads and journal (the spellings widened by the
-writers' values a fold under "C" leaves a capital in), leaves a key another writer
-also wrote a version at in either store, and purges the rest by key with no lineage, its
+writers' values a fold under "C" leaves a capital in), leaves a key another writer also
+wrote a version at in either store, and purges the rest by key with no lineage, its
 mutations tagged; a key left unconfirmed is purged again once the step's own mutations
-and another writer's finish, a mutation still running once the step's one wait ran out
-fails it with its attempt counted, and a key still left with nothing running fails it;
-the census counts the records left from
-the step's own read, once and with its own client, so it leaves the keys the step leaves,
-and reopens the step; an evidence census files a failed read under the store that
-failed."""
+finish, or with none of those, once another writer's do; a mutation still running once
+the step's one wait ran out fails it with its attempt counted, and a key still left with
+nothing running fails it; the census counts the records left from the step's own read,
+once and with its own client, so it leaves the keys the step leaves, and reopens the
+step; an evidence census files a failed read under the store that failed."""
 
 from __future__ import annotations
 
@@ -26,10 +25,11 @@ from server.core import pg
 from server.erasure.app import saga, saga_steps
 from server.erasure.app.saga_steps import ErasureStepError
 from server.erasure.store import census, pg_spellings, steps_pg, steps_proven
-from server.erasure.store.mutations import MutationsAhead
+from server.erasure.store.mutations import MutationsAhead, MutationStillRunning
 from server.erasure.store.predicates import ACTOR_SUBJECT
 from server.erasure.store.steps_proven import ProvenRecords
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
@@ -54,7 +54,7 @@ def test_the_rows_read_takes_the_live_plane_s_versions_of_the_user_s_records() -
         assert read.params == {"org": ORG, "spellings": SPELLINGS}
         assert "memory_type = 'proven_query'" in read.sql
         assert "agent = '-' AND user_id = '-' AND session_id = '-'" in read.sql
-        # A caller's write never carries the trace, and a revision drops it.
+        # No request names the trace, and a version that holds another text drops it.
         assert "startsWith(source_trace, 'live.proven:')" in read.sql
         assert f"{ACTOR_SUBJECT} IN {{spellings:Array(String)}}" in read.sql
     # No spelling, no read.
@@ -88,6 +88,57 @@ def test_the_census_counts_the_versions_left_of_the_records_the_user_alone_wrote
     )
     records = asyncio.run(steps_proven.proven_records(ORG, SPELLINGS, ch=ch))  # type: ignore[arg-type]
     assert records.own() == {A}
+    assert records.residue() == {
+        "proven_query:loom.memory": 1,
+        "proven_query:loom.memory_versions": 2,
+    }
+
+
+def _version(key: tuple[str, str], version: int, actor: str) -> str:
+    """One `VALUES` tuple: a version of the shared record `key` that `actor` wrote and that
+    carries the live plane's trace, as the version it wrote and a pin that restates the
+    record do."""
+    namespace, memory_key = key
+    return (
+        f"('{ORG}', '{namespace}', '-', '-', '-', '{memory_key}', 'proven_query', '{{}}', "
+        f"{version}, '{actor}', 'live.proven:0123456789ab')"
+    )
+
+
+def _stored(table: str, *versions: str) -> str:
+    columns = (
+        "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version, "
+        "actor, source_trace"
+    )
+    return f"INSERT INTO loom.{table} ({columns}) VALUES {', '.join(versions)}"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_pinned_record_is_purged_only_when_the_user_alone_wrote_at_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pin that restates a record keeps the live plane's trace under the pinner's name.
+    The statements run over three records: A, which the user's run proved and another
+    person pinned; B, which another person's run proved and the user pinned; and C, which
+    the user's run proved and the user pinned. A and B hold another writer's version and
+    are left; C is the user's alone and is purged."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ada, bob = "human:Ada@Example.com", "human:bob"
+    proved = [_version(A, 1, ada), _version(B, 1, bob), _version(C, 1, ada)]
+    pinned = [_version(A, 2, bob), _version(B, 2, ada), _version(C, 2, ada)]
+    local = LocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        _stored("memory", *pinned),
+        _stored("memory_versions", *proved, *pinned),
+    )
+    records = asyncio.run(steps_proven.proven_records(ORG, SPELLINGS, ch=local))  # type: ignore[arg-type]
+    assert records.rows == {
+        "loom.memory": {B: 1, C: 1},
+        "loom.memory_versions": {A: 1, B: 1, C: 2},
+    }
+    assert records.shared == {A, B}
+    assert records.own() == {C}
     assert records.residue() == {
         "proven_query:loom.memory": 1,
         "proven_query:loom.memory_versions": 2,
@@ -351,7 +402,8 @@ class _Purge:
         self.pending: list[bool] = []
         self.running: list[bool] = []
         self.waited: list[str] = []
-        # The clock the step reads, and how long each wait for its own mutation takes.
+        # The clock the step reads, and how long each wait for its own mutation takes: one
+        # past its budget raises at the budget, as `wait_for_mutation` does.
         self.clock = ManualClock()
         self.wait_takes_s = 0.0
         # The user's records: one ClickHouse holds, and one whose send to it is owed.
@@ -371,6 +423,8 @@ class _Purge:
     async def wait_for_saga_mutations(self, table: str, *, wait_s: float) -> None:
         self.waited.append(table)
         self.clock.advance(min(self.wait_takes_s, wait_s))
+        if self.wait_takes_s > wait_s:
+            raise MutationStillRunning(f"mutation on {table} still running")
 
     async def mutations_running(self) -> bool:
         return self.running.pop(0) if self.running else False
@@ -441,6 +495,19 @@ def test_a_key_left_unconfirmed_is_purged_again_once_the_step_s_mutations_finish
     assert [c["keys"] for c in purge.calls][1] == [("shop", "-", "-", "-", B[1])]
 
 
+def test_a_key_left_behind_the_step_s_mutation_is_purged_once_it_ends_whatever_else_runs(
+    purge: _Purge,
+) -> None:
+    """Fails when the step waits for another writer's mutation once its own ended: the
+    purge sends nothing to a table such a mutation runs on, and its residue check confirms
+    the keys whose rows are gone, so the wait only holds the step back."""
+    purge.rounds = [{A[1]}, {B[1]}]
+    purge.pending = [True, False, False]
+    purge.running = [True] * 20
+    assert _run() == 2
+    assert purge.waited == ["loom.memory_versions"] and purge.clock.sleeps == []
+
+
 def test_a_key_left_behind_another_writer_s_mutation_is_purged_once_it_ends(
     purge: _Purge,
 ) -> None:
@@ -464,15 +531,31 @@ def test_a_mutation_still_running_once_the_wait_ran_out_fails_the_step_with_its_
     assert not saga._gives_back_attempt(ErasureStepError(steps_proven.PROVEN_STEP, raised.value))
 
 
+def test_each_wait_for_other_writers_mutations_slows_its_reads_from_its_own_start(
+    purge: _Purge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a long wait for other writers' mutations reads them every second to its
+    end, or slows from the run's start rather than the wait's."""
+    monkeypatch.setattr(saga_steps.settings, "erasure_mutation_wait_s", 60)
+    # A first wait of 5 s, then a second that runs to the run's 60 s.
+    purge.running = [True] * 5 + [False] + [True] * 40
+    with pytest.raises(MutationsAhead):
+        _run()
+    assert len(purge.calls) == 3
+    assert purge.clock.sleeps == [1.0] * 5 + [1.0] * 30 + [5.0] * 5
+
+
 def test_a_run_purges_again_only_until_its_wait_runs_out(purge: _Purge) -> None:
     """Fails when a run whose own mutations keep the keys unconfirmed purges again
     without bound."""
-    # The history's mutation pending at every look, each wait for it taking 3 s.
+    # The history's mutation pending at every look, each wait for it taking 3 s: the
+    # fourth runs out at the run's 10 s.
     purge.pending = [True, False, False] * 10
     purge.wait_takes_s = 3.0
-    with pytest.raises(MutationsAhead, match="within the step's wait"):
+    with pytest.raises(MutationStillRunning) as raised:
         _run()
-    assert len(purge.calls) == 5 and purge.waited == ["loom.memory_versions"] * 4
+    assert len(purge.calls) == 4 and purge.waited == ["loom.memory_versions"] * 4
+    assert not saga._gives_back_attempt(ErasureStepError(steps_proven.PROVEN_STEP, raised.value))
 
 
 def test_a_key_still_left_with_nothing_running_fails_the_step_after_one_more_purge(

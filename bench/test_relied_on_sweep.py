@@ -17,12 +17,16 @@ from bench.relied_on_sweep import (
     cluster_keys,
     compare,
     compare_kinds,
+    document_keys,
+    elsewhere_labels,
     ips_recall,
     kinds_of,
+    load_runs,
     main,
     per_question,
     questions_digest,
     run_arm,
+    search_body,
 )
 from bench.retrieval_recall import Row, score_one
 
@@ -146,6 +150,7 @@ def _saved(
             "hit_rank": rank,
             "rr": 0.0,
             "returned": [f"{q}-other"] * (rank - 1) + [gold] if rank else [],
+            "ranks": list(range(1, rank + 1)) if rank else [],
             "error": "",
         }
         for q, kind, rank in ranks
@@ -195,13 +200,15 @@ def test_compare_runs_gates_each_kind_beside_the_overall_bound(
     assert "GATE: last arm" not in printed and "GATE: paraphrase" not in printed
     assert "freshness: n=12 below --min-kind-n; reported, not gated" in printed
     report = json.loads(out.read_text())
-    # the saved rows carry their kind and returned keys, and each arm its scores by kind
+    # the saved rows carry their kind and returned keys with their ranks, and each arm its
+    # scores by kind
     assert {r["kind"] for r in report["arms"][1]["rows"]} == {
         "identifier",
         "paraphrase",
         "freshness",
     }
-    assert report["arms"][1]["rows"][0]["returned"] == ["identifier-0-other", "g"]
+    saved_row = report["arms"][1]["rows"][0]
+    assert (saved_row["returned"], saved_row["ranks"]) == (["identifier-0-other", "g"], [1, 2])
     treated = report["arms"][1]["kinds"]
     assert treated["identifier"]["vs_baseline"]["mrr"]["lb"] == -0.5
     assert treated["freshness"] == {"n": 12, "mrr": 0.5, "hit@10": 1.0}
@@ -256,6 +263,29 @@ def test_compare_runs_names_what_a_report_does_not_record(
     )
 
 
+def test_compare_runs_refuses_a_report_whose_rows_keep_no_ranks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a report whose rows keep no ranks stops the comparison with a bare key
+    name instead of the report that cannot pair and how to save one that can."""
+    base = _saved(tmp_path / "base.json", _questions("identifier", 2, 1))
+    bare = json.loads(Path(base).read_text())
+    for row in bare["arms"][0]["rows"]:
+        del row["ranks"]
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps(bare))
+    assert main(["--compare-runs", str(old), base]) == 2
+    assert f"{old} records no ranks in its rows: sweep again" in capsys.readouterr().err
+
+
+def test_a_saved_row_reads_back_with_the_rank_of_each_returned_key(tmp_path: Path) -> None:
+    """Fails when a row read from a saved report keeps its returned keys without their
+    ranks: the keys it returned within a rank could not be read from it."""
+    saved = _saved(tmp_path / "base.json", _questions("identifier", 1, 3))
+    _, (base, _) = load_runs(saved, saved)
+    assert base.rows[0].keys_within(2) == ["identifier-0-other", "identifier-0-other"]
+
+
 def test_a_live_sweep_saves_the_digest_of_its_questions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -307,3 +337,115 @@ def test_a_live_arm_scores_each_question_with_its_kind() -> None:
     assert {path for path, _ in sent} == {"/v1/search.query"}
     # search.query has no evaluation-read field, so none is sent
     assert all("auto_touch" not in body for _, body in sent)
+
+
+class _Client:
+    """Answers every search with `results` and keeps each request's path and body."""
+
+    def __init__(self, results: list[dict]) -> None:
+        self.results, self.posted = results, []
+
+    def post(self, url: str, *, json: dict, headers: dict, timeout: float) -> object:
+        self.posted.append((url, json))
+        results = self.results
+
+        class _Reply:
+            status_code = 200
+            headers: dict = {}
+
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self) -> dict:
+                return {"results": results}
+
+        return _Reply()
+
+
+def test_a_document_sweep_searches_documents_and_keys_each_hit_by_its_uri() -> None:
+    """Fails when a document arm posts to memory.search, sends memory-only fields, or
+    scores a document's second passage as a rank of its own."""
+    client = _Client(
+        [
+            {"source_uri": "runbooks/a.md", "chunk_idx": 0},
+            {"source_uri": "runbooks/a.md", "chunk_idx": 1},
+            {"source_uri": "runbooks/b.md", "chunk_idx": 0},
+        ]
+    )
+    dataset = {
+        "org": "acme",
+        "namespace": "docs",
+        "questions": [{"query": "q", "gold_keys": ["runbooks/b.md"]}],
+    }
+    arm = {"citation_prior": 0.5}
+    scores = run_arm(
+        client,
+        base_url="http://loom.example.com/",
+        token="",
+        dataset=dataset,
+        arm=arm,
+        top_k=10,
+        namespace_scope="this",
+        op="knowledge.search",
+    )
+    [(url, body)] = client.posted
+    assert url == "http://loom.example.com/v1/knowledge.search"
+    assert body == {
+        "org": "acme",
+        "namespace": "docs",
+        "query": "q",
+        "top_k": 10,
+        "namespace_scope": "this",
+        "citation_prior": 0.5,
+    }
+    [row] = scores.rows
+    assert (row.returned, row.hit_rank) == (["runbooks/a.md", "runbooks/b.md"], 2)
+
+
+def test_the_gold_credited_elsewhere_is_scored_alone_on_its_questions() -> None:
+    """Fails when a question with no gold credited elsewhere enters the comparison, a hit
+    on gold only the asking run credited counts there, or a search.query hit is placed by
+    its position in the answer instead of its rank in its section, as hit@k ranks it."""
+    questions = [
+        {"gold_keys": ["a.md", "b.md"], "gold_credited_elsewhere": ["b.md"]},
+        {"gold_keys": ["c.md"], "gold_credited_elsewhere": []},
+        {"gold_keys": ["d.md"], "gold_credited_elsewhere": ["d.md"]},
+        {"gold_keys": ["e.md"], "gold_credited_elsewhere": ["e.md"]},
+    ]
+    sections = {
+        "memory": {"results": [{"memory_key": "m1"}, {"memory_key": "m2"}]},
+        "knowledge": {"results": [{"source_uri": "e.md"}]},
+    }
+    rows = [
+        score_one(_resp(["a.md", "x.md"]), ["a.md", "b.md"]),
+        score_one(_resp(["c.md"]), ["c.md"]),
+        score_one(_resp(["x.md", "d.md"]), ["d.md"]),
+        score_one(sections, ["e.md"], "search.query"),
+    ]
+    labels = elsewhere_labels(ArmScores({}, rows), questions, k=2)
+    assert labels == {"0": ["WRONG"], "2": ["CORRECT"], "3": ["CORRECT"]}
+    assert elsewhere_labels(ArmScores({}, rows), questions, k=1) == {
+        "0": ["WRONG"],
+        "2": ["WRONG"],
+        "3": ["CORRECT"],
+    }
+
+
+def test_document_keys_keep_each_document_once_at_its_first_hit() -> None:
+    resp = {
+        "results": [
+            {"source_uri": "b"},
+            {"source_uri": ""},
+            {"source_uri": "a"},
+            {"source_uri": "b"},
+        ]
+    }
+    assert [h["memory_key"] for h in document_keys(resp)["results"]] == ["b", "a"]
+
+
+def test_a_memory_sweep_reads_every_agent_and_lets_the_arm_win() -> None:
+    dataset = {"org": "acme", "namespace": "docs"}
+    body = search_body(
+        "memory.search", dataset, "q", {"top_k": 3}, top_k=10, namespace_scope="all_mine"
+    )
+    assert (body["agent"], body["top_k"], body["namespace_scope"]) == ("*", 3, "all_mine")

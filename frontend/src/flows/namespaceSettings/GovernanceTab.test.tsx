@@ -4,9 +4,10 @@
  *  completing a namespace's registration, who is not its admin; the labelling of people's
  *  writes, an off-or-on choice each subject saves through its own call, read-only when the
  *  server could not read it; the decision categories, edited in place, reset to the
- *  defaults, and locked with why to anyone but an admin; and a collection's per-item
- *  limits, a choice among the deployment's default and three limits that only a
- *  collection's settings show. */
+ *  defaults, and locked with why to anyone but an admin; the mining of uploads, an
+ *  off-or-on choice with what it mines and the budget it spends, locked with why to anyone
+ *  but an admin; and a collection's per-item limits, a choice among the deployment's
+ *  default and three limits that only a collection's settings show. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { CollectionEntry, NamespaceInfo } from "../../api";
@@ -19,7 +20,7 @@ import { act, fireEvent, render, screen, within } from "../../test/rtl";
 import { CollectionSettingsDialog } from "../CollectionSettingsDialog";
 import { NamespaceSettingsDialog } from "../NamespaceSettingsDialog";
 import { GovernanceTab } from "./GovernanceTab";
-import type { SettingsSubject } from "./tabs";
+import { NOTHING_TO_SET, REPOSITORY_GOVERNANCE, type SettingsSubject } from "./tabs";
 
 const NOT_SERVED = "This server does not serve this setting yet.";
 const HASH = "b".repeat(64);
@@ -41,6 +42,7 @@ const INFO: NamespaceInfo = {
   attribution_opt_out: [{ hint: "a•••@example.com", added_at: "2026-03-02T10:00:00Z" }],
   label_person_writes: false,
   decision_categories: [],
+  mine_uploads: false,
   label_settings: null,
   recall_per_item: "",
   bulk_per_item: "",
@@ -58,7 +60,7 @@ const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
     new Response(JSON.stringify(body), { status, headers });
   if (path === "/v1/namespace.get") return json({ found: true, ...stored });
   if (path !== "/v1/namespace.register" && path !== "/v1/collection.settings_set")
-    return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+    return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   await gate;
   const next = answers.shift() ?? { registered: true, namespace: ROLE_NAMESPACE };
   return Array.isArray(next)
@@ -515,7 +517,9 @@ describe("the Governance tab's labelling of people's writes", () => {
     );
     await settle();
     expect(labelled()).toBeDisabled();
-    expect(screen.getByText("Only an admin of the namespace changes this.")).toBeInTheDocument();
+    expect(labelled()).toHaveAccessibleDescription(
+      /^Only an admin of the namespace changes this\. On: a person's write/,
+    );
   });
 
   // Fails when a setting the server could not read shows as off or on, or gets a control
@@ -537,6 +541,65 @@ describe("the Governance tab's labelling of people's writes", () => {
     expect(labelled()).toBeDisabled();
     expect(screen.getByText(NOT_SERVED)).toBeInTheDocument();
     expect(posted()).toEqual([]);
+  });
+});
+
+const MINE_UPLOADS = "Mine uploads";
+const mineUploads = () => screen.getByLabelText(MINE_UPLOADS);
+const MINED_LINE = "Uploaded meeting transcripts and documents are mined for decisions.";
+const BUDGET_LINE =
+  "Mined within the deployment's daily mining budget per source; the spend shows on Health under Uploaded files.";
+
+describe("the Governance tab's mining of uploads", () => {
+  // Fails when the row is no choice of Off and On, loses what it mines or the budget it
+  // spends, or a collection's choice is saved through anything but collection.settings_set
+  // as a boolean.
+  it("offers Off and On with what it mines and its budget, and saves a collection's choice", async () => {
+    await tab(COLLECTION, { ...INFO, namespace: "col-plans" });
+    expect(mineUploads()).toHaveTextContent("Off");
+    expect(mineUploads()).toHaveAccessibleDescription(`${MINED_LINE} ${BUDGET_LINE}`);
+    await userEvent.click(mineUploads());
+    await userEvent.click(within(screen.getAllByRole("dialog").at(-1) as HTMLElement).getByText("On"));
+    await userEvent.click(saveChanges());
+    await settle();
+    expect(posted()).toEqual([
+      ["/v1/collection.settings_set", { org: "dev", namespace: "col-plans", mine_uploads: true }],
+    ]);
+  });
+
+  // Fails when a namespace's stored switch reads as off, or its change goes anywhere but
+  // namespace.register.
+  it("reads a namespace's stored switch and saves it through namespace.register", async () => {
+    await tab(NAMESPACE, { ...INFO, mine_uploads: true });
+    expect(mineUploads()).toHaveTextContent("On");
+    await userEvent.click(mineUploads());
+    await userEvent.click(within(screen.getAllByRole("dialog").at(-1) as HTMLElement).getByText("Off"));
+    await userEvent.click(saveChanges());
+    await settle();
+    const [[path, body]] = posted() as [readonly [string, Record<string, unknown>]];
+    expect(path).toBe("/v1/namespace.register");
+    expect(body["mine_uploads"]).toBe(false);
+  });
+
+  // Fails when a caller who does not administer the subject gets a control that sends the
+  // switch, or is not told why, or loses what the switch does.
+  it("is locked, with why, for a caller who does not administer the subject", async () => {
+    stored = INFO;
+    render(
+      <GovernanceTab
+        subject={NAMESPACE}
+        info={INFO}
+        admin={false}
+        locked={false}
+        reread={async () => INFO}
+        hold={(run) => run()}
+      />,
+    );
+    await settle();
+    expect(mineUploads()).toBeDisabled();
+    expect(mineUploads()).toHaveAccessibleDescription(
+      `Only an admin of the namespace changes this. ${MINED_LINE} ${BUDGET_LINE}`,
+    );
   });
 });
 
@@ -631,5 +694,34 @@ describe("the Governance tab's per-item limits", () => {
     expect(screen.getByLabelText(RECALL)).toBeDisabled();
     expect(screen.getByLabelText(BULK)).toBeDisabled();
     expect(posted()).toEqual([]);
+  });
+});
+
+describe("the Governance tab of a repository's namespace", () => {
+  // Fails when a repository's tab says only what a tab no setting fills yet says, draws a
+  // namespace's rows, or a namespace's tab says the repository's line.
+  it("says its own line in place of the rows, and a namespace's tab does not say it", async () => {
+    stored = INFO;
+    const view = render(
+      <GovernanceTab
+        subject={NAMESPACE}
+        info={INFO}
+        admin
+        locked={false}
+        reread={vi.fn(async () => INFO)}
+        hold={(run) => run()}
+        repository
+      />,
+    );
+    await settle();
+    expect(view.container).not.toHaveTextContent(NOTHING_TO_SET);
+    expect(view.container).toHaveTextContent(REPOSITORY_GOVERNANCE);
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(posted()).toEqual([]);
+    view.unmount();
+
+    await tab();
+    expect(screen.getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
+    expect(screen.queryByText(REPOSITORY_GOVERNANCE)).toBeNull();
   });
 });

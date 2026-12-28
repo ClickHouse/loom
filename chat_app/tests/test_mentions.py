@@ -40,6 +40,10 @@ async def test_each_mention_reads_as_a_thread_message_reads_it() -> None:
     assert await text.mentions(SAID, NAMES) == await text.plain(SAID, NAMES)
 
 
+async def test_the_app_s_own_mention_is_removed() -> None:
+    assert await adapter(_api()).plain_mentions("<@U-app> Ask <@U2>.") == " Ask Grace."
+
+
 async def test_a_private_conversation_with_no_label_reads_by_its_id_alone() -> None:
     assert await adapter(_api()).plain_mentions("See <#C9>.") == "See #(id C9)."
 

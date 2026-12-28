@@ -156,6 +156,7 @@ REQUEST_TRACES: frozenset[str] = frozenset(
         "loom.memory_exposures",
         "loom.read_receipts",
         "loom.read_receipts_private",
+        "loom.citation_credits",
         "loom.search_trace_log",
         "loom.code_search_trace",
         "loom.code_search_outcome",
@@ -225,26 +226,31 @@ WHERE database IN {dbs:Array(String)}
 """
 
 
-async def org_in_use(org: str, *, ch: _CHClient | None = None) -> bool:
+async def org_in_use(
+    org: str, *, ch: _CHClient | None = None, pg_answered: frozenset[str] = frozenset()
+) -> bool:
     """Whether `org` holds any row, live or not, in a table `_ORG_TABLES_SQL` lists but the
     log tables: an org with no router exists only as the claim its tokens carry, so its
     rows are what say it is taken. Two statements: the listing, then one probe whose
-    branches each stop at one row; both again once if a listed table is gone by the probe."""
+    branches each stop at one row; both again once if a listed table is gone by the probe.
+
+    A table in `pg_answered` is left out: the caller read its rows in Postgres instead
+    (under the Postgres authority, `ledger_reads.pg_answered_org_tables`)."""
     ch = ch or _default_client()
     # Decision statements: their answer decides whether a new owner may claim the org.
     with decision_reads():
         try:
-            return await _org_probe(org, ch)
+            return await _org_probe(org, ch, pg_answered)
         except DatabaseError as e:
             # A table dropped between the listing and the probe, such as a table rebuild's
             # twin, which holds only copies of a listed table's rows. An operator rebuild
             # run drops one twin, so one retry covers it. List again.
             if error_code(e) != UNKNOWN_TABLE_CODE:
                 raise
-            return await _org_probe(org, ch)
+            return await _org_probe(org, ch, pg_answered)
 
 
-async def _org_probe(org: str, ch: _CHClient) -> bool:
+async def _org_probe(org: str, ch: _CHClient, pg_answered: frozenset[str]) -> bool:
     listed = await ch.query_all(
         _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}
     )
@@ -253,7 +259,7 @@ async def _org_probe(org: str, ch: _CHClient) -> bool:
     branches = [
         f"(SELECT 1 FROM {t} WHERE org = {{org:String}} LIMIT 1)"
         for t in names
-        if t not in LOG_TABLES
+        if t not in LOG_TABLES and t not in pg_answered
     ]
     # One org's rows: a security mirror among the tables waits for that org's deliveries
     # alone, so another org's backlog never holds a sign-up.

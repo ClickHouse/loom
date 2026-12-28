@@ -14,7 +14,6 @@ from typing import Any, ClassVar, Final
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
     POST_TYPE,
-    PROMPTS_MAX,
     THREAD_MAX,
     TOO_MANY_PEOPLE,
     ConversationInfo,
@@ -285,8 +284,8 @@ class SlackAdapter:
         self, ref: ThreadRef, own_bot: str
     ) -> list[tuple[ThreadMessage, Mapping[str, Any]]]:
         """The thread's messages, oldest first, each once and at most `THREAD_MAX`: each
-        message's bare reading (`text.bare`) with the item it was read from; [] once the
-        thread is gone."""
+        message's bare reading (`text.bare`) with the item it was read from; once the
+        thread is gone, those of the pages read before it went."""
         found: dict[str, tuple[ThreadMessage, Mapping[str, Any]]] = {}  # by key
         cursor = ""
         while len(found) < THREAD_MAX:
@@ -318,22 +317,24 @@ class SlackAdapter:
     ) -> tuple[int, bool]:
         own = (await self._install()).bot_id
         oldest = _ts(after)
-        # The thread's replies, or the conversation's messages at its top.
-        method = "conversations.replies" if thread_key else "conversations.history"
-        where = {"ts": thread_key} if thread_key else {}
         n, cursor = 0, ""
         # At most `THREAD_MAX` messages, the most `thread` reads: past them, there were more.
         for _ in range(max(THREAD_MAX // limit, 1)):
             page = {"cursor": cursor} if cursor else {}
+            window = {
+                "channel": conversation,
+                "oldest": oldest,
+                "inclusive": "false",
+                "limit": limit,
+                **page,
+            }
             try:
-                resp = await self._web.call(
-                    method,
-                    channel=conversation,
-                    oldest=oldest,
-                    inclusive="false",
-                    limit=limit,
-                    **where,
-                    **page,
+                # The thread's replies, or the conversation's messages at its top, each
+                # method named as written so the scope check reads it.
+                resp = await (
+                    self._web.call("conversations.replies", ts=thread_key, **window)
+                    if thread_key
+                    else self._web.call("conversations.history", **window)
                 )
             except PlatformError as e:
                 if e.code in _GONE:
@@ -414,7 +415,7 @@ class SlackAdapter:
         await self._web.call("views.publish", user_id=user_id, view=dict(view.body))
 
     async def set_prompts(self, ref: ThreadRef, prompts: Sequence[Prompt]) -> None:
-        offered = [{"title": p.title, "message": p.message} for p in prompts[:PROMPTS_MAX]]
+        offered = [{"title": p.title, "message": p.message} for p in prompts]
         await self._web.call(
             "assistant.threads.setSuggestedPrompts",
             channel_id=ref.conversation,

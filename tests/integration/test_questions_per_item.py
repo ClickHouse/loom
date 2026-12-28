@@ -62,7 +62,9 @@ async def _watched(at: Asking, who: str) -> set[str]:
     app = FastAPI()
     watch_routes.attach(app)
     token = at.w.tokens[{"x": "xw", "l": "lw", "r": "rw"}[who]]
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as c:
         r = await c.get(
             "/v1/task/watch",
             params={"org": at.w.org, "inbox": INBOX, "max_seconds": 1, "heartbeat_seconds": 1},

@@ -113,6 +113,12 @@ def size(block: ir.Block, indent: int = 0) -> int:
     return _chars(ir.plain_blocks((block,)), indent) + indent + _markup(block)
 
 
+def message_chars(blocks: Sequence[ir.Block]) -> int:
+    """The characters the blocks take of one message as packing counts them (`_Fill`):
+    each block's size and the blank line after it."""
+    return sum(_sized(block).cost for block in blocks)
+
+
 def cells(table: ir.Table) -> int:
     """The characters of a table's cells."""
     return sum(len(c) for row in (table.header, *table.rows) for c in row)

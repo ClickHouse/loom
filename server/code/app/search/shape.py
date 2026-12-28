@@ -4,6 +4,7 @@ LLM-free. The routes and the history leg key on its answer."""
 from __future__ import annotations
 
 import re
+from typing import Literal, NamedTuple
 
 from server.code.app.symbol.resolve import parse_file
 
@@ -41,6 +42,43 @@ def is_package_reference(token: str) -> bool:
         (token.startswith("/.") or "-" in token)
         and token.isascii()
         and _PACKAGE_RE.fullmatch(token) is not None
+    )
+
+
+class SymbolProbe(NamedTuple):
+    name: str
+    intent: Literal["package", "declaration", "implementation"]
+    call: bool = False
+
+
+_MEMBER = r"[a-z_]\w*(?:(?:::|\.)[a-z_]\w*)+(?:\(\))?"
+_REFERENCE = rf"(?:`{_MEMBER}`|{_MEMBER})"
+_DEFINITION = re.compile(
+    rf"(?:where\s+is\s+({_REFERENCE})\s+(?:declared|defined|implemented)"
+    rf"|(?:(?:which|what)\s+file\s+(?:defines|declares|implements)"
+    rf"|(?:show|find|locate|where\s+is)\s+(?:the\s+)?(?:definition|declaration|implementation)\s+of)"
+    rf"\s+({_REFERENCE}))[.?]?",
+    re.I | re.ASCII,
+)
+
+
+def symbol_probe(query: str, *, questions: bool) -> SymbolProbe | None:
+    """An optional exact read. A miss leaves the original search intact."""
+    token = query.strip()
+    if is_package_reference(token):
+        return SymbolProbe(token, "package")
+    if not questions or len(token) > 512 or not (match := _DEFINITION.fullmatch(token)):
+        return None
+    start, end = match.span(1 if match[1] else 2)
+    member = token[start:end].strip("`")
+    # A lowercase dotted token can be a file. A bare name can omit an owner.
+    if "::" not in member and member.islower() and not member.endswith("()"):
+        return None
+    request = (token[:start] + token[end:]).lower()
+    return SymbolProbe(
+        member.removesuffix("()"),
+        "implementation" if "implement" in request else "declaration",
+        member.endswith("()"),
     )
 
 

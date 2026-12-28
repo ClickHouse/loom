@@ -2,14 +2,17 @@
 // to a write says of it.
 //
 // A hook write (the working-memory note and scratchpad, a brief, an observation, a chat
-// turn, a memory window) cites, as `derived_from_run`, the run Claude Code's MCP
-// connection reads under, so the server labels it from the reads recorded there. The
-// headers helper notes that run under the session it opens the connection for
-// (`noteConnectionRun`), and SessionStart hands the note to a session that keeps the
-// connection (`startConnectionRun`). Into a namespace whose label_person_writes setting
-// is on, a personal agent's write that cites no run is refused: that op sends the
-// namespace nothing more while the session cites none for the same cause, and the person
-// is told once on this machine (`derivationNotice`).
+// turn) cites, as `derived_from_run`, the run Claude Code's MCP connection reads under, so
+// the server labels it from the reads recorded there. The headers helper notes that run
+// under the session it opens the connection for (`noteConnectionRun`), and SessionStart
+// hands the note to a session that keeps the connection (`startConnectionRun`). A memory
+// window carries the same citation, which memory.set_from_messages does not read: the
+// server takes the per-item reads that attribute its facts from the run the window names
+// as X-Loom-Run-Id, the one the hooks' reads go under (readRunId, runHeader).
+// Into a namespace whose label_person_writes setting is on, a personal agent's write that
+// cites no run is refused: that op sends the namespace nothing more while the session
+// cites none for the same cause, and the person is told once on this machine
+// (`derivationNotice`).
 //
 // The session's `derivation` file holds one JSON line per refusal or unknown run, each
 // appended whole: the writers and flushers that note them run in separate processes, and
@@ -34,15 +37,16 @@ import {
 const CONNECTION_STATE = "mcp-run";
 const PERSON_WRITES = "label_person_writes";
 
-/** Why a write cites no run, as the notice ends. A session a /clear opens keeps the
- *  connection and the run it reads under, so only a restart of Claude Code gives a new one. */
+/** Why a write cites no run, as the notice ends, `{why}` standing for the server's reason
+ *  where it gave one. A session a /clear opens keeps the connection and the run it reads
+ *  under, so only a restart of Claude Code gives a new one. */
 const NO_RUN_TEXT = {
   no_run_client: "this client sends none. A namespace admin turns the setting off in Namespace settings → Governance.",
   ledger_off: "the run ledger is off. Turn it back on (unset LOOM_RUN_LEDGER=off) and restart Claude Code.",
   connection_run:
     "Claude Code's Loom connection reads under no run this session can cite. Restart Claude Code so its connection opens for the session.",
   run_not_begun: "the session's run has not begun yet. What the session writes once it has is stored.",
-  run_refused: "the server refused to open the session's run. Restart Claude Code once that is fixed.",
+  run_refused: "the server refused to open the session's run{why}. Restart Claude Code once that is fixed.",
   run_unknown: "the server has no record of the session's run that this token may cite. Restart Claude Code.",
 };
 
@@ -123,12 +127,16 @@ export function readRunId(sessionId, opts = {}) {
   return runCitation(sessionId, opts).run || sessionRunId(sessionId, opts);
 }
 
+/** The header that names `runId` as the request's run; {} for none. */
+export function runHeader(runId) {
+  return runId ? { "x-loom-run-id": runId } : {};
+}
+
 /** The header that files a hook read's receipts under readRunId's run (the ledger's run
  *  label, never a read filter); {} without a session. */
 export function runLabelHeaders(sessionId, opts = {}) {
   if (!String(sessionId || "").trim()) return {};
-  const runId = readRunId(sessionId, opts);
-  return runId ? { "x-loom-run-id": runId } : {};
+  return runHeader(readRunId(sessionId, opts));
 }
 
 /** The 422 VALIDATION_FAILED `reason` of `res`, "" for any other answer. */
@@ -157,6 +165,17 @@ export function derivationUnknown(res) {
  *  `derivation_required` naming no setting. */
 function declarationRefused(res) {
   return refusalReason(res) === "derivation_required" && !res.body.detail.setting;
+}
+
+const CAPTURE_OP = "memory.set_from_messages";
+
+/** Whether `res` refuses a session capture sent with `proposed` (capture review) because
+ *  the per-item reads of its session attribute it: 403 `review_required`. Its facts are
+ *  stored apart from the namespace's other readers, and nothing stored apart is held for
+ *  review. */
+function reviewRefused(res) {
+  const detail = res?.body?.detail;
+  return res?.status === 403 && detail?.code === "AUTH_INSUFFICIENT" && detail.reason === "review_required";
 }
 
 const derivationPath = (sessionId, tmp) => sessionStatePath("derivation", sessionId, { ext: ".jsonl", tmp });
@@ -238,8 +257,12 @@ const RUN_UNKNOWN = { cause: "run_unknown" };
  * runs, say) is cited no more this session (runCitation's `run_unknown`), and the write
  * goes once more without it. A `labels: []` the bot rules refuse because the writer's runs
  * read another namespace goes once more without `labels`, so the server labels the write
- * from those reads. A refusal for want of a run is noted (noteDerivationRefused). `noRun`
- * ({cause, why}) says why a body with no `derived_from_run` cites none. Resolves to
+ * from those reads. A session capture sent with `proposed` that the server refuses because
+ * those reads attribute it (reviewRefused) goes once more without `proposed` and with
+ * `per_item_outcome: "kept"`, so what the person asked to review is kept in their own scope
+ * and labelled for no other reader, however the run's reads (a concurrent hook can add to
+ * them) settle by the resend. A refusal for want of a run is noted (noteDerivationRefused).
+ * `noRun` ({cause, why}) says why a body with no `derived_from_run` cites none. Resolves to
  * {res, refused}.
  */
 export async function sendCited(post, op, body, sessionId, noRun, { tmp = os.tmpdir() } = {}) {
@@ -254,6 +277,10 @@ export async function sendCited(post, op, body, sessionId, noRun, { tmp = os.tmp
   }
   if (sent?.labels?.length === 0 && declarationRefused(res)) {
     sent = without(sent, "labels");
+    res = await post(op, sent);
+  }
+  if (op === CAPTURE_OP && sent?.proposed === true && reviewRefused(res)) {
+    sent = { ...without(sent, "proposed"), per_item_outcome: "kept" };
     res = await post(op, sent);
   }
   const refused = derivationRefused(res);
@@ -276,10 +303,13 @@ function spoken(words) {
  *  server, org, namespace and cause (onceNotice), naming what the session's hooks did not
  *  store there and why: {systemMessage} where the hook's answer shows the person a
  *  systemMessage (`systemMessage`), else {line: "Tell the user once: …"} for the agent to
- *  relay. Null when none is due. */
-export function derivationNotice(sessionId, { systemMessage, tmp = os.tmpdir(), durable } = {}) {
+ *  relay. Null when none is due. Told in a client other than Claude Code (`client`), the
+ *  cause is that the client sends no run: a writer the generic wiring runs with no client
+ *  name takes itself for Claude Code and notes Claude Code's causes. */
+export function derivationNotice(sessionId, { systemMessage, tmp = os.tmpdir(), durable, client = hookClient() } = {}) {
   const due = new Map();
-  for (const r of derivationState(sessionId, tmp).refused) {
+  for (const noted of derivationState(sessionId, tmp).refused) {
+    const r = client === "claude-code" ? noted : { ...noted, cause: "no_run_client", why: "" };
     const key = `derivation-refused:${r.server}|${r.org}|${r.namespace}:${r.cause}`;
     const group = due.get(key) ?? { ...r, words: new Set() };
     group.words.add(WRITE_WORDS[r.op] ?? "writes");
@@ -288,7 +318,7 @@ export function derivationNotice(sessionId, { systemMessage, tmp = os.tmpdir(), 
   for (const [key, { namespace, cause, why, words }] of due) {
     const text =
       `Loom did not store this session's ${spoken([...words])} in ${namespace}: its ${PERSON_WRITES} setting ` +
-      `labels each write from the run it cites, and ${NO_RUN_TEXT[cause]}${why ? ` The server's reason: ${why}` : ""}`;
+      `labels each write from the run it cites, and ${NO_RUN_TEXT[cause].replace("{why}", () => (why ? ` (${why})` : ""))}`;
     const shown = onceNotice({ key, text, once: true, machine: true }, { systemMessage, tmp, durable });
     if (shown) return shown;
   }

@@ -16,7 +16,7 @@ import {
   scopeHint,
 } from "./Sidebar";
 import { mobileMoreItems } from "./MobileMore";
-import type { NamespaceRole, NamespaceRoleRead } from "../lib/namespaceRole";
+import type { HeldRole, NamespaceRoleRead } from "../lib/namespaceRole";
 import { isMemoryNamespace } from "../lib/namespace";
 import { ALL_VIEWS, viewHref, type AdminBadges } from "../lib/state";
 import { must } from "../test/must";
@@ -233,7 +233,7 @@ describe("Regression suites in the admin drawer", () => {
 
 describe("Review queue in the rail", () => {
   const viewer = { authenticated: true, subject: "v@example.com", org: "dev", roles: ["VIEWER"] };
-  const read = (role: NamespaceRole | null, rows: MyNamespaceEntry[] | null, loading = false): NamespaceRoleRead => ({
+  const read = (role: HeldRole | null, rows: MyNamespaceEntry[] | null, loading = false): NamespaceRoleRead => ({
     role,
     loading,
     rows,
@@ -275,6 +275,10 @@ describe("Review queue in the rail", () => {
     const entry = entryOf(railGroups("listed", badges({ review: 7, conflicts: true })));
     expect(entry).toMatchObject({ label: "Review queue", icon: "flash" });
     expect(entry?.badge).toBeUndefined();
+  });
+
+  it("a token the server answered holds no role there keeps the entry and reads no count", () => {
+    expect(entryOn(viewer, read("none", [row("jwt")]))).toBe("listed");
   });
 
   it("a code or tracker namespace has no entry", () => {

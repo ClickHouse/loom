@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 from server.code.app import fan_in as code_fan_in
-from server.code.app.search.connectivity import rank_connected
+from server.code.app.search.connectivity import directed_request, rank_connected
 from server.code.app.search.definitions import _held_definitions, _place_definitions
 from server.code.app.search.fusion import _extra_via_labels, leg_provenance
 from server.code.app.search.navigation import source_picks
@@ -112,6 +112,8 @@ async def _rank_units(
     sort_by: str,
     kind_prior: str | None,
     connectivity: str,
+    allow_directed: bool,
+    exclude_unit_ids: list[str] | None,
     path_prefix: str,
     risk_prefetch: Any,
     rerank_endpoint: str,
@@ -126,8 +128,7 @@ async def _rank_units(
     the outcome boost. The priors read `query`, the text the legs searched with; a
     reranker reads `rerank_query`, the query as sent, pasted code included. Their
     explanation parts land on `st`."""
-    work, constrained, shape = st.work, st.constrained, st.shape
-    history_units = st.history_units
+    work, constrained, shape, history_units = st.work, st.constrained, st.shape, st.history_units
     prose = not constrained and shape != "symbol"
     ranked = _fused_units(st, fused)
     # the named definitions no other leg found: annotated with the pool, placed last
@@ -184,7 +185,22 @@ async def _rank_units(
         ranked, kind_explain = _apply_kind_prior(
             ranked, query, kind_table, reranked=bool(rerank_plan[0])
         )
-    if risk_prefetch is not None:  # The path reads run beside what follows
+    connected = connectivity != "off" and sort_by == "score" and not min_fan_in
+    request = (
+        directed_request(query, ranked + held)
+        if connected
+        and allow_directed
+        and prose
+        and not (
+            rerank_plan[0]
+            or history_units
+            or st.history_section
+            or st.result.abstain
+            or st.result.partial
+        )
+        else None
+    )
+    if risk_prefetch is not None and not request:  # The path reads run beside what follows
         # with the definitions where they are served, whatever the stages below reorder
         head = _place_definitions(ranked, held, st.definition_rows)
         risk_prefetch.start(_diversify(head, top_k) + history_units)
@@ -237,8 +253,8 @@ async def _rank_units(
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied
-    if connectivity != "off" and sort_by == "score" and not min_fan_in:
-        return await rank_connected(
+    if connected:
+        ranked = await rank_connected(
             repo,
             org,
             ns,
@@ -248,7 +264,12 @@ async def _rank_units(
             query=query,
             method=connectivity,
             path_prefix=path_prefix,
+            request=request,
+            exclude_unit_ids=exclude_unit_ids,
         )
+        if risk_prefetch is not None and request:
+            # A route can bring several new paths. Read the final head in one batch.
+            risk_prefetch.start(_diversify(ranked, top_k))
     return ranked
 
 

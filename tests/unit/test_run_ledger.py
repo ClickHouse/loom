@@ -1477,6 +1477,54 @@ def test_next_hint_only_under_a_run() -> None:
     assert hint.startswith("run_id=r9") and "run.complete" in hint and "memories_used" in hint
 
 
+def test_a_close_goes_on_past_a_procedure_whose_run_is_refused(env, monkeypatch) -> None:
+    """`run.complete` records its run of each procedure through `procedure.record_run`
+    and goes on where that call refuses a row: the close answers, counts the runs that
+    landed and applies the credits it applies otherwise. Fails when one procedure's
+    refusal ends the close or is counted as a recorded run."""
+    from server.core.errors import ValidationError as Refused
+
+    fake, _events, h = env
+    recorded: list[str] = []
+
+    async def _record(inp: Any) -> Any:
+        if inp.memory_key == "proc:held":
+            raise Refused(
+                "the stored procedure cannot be read",
+                reason="procedure_unreadable",
+                fields=["ledger_folded_through"],
+            )
+        recorded.append(inp.memory_key)
+        return type("Out", (), {"memory_key": inp.memory_key, "version": 0, "run_stats": {}})()
+
+    monkeypatch.setattr("server.memory.app.procedure.handle_procedure_record_run", _record)
+    used = {"memory_type": "procedural", "agent": "ops-bot", "user_id": "-", "session_id": "-"}
+    fake.one.append(_run_row())
+    fake.all.append(
+        [
+            {"mid": "id-h", "memory_key": "proc:held"} | used,
+            {"mid": "id-p", "memory_key": "proc:deploy"} | used,
+        ]
+    )
+    fake.all.append([])
+    fake.one.append({"n": 0})
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="failed",
+                final_response="rollback",
+                confidence=0.4,
+                memories_used=["proc:held", "proc:deploy"],
+            )
+        )
+    )
+    assert (out.procedure_runs_recorded, recorded) == (1, ["proc:deploy"])
+    assert out.used_applied == 2 and out.harm_applied == 2
+
+
 def test_procedural_memories_used_land_a_procedure_run(env, monkeypatch) -> None:
     """A procedure the agent relied on is a procedure the agent ran: the same
     report lands one procedure.record_run row (empty path — loom never guesses

@@ -14,7 +14,6 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listTokens: vi.fn(async (): Promise<TokenEntry[]> => []),
   listMine: vi.fn(async (): Promise<MyNamespaceEntry[]> => []),
-  countMemories: vi.fn(async () => 0),
   listCodeRepos: vi.fn(async () => []),
   listBlacklist: vi.fn(async () => ({ rows: [] })),
 }));
@@ -25,10 +24,10 @@ vi.mock("../api/structure", async (importOriginal) => ({
   listOntology: vi.fn(async () => ({ entries: [], delivery: null })),
   listCategories: vi.fn(async () => []),
 }));
-import { listRecordSchemas } from "../api/structure";
+import { listOntology, listRecordSchemas } from "../api/structure";
 
 const ORG = "dev";
-const row = (namespace: string, kind?: "code"): MyNamespaceEntry => ({
+const row = (namespace: string, kind?: "code" | "tracker"): MyNamespaceEntry => ({
   namespace,
   role: "viewer",
   status: "active",
@@ -45,7 +44,7 @@ function seed(namespace: string) {
   useStore.setState({
     authed: true,
     whoami: viewer,
-    myNamespaces: [row("team-a"), row("team-b"), row("code-x", "code")],
+    myNamespaces: [row("team-a"), row("team-b"), row("code-x", "code"), row("issues", "tracker")],
     identity: { org: ORG, namespace, agent: "loom-ui" },
     view: "setup",
   });
@@ -93,6 +92,15 @@ describe("Settings → Structure", () => {
     render(<Setup />);
     await screen.findByRole("tab", { name: "Tokens" });
     expect(screen.queryByRole("tab", { name: "Structure" })).toBeNull();
+    expect(listRecordSchemas).not.toHaveBeenCalled();
+  });
+
+  // Fails if a tracker namespace has no Structure tab, or its tab reads a memory panel.
+  it("offers a tracker namespace its vocabulary alone", async () => {
+    seed("issues");
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("tab", { name: "Structure" }));
+    await waitFor(() => expect(listOntology).toHaveBeenCalled());
     expect(listRecordSchemas).not.toHaveBeenCalled();
   });
 

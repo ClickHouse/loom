@@ -85,6 +85,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     for module in (labelled_list, declassify):
         monkeypatch.setattr(module.authz, "row_reach", row_reach)
     monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "settings_of", facts)
     monkeypatch.setattr(namespace_labels, "review_names", review_names)
     monkeypatch.setattr(namespace_labels, "lapsed_targets", lapsed_targets)
     monkeypatch.setattr(label_scope, "scope", scope)

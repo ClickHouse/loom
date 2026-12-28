@@ -9,6 +9,7 @@ import * as delegationApi from "../api/delegation";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { canCallOwnConnections } from "../lib/ownConnections";
+import { coveredWords } from "../lib/sourceCovering";
 import { goToAliasProof } from "../lib/aliasProof";
 import { ApiError } from "../lib/errors";
 import { goToConnectionConsent } from "../lib/navigation";
@@ -156,6 +157,20 @@ describe("Connected accounts", () => {
     expect(container.querySelector("input")).toBeNull();
     expect(api.listConnections).toHaveBeenCalledWith("acme", { signal: expect.any(AbortSignal) });
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when the items a shared source already gives the person are not counted for the
+  // provider whose sources left them, or are counted for a provider that is not connected.
+  it("shows each connected provider's covered items", async () => {
+    vi.mocked(api.listConnections).mockResolvedValue({
+      connections: entries().map((entry) =>
+        entry.kind === "gdrive" ? { ...entry, covered: 1200 } : { ...entry, covered: 7 },
+      ),
+    });
+    render(<ConnectedAccounts />);
+    await screen.findByText("reader@example.com");
+    expect(screen.getByText(`Covered: ${coveredWords(1200)}`)).toBeInTheDocument();
+    expect(screen.queryByText(`Covered: ${coveredWords(7)}`)).toBeNull();
   });
 
   it("keeps an unconfigured provider's reason keyboard reachable without starting consent", async () => {

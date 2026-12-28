@@ -183,6 +183,21 @@ async def test_a_first_page_of_live_heads_reads_the_whole_namespace(fake: _PG) -
 
 
 @pytest.mark.asyncio
+async def test_the_kept_heads_of_a_shadow_are_one_count(fake: _PG) -> None:
+    """Fails when the count reads a head that is gone, or one whose entry only starts as a
+    person's or only ends as a kept one: `reads.kept_row_count` counts neither."""
+    fake.rows = [{"count": 2}]
+    assert await pg_memory.kept_head_count("o", "n~derived") == 2
+    sql, args = fake.only()
+    assert args == ("o", "n~derived", "user:", "#kept", len("#kept"))
+    assert "tombstoned_at' IS NULL" in sql
+    assert "starts_with(e.entry, $3) AND right(e.entry, $5) = $4" in sql
+    fake.calls.clear()
+    assert await pg_memory.kept_head_count(NUL, "n~derived") == 0
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("servable", [True, False])
 async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) -> None:
     ident = {"namespace": "n", "agent": "a", "user_id": "u", "memory_key": "k"}

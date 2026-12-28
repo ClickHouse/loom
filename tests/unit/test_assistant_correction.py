@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
 import httpx
@@ -25,6 +26,7 @@ from server.assistant.app import (
     ledger_facts,
     routes,
     runtime,
+    service,
     tools,
 )
 from server.assistant.app.charts import CHART_TOOL
@@ -385,6 +387,22 @@ def test_a_correction_turn_whose_model_stream_fails_ends_on_the_first_text(monke
     assert ledger_facts.facts(answer.state)["correction_ended"] == "model_failed"
 
 
+def test_a_frame_a_correction_turn_cannot_read_is_logged_with_its_traceback(monkeypatch, caplog):
+    # Such a frame may be a parsing bug of Loom's own: its log line names the error.
+    with caplog.at_level(logging.INFO, logger=agent.__name__):
+        _answer(monkeypatch, [BAD, Turn(frames=[*BEGUN, UNREADABLE])])
+    (ended,) = [r for r in caplog.records if "ended on the first text" in r.getMessage()]
+    assert ended.exc_info is not None
+    assert isinstance(ended.exc_info[1], KeyError)
+
+
+def test_a_correction_turn_that_breaks_off_is_logged_without_a_traceback(monkeypatch, caplog):
+    with caplog.at_level(logging.INFO, logger=agent.__name__):
+        _answer(monkeypatch, [BAD, Turn(frames=BEGUN)])
+    (ended,) = [r for r in caplog.records if "ended on the first text" in r.getMessage()]
+    assert ended.exc_info is None
+
+
 def test_a_frame_the_route_cannot_read_refuses_an_answer_that_has_no_first_text(monkeypatch):
     _, events, model = _answer(monkeypatch, [Turn(frames=[*BEGUN, UNREADABLE])])
     assert len(model.requests) == 1
@@ -528,6 +546,30 @@ def test_an_unknown_name_gets_a_correction_turn(monkeypatch):
     assert answer.unknown_names == [] and "".join(answer.text) == GOOD
 
 
+def test_the_correction_turn_logs_failure_names_and_counts_never_their_text(monkeypatch, caplog):
+    """Fails when a correction turn's log line carries a citation, its quote or an unknown
+    name: the lines hold the failure names, how many names were unknown and why the turn
+    ended on the first text."""
+
+    async def unknown(text: str, _receipts: object) -> list[str]:
+        return ["memory.frobnicate"] if "memory.frobnicate" in text else []
+
+    monkeypatch.setattr(runtime.citations, "unknown_names", unknown)
+    with caplog.at_level(logging.INFO, logger=agent.log.name):
+        answer, _, _ = _answer(monkeypatch, [f"Call `memory.frobnicate`. {BAD}", Turn()])
+    assert ledger_facts.facts(answer.state)["correction_ended"] == "model_failed"
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == agent.log.name and "correction turn" in r.getMessage()
+    ]
+    run = answer.state.run_id
+    assert lines == [
+        f"assistant correction turn: run={run} failures=quote_not_found unknown_names=1",
+        f"assistant correction turn ended on the first text: run={run} reason=model_failed",
+    ]
+
+
 def test_require_quotes_refuses_an_answer_whose_citation_fails_twice(monkeypatch):
     quoteless = "Five business days [doc:handbook/refunds.md § Refunds]."
     answer, events, model = _answer(monkeypatch, [quoteless, quoteless], require_quotes=True)
@@ -574,6 +616,129 @@ def test_no_correction_turn_runs_when_a_turn_as_long_would_end_past_the_deadline
     (cited,) = answer.citations
     assert (cited.verified, cited.reason) == (False, REASON_TEXT["quote_not_found"])
     assert ledger_facts.facts(answer.state)["correction_turns"] == "0"
+
+
+@pytest.mark.parametrize(
+    ("name", "admitted", "changed"),
+    [("assistant_prompt_cache_ttl", "5m", "1h"), ("assistant_prompt_cache", False, True)],
+)
+def test_a_correction_turn_reserves_at_the_marker_its_room_was_checked_with(
+    monkeypatch, name, admitted, changed
+):
+    """A cache setting changes after the correction turn's room is checked, while its retry
+    frame is sent, to a marker whose rate would take the turn past the ceiling. The turn
+    carries and reserves at the marker its room was checked with, so it is sent and its
+    text kept, not refused as `cost_ceiling`."""
+    priced = "claude-haiku-4-5"
+    route = {
+        "assistant_provider": "anthropic",
+        "assistant_model": priced,
+        "assistant_price_model": priced,
+        "assistant_wrap_up_share": 0.95,
+        name: admitted,
+    }
+    sizes: list[int] = []
+    spent: list[float] = []
+    size, void, reserve = agent._size, agent._void, agent._reserve
+
+    def measured(messages: list[dict[str, Any]], descriptors: list[dict[str, Any]]) -> int:
+        sizes.append(size(messages, descriptors))
+        return sizes[-1]
+
+    def voiding(state: agent.State, checked: Any) -> dict[str, Any]:
+        spent.append(state.spent)
+        return void(state, checked)
+
+    monkeypatch.setattr(agent, "_size", measured)
+    monkeypatch.setattr(agent, "_void", voiding)
+    _answer(monkeypatch, [BAD, GOOD], assistant_answer_ceiling_usd=5.0, **route)
+    # The spend when the room is checked, and the correction turn's request, the second
+    # measured after the first turn's.
+    (before,), retry = spent, sizes[1]
+    definition = service.Definition("anthropic", priced)
+    cheap = agent._reservation(retry, definition, models.cache_marker(priced))
+    monkeypatch.setattr(settings, name, changed)
+    dear = agent._reservation(retry, definition, models.cache_marker(priced))
+    assert cheap < dear
+
+    def changing(state: agent.State, checked: Any) -> dict[str, Any]:
+        monkeypatch.setattr(settings, name, changed)
+        return void(state, checked)
+
+    markers: list[dict[str, str] | None] = []
+
+    def reserving(state: agent.State, size: int, definition: Any, marker: Any) -> float:
+        markers.append(marker)
+        return reserve(state, size, definition, marker)
+
+    monkeypatch.setattr(agent, "_void", changing)
+    monkeypatch.setattr(agent, "_reserve", reserving)
+    answer, events, model = _answer(
+        monkeypatch, [BAD, GOOD], assistant_answer_ceiling_usd=before + (cheap + dear) / 2, **route
+    )
+    assert _shape(events) == SHAPE and "".join(answer.text) == GOOD
+    assert len(model.requests) == 2
+    # The first turn, the room check and the correction turn: one marker, the admitted one.
+    monkeypatch.setattr(settings, name, admitted)
+    assert markers == [models.cache_marker(priced)] * 3
+
+
+@pytest.mark.parametrize(
+    ("name", "admitted", "changed"),
+    [("assistant_prompt_cache_ttl", "5m", "1h"), ("assistant_prompt_cache", False, True)],
+)
+def test_a_correction_that_reads_keeps_the_marker_of_its_first_room_check(
+    monkeypatch, name, admitted, changed
+):
+    """A cache setting changes while a correction turn's read runs, to a marker whose rate
+    would take the turn after the read past the ceiling. The room check after the read and
+    that turn keep the marker of the correction's first room check, so the turn is sent and
+    its text kept, where a marker read again would leave it no room and end the answer on
+    its first text."""
+    priced = "claude-haiku-4-5"
+    route = {
+        "assistant_provider": "anthropic",
+        "assistant_model": priced,
+        "assistant_price_model": priced,
+        "assistant_wrap_up_share": 0.95,
+        name: admitted,
+    }
+    reserved: list[tuple[float, int, dict[str, str] | None]] = []
+    reserve = agent._reserve
+
+    def reserving(state: agent.State, size: int, definition: Any, marker: Any) -> float:
+        reserved.append((state.spent, size, marker))
+        return reserve(state, size, definition, marker)
+
+    monkeypatch.setattr(agent, "_reserve", reserving)
+    _answer(monkeypatch, [BAD, READ, GOOD], assistant_answer_ceiling_usd=5.0, **route)
+    # The first turn, the correction's first room check, its read's turn, the room check
+    # after the read and the turn after it.
+    assert len(reserved) == 5
+    before, grown, _ = reserved[3]
+    definition = service.Definition("anthropic", priced)
+    cheap = agent._reservation(grown, definition, models.cache_marker(priced))
+    monkeypatch.setattr(settings, name, changed)
+    dear = agent._reservation(grown, definition, models.cache_marker(priced))
+    assert cheap < dear
+
+    def changing(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if arguments.get("query") == "refund window":
+            monkeypatch.setattr(settings, name, changed)
+        return _tools(tool, arguments)
+
+    reserved.clear()
+    answer, events, model = _answer(
+        monkeypatch,
+        [BAD, READ, GOOD],
+        tools_answer=changing,
+        assistant_answer_ceiling_usd=before + (cheap + dear) / 2,
+        **route,
+    )
+    assert _shape(events) == SHAPE and "".join(answer.text) == GOOD
+    assert len(model.requests) == 3 and _model_reads(answer) == ["knowledge.search"]
+    monkeypatch.setattr(settings, name, admitted)
+    assert [marker for _, _, marker in reserved] == [models.cache_marker(priced)] * 5
 
 
 def test_both_turns_count_their_tokens_and_their_quote_checks(monkeypatch):

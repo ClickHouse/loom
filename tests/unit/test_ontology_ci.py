@@ -450,6 +450,54 @@ def test_a_file_from_another_namespace_plans_with_no_base(
     assert done.tail == []
 
 
+def test_a_prune_refused_for_the_file_s_scope_says_what_to_change(
+    scope: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a prune Loom refuses for the file's `scope` leaves the plan and the
+    blocked apply with only the server's retarget, which the job never sends, or when the
+    apply asks to fix in the file a term the file does not list."""
+    monkeypatch.setenv("ONTOLOGY_PRUNE", "true")
+    text = (
+        "Not applied: this file was exported from another scope, so a prune would retire "
+        "terms it never listed; send retarget to prune anyway."
+    )
+    # each term only Loom holds, such as one an admin added (`ontology_plan._reset`)
+    pruned = plan_row(
+        "legacy", "refused", refusal={"reason": "scope_mismatch", "field": "prune", "text": text}
+    )
+    answer: dict[str, Any] = {
+        "org": "acme",
+        "namespace": NAMESPACE,
+        "scope_mismatch": "This file was exported from acme/sales.",
+        "rows": [pruned],
+    }
+    said = (
+        "Loom refuses to prune a file whose `scope` names another namespace, and this "
+        "workflow sends no retarget, which would retire every term the file does not list. "
+        "Set `scope` in `ontology.yaml` to org `acme`, namespace `billing`, or set "
+        "ONTOLOGY_PRUNE to false."
+    )
+    for verb in ("plan", "apply"):
+        assert render.report(verb, answer, applied_file(), "", NOW).tail == [said], verb
+    assert render.apply_tail(answer) == [
+        "Nothing was written: the next run plans this commit's changes again."
+    ]
+    # a term the file lists and Loom refuses is still fixed in the file, the pruned one not
+    listed = plan_row(
+        "outage", "refused", refusal={"reason": "alias_taken", "field": "aliases", "text": "x"}
+    )
+    answer["rows"].append(listed)
+    assert render.apply_tail(answer)[-1] == (
+        "Fix each refused term that `ontology.yaml` lists and push again."
+    )
+    # with no such refusal, no word of it, and every refused term is fixed in the file
+    answer["rows"] = [listed]
+    assert render.report("plan", answer, applied_file(), "", NOW).tail == []
+    assert render.apply_tail(answer)[-1] == (
+        "Fix each refused term in `ontology.yaml` and push again."
+    )
+
+
 def test_resolution_lines_print_whole_and_paste_back() -> None:
     """A name past a code span's 80 characters, one holding `@` and one with a space each
     get their whole line, which `resolution_lines` reads back as the term. A name no line

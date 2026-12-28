@@ -344,7 +344,7 @@ async def test_absent_write_keeps_expired_row_guards(
     async def fetch(inp: Any, ch: Any) -> Any:
         from server.memory.domain.labels import Pair
 
-        return None, row, None, Pair(served=row, hidden=(), live=(row,)), None
+        return None, row, None, Pair(served=row, hidden=(), live=(row,)), None, None
 
     monkeypatch.setattr(write, "get_client", lambda: object())
     monkeypatch.setattr(write, "_set_resolve_type", resolve)

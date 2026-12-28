@@ -334,27 +334,31 @@ async def unrevoked_of(org: str, subjects: list[str]) -> list[str]:
     return [str(r["sa_subject"]) for r in rows]
 
 
-# `listed_for`'s statement; the admin grants are read per spelling
-# (`pg_grants.person_grants`).
-_ADMIN_GRANTS = pg_grants.person_grants("namespace", f"role = 'admin' AND {LIVE_GRANT}")
+# `listed_for`'s statement: `$2` the makers, `$3` the admins, whose admin grants are read
+# per spelling (`pg_grants.person_grants`).
+_ADMIN_GRANTS = pg_grants.person_grants(
+    "namespace", f"role = 'admin' AND {LIVE_GRANT}", spellings="$3::text[]"
+)
 _LISTED_FOR = f"""
     SELECT name, sa_subject, namespaces, roles, ttl_days, created_by, created_at, expires_at,
            revoked_at, revoked_by, kind, client, ns_roles, saves_to
     FROM loom.service_accounts
     WHERE org = $1 AND ({folded("created_by")} = ANY($2::text[])
         OR namespaces && ARRAY(SELECT namespace FROM {_ADMIN_GRANTS} AS g))
-    ORDER BY created_at DESC LIMIT $3
+    ORDER BY created_at DESC LIMIT $4
 """
 
 
-async def listed_for(org: str, subs: list[str], limit: int) -> list[dict[str, Any]]:
-    """The newest `limit` tokens of `org` made by any of `subs` (lower-cased) or naming a
-    namespace where one of them holds a live admin grant, in one statement over both
-    heads."""
+async def listed_for(
+    org: str, makers: list[str], admins: list[str], limit: int
+) -> list[dict[str, Any]]:
+    """The newest `limit` tokens of `org` made by any of `makers` or naming a namespace
+    where one of `admins` holds a live admin grant (both lower-cased: one person's
+    spellings, and those of them that hold grants), in one statement over both heads."""
     await mode_steps.ready(STEP)
     if pg.unstorable(org):
         return []
-    rows = await pg.fetch(_LISTED_FOR, org, pg.storable(subs), limit)
+    rows = await pg.fetch(_LISTED_FOR, org, pg.storable(makers), pg.storable(admins), limit)
     return [_naive(r) for r in rows]
 
 

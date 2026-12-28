@@ -789,7 +789,14 @@ bot's writes from them. For a bot:
   for apart: outside its runs, a write is then attributed only to what the bot read for the
   same delegating person and audience. Its cost, which `loom bot create` prints: writes
   are attributed only within the delegating person and audience that read, so declare it
-  only for a bot whose host keeps those contexts apart.
+  only for a bot whose host keeps those contexts apart. In the dashboard, a platform admin
+  sets it under Users → Bots, a bot's details → **Keeps contexts apart**: the confirm says
+  that cost, and that saving the bot again ends its current tokens, before it sends
+  anything. The save resends what the listing holds, and turning the flag off sends
+  `clear_flags`, which drops a flag the save leaves out. The switch is therefore off for a
+  bot that signs in with its own key, which the listing never holds, or that carries a flag
+  or setting the dashboard's release does not know; change such a bot with
+  `loom bot create --replace`.
 - A bot's own write drawn from those reads has no person to keep it for: it is stored
   for the target's readers that every item's list admits, and its answer's `withheld`
   says so and names the admin routes (`isolates_contexts`, `label_person_writes`). Past
@@ -825,12 +832,13 @@ bot's writes from them. For a bot:
   delegation the person must also approve every namespace of the default label in the
   consent; the working namespace itself needs no approval.
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
-  with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
-  `Retry-After`; `loom doctor` names the cause. A call that writes is refused only before
-  it writes; once it has written, its run is marked incomplete and its reply is served.
-- An answer that holds more items than Loom reads to record its namespaces is refused 422
-  `SCOPE_TOO_LARGE` with reason `answer_too_large`, on every resend: ask for fewer items,
-  with a lower limit or a narrower scope.
+  with reason `run_label_unavailable` on each read, a write's dry run (`dry_run=true`)
+  included, and nothing the read found. Retry after `Retry-After`; `loom doctor` names the
+  cause. A call that writes is refused only before it writes; once it has written, its run
+  is marked incomplete and its reply is served.
+- A read's answer, a dry run's included, that holds more items than Loom reads to record
+  its namespaces is refused 422 `SCOPE_TOO_LARGE` with reason `answer_too_large`, on every
+  resend: ask for fewer items, with a lower limit or a narrower scope.
 
 ### Declaring what a write came from
 
@@ -866,10 +874,10 @@ enforced`, which it does once every live replica runs migration 408 and so label
 these writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert`, the
 working-memory writes and the [bulk writes](#bulk-writes) with its not-applied error, naming `write_labels` with nothing
 stored, and sends nothing. The client keeps `enforced` for its life and reads `pending`
-again after 30 s. During an upgrade from a release at migrations 394 to 405, a replica of
-that release answers `enforced` but stores a working-memory block unlabelled: finish the
-upgrade before relying on the option for working-memory writes, or send a label field
-(`labels: []` for content from outside Loom), which such a replica names in
+again after 30 s. During an upgrade from a release at migration 394 and below 408, a
+replica of that release answers `enforced` but stores a working-memory block unlabelled:
+finish the upgrade before relying on the option for working-memory writes, or send a label
+field (`labels: []` for content from outside Loom), which such a replica names in
 `ignored_args`, so the client raises its not-applied error with the block stored. A
 replica of a release whose bulk writes compute no label answers `enforced` too and
 stores their entries unlabelled: during an upgrade from it, send a label field on each

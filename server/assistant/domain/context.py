@@ -118,6 +118,16 @@ _DOCUMENT_READ = (
     "with the `revision` a document citation names; `links` also lists the items linked to "
     "it in `graph`, each cited only once it is read."
 )
+_MEMORY_READ = "its value, version, identity, provenance and verification."
+_HISTORY_READ = (
+    "newest first, deleted and redacted versions included, for what a memory held before; "
+    "a decision's also lists its versions oldest said first, each current or superseded."
+)
+_CHAIN_READ = (
+    "`direction` why for what it rests on, impact for what rests on it, both for each; "
+    "from a decision, why reaches the decisions it restates or revises and its versions, "
+    "impact the decisions that restate or revise it, each node naming its `memory_key`."
+)
 _SQL_READ = "Run one read-only SQL SELECT over the cataloged tables and any named document sets"
 _SQL_CITED = (
     "show the statement its result returns, comment lines included, else the SQL as sent, "
@@ -131,14 +141,9 @@ DESCRIPTIONS = {
         "Search this namespace's memories by meaning and keywords; each hit carries "
         f"{_MEMORY_CITED}."
     ),
-    "memory.get": (
-        "Read one memory by its exact `memory_key`: its value, version, identity, "
-        "provenance and verification."
-    ),
-    "memory.history": (
-        "List every recorded version of one `memory_key`, newest first, deleted and "
-        "redacted versions included, for what a memory held before."
-    ),
+    "memory.get": f"Read one memory by its exact `memory_key`: {_MEMORY_READ}",
+    "memory.history": f"List every recorded version of one `memory_key`, {_HISTORY_READ}",
+    "memory.chain": f"Follow the links of one `memory_key`: {_CHAIN_READ}",
     "namespace.inventory": (
         "Count what this namespace holds (memories, records, documents, runs and "
         "integrations) and who appears in it, with what was not counted and why."
@@ -231,6 +236,18 @@ _OVER_A_SET = {
     "knowledge.get": (
         f"Read one document by its `source_uri` in the `namespace` its hit names, {_DOCUMENT_READ}"
     ),
+    "memory.get": (
+        "Read one memory by its exact `memory_key` in the `namespace` its hit or chain node "
+        f"names: {_MEMORY_READ}"
+    ),
+    "memory.history": (
+        "List every recorded version of one `memory_key` in the `namespace` its hit or chain "
+        f"node names, {_HISTORY_READ}"
+    ),
+    "memory.chain": (
+        f"Follow the links of one `memory_key` in the `namespace` its hit names: {_CHAIN_READ} "
+        "A node of another namespace of this answer's set names its `namespace`."
+    ),
     "insights.query": (
         f"{_SQL_READ}, held to the namespace of this answer's set that `namespace` names; "
         f"{_SQL_CITED}"
@@ -254,16 +271,17 @@ _LIVE_CALLS: Final = (
     "operations, each `op` named <namespace>/<live source>/<operation> with its typed "
     "`params`"
 )
-# Each call counts as one tool call (`tools._counted`): a request of many calls spends the
-# answer's tool calls as that many requests would.
-_LIVE_CITED: Final = (
+# What holds for each call: it counts as one tool call (`tools._counted`), so a request of
+# many calls spends the answer's tool calls as that many requests would, and one that
+# answers carries its `cite` marker.
+_LIVE_PER_CALL: Final = (
     "; each call counts as one tool call, and each that answers carries the `cite` marker a "
     "live citation writes."
 )
-LIVE_DESCRIPTION: Final = f"{_LIVE_CALLS}{_LIVE_CITED}"
+LIVE_DESCRIPTION: Final = f"{_LIVE_CALLS}{_LIVE_PER_CALL}"
 LIVE_SQL_DESCRIPTION: Final = (
     f"{_LIVE_CALLS}, or one read-only SQL statement, `sql`, on a live source, `source` "
-    f"named <namespace>/<live source>, where its admin turned ad hoc SQL on{_LIVE_CITED}"
+    f"named <namespace>/<live source>, where its admin turned ad hoc SQL on{_LIVE_PER_CALL}"
 )
 # What `live.query`'s description adds when the answer's catalogue holds approved
 # composite reads: how one is called and how its parts are cited

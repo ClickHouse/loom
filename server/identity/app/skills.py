@@ -462,8 +462,8 @@ async def reach(
 
     auth = current_auth()
     if auth is None:
-        every = [] if settings.auth_actually_required() else list(namespaces)
-        return every, set(every), set(every) if admin else set()
+        found = [] if settings.auth_actually_required() else list(namespaces)
+        return found, set(found), set(found) if admin else set()
     gate = CachedGate(auth, org, hides_answer=hides_answer, unverified=unverified)
     with repositories_read_once(namespaces):
         readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]

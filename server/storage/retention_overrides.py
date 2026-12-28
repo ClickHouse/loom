@@ -25,8 +25,9 @@ lengthened and whose rows still carry the shorter stamp.
 `loom.memory_usage_events` takes one global window and no namespace's: its readers sum
 credits across namespaces under one bound (`server/memory/store/usage.py::USAGE_WINDOW`),
 so its clause is `ts + INTERVAL N DAY DELETE` whatever the overrides, and it carries no
-stamps. The read receipts (`loom.read_receipts`, `loom.read_receipts_private`) take one
-window the same way: `retention_read_receipts_days`, the same for every namespace.
+stamps. The read receipts (`loom.read_receipts`, `loom.read_receipts_private`) and the
+citation credits read against them (`loom.citation_credits`) take one window the same way:
+`retention_read_receipts_days`, the same for every namespace.
 
 The memory window reaches `loom.memory_versions`: a key's versions leave
 `created_at + N days` after the key's first write, the instant a read at another
@@ -38,9 +39,9 @@ build moves into `loom.memory_vectors` keep the TTL they were written under. It 
 `loom.memory_ivf`, the coded copy of the vectors of `ivf` memory scopes, the same way;
 `loom.memory_chunk_ivf` keeps no window, as `loom.memory_chunks` keeps none. The
 chunks' window reaches the coded copy of their vectors in `loom.chunk_ivf` the same
-way, with no warm tier, and their copies in `loom.chunk_vectors` and its staging table
-(`_CHUNK_TABLES`); the index build rebuilds a namespace whose rows outlive their expiry
-by the time a TTL merge may take to remove them (`ttl_days`).
+way, with no warm tier, and their copies in the four document graph tables and their
+staging table (`_CHUNK_TABLES`); the index build rebuilds a namespace whose rows outlive
+their expiry by the time a TTL merge may take to remove them (`ttl_days`).
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ from server.core.ch_names import split_table
 from server.core.ch_params import FIELD_BYTES
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.ttl_cache import TtlCache
+from server.core.vectors.index.classes import graph_tables
 from server.settings import settings
 from server.storage import retention_state
 from server.storage.retention_state import RETENTION, WARM, Hold
@@ -174,14 +176,12 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_chunks_days,
         lambda s: 0,
     ),
-    # The document vector index's copy of each chunk's vector, and its staging table, as
-    # the memory index's are of the search documents': the chunk's `created_at`, the same
-    # window and namespace overrides, no warm tier.
-    RetentionTarget(
-        "loom.chunk_vectors",
-        "created_at",
-        lambda s: s.retention_chunks_days,
-        lambda s: 0,
+    # The document vector index's copy of each chunk's vector, in each of its graph
+    # tables, and its staging table, as the memory index's are of the search documents':
+    # the chunk's `created_at`, the same window and namespace overrides, no warm tier.
+    *(
+        RetentionTarget(table, "created_at", lambda s: s.retention_chunks_days, lambda s: 0)
+        for table in graph_tables("documents")
     ),
     RetentionTarget(
         "loom.chunk_vectors_staging",
@@ -219,6 +219,15 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: 0,
         per_namespace=False,
     ),
+    # Citation credits are read against the receipts, so they leave with them: the same
+    # window, by the same monthly partition key.
+    RetentionTarget(
+        "loom.citation_credits",
+        "ts",
+        lambda s: s.retention_read_receipts_days,
+        lambda s: 0,
+        per_namespace=False,
+    ),
 )
 
 # Tables whose one window covers every namespace.
@@ -234,7 +243,7 @@ _NO_WARM_TIER = (
     "loom.memory_vectors_staging",
     "loom.memory_ivf",
     "loom.chunk_ivf",
-    "loom.chunk_vectors",
+    *graph_tables("documents"),
     "loom.chunk_vectors_staging",
 )
 
@@ -255,7 +264,7 @@ _PG_HELD = (
 _CHUNK_TABLES = (
     "loom.chunks",
     "loom.chunk_ivf",
-    "loom.chunk_vectors",
+    *graph_tables("documents"),
     "loom.chunk_vectors_staging",
 )
 

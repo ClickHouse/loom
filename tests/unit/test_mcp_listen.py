@@ -63,6 +63,7 @@ from server.transport.mcp_listen import (
 from server.transport.mcp_schemas import PLUGIN_SCHEMA_PROFILE, loads_on_demand, set_tool_loading
 from server.transport.request_scope import HTTPApplication
 from tests.unit.clock_fake import ManualClock
+from tests.unit.delegation_tokens import BOT, CONSENT, delegation_token
 from tests.unit.principals import principal
 
 MODERN = "2026-07-28"
@@ -507,6 +508,26 @@ def test_an_unread_revocation_list_is_a_delegation_tokens_own_refusal(
     for act, own in (("sa:helper", True), ("", False)):
         refused = refusal_now(principal("viewer", token_id="tok-1", issued_at=1, act=act))
         assert isinstance(refused, RevocationUnavailable) and refused.delegation is own
+
+
+def test_a_revoked_consent_ends_the_stream_with_the_reason_a_request_gets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a stream held with a revoked consent's token ends `revoked`: a request
+    with it is refused `delegation_required`, the person to approve the bot again. A
+    revoked or cut-off bot still ends it `revoked`."""
+    held = verify_token(delegation_token())
+    assert refusal_now(held) is None
+    later = int(time.time()) + 60
+    for revoked, cut_off, reason in (
+        ({CONSENT}, {}, "delegation_required"),
+        ({BOT}, {}, "revoked"),
+        ({CONSENT}, {BOT: later}, "revoked"),
+    ):
+        monkeypatch.setattr(rev, "_revoked_jtis", frozenset(revoked))
+        monkeypatch.setattr(rev, "_cut_off", cut_off)
+        refused = refusal_now(held)
+        assert refused is not None and refused.reason == reason
 
 
 def test_an_end_users_token_is_refused_rather_than_judged_by_its_bare_subject() -> None:

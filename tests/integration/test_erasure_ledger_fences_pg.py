@@ -95,6 +95,11 @@ async def test_the_fences_read_the_open_rows_and_those_completed_since(
             (r["scope_type"], r["scope_value"]) == rows[named[r["erasure_id"]]][1:3] for r in found
         )
         assert len(await pg_ledger.unfinished_since(ORG, since_s, 60, limit=1)) == 1
+        # A saga the recovery worker gave up on is left out only when asked.
+        kept = await pg_ledger.unfinished_since(ORG, since_s, 60, skip_abandoned=True)
+        assert sorted(named[r["erasure_id"]] for r in kept) == sorted(
+            ["open", "other", "done_after", "u1", "u2", "list"]
+        )
 
         async def reaching(user_id: str | None, *, skip_abandoned: bool) -> list[tuple[str, str]]:
             found = await pg_ledger.unfinished_reaching(

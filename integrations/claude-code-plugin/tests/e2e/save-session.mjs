@@ -21,8 +21,8 @@
 // first search that served a key the save kept started (null when none did),
 // outputs: {save, next}, or {save, again} for `verbatim`: the hook's parsed
 // stdout, notices: the notices file's events, requests: [{at_ms, answered_ms,
-// path, headers, body, answer}] for the memory and brief posts, `answer` the
-// server's JSON answer (null for none)}.
+// path, headers, body, answer}] for the memory and brief posts and the lists of
+// what a save kept, `answer` the server's JSON answer (null for none)}.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -43,7 +43,12 @@ const USAGE =
   "usage: save-session.mjs --server <url> --org <org> --namespace <ns> --scenario save|review|off|verbatim " +
   "[--peritem <value>] --report <file>";
 // The posts a test reads back; every other request is forwarded and not kept.
-const KEPT_OPS = new Set(["/v1/memory.set_from_messages", "/v1/memory.set", "/v1/session.brief_save"]);
+const KEPT_OPS = new Set([
+  "/v1/memory.set_from_messages",
+  "/v1/memory.set",
+  "/v1/memory.list",
+  "/v1/session.brief_save",
+]);
 // The sentence scenario `verbatim` keeps as written.
 const SAID = "Use FINAL only in the admin path";
 const OUTCOME_MS = 150_000;

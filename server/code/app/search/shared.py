@@ -41,7 +41,9 @@ async def fill_page(
         )
         return
     result.units, result.tokens_returned = budget_units(
-        ranked[:top_k], remaining_token_budget(token_budget, section_tokens), bodies=bodies
+        ranked[result.page_offset : top_k],
+        remaining_token_budget(token_budget, section_tokens),
+        bodies=bodies,
     )
     result.tokens_returned += section_tokens
 

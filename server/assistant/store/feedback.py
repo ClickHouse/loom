@@ -13,7 +13,7 @@ one never shows a row past it that a merge has not dropped yet.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
@@ -55,7 +55,7 @@ REQUIRED: Final = frozenset(
 )
 
 # The sort key cannot serve a run id without its namespace: `run_id_bloom_idx` reads one
-# granule a part in range. `ts` is what the online judge's row copies (`answer_judge`).
+# granule a part in range. `ts` is what the online judge's row copies (`judge_row`).
 _ANSWER_BY_RUN_SQL: Final = f"""
 SELECT answered_at, ts, namespace, run_id, answer_sha256, namespaces_read, citations,
        audience, user_id, actor, retention_days
@@ -234,6 +234,43 @@ def label_row(
         "actor": actor,
         "source_class": source_class,
         "retention_days": record.retention_days,
+    }
+
+
+def judge_row(
+    org: str,
+    answer: Mapping[str, Any],
+    *,
+    label: str,
+    verdicts: Mapping[str, str],
+    fingerprint: str,
+    actor: str,
+) -> dict[str, Any]:
+    """The online judge's row of `answer`, the stored answer row (`answer_by_run`): the
+    label and each criterion's verdict under `fingerprint`. Every column that places and
+    expires the row is the answer row's (`answered_at`, `ts`, `retention_days`, its asker
+    and namespaces read), so it replaces this judge's earlier row of the run, expires with
+    the run and is erased with the answer. Only the server judged it, so it is `derived`."""
+    return {
+        "answered_at": answer["answered_at"],
+        "ts": answer["ts"],
+        "org": org,
+        "namespace": answer["namespace"],
+        "run_id": answer["run_id"],
+        "kind": "judge",
+        "labeler": "judge:" + fingerprint,
+        "labeler_kind": "judge",
+        "label": label,
+        "criteria": dict(verdicts),
+        "answer_sha256": answer["answer_sha256"],
+        "fingerprint": fingerprint,
+        "namespaces_read": list(answer["namespaces_read"]),
+        "agent": "-",
+        "user_id": answer["user_id"],
+        "session_id": "-",
+        "actor": actor,
+        "source_class": "derived",
+        "retention_days": answer["retention_days"],
     }
 
 

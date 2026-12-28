@@ -19,7 +19,11 @@ import server.code.app.repo_admin as admin
 import server.code.domain.index.repos as repos
 from server.auth.context import set_current_auth
 from server.auth.sharing import PERSONAL_ALIAS
-from server.code.api.models_repos import CodeRepoAddBranchInput, CodeRepoAddInput
+from server.code.api.models_repos import (
+    CodeRepoAddBranchInput,
+    CodeRepoAddInput,
+    CodeRepoUpdateInput,
+)
 from server.code.app import paths_ingest
 from server.code.app.index import erasing, ingest_pass, sandbox, tier_health
 from server.code.domain.index import path_snapshot
@@ -178,6 +182,28 @@ async def test_an_external_add_takes_nothing_a_fetch_would_use(
     assert refused.value.to_detail()["code"] == "INDEXED_ELSEWHERE"
     assert f"takes no {named}" in refused.value.message
     assert receiving.ch.inserted == [] and receiving.grants == []
+
+
+async def test_an_update_of_an_external_entry_takes_no_token(
+    receiving: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing fetches an external entry, so an update of its token would change nothing
+    here: it is refused, as the add refuses the token, and the row stays as added."""
+    await admin.handle_code_repo_add(_external())
+    added = list(receiving.ch.inserted)
+
+    async def maintainer(*_a: Any, **_k: Any) -> None:
+        return None
+
+    # The caller holds the admin right on the namespace that the add granted.
+    monkeypatch.setattr(admin.authz, "check_authorized", maintainer)
+    with pytest.raises(ValidationError) as refused:
+        await admin.handle_code_repo_update(
+            CodeRepoUpdateInput(org=ORG, namespace="widgets-main", access_token="ghp_x")
+        )
+    assert refused.value.to_detail()["code"] == "INDEXED_ELSEWHERE"
+    assert "takes no access_token" in refused.value.message
+    assert receiving.ch.inserted == added
 
 
 async def test_an_external_add_names_its_branch(receiving: Any) -> None:

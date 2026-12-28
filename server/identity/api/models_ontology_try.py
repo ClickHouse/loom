@@ -69,6 +69,10 @@ class TryEntry(ClosedModel):
     # entity_type only: the parent type as the edit leaves it, '' for none; the line names
     # it ("a kind of").
     parent_type: str | None = Field(default=None, max_length=200)
+    # org renders the org's term as a namespace that sets nothing of its own reads it: the
+    # org layer's row fills in what the entry leaves out, and its names are checked as
+    # org.register_ontology checks them. Org admins only; code refs are refused.
+    layer: Literal["namespace", "org"] = "namespace"
 
 
 class NamespaceTryOntologyInput(ReplyResume, PerItemInput, AudienceInput):

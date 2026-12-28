@@ -24,13 +24,14 @@ log = logging.getLogger(__name__)
 
 
 async def label_memory_hits(org: str, namespace: str, hits: Sequence[_MemorySearchHit]) -> None:
-    """Set each of `hits`' `audience_label`, from one lookup over the namespaces they are
-    stored in: the hit's own on a search over several, else `namespace`, the addressed
-    one. A memory search reads a namespace's derived shadow under the namespace's name, so
-    a hit reads the shadow's label, the narrower, whenever the request may read that
-    shadow (`_homes`), whichever of the two holds its row. A row kept for one user reads
-    `personal`, and a hit whose leg read no user of its row (a summary, a record, an
-    observation) reads `unknown`, since it may be one user's."""
+    """Set each of `hits`' `audience_label` from the namespace it is stored in (the hit's own
+    on a search over several, else `namespace`, the addressed one), read from the request's
+    label lookups, with one more lookup for those none holds. A memory search reads a
+    namespace's derived shadow under the namespace's name, so a hit reads the shadow's
+    label, the narrower, whenever the request may read that shadow (`_homes`), whichever of
+    the two holds its row. A row kept for one user reads `personal`, and a hit whose leg
+    read no user of its row (a summary, a record, an observation) reads `unknown`, since it
+    may be one user's."""
     users = [_row_user(h) for h in hits]
     stored = {
         h.namespace or namespace for h, user in zip(hits, users, strict=True) if user is not None

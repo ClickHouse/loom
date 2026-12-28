@@ -23,6 +23,7 @@ from server.core.hashing import sha256_value
 from server.memory.app.decisions import has_outcome, parse_record_json
 from server.memory.domain import decision_versions
 from server.memory.domain.decision_people import read_people
+from server.memory.domain.decision_rederive import states_nothing
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.decision_versions import EdgeRead, VersionRead
@@ -62,7 +63,10 @@ def stated_value(record: Mapping[str, Any], held: Sequence[str], *, proposed: bo
     """A version's text as its memory row states it: `memory_value` of its whole record,
     decided or proposed as the newest of the content hashes of its memory versions (`held`,
     ascending) has it, since the stage rides the row's tag and not the record. A version no
-    row states takes the stage of the decision's live row (`proposed`)."""
+    row states takes the stage of the decision's live row (`proposed`). A version a
+    removal stripped states nothing ('') until its remaining sources state it again."""
+    if states_nothing(record):
+        return ""
     decided, as_proposed = memory_value(dict(record)), memory_value(dict(record), proposed=True)
     forms = {sha256_value(decided): decided, sha256_value(as_proposed): as_proposed}
     live = as_proposed if proposed else decided
@@ -166,19 +170,29 @@ def proposal_version(p: Proposal, writer_agent: str) -> VersionRead:
 
 
 async def versions(
-    org: str, namespace: str, keys: Sequence[str], *, with_proposals: bool = False
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    with_proposals: bool = False,
+    with_edges: bool = True,
+    writer: tuple[str, str, str] | None = None,
 ) -> dict[MemoryKey, list[VersionRead]]:
     """Every stored version of the decisions of `keys` (memory keys), by decision key
     (namespace, agent, user_id, session_id, memory key): one per writer holding an active
     record of the key, oldest first, keys in batches of `KEYS_PAGE`; with
     `with_proposals`, that writer's proposals after them, in any state, as a person erasure
     judges them (a superseded one keeps its source's words). A writer with no active
-    record of the key is absent."""
+    record of the key is absent, and with `writer` (agent, user_id, session_id) every
+    other writer is too, its versions not read. Without `with_edges` the edges are not
+    read and no version names a source, for a caller that reads the versions' texts
+    alone."""
     out: dict[MemoryKey, list[VersionRead]] = {}
     wanted = sorted(set(keys))
     with decision_reads():
         for start in range(0, len(wanted), KEYS_PAGE):
-            out |= await _page(org, namespace, wanted[start : start + KEYS_PAGE], with_proposals)
+            page = wanted[start : start + KEYS_PAGE]
+            out |= await _page(org, namespace, page, with_proposals, with_edges, writer)
     return out
 
 
@@ -188,10 +202,25 @@ async def _proposals(
     return await decision_proposals.stored_of(org, namespace, keys) if wanted else {}
 
 
+async def _edges(
+    org: str, named: list[MemoryKey], wanted: bool
+) -> dict[MemoryKey, list[LineageEdge]]:
+    return await decision_sources.edges_of_decisions(org, named) if wanted else {}
+
+
 async def _page(
-    org: str, namespace: str, keys: list[str], with_proposals: bool
+    org: str,
+    namespace: str,
+    keys: list[str],
+    with_proposals: bool,
+    with_edges: bool,
+    writer: tuple[str, str, str] | None,
 ) -> dict[MemoryKey, list[VersionRead]]:
-    active = await records.active_decision_records(org, namespace, keys)
+    active = [
+        r
+        for r in await records.active_decision_records(org, namespace, keys)
+        if writer is None or r.identity == writer
+    ]
     named: list[MemoryKey] = sorted({(namespace, *r.identity, r.memory_key) for r in active})
     if not named:
         return {}
@@ -199,7 +228,7 @@ async def _page(
     held_keys = sorted({k[4] for k in named})
     held, edges, histories, first, proposals = await asyncio.gather(
         records.kind_record_history(org, namespace, SCHEMA_NAME, [(k[4], *k[1:4]) for k in named]),
-        decision_sources.edges_of_decisions(org, named),
+        _edges(org, named, with_edges),
         records.writer_versions(org, namespace, [(*k[1:4], k[4]) for k in named]),
         records.first_versions(org, namespace, SCHEMA_NAME, held_keys),
         _proposals(org, namespace, held_keys, with_proposals),

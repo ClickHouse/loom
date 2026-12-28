@@ -1,21 +1,21 @@
 """An answer bound for an audience wider than its asker passes the outbound screen before
 its first byte leaves (`answer_screen.screened`): its text frames are held, a term set to
 block withholds the whole answer (`withheld.screen`, outcome `no_answer`,
-`screen_withheld`) while its ledger row keeps what it searched, one set to redact masks it
-in every frame sent, what a destination shows of a citation (every field of text but its
-addresses and fixed words, a decision's line and people included), the searches the
-answer lists and the names its coverage shows are screened with it, a citation whose
-address holds a term or an email address is left out with its marker and no longer backs
-the answer's support, while its ledger row's quality trail grades what the model wrote,
-and a long id in its link is no phone number, a coverage link or ref is read as an
-address and masked in place, a card number in a citation's locator is masked while a long
-offset is kept, a chart whose title, columns or values hold a term, or whose numbers hold
-a card number, is left out whole and listed as screened while the titles of the charts
-the answer left out are masked, a chart of long counts is no phone number, a masked
-snippet is cut to its wire bound, a citation's quote is masked with its other text, the
-answer's record keeps only the citations the screened answer carries, a screen that
-cannot run withholds, and a text a correction turn voided is never released. The same
-answer to its asker alone streams unscreened."""
+`screen_withheld`) while its ledger row keeps what it searched, one set to redact masks
+it in every frame sent, what a destination shows of a citation (every field of text but
+its addresses and fixed words, a decision's line and people included, and with them its
+change history's version lines), the searches the answer lists and the names its coverage
+shows are screened with it, a citation whose address holds a term or an email address is
+left out with its marker and no longer backs the answer's support, while its ledger row's
+quality trail grades what the model wrote, and a long id in its link is no phone number,
+a coverage link or ref is read as an address and masked in place, a card number in a
+citation's locator is masked while a long offset is kept, a chart whose title, columns or
+values hold a term, or whose numbers hold a card number, is left out whole and listed as
+screened while the titles of the charts the answer left out are masked, a chart of long
+counts is no phone number, a masked snippet is cut to its wire bound, a citation's quote
+is masked with its other text, the answer's record keeps only the citations the screened
+answer carries, a screen that cannot run withholds, and a text a correction turn voided
+is never released. The same answer to its asker alone streams unscreened."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ from server.knowledge.app import outbound_screen
 from server.knowledge.domain.screen import build_terms, term_id
 from server.observability import metrics
 from server.observability.event_args import request_work_columns
+from tests.unit import _decision_reads as decision_reads
 from tests.unit._assistant_script import (
     NAMESPACE,
     ORG,
@@ -318,6 +319,64 @@ def test_a_term_in_a_decisions_line_and_people_is_masked(
     assert "Diaz" not in json.dumps(events)
 
 
+def test_a_decision_citations_names_and_line_are_screened_with_its_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A term in a decision's source title and speaker is masked in the citation's title,
+    its decision's fields and line, and its change history's version lines."""
+    _terms(monkeypatch, "redact", "falcon")
+    key = "decision:0a1b"
+    versions = [
+        decision_reads.decision_version(
+            version_id=f"r{v}",
+            said_at=said,
+            current=v == 2,
+            superseded=v == 1,
+            statement="Ship it.",
+            lineage=[
+                decision_reads.lineage(
+                    origin="chat",
+                    source_title="Falcon room",
+                    speaker="Falcon bot",
+                    said_at=said,
+                    stance="states",
+                )
+            ],
+            memory_versions=[str(v)],
+        )
+        for v, said in ((1, "2026-03-02T09:00:00Z"), (2, "2026-03-06T09:00:00Z"))
+    ]
+    history = decision_reads.history(
+        [decision_reads.history_row(v, "Ship it.") for v in (2, 1)], versions
+    )
+
+    def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+        read = history if name == "loom_memory_history" else {"results": []}
+        return {**read, "audience": GROUP}
+
+    calls = [("loom_memory_history", {"memory_key": key})]
+    text = f"It ships [memory:{key}@v2], as first said [memory:{key}@v1]."
+    alone, _ = _answer(
+        monkeypatch, text=text, tools_answer=tools_answer, calls=calls, enabled=False
+    )
+    shown = [c.decision.line for c in alone.citations if c.decision is not None]
+    assert len(shown) == 2 and all("Falcon" in line for line in shown), "unscreened, it shows"
+    answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer, calls=calls)
+    assert [c.verified for c in answer.citations] == [True, True]
+    for c in answer.citations:
+        assert c.decision is not None and c.title == c.decision.source_title
+        assert (c.decision.source_title, c.decision.speaker) == (
+            "[removed: term] room",
+            "[removed: term] bot",
+        )
+    (group,) = answer.decision_history
+    assert group.versions[0].line == (
+        'Version 1, superseded: Decision, chat: "[removed: term] room", said by '
+        '"[removed: term] bot" on 2 Mar 2026'
+    )
+    assert "falcon" not in json.dumps(events).casefold()
+
+
 def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -328,15 +387,26 @@ def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
     alone, _ = _answer(monkeypatch, text=text, tools_answer=tools_answer, enabled=False)
     assert [c.ref for c in alone.citations if c.verified] == [ref], "unscreened, it is cited"
     assert alone.support == "supported"
+    # The ticket holds the request's bag, as `open_answer` takes the bound one: the answer's
+    # ledger facts, its trail among them, go to it.
     bag = request_work.RequestWork()
+    ticket = runtime.Ticket(
+        ORG,
+        NAMESPACE,
+        "answer-token",
+        1,
+        "viewer",
+        AnswerSet(NAMESPACE, (NAMESPACE,), audience=GROUP),
+        reader_digest="reader",
+        answer_reach=reach.Reach(org=ORG, audience=reach.parse_audience(GROUP)),
+        work=bag,
+    )
     grades: list[str] = []
-    record = ledger_facts.record
-    monkeypatch.setattr(ledger_facts, "record", lambda _, state, **f: record(bag, state, **f))
     monkeypatch.setattr(
         metrics, "record_answer_support", lambda *, grade, **_: grades.append(grade)
     )
     with request_work.bind(bag):
-        answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer)
+        answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer, ticket=ticket)
     assert answer.citations == [] and _citations(events) == []
     assert "".join(answer.text) == _text(events) == "Deploys freeze on Friday."
     assert "falcon" not in json.dumps(events)

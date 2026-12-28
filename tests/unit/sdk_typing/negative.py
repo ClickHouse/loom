@@ -4,7 +4,7 @@ error. Never executed."""
 
 from __future__ import annotations
 
-from loom import Agent, RetryPolicy, SyncAgent
+from loom import AccessListDict, Agent, RetryPolicy, SyncAgent
 from loom.ops import MemorySearchBody, MemorySearchInput, spec
 
 agent = Agent("acme", "support", "bot", api_key="k")
@@ -23,6 +23,9 @@ unawaited_search = agent.memory.search("q", top_k="3")  # expect: arg-type
 unawaited_brief_list = agent.briefs.list(state="opened")  # expect: arg-type
 unawaited_brief_prefix = agent.briefs.list(key_prefixes="work/")  # expect: arg-type
 role = spec("memory.get").role  # expect: union-attr
+access_unchecked: AccessListDict = {"emails": ["ann@example.com"]}  # expect: typeddict-item
+access_extra: AccessListDict = {"checked_at": "t", "all": True}  # expect: typeddict-unknown-key
+access_bad_field: AccessListDict = {"checked_at": "t", "anyone": "yes"}  # expect: typeddict-item
 
 
 async def misspelled_answer_keys() -> None:

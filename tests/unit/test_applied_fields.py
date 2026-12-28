@@ -219,3 +219,12 @@ def test_a_dry_run_of_an_assignment_is_checked() -> None:
     field sends."""
     assert table.APPLIED_FIELDS["stewardship.assign"] == {"dry_run": "dry_run"}
     assert SDK_APPLIED_FIELDS["stewardship.assign"]["dry_run"] == "dry_run"
+
+
+def test_a_save_of_an_org_term_checks_its_org_digest() -> None:
+    """A server without `if_match_inherited_sha256` saves or moves an org term the org
+    changed since the read, unchecked, which can turn a follow into a copy unseen: every
+    SDK must raise rather than report the save as checked."""
+    for op in ("namespace.register_ontology", "namespace.set_inherited_ontology"):
+        assert table.APPLIED_FIELDS[op]["if_match_inherited_sha256"] == ""
+        assert SDK_APPLIED_FIELDS[op]["if_match_inherited_sha256"] == ""

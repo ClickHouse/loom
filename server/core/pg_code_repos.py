@@ -71,6 +71,10 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("indexer", "LowCardinality(String)"),
     ("name_stem", "LowCardinality(String)"),
     ("inherits_trunk_access", "UInt8"),
+    ("org_readable", "UInt8"),
+    ("git_extra_branches", "String"),
+    ("git_fetch_pr_heads", "UInt8"),
+    ("trunk", "UInt8"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -147,7 +151,8 @@ async def _copied() -> None:
 # -- reads --------------------------------------------------------------------------------
 
 # A removed row's repository, remote, branch, paths, token, git proxy identity, base
-# namespace and name stem read empty, as the ClickHouse statement reads them.
+# namespace, name stem and extra branches read empty, as the ClickHouse
+# statement reads them.
 _REGISTRY = """
 SELECT org, namespace,
        CASE WHEN active THEN repo ELSE '' END AS repo,
@@ -168,7 +173,10 @@ SELECT org, namespace,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
-       ignore_file, indexer, row_kind, active, inherits_trunk_access, created_at
+       ignore_file, indexer, row_kind, active, inherits_trunk_access, created_at,
+       org_readable,
+       CASE WHEN active THEN git_extra_branches ELSE '' END AS git_extra_branches,
+       git_fetch_pr_heads, trunk
 FROM loom.code_repos
 WHERE (active OR row_kind = 'page')"""
 
@@ -397,8 +405,9 @@ async def change_access(
     inherits_trunk_access: int | None = None,
 ) -> bool:
     """Set the active row's access fields in place, `inherits_trunk_access` where given
-    (None keeps the row's), so every other column (a token a reseal rewrote since it was
-    read included) stays as stored; False when the key has no row."""
+    (None keeps the row's) and `org_readable` off for a restricted one, so every other
+    column (a token a reseal rewrote since it was read included) stays as stored; False
+    when the key has no row."""
     await _copied()
     refuse_access(
         org,
@@ -411,6 +420,7 @@ async def change_access(
         changed = await conn.fetchval(
             "UPDATE loom.code_repos AS c SET classification = $3, join_policy = $4, "
             "created_by = $5, inherits_trunk_access = coalesce($6, c.inherits_trunk_access), "
+            "org_readable = CASE WHEN $3 = 'restricted' THEN 0 ELSE c.org_readable END, "
             f"active = true, updated_at = now(), version = {_NEXT_VERSION} "
             "WHERE org = $1 AND namespace = $2 RETURNING true",
             org,
@@ -419,6 +429,36 @@ async def change_access(
             join_policy,
             created_by,
             inherits_trunk_access,
+        )
+        if not changed:
+            return False
+        await pg_mirrors.owe(conn, org, TABLE, [namespace])
+        await mark(conn, org)
+    return True
+
+
+async def change_fields(
+    org: str, namespace: str, changes: Mapping[str, Any], *, version: int
+) -> bool:
+    """The active repository row's `changes` (column -> value) set in place, every other
+    column kept (a token a reseal rewrote since the row was read included, and
+    `updated_at`, as `decide_inheritance` keeps it); False when the
+    key holds no active row of that `version`: the row a caller read is not the one it
+    would write."""
+    await _copied()
+    values = head_values({"org": org, "namespace": namespace, **changes})
+    values.pop("org")
+    values.pop("namespace")
+    sets = ", ".join(f"{c} = ${i}" for i, c in enumerate(values, start=4))
+    async with pg.transaction() as conn:
+        changed = await conn.fetchval(
+            f"UPDATE loom.code_repos AS c SET {sets}, version = {_NEXT_VERSION} "
+            "WHERE org = $1 AND namespace = $2 AND version = $3 AND active "
+            "AND row_kind <> 'access' RETURNING true",
+            org,
+            namespace,
+            version,
+            *values.values(),
         )
         if not changed:
             return False

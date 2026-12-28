@@ -655,7 +655,8 @@ async def test_a_default_the_card_leaves_out_binds_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A default a refusing finding holds now is left off the card, so the call neither
-    sends it to a part nor answers it in `params`; one sent in the call still binds."""
+    sends it to a part, answers it in `params` nor shows it in the schema of a refused
+    parameter; one sent in the call still binds."""
     raw = composite_decl()
     raw["params"].append({"name": "board", "type": "string", "default": "triage"})
     raw["parts"][0]["bindings"].append({"path": "facets.board", "param": "board"})
@@ -667,6 +668,10 @@ async def test_a_default_the_card_leaves_out_binds_nothing(
     run = await _run(call=_call(topic="crash", board="intake"))
     assert run.params == {"topic": "crash", "board": "intake"}
     assert world.inputs("search.query")[1].facets == {"status": "blocker", "board": "intake"}
+    run = await _run(call=_call(topic="crash", board=5))
+    assert (run.status, run.reason) == ("refused", "param_invalid")
+    assert run.rewrite is not None and run.rewrite["param"] == "board"
+    assert run.rewrite["schema"]["type"] == "string" and "default" not in run.rewrite["schema"]
 
 
 def test_parameters_bind_as_a_live_operations_do() -> None:

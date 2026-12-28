@@ -423,7 +423,7 @@ test("the notice names what was not stored, the setting and the cause, once per 
     // A /clear keeps the connection and its run: only a restart opens a new one.
     [
       { cause: "run_refused", why: "HTTP 403" },
-      /refused to open the session's run\. Restart Claude Code .* reason: HTTP 403$/,
+      /refused to open the session's run \(HTTP 403\)\. Restart Claude Code once that is fixed\.$/,
     ],
     [{ cause: "run_unknown" }, /no record of the session's run .*Restart Claude Code/],
   ];
@@ -436,6 +436,18 @@ test("the notice names what was not stored, the setting and the cause, once per 
   }
   // A session with nothing noted has no notice.
   assert.equal(derivationNotice("s5", { systemMessage: true, ...where }), null);
+});
+
+test("a client other than Claude Code is told that it sends no run, whatever cause an unnamed writer noted", () => {
+  const { tmp, durable } = dirs();
+  const where = { tmp, durable };
+  // The generic wiring runs its writers with no client name: they note Claude Code's causes.
+  noteDerivationRefused("g1", NOTE, { namespace: "team" }, { cause: "connection_run" }, where);
+  noteDerivationRefused("g1", "conversation.append", { namespace: "team" }, { cause: "run_not_begun" }, where);
+  const told = derivationNotice("g1", { systemMessage: false, client: "generic", ...where });
+  assert.match(told.line, /working-memory note and chat turns in team: .*this client sends none\./);
+  assert.doesNotMatch(told.line, /Claude Code/);
+  assert.equal(derivationNotice("g1", { systemMessage: false, client: "generic", ...where }), null, "told once");
 });
 
 test("the Stop hook sends no turns into a namespace that refused the session's turns, and moves past them", () => {

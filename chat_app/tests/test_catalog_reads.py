@@ -4,9 +4,11 @@ second caller waits for the read under way, and a part that fails stops the othe
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
 from typing import Any
 
+import pytest
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.audience import Directory
 from loom_chat_app.catalog import Catalog, CatalogView, Reader
@@ -53,6 +55,32 @@ async def test_two_callers_of_one_person_s_view_share_one_read(
     first, second = await both
     assert isinstance(first, CatalogView) and first == second
     assert reads.started == 1
+
+
+async def test_each_caller_of_a_shared_read_that_fails_logs_it_under_its_own_request(
+    make_config: Callable[..., ChatAppConfig], capsys: pytest.CaptureFixture[str]
+) -> None:
+    reads = Reads(failing="ns-0")
+    view = catalog(make_config(loom={"namespaces": ["ns-0"]}), reads)
+    both = asyncio.gather(*(view.view(ADA, request_id=f"req-{n}") for n in (1, 2)))
+    assert await both == [None, None]
+    assert reads.started == 1
+    logged = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    # The second caller's reply names its own request; its line names the read's.
+    assert [line for line in logged if line["event"] == "catalog_read_failed"] == [
+        {
+            "level": "warning",
+            "event": "catalog_read_failed",
+            "request_id": "req-1",
+            "error": "BACKEND_UNAVAILABLE",
+        },
+        {
+            "level": "warning",
+            "event": "catalog_read_failed",
+            "request_id": "req-2",
+            "read_request_id": "req-1",
+        },
+    ]
 
 
 async def test_a_read_that_fails_stops_the_others_of_the_view(

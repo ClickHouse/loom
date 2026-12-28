@@ -10,12 +10,13 @@ the row that replaced it, one-sided (`conflicts.mark_restaters`): the successor 
 written, so a resolve of the restater decides it alone. Nothing is deleted. A write of a
 type with no vectors, or `high`, disputes nothing and probes nothing.
 
-The probe's reads run before the write answers; the mark, which waits for each
-restater's key write lock and writes about fifteen statements, runs after it
-(`after_write.schedule`): nothing the write answers depends on it. A read that fails
-leaves the restaters unflagged and the answer names `restates_unflagged`; a restater
-the mark cannot flag (its key lock busy, the successor moved on, a failed write) is logged
-and recorded as a `restates.mark` drop.
+The probe's reads run before the write answers, or in the step after the answer of a write
+answered `pending`; the mark, which waits for each restater's key write lock and writes
+about fifteen statements, runs after it (`after_write.schedule`): nothing the write answers
+depends on it. A read that fails leaves the restaters unflagged, and an answer not yet sent
+names `restates_unflagged`; a failed read of a probe's restaters is also recorded as a
+`restates.mark` drop (`read_failed`). A restater the mark cannot flag (its key lock busy,
+the successor moved on, a failed write) is logged and recorded as a `restates.mark` drop.
 
 Probed: `memory.set` and `memory.update_by_id` / `memory.update` over a live value of
 their own identity, and a batch's revisions and the rows of other sessions it retires
@@ -72,8 +73,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 AUDIT_EVENT: Final = "memory.restates_flagged"
-# The drop stage of a restater a mark left unflagged: the response has gone, so no
-# `degraded` note can say so.
+# The drop stage of restaters left unflagged: a probe read that failed, or a mark after the
+# response.
 DROP_STAGE: Final = "restates.mark"
 
 
@@ -247,13 +248,14 @@ async def flag_restaters(
 async def _read_restaters(
     probe: RestateProbe, verdict_peer_ids: Collection[str]
 ) -> list[dict[str, Any]]:
-    """`_restaters`, or none when a read fails: the restaters stay unflagged, and the
-    write's answer names `restates_unflagged`."""
+    """`_restaters`, or none when a read fails: the restaters stay unflagged, the read is
+    recorded as a drop, and an answer not yet sent names `restates_unflagged`."""
     try:
         return await _restaters(probe, verdict_peer_ids)
     except Exception as e:  # noqa: BLE001 — the replacement stands; restaters stay unflagged
         degradations.partial(probe.op, "restates_unflagged", e)
         log.warning("restates: %s %s: %s", probe.op, probe.successor_key, error_summary(e))
+        _dropped(probe, "read_failed", 1)
         return []
 
 

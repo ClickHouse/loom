@@ -14,10 +14,11 @@ from typing import Any
 
 import pytest
 
-from server.core import naming, set_ids
+from server.core import label_scope, naming, per_item_scope, set_ids
 from server.core.errors import OverloadedError
 from server.identity.api.models import _SnapshotMemoryRow
 from server.memory.app import snapshot_rows
+from server.memory.domain.labels import LabelSet
 
 ENTRY = "ops#5"
 REMOVAL = "hr#2:everyone"
@@ -40,9 +41,22 @@ def _payload_row(key: str, **label: Any) -> _SnapshotMemoryRow:
     )
 
 
+def _sent(*memories: _SnapshotMemoryRow) -> list[snapshot_rows.RestoredRow]:
+    return [snapshot_rows.RestoredRow.as_sent(m) for m in memories]
+
+
+def _labels(*memories: _SnapshotMemoryRow) -> list[LabelSet]:
+    return [snapshot_rows.row_label(m) for m in memories]
+
+
 def _rows(*memories: _SnapshotMemoryRow) -> list[dict[str, Any]]:
     return snapshot_rows.restore_rows(
-        memories, org="o", target_namespace="dest", rebind_agent=None, version_base=1, actor="x"
+        _sent(*memories),
+        org="o",
+        target_namespace="dest",
+        rebind_agent=None,
+        version_base=1,
+        actor="x",
     )
 
 
@@ -122,13 +136,13 @@ async def test_a_restore_stores_each_label_once_before_its_rows_and_no_incarnati
     monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
     monkeypatch.setattr(namespace_labels, "removals_ready", ready)
     monkeypatch.setattr(namespace_labels, "bump_incarnation", bumped)
-    rows = _rows(
+    restored = _labels(
         _payload_row("plain"),
         _payload_row("a", input_namespaces=[ENTRY]),
         _payload_row("b", input_namespaces=[ENTRY]),
         _payload_row("c", reach_removed=[REMOVAL]),
     )
-    await snapshot_rows.record_labels("o", "dest", rows, actor="x")
+    await snapshot_rows.record_labels("o", "dest", restored, actor="x")
     assert recorded == [("dest", (), (REMOVAL,)), ("dest", (ENTRY,), ())]
 
 
@@ -152,12 +166,12 @@ async def test_a_labelled_restore_waits_for_every_build_to_store_labels(
     monkeypatch.setattr(namespace_labels, "removals_ready", ready)
     with pytest.raises(OverloadedError) as refused:
         await snapshot_rows.record_labels(
-            "o", "dest", _rows(_payload_row("a", input_namespaces=[ENTRY])), actor="x"
+            "o", "dest", _labels(_payload_row("a", input_namespaces=[ENTRY])), actor="x"
         )
     detail = refused.value.to_detail()
     assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
     # A restore of plain rows stores nothing and waits for nothing.
-    await snapshot_rows.record_labels("o", "dest", _rows(_payload_row("p")), actor="x")
+    await snapshot_rows.record_labels("o", "dest", _labels(_payload_row("p")), actor="x")
 
 
 @pytest.mark.parametrize(
@@ -223,16 +237,20 @@ async def test_a_postgres_snapshot_reads_the_namespace_and_the_shadow_it_may(
 
     monkeypatch.setattr(label_scope, "admits", admits)
     monkeypatch.setattr(labels, "derivation_gated", derivation_gated)
-    rows = await snapshot_rows.read_namespace(None, org="o", namespace="team")
+    with per_item_scope.bound(per_item_scope.UNBOUND):
+        rows = (await snapshot_rows.read_namespace(None, org="o", namespace="team")).rows
     assert [r["memory_key"] for r in rows] == keys
     assert sorted(set(read)) == read_names
     assert all(r["reach_removed"] == [REMOVAL] for r in rows)
-    # A row whose label carries items is not exported, and no item is checked for one: the
-    # scope and every row are read under the `none` ceiling, as the payload carries no items.
+    # With no per-item scope bound (no request), no row whose label carries items is read and
+    # no item is checked: the scope and every row are read under the `none` ceiling.
     assert ceilings and not any(ceilings)
     assert label_scope.lets_in_per_item()
     gate["at"] = False
-    with pytest.raises(PreconditionFailedError) as refused:
+    with (
+        per_item_scope.bound(per_item_scope.UNBOUND),
+        pytest.raises(PreconditionFailedError) as refused,
+    ):
         await snapshot_rows.read_namespace(None, org="o", namespace="team")
     assert refused.value.extra["reason"] == "labels_not_in_release"
 
@@ -266,16 +284,17 @@ async def test_a_clickhouse_snapshot_carries_a_labelled_row_once_labels_restore(
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(labels, "derivation_gated", derivation_gated)
-    if gated:
-        (row,) = await snapshot_rows.read_namespace(CH(), org="o", namespace="team")
-        assert row["input_namespaces"] == [ENTRY]
-    else:
-        with pytest.raises(PreconditionFailedError) as refused:
-            await snapshot_rows.read_namespace(CH(), org="o", namespace="team")
-        assert refused.value.extra["reason"] == "labels_not_in_release"
-    assert any("team~derived" in str(v) for p in seen for v in p.values())
-    found[0] = {"memory_key": "2", "input_namespaces": [], "reach_removed": []}
-    (row,) = await snapshot_rows.read_namespace(CH(), org="o", namespace="team")
+    with per_item_scope.bound(per_item_scope.UNBOUND):
+        if gated:
+            (row,) = (await snapshot_rows.read_namespace(CH(), org="o", namespace="team")).rows
+            assert row["input_namespaces"] == [ENTRY]
+        else:
+            with pytest.raises(PreconditionFailedError) as refused:
+                await snapshot_rows.read_namespace(CH(), org="o", namespace="team")
+            assert refused.value.extra["reason"] == "labels_not_in_release"
+        assert any("team~derived" in str(v) for p in seen for v in p.values())
+        found[0] = {"memory_key": "2", "input_namespaces": [], "reach_removed": []}
+        (row,) = (await snapshot_rows.read_namespace(CH(), org="o", namespace="team")).rows
     assert row["memory_key"] == "2"
 
 
@@ -328,6 +347,39 @@ async def test_a_restored_key_retires_its_version_under_the_other_name(
     pinned["value"] = True
     assert await snapshot_rows.supersede_other_names(rows) == 0
     assert len(retired) == 1
+
+
+async def test_a_kept_version_neither_retires_the_shared_one_nor_is_retired_by_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restored kept version sits beside the key's shared version under the other name,
+    and a restored shared version leaves a kept version there live: a person's kept
+    version is never one current version's loser."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers
+
+    kept = [label_scope.kept_entry("x@example.com")]
+    asked: list[Any] = []
+    retired: list[Any] = []
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        asked.extend(keys)
+        return {k: _head(k[1], input_namespaces=kept) for k in keys}
+
+    async def tombstone(rows: Any, **_: Any) -> list[Any]:
+        retired.extend(rows)
+        return list(rows)
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
+    assert (
+        await snapshot_rows.supersede_other_names(_rows(_payload_row("k", input_namespaces=kept)))
+        == 0
+    )
+    assert asked == []
+    # A restored plain row asks for the shadow's head, which is kept and stays.
+    assert await snapshot_rows.supersede_other_names(_rows(_payload_row("k"))) == 0
+    assert asked == [("o", naming.shadow_of("dest"), "a", "-", "-", "k")] and retired == []
 
 
 async def test_a_payload_with_a_key_under_both_names_keeps_its_newest(

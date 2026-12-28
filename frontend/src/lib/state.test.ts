@@ -78,13 +78,15 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
-  // Fails when a link to the Meetings and chat tab loses the meeting or the decision it is
-  // filtered to.
-  it("the Review queue keeps the Meetings and chat tab's meeting and decision", () => {
+  // Fails when a link to the Decisions tab loses the item, the decision or the review kind it
+  // is filtered to.
+  it("the Review queue keeps the Decisions tab's item, decision and kind", () => {
     setLocation("/admin/review_queue?tab=meetings_chat&source_uri=x&seed=alpha");
     expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=meetings_chat&source_uri=x");
     setLocation("/admin/review_queue?tab=meetings_chat&key=k&seed=alpha");
     expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=meetings_chat&key=k");
+    setLocation("/admin/review_queue?tab=meetings_chat&kind=owner_inactive&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=meetings_chat&kind=owner_inactive");
     expect(navigationHref("memories")).toBe("/memories");
   });
 

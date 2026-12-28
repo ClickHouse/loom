@@ -241,8 +241,10 @@ repository is readable org-wide. A platform admin administers every org.
 
 An account becomes an org admin, from its next sign-in, when:
 
-- it redeems its org's owner claim, the first org admin of an org that `org.create` or a
-  self-service sign-up made;
+- it redeems its org's owner claim. `org.create` and a self-service sign-up answer the
+  claim; for another org, such as one the configuration names, a platform admin's
+  `org.update` with `reissue_owner_claim` issues it, or with no router under the ClickHouse
+  authority the host's `loom org admin add --org <org> --claim` prints it;
 - it is a personal org's first account, made by its owner's first sign-in
   ([personal orgs](../operations/sso.md#personal-orgs));
 - it signs in through the org's own
@@ -250,7 +252,10 @@ An account becomes an org admin, from its next sign-in, when:
   member of the connection's `admin_group`;
 - an org admin of the org makes it one: **Make org admin** on the **Users** page, or
   `org.admin.add` with `org` and `subject`;
-- a platform admin makes it one: the same page, or `org.update` with `add_org_admin`.
+- a platform admin makes it one: the same page, or `org.update` with `add_org_admin`;
+- the operator makes it one on the host, with no platform admin:
+  `loom org admin add --org <org> --subject <account>`, audited in the org with actor
+  `operator:<os user>` ([with no router](../architecture/cells.md#with-no-router)).
 
 Every way but the connection's admin group writes a row of `loom.org_admins`, which a cell
 keeps, or, with no router, a deployment under the ClickHouse authority. A Postgres-authority
@@ -1805,16 +1810,18 @@ is off; 429 `temporarily_unavailable` once the bot's exchanges for all its peopl
 answered 503 for a read that failed leaves the code unspent, so the bot sends it again.
 
 Each request with the token is checked again, and answers 401 `AUTH_INVALID` with one of
-three reasons once the token no longer stands:
+four reasons once the token no longer stands:
 
-- `revoked`: the consent was revoked, the bot was disabled or replaced, or the person was
-  deactivated over SCIM, and the revocation list holds it;
+- `delegation_required`: the consent was revoked, and the revocation list holds it; the
+  person approves the bot again;
+- `revoked`: the bot was disabled or replaced, or the person was deactivated over SCIM, and
+  the revocation list holds it;
 - `invalid`, with a message that the person is not actively provisioned: the identity
   provider deactivated the person over SCIM;
 - `delegation_inactive`: delegation is turned off, or the bot or the person's account is
   no longer active and the revocation list does not hold it yet.
 
-On any of the three the bot exchanges again, and asks the person to approve again when the
+On any of the four the bot exchanges again, and asks the person to approve again when the
 exchange answers `delegation_required`. A request answers 503 `AUTH_UNAVAILABLE` when the
 revocation list, the bot or the person's account cannot be read. How it is checked:
 [bots that read as a person](../architecture/delegation.md).
@@ -1874,6 +1881,17 @@ when the consent was revoked already, and `effective_within_s` is the revocation
 refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, 30 s by default): the bot's next request
 under the consent is refused within it on every replica, and its next exchange answers
 `delegation_required`.
+
+### Public clients on your device
+
+A client on your device that holds no key, registered by an org admin with
+`--public-client` ([public clients](../operations/sso.md#public-clients)), reads as you
+once you sign in through it and approve it. It keeps a refresh token and refreshes with no
+prompt while your consent for it is live; when the consent ends or you revoke it under
+**Bots that read as you**, its next refresh answers `delegation_required` and the client
+shows you the approval page again. Signing out of the client with its refresh token ends
+its session and every token it holds. Such a client reads for you alone: a request it
+sends for `user:<another person>` is refused 403 `audience_not_permitted`.
 
 ### Group consent by an org admin
 

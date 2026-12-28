@@ -21,6 +21,7 @@ import {
   automaticRead,
   opOfUrl,
   perItemValue,
+  perItemWord,
 } from "../lib/automatic-reads.mjs";
 import { attributeHook, requestJson } from "../lib/loom-client.mjs";
 import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
@@ -111,6 +112,8 @@ test("the setting is own by default; the environment, the config file and the pl
     [perItemValue("ON"), perItemValue("no"), perItemValue(" own "), perItemValue(""), perItemValue("some")],
     [true, false, "own", null, null],
   );
+  // The word alone, as its caller trimmed and lowered it.
+  assert.deepEqual([perItemWord("on"), perItemWord("ON"), perItemWord(" own ")], [true, null, null]);
 });
 
 test("an automatic read carries the setting and the mark, a rendered block the mark alone, an op with no content neither", () => {

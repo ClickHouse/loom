@@ -35,6 +35,8 @@ AT = datetime(2026, 1, 1)
 WID = "wid:bot:sa:helper"
 # The latest time a read may have recorded no items, as the fleet's beats answer it.
 UNRECORDED = AT - timedelta(days=1)
+# A write whose bot read nothing in a token run, whose window starts at `AT`.
+_NO_TOKEN_RUN: dict[str, Any] = {"token_reads": (), "since": AT}
 
 
 def _entry(key: str, delegator: str = "", audience: str = "", item: ItemRef = PLAN) -> ItemEntry:
@@ -47,7 +49,16 @@ def _read(key: str, mirror: str = MIRROR, first_at: datetime = AT) -> MirrorRead
 
 def test_without_a_context_every_entry_attributes() -> None:
     entries = (_entry(WID, "ana@example.com", "g1"), _entry("run:r1", "bo@example.com"))
-    got = rules.item_evidence(entries, (), lost=(), writer_key=WID, context=None, recorded=True)
+    got = rules.item_evidence(
+        entries,
+        (),
+        lost=(),
+        writer_key=WID,
+        context=None,
+        recorded=True,
+        unrecorded_until=UNRECORDED,
+        **_NO_TOKEN_RUN,
+    )
     assert got.entries == entries
 
 
@@ -62,6 +73,8 @@ def test_a_context_keeps_the_identity_entries_of_its_own_and_every_run_entry() -
         writer_key=WID,
         context=("ana@example.com", "g1"),
         recorded=True,
+        unrecorded_until=UNRECORDED,
+        **_NO_TOKEN_RUN,
     )
     assert got.entries == (own, run) and got.incomplete and not got.identity_incomplete
 
@@ -70,7 +83,16 @@ def test_a_lost_read_holds_the_run_under_a_run_key_and_the_window_under_the_iden
     """Fails when the writer identity key's marker is taken for a run's: it lapses as the
     reads leave the window, whatever run writes, where a run key's lasts as long as the
     run's record."""
-    got = rules.item_evidence((), (), lost=(WID,), writer_key=WID, context=None, recorded=True)
+    got = rules.item_evidence(
+        (),
+        (),
+        lost=(WID,),
+        writer_key=WID,
+        context=None,
+        recorded=True,
+        unrecorded_until=UNRECORDED,
+        **_NO_TOKEN_RUN,
+    )
     assert got.identity_incomplete and not got.incomplete
 
 
@@ -83,6 +105,7 @@ def test_a_mirror_read_with_no_item_entry_is_named() -> None:
         context=None,
         recorded=True,
         unrecorded_until=UNRECORDED,
+        **_NO_TOKEN_RUN,
     )
     assert got.mirror_without_items == (SECOND,)
 
@@ -113,6 +136,7 @@ def test_an_item_recorded_later_covers_no_earlier_unrecorded_read(
         context=None,
         recorded=True,
         unrecorded_until=UNRECORDED,
+        **_NO_TOKEN_RUN,
     )
     assert got.entries == (later,) and got.mirror_without_items == named
 
@@ -131,6 +155,7 @@ def test_an_item_read_outside_the_run_covers_no_mirror_the_run_read(key: str) ->
         context=None,
         recorded=True,
         unrecorded_until=UNRECORDED,
+        **_NO_TOKEN_RUN,
     )
     assert got.entries == (elsewhere,) and got.mirror_without_items == (MIRROR,)
     covered = rules.item_evidence(
@@ -141,6 +166,7 @@ def test_an_item_read_outside_the_run_covers_no_mirror_the_run_read(key: str) ->
         context=None,
         recorded=True,
         unrecorded_until=UNRECORDED,
+        **_NO_TOKEN_RUN,
     )
     assert covered.mirror_without_items == ()
 

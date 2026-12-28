@@ -132,7 +132,8 @@ class KnowledgeCitationsCheckInput(ReplyResume, PerItemInput, AudienceInput):
 
     A draft (`text`) is read for its citation markers and bare links, and each one found
     answers in `text_citations` with its place in the draft, its `state` and a reason. No
-    source text is returned and nothing is stored."""
+    source text is returned. A found citation of `citations` records a credit of its
+    document against the caller's run (no text); a draft records none."""
 
     org: str
     namespace: str = Field(
@@ -233,15 +234,18 @@ class CitationAnswer(BaseModel):
     # is compared with any revision that holds that text, so the revision tells whether
     # the writer is the cited one's.
     _doc_revision: int = PrivateAttr(default=0)
+    # The stored version of that row, which tells apart two writes of one revision.
+    _doc_version: int = PrivateAttr(default=0)
     _doc_actor: str = PrivateAttr(default="")
     _doc_source_class: str = PrivateAttr(default="")
     _doc_ingested_at: datetime | None = PrivateAttr(default=None)
     # Not on the wire: the text around the quote and the quote's place in it, set on a
-    # `found` answer only for a caller inside the server that asked for passages, with
-    # where the document row it was cut from is stored, (namespace, address), which its
-    # field-class masking reads.
+    # `found` answer only for a caller inside the server that asked for passages.
     _passage: str = PrivateAttr(default="")
     _quote_spans: list[list[int]] = PrivateAttr(default_factory=list)
+    # Not on the wire: where the document row a `found` answer was compared with is
+    # stored, (namespace, address), set on every `found` answer. A passage's field-class
+    # masking and the answer's credit read it.
     _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
     # Not on the wire: where a `found` quote of a meeting or chat stands in the document's
     # text (None when its words cannot be placed), then that place with the document's

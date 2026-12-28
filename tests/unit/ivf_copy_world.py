@@ -203,7 +203,7 @@ class World:
             if s in self.slots
         ]
 
-    async def build_state(self, spec, org, namespace, *, ch=None):
+    async def build_state(self, spec, org, namespace, scope="", *, ch=None):
         self._call()
         return self.state
 

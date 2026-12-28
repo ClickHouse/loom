@@ -341,6 +341,50 @@ async def test_reject_needs_admin_only(
     assert row["version"] > 10**19
 
 
+@pytest.mark.parametrize("unread", [True, False], ids=["classification unread", "no grant"])
+async def test_an_admin_review_marks_the_hidden_draft_only_when_its_check_could_not_be_verified(
+    monkeypatch: pytest.MonkeyPatch, unread: bool
+) -> None:
+    """Fails when an administrator's review, whose admin check through the real gate could
+    not read the namespace's classification, answers other than the 404 of a refusal,
+    decides the draft or leaves the request the caller's; or when a sure refusal (a
+    restricted namespace with no direct grant) marks it."""
+    from server.auth import authz, fail_closed
+    from server.auth.directory import ClassificationUnavailable
+    from server.core import request_work
+
+    class Directory:
+        async def is_restricted(self, org: str, namespace: str) -> bool:
+            if unread:
+                raise ClassificationUnavailable(org)
+            return True
+
+    async def find(*a: Any, **kw: Any) -> dict[str, Any]:
+        return draft()
+
+    async def no_grants(*a: Any, **kw: Any) -> Any:
+        return SimpleNamespace(rank=lambda ns: 0)
+
+    decisions: list[dict[str, Any]] = []
+
+    async def decide_row(row: dict[str, Any]) -> None:
+        decisions.append(row)
+
+    monkeypatch.setattr(authz, "directory", Directory)
+    monkeypatch.setattr(authz.CachedGate, "grants", no_grants)
+    monkeypatch.setattr(learnings.learnings_repo, "find_candidate", find)
+    monkeypatch.setattr(learnings.learnings_repo, "insert_row", decide_row)
+    request_work.begin()
+    with pytest.raises(HTTPException) as missing:
+        await decide(ALICE, "reject")
+    assert (missing.value.status_code, missing.value.detail) == (
+        404,
+        {"code": "RESOURCE_NOT_FOUND"},
+    )
+    assert not decisions
+    assert fail_closed.answered_unverified() is unread
+
+
 async def test_an_accepted_draft_is_a_cited_row(review: dict[str, Any]) -> None:
     """Fails when the write lacks `absent`, `derived` or the curator agent, when the row
     or the decision is stamped with another actor, when `fact()` writes another grade

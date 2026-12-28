@@ -236,9 +236,11 @@ write the run makes afterwards is labelled from them.
   frame, mention or vector leg reads it, and `tracker.similar` answers from Loom's search.
   A duplicate check's lexical and frames legs and its error names find nothing on it, and
   its vector leg admits the binding as a read does and answers `not_computed`: it embeds
-  no draft and no item, and reads no vector. A bisect reads no vocabulary and no cause
-  statements from it, and a review brief and a symbol history list no open issue that
-  names a function.
+  no draft and no item, and reads no vector. A duplicate check asks what the request reads
+  of the binding before its legs, so a request the binding refuses is answered
+  `tracker_unavailable: true` with every leg `tracker_unavailable`, whatever its draft
+  holds. A bisect reads no vocabulary and no cause statements from it, and a review brief
+  and a symbol history list no open issue that names a function.
 - **Credential and mapping operations.** `tracker.source.inspect` and a
   `tracker.source.set_mapping` with neither `store` nor `store_spec` refuse a binding on
   Loom's store with `NOT_EXTERNAL`. Its mapping changes once it is
@@ -264,7 +266,10 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   host document id, so their id follows their address, it refuses 422
   `IDS_FOLLOW_ADDRESSES` and names the count in `ids_follow_addresses`; a sync of their
   source records the ids, or `allow_address_ids: true` accepts them. A dry run answers the
-  filled spec and the count. Any other call refuses `allow_address_ids` with `BAD_INPUT`.
+  filled spec and the count. A `mapping` sent with `store: loom` or a `store_spec` refuses
+  `BAD_INPUT`, `null` included: the binding keeps its mapping for the switch back. Any
+  other call refuses `allow_address_ids` with `BAD_INPUT`, and a call after which the
+  binding reads its external database refuses `store_spec` the same way.
 - **Back to the external database.** `store: external` probes the database the binding
   keeps, with its stored credential, before it switches. An omitted `mapping` keeps the
   stored one; `mapping: null` returns to Loom's views. A binding added on Loom's store

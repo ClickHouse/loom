@@ -1273,7 +1273,6 @@ describe("ErasuresPanel", () => {
       expect(
         within(dialog).getByText("Derived documents under a legal hold are cleared when the hold is released."),
       ).toBeInTheDocument();
-
       expect(
         within(dialog).getByText("A derived record is judged against the person's words in its sources."),
       ).toBeInTheDocument();

@@ -750,13 +750,13 @@ A not-found the kind's evidence does not confirm reads `unknown`, which answers
 so a slack thread that may be below the oldest history Slack returns, whose copy the
 sync keeps, reads `unknown` too. A reader maps only its client's typed errors and logs
 nothing, except the `github` reader, which also answers a sync state it cannot read as
-`unavailable` and logs one debug line naming the source and the outcome. The text is
-read after the state, in a call of its own: an error its client answers there, a text
-past the size bound included, keeps the state read and drops only the text. A connected
-account whose standing fails during the text call, or whose checkout expires, is no
-client error and still fails the read: `read_item.read_once` answers `credential` or
-`deadline`, which the fresh read answers as `unavailable` or `deadline`. The live plane
-imports the readers inside its functions.
+`unavailable` and logs at most one debug line naming the source and the outcome. The
+text is read after the state, in a call of its own: an error its client answers there, a
+text past the size bound included, keeps the state read and drops only the text. A
+connected account whose standing fails during the text call, or whose checkout expires,
+is no client error and still fails the read: `read_item.read_once` answers `credential`
+or `deadline`, which the fresh read answers as `unavailable` or `deadline`. The live
+plane imports the readers inside its functions.
 
 - **Who may read.** The caller's role on the source's namespace is read before the
   registry is read, so a namespace the caller may not read says nothing of its sources

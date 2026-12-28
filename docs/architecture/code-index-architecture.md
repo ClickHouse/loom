@@ -740,51 +740,55 @@ the work owed.
 `server/code/app/index/dependents.py` re-extracts the affected files' edges at the same
 commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
 `code_index_state`. Every `code_ingest` pass drains it in a leg of its own, after the
-commits and before the walk: each entry with paths or lookups queued re-extracts up to
-`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` of them in an equal share of the pass time
+commits and before the walk: each entry with paths, lookups or a lap queued re-extracts up
+to `LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` of them in an equal share of the pass time
 left, the walk counting as one more entry, and the time an entry leaves unused goes to the
 ones after it. The `dependents_pending` queue keeps up to
 `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans` holds the
 lookup keys and the last path covered. A drain with an empty queue stores one page of paths
 before advancing its cursor, staging one path at a time with the queue limit at zero. Within
-an entry's share, the leg drains again while a drain empties the queue and lookups remain,
-so a pass can take several pages, and a page with no paths that ends its lookup costs a
-read, not a pass. The leg stops once as many of its drains as lookups remain moved nothing
-on, re-extracting or skipping no path and leaving no fewer lookups, as a target past the
-read limit or a retry that fails again does, so such a lookup is tried at most once for each
-lookup remaining in a pass, not once per path of the budget. A restart can repeat a page.
-The drain reads the page outside the queue's claim and stores it only if the queue is still
-empty and the same lookup is still first. The drain puts failed paths behind outstanding
-lookups so a broken file cannot block other callers. Files the deadline left unstarted stay
-at the front of the path queue. Before the first index publishes `git_head`, each slice can
-drain two pages under a shared `LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` budget.
+an entry's share, the leg drains again while a drain empties the queue and lookups or a lap
+remain, so a pass can take several pages, and a page with no paths that ends its lookup
+costs a read, not a pass. The leg stops once as many of its drains as lookups remain (a lap
+counts as one) moved nothing on, re-extracting or skipping no path and leaving no fewer
+lookups, as a target past the read limit or a retry that fails again does, so such a lookup
+is tried at most once for each lookup remaining in a pass, not once per path of the budget.
+A restart can repeat a page. The drain reads the page outside the queue's claim and stores
+it only if the queue is still empty and the same lookup is still first. The drain puts
+failed paths behind outstanding lookups so a broken file cannot block other callers. Files
+the deadline left unstarted stay at the front of the path queue. Before the first index
+publishes `git_head`, each slice can drain two pages under a shared
+`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` budget.
 
-The cursor record has a 2 MiB limit including room for paths and retries. When only part of
-a commit fits, Loom saves the lookups that fit and keeps the step owed. When not even the
-first lookup fits, the commit waits for the drain to free room, which is why the drain has a
-leg of its own: inside the walk, which the next pass starts at the entry the last one was
-cut in, one entry's drain could take the rest of every pass. A step that saves only part of
-its lookups leaves a checkpoint in the record: it names the step by the revision it runs at
-and the files it covers, and lists the lookups the step has saved and how many it listed. A
-retry lists the step's lookups again, from rows a drain or a compiler tier can rewrite and
-through reads a deadline or a ceiling cuts, so a lookup can come back with other targets or
-in another place. After a drain, the retry skips each lookup it saved wherever it now falls
-and saves the others while they fit, a changed lookup as a new one, and the checkpoint keeps
-only the lookups still listed. A step that completes by saving its last lookups clears the
-checkpoint. One whose retry reads every lookup leaves the record as it was, and settling its
-last owed path clears the checkpoint then. A retry of another step starts at its first
-lookup. The extractor re-chunk waits while a step is owed, since it would rewrite the
-symbols and name table the retry reads its lookups from, and `code.index_status` says it is
-paused, with how many of the step's lookups are saved. `code.index_status` warns while
-repairs remain. The value of `dependents_scans` counts pending lookups and retry batches.
-Its `since` records when the backlog began in Unix seconds.
+The cursor record has a 2 MiB limit including room for paths and retries. A step whose
+lookups all fit saves them beside the record's. One whose lookups do not all fit starts a
+lap instead: a cursor over every live path, in path order, in a `code_index_state` row of
+its own (`dependents_rederive`). The lap reads each path any saved lookup or retry would, so
+the step empties the scan record, and it re-extracts each path's edges the way a lookup's
+paths are re-extracted: edges and declined sites against the current name table, with no
+chunk, symbol or embedding written. The step then completes, its owed record settles and the
+walk goes on, so the commit walk never waits for room. A step whose lookups do not fit while
+a lap runs widens it to one whole lap from where it is: the lap reads on to the last path,
+then from the first path to that position, so every live path is read after the step's
+writes, and a lap that steps keep widening still reaches each path once a lap. A drain that
+starts on an empty path queue stages one page of the lap's live paths before moving the lap
+past it, or one saved lookup's page, in turn while both remain, so a retry that keeps
+failing cannot hold the lap, and the lap cannot hold a later step's lookups for the rest of
+its run. While a lap runs, a step's paths wait as lookups rather than in the path queue, as
+they do while lookups are saved, so later commits cannot keep the queue full and hold the
+lap. A lap costs one re-extraction per live file: a repository of 70,000 files at 700 files
+a pass takes about 100 passes. The extractor re-chunk waits while a step is owed, since it
+would rewrite the symbols and name table the step reads its lookups from, and
+`code.index_status` says it is paused. `code.index_status` warns while repairs remain, and
+says where a lap is. The value of `dependents_scans` counts pending lookups and retry
+batches. Its `since` records when the backlog began in Unix seconds.
 
-A graph read checks the counts in `dependents_owed`, `dependents_pending` and
-`dependents_scans` together. Any outstanding work makes caller and callee lists
-and impact counts lower bounds across the namespace (`repair_pending`). A failed
-read also gives a lower bound (`repair_state_unread`). A test gate keeps measured
-coverage and names the gap in its static links. The graph cache stamp includes
-all three rows because a repair can finish at the same indexed commit.
+A graph read checks the counts in `dependents_owed`, `dependents_pending`,
+`dependents_scans` and `dependents_rederive` together. Any outstanding work makes caller and
+callee lists and impact counts lower bounds across the namespace (`repair_pending`). A
+failed read also gives a lower bound (`repair_state_unread`). A test gate keeps measured
+coverage and names the gap in its static links. The graph cache stamp includes all four rows
+because a repair can finish at the same indexed commit.
 
 A reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under the
@@ -802,9 +806,9 @@ with the commit's last file whether or not its step ran.
 The commit walk, retirement scan, scheduled reconciliation and `loom code reconcile --heal`
 finish an earlier record before writing new files. Each retries at the recorded revision,
 including reads of sibling files. A record without a revision uses the indexed head. This
-keeps the same checkpoint when the branch tip moves and preserves a name added by one commit
-and removed by the next. A scheduled reconciliation that finds an earlier record retries it,
-after the pass's drain leg, and heals nothing until it is gone.
+keeps the record's revision when the branch tip moves and preserves a name added by one
+commit and removed by the next. A scheduled reconciliation that finds an earlier record
+retries it, after the pass's drain leg, and heals nothing until it is gone.
 
 ### An open pull request's files
 
@@ -1864,6 +1868,14 @@ not its to drain: each pass's drain leg takes them before the walk. By hand:
 way. The `loom.code.entries_with_stale_files` gauge counts the entries whose stale paths
 outnumber one pass's heal.
 
+The same check then lists the paths at head inside the entry's scope that have no
+`code_files` row, such as a widened prefix list or a file the commit walk never reached, and
+ingests them with what the stale paths left of the heal batch. A file read there that ingest
+refuses (a binary, a file of no language) is recorded in `code_ingest_refusals`, one row a
+path naming the blob it refused. The next check leaves the path out while the head holds it
+at that blob, and retires the row once the head no longer holds the path, the path has a
+file row or the scope excludes it. A path whose blob changed is tried again.
+
 ## Watermarks and coverage
 
 `code_index_state` (`ReplacingMergeTree(version)`, keyed `(org, namespace, state_key)`)
@@ -1886,16 +1898,16 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
 
-| Table                                                  | Writer                                                                  | Holds                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
-| `code_pr_decision_reads`                               | `code_pr_history`, in a trunk whose read-back is on                     | Merged PR descriptions queued for read-back, one row per PR and stripped text.                     |
-| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                          |
-| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
-| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk.                                                     |
-| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                 |
-| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.   |
-| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.         |
+| Table                                                  | Writer                                                                  | Holds                                                                                                                                                                            |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.                                                                                   |
+| `code_pr_decision_reads`                               | `code_pr_history`, in a trunk whose read-back is on                     | Merged PR descriptions queued for read-back, one row per PR and stripped text.                                                                                                   |
+| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                                                                                                        |
+| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected.                                                                               |
+| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk. A due risk row is copied, not rebuilt, while the namespace's `unit_risk_inputs` state row holds (`server/code/app/unit_risk.py`). |
+| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                                                                                               |
+| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.                                                                                 |
+| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.                                                                                       |
 
 `code.repo.set_source` links a repository to its trackers, in order; the first is the
 primary, whose numbers are the repository's issue and PR numbers. The links are the
@@ -1948,6 +1960,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
 | `code_repair_done`                                             | RMT, keyed by namespace, Git head, path and tombstone identity and version                    | Exact tombstones a completed repair wrote. `code.branch.diff` uses them when checking publication.    |
+| `code_ingest_refusals`                                         | RMT(`version`), `(org, namespace, path)`                                                      | Files a backfill read and ingest refused, with the blob ([reconciliation](#reconciliation)).          |
 
 `code_symbols` is sorted by tier and qualified name, so the definitions of one file are
 spread over the namespace. A read of the definitions of some paths (`keyed_by_index` in

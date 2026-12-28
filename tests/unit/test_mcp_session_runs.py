@@ -303,6 +303,40 @@ def test_a_procedure_match_files_its_search_under_the_sessions_run(
     assert (exposure["run_id"], exposure["returned_keys"]) == (rid("s"), ["procedure_rollback"])
 
 
+def test_a_citation_check_files_its_credits_under_the_sessions_run(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`knowledge.citations.check` credits each citation it finds, and a credit, like a
+    receipt, is filed under the label of its request. The check's input has no `run_id`,
+    so the session's run labels it by name and is never stamped into it: its credits name
+    the run the session's reads file their receipts under, not `req:<request id>`."""
+    from server.core import instances
+    from server.knowledge.app import citation_credits
+    from server.knowledge.domain.citation_credits import CreditItem
+    from tests.unit.principals import acting_as, principal
+
+    check = OPERATIONS_BY_NAME["knowledge.citations.check"]
+    assert "run_id" not in check.input_model.model_fields
+    assert mcp_runs.takes_run(check) and not mcp_runs.stamps_run(check)
+    queued: list[list[dict[str, Any]]] = []
+    monkeypatch.setattr(citation_credits.CREDITS, "enqueue", queued.append)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
+    label = session_run_id("clickhouse", "sa:t", "s")
+    cited = CreditItem("document", "ns-a", "doc://runbooks/backup", 3)
+
+    async def _run() -> None:
+        arguments: dict[str, Any] = {"citations": []}
+        _, stamped = await _call(check, arguments)
+        assert not stamped and "run_id" not in arguments
+        assert citation_credits.record("citation_check", [cited], org="clickhouse") == 1
+
+    token = principal("viewer", org="clickhouse", namespaces=("ns-a",), subject="sa:t")
+    with acting_as(token):
+        asyncio.run(_run())
+    assert [b.run_id for b in ledger.begins] == [label]
+    assert [row["run_id"] for batch in queued for row in batch] == [label]
+
+
 def test_a_run_begin_carries_the_sessions_label_and_begins_no_run(ledger: _Ledger) -> None:
     """`run.begin` takes no session run, so its call begins none. It still carries the
     id the session's reads are labelled with, which the run it opens records: the id a

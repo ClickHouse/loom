@@ -33,7 +33,6 @@ from server.memory.domain.request_repo import (
     set_request_repo,
     set_request_repos,
 )
-from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.operations.toolsets import namespace_from_connection
 from server.transport.arg_check import SEARCH_NAMESPACE_DROPPED
@@ -67,11 +66,13 @@ DASHBOARD_REQUEST = (
     "search its exact name on the Namespaces in your org page)"
 )
 # The next step for a namespace the token may not read. A namespace that does not exist
-# is refused alike, so the step is the same for both and confirms neither.
+# is refused alike, so the step is the same for both and confirms neither. It carries
+# its own period, as a refusal row's step does: an op's own step that stands in for it
+# (`mcp_refusals._step_text`) removes the sentence whole.
 NAMESPACE_NEXT = (
     "Call namespace.list_accessible (through loom_op) to check which namespaces "
     "this token can read and its role in each. A scoped token may have less "
-    "access than the memberships shown by namespace.list_mine"
+    "access than the memberships shown by namespace.list_mine."
 )
 
 
@@ -81,16 +82,15 @@ def _not_accessible_result(
     ns: str,
     *,
     org: str,
-    assistant: bool = False,
+    no_router: bool = False,
     unverified: bool = False,
     away: bool = False,
     role: Role = Role.VIEWER,
 ) -> dict[str, Any]:
     """A namespace the token may not read in `org`, the org the call acts in (a code or
-    tracker index's refusal names it), refused to a call needing `role`. `assistant`: the
-    connection is the assistant toolset, which reaches no loom_op and whose loom_search
-    reads only the connection's default namespace, the first the token names and may read,
-    so neither is suggested.
+    tracker index's refusal names it), refused to a call needing `role`. `no_router`: the
+    assistant and recall toolsets offer no loom_op and default to searching one
+    namespace, so suggest neither the router nor a wider search.
     `away`: the call acts in an org other than the caller's, where no default fills an
     omitted namespace, so omitting it is not suggested.
     `unverified`: the check itself failed (a grant could not be read), so a collection's
@@ -99,10 +99,7 @@ def _not_accessible_result(
     from server.transport import access_refusal as ar
 
     if ar.is_plane_tool(str(tool_name or "")):
-        # One answer whether or not the check ran: a restricted code namespace is refused
-        # before the grant read that fails.
-        noted = authz.wielding_admits(auth, role, org, ns)
-        return ar.mcp_result(ar.refusal(auth, org, ns, noted=noted))
+        return _plane_refusal(auth, ns, org, role)
     if is_reserved_name(ns):
         # No grant admits a mirror's or a code store's name, so no advice could work: the
         # gate's reason, as HTTP gives it. The form is fixed, so naming it confirms nothing.
@@ -143,7 +140,7 @@ def _not_accessible_result(
     msg = not_listed
     grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
     omit = "Omit the namespace argument to use your default namespace"
-    if assistant:
+    if no_router:
         if collection:
             msg += (
                 f" Ask the collection's admin for a grant on it or a collection above it.{creator}"
@@ -160,7 +157,7 @@ def _not_accessible_result(
             f"collection.list (through loom_op) lists the collections you can read.{creator}"
         )
     else:
-        msg += f" Next: {NAMESPACE_NEXT}."
+        msg += f" Next: {NAMESPACE_NEXT}"
         if away:
             msg += f" Request {grant}.{creator}"
         else:
@@ -172,6 +169,16 @@ def _not_accessible_result(
             msg += f" {omit} (loom_search reads {reads}), or request {grant}.{creator}"
         return _refusal_body(msg, ns, auth, org, role, next=NAMESPACE_NEXT)
     return _refusal_body(msg, ns, auth, org, role)
+
+
+def _plane_refusal(auth: Any, ns: str, org: str, role: Role) -> dict[str, Any]:
+    """A code or tracker index's refusal in `org` of a call needing `role`
+    (`access_refusal.refusal`). One answer whether or not the check ran: a restricted code
+    namespace is refused before the grant read that fails."""
+    from server.transport import access_refusal as ar
+
+    noted = authz.wielding_admits(auth, role, org, ns)
+    return ar.mcp_result(ar.refusal(auth, org, ns, noted=noted))
 
 
 def _refusal_body(
@@ -597,7 +604,7 @@ def _token_refused(
 
 
 async def _screen_tool_call(
-    req: dict[str, Any], auth: AuthInfo, *, consumer: str = ""
+    req: dict[str, Any], auth: AuthInfo, *, consumer: str = "", no_router: bool = False
 ) -> dict[str, Any] | None:
     """The pre-dispatch screen of an authenticated `tools/call`: the call's
     `org` must be one the token may act in (ORG_MISMATCH), and a `namespace`
@@ -679,7 +686,17 @@ async def _screen_tool_call(
     role = op.required_role if op is not None else Role.VIEWER
     try:
         return await _screen_namespace(
-            req, tool_name, args, auth, target_org, read_org, req_ns, consumer, away=away, role=role
+            req,
+            tool_name,
+            args,
+            auth,
+            target_org,
+            read_org,
+            req_ns,
+            consumer,
+            away=away,
+            role=role,
+            no_router=no_router,
         )
     except ActedForRefused as e:
         # The subject's refusal, answered as the op gate's (no namespace, index reason or
@@ -692,12 +709,7 @@ async def _screen_tool_call(
         )
         return _ok(req.get("id"), await forbidden_result(op, e, auth, target_org, req_ns))
     except LoomServerError as e:
-        # A read the check could not make past its cache (a 503): counted against the
-        # server, then answered as the error a gate's 503 gets, so a batch keeps its other
-        # answers. A 4xx (another cell's org, one the org registry refuses) is the caller's
-        # to fix, and a tool error. Escaping, either would answer a bare HTTP error with no
-        # JSON-RPC frame. A tool that is no op is named by the method, never by the
-        # caller's text.
+        # A tool that is no op is named by the method, never by the caller's text.
         from server.transport.mcp_call import gate_answer
 
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
@@ -745,9 +757,9 @@ async def _branch_namespace(
     except ActedForRefused:
         raise  # the subject's, which the screen answers
     except PermissionError:
-        refusal = _not_accessible_result(
-            tool_name, auth, req_ns, org=org, unverified=True, role=role
-        )
+        # The form is the code plane's on every tool that reads it: the plane's refusal,
+        # under the code HTTP answers this check with (`http._resolve_branch_name`).
+        refusal = _plane_refusal(auth, req_ns, org, role)
         code = str(refusal["structuredContent"]["code"])
         _ledger_refusal(
             tool_name, auth, error_code=code, org=target_org, server_fault=True, consumer=consumer
@@ -768,6 +780,7 @@ async def _screen_namespace(
     req_ns: str,
     consumer: str,
     *,
+    no_router: bool,
     away: bool,
     role: Role,
 ) -> dict[str, Any] | None:
@@ -792,7 +805,15 @@ async def _screen_namespace(
     branch: str | dict[str, Any] | None = None
     if read_org:
         branch = await _branch_namespace(
-            req, tool_name, args, auth, target_org, read_org, req_ns, consumer, role=role
+            req,
+            tool_name,
+            args,
+            auth,
+            target_org,
+            read_org,
+            req_ns,
+            consumer,
+            role=role,
         )
     if isinstance(branch, dict):
         return branch  # UNKNOWN_BRANCH
@@ -815,7 +836,7 @@ async def _screen_namespace(
                 tool_name,
                 auth,
                 req_ns,
-                assistant=consumer == ASSISTANT_CONSUMER,
+                no_router=no_router,
                 unverified=given_unverified,
                 away=away,
                 org=read_org,

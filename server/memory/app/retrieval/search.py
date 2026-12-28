@@ -32,7 +32,7 @@ from server.memory.app.retrieval.gap_leg import gap_leg_sql, overlaid
 from server.memory.app.retrieval.key_axis import resolve_key_axis
 from server.memory.app.retrieval.label import labelled
 from server.memory.app.retrieval.lexical import _bm25_precursor, compound_match
-from server.memory.app.retrieval.pool import _finish_pool
+from server.memory.app.retrieval.pool import SetRowsAhead, _finish_pool
 from server.memory.app.retrieval.retry import (
     _query_all_retrying_empty_block,
     _spanned,
@@ -183,11 +183,12 @@ def _fact_rows_task(
     keyed_sql: Callable[[], Awaitable[str]],
 ) -> Awaitable[list[dict[str, Any]]]:
     """Phase 7 of `vector_search`: the fact leg's read as one awaitable, which plans the
-    scope (`plan`), records the plan unless its query says not to
-    (`SearchQuery.reports_vector_leg`), and reads its scan `fact_sql` or the keys its
-    graph proposed (`keyed_sql`, `memory_vector_leg.fact_rows`), with the gap leg beside
-    it (`gap`, its statement and tables, in the order of either) and the overlay merged
-    into its rows (`gap_leg.overlaid`), and the reinforcement fold riding inside."""
+    scope (`plan`), reads its scan `fact_sql` or the keys its graph proposed
+    (`keyed_sql`, `memory_vector_leg.fact_rows`), with the gap leg beside it (`gap`, its
+    statement and tables, in the order of either), records the plan its rows were read
+    by unless its query says not to (`SearchQuery.reports_vector_leg`), and merges the
+    overlay into its rows (`gap_leg.overlaid`), with the reinforcement fold riding
+    inside."""
     limit = int(params["internal_limit"])
 
     def read(sql: str, own: Mapping[str, Any]) -> Awaitable[list[dict[str, Any]]]:
@@ -243,9 +244,11 @@ async def _gather_legs(
     q: SearchQuery,
     params: dict[str, Any],
     rows_task: Awaitable[list[dict[str, Any]]],
+    ahead: SetRowsAhead,
 ) -> tuple[list[dict[str, Any]], list[SearchHit], list[SearchHit], list[SearchHit]]:
     """Phase 8 of `vector_search`: run the fact leg beside the chunk, lexical
-    and record legs, and return the fact rows plus each optional leg's hits."""
+    and record legs, and return the fact rows plus each optional leg's hits. The chunk leg
+    starts `ahead`."""
     # Gather every result-independent leg in parallel — facts, chunks, the
     # BM25-only lexical union, records. None consumes another's output (the
     # lexical dedup against the vector-leg keys runs post-gather), so sequencing would
@@ -258,7 +261,7 @@ async def _gather_legs(
     chunks_task = (
         _spanned(
             "ch.query.memory_chunks",
-            _search_memory_chunks(ch, q, params),
+            _search_memory_chunks(ch, q, params, ahead),
         )
         if _plane_enabled(q, "chunk")
         else None
@@ -313,7 +316,9 @@ def _fact_rows_to_hits(
             rank_score=float(r["rank_score"]),
             temporal_anchor=_iso_date(str(r.get("temporal_anchor", ""))),
             temporal_confidence=float(r.get("temporal_confidence") or 0.0),
-            entities=[str(x) for x in (r.get("entities") or [])],
+            entities=[str(x) for x in entities]
+            if (entities := r.get("entities")) is not None
+            else None,
             valid_at=_iso_date(str(r.get("valid_at", ""))),
             status=str(r.get("status") or ""),
             version=int(r.get("version") or 0),
@@ -512,13 +517,17 @@ async def _vector_search(q: SearchQuery, ch: _CHClient) -> list[SearchHit]:
 
     gap = gap_leg_sql(q, where, t, key_axis)
     rows_task = _fact_rows_task(ch, q, params, fact_sql, gap, plan=plan, keyed_sql=keyed_sql)
-    rows, chunk_hits, lexical_pool, record_hits = await _gather_legs(ch, q, params, rows_task)
-
-    hits = _fact_rows_to_hits(rows, q, t.lexical_score_expr)
-    hits = await _merge_leg_hits(ch, q, hits, chunk_hits, lexical_pool, record_hits)
-
-    hits = _rerank_fact_pool(hits, q)
-    return await _finish_pool(ch, hits, q)
+    ahead = SetRowsAhead()
+    try:
+        rows, chunk_hits, lexical_pool, record_hits = await _gather_legs(
+            ch, q, params, rows_task, ahead
+        )
+        hits = _fact_rows_to_hits(rows, q, t.lexical_score_expr)
+        hits = await _merge_leg_hits(ch, q, hits, chunk_hits, lexical_pool, record_hits)
+        hits = _rerank_fact_pool(hits, q)
+        return await _finish_pool(ch, hits, q, ahead.task)
+    finally:
+        await ahead.close()
 
 
 async def vector_search_trace(

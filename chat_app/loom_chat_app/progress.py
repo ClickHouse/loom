@@ -191,21 +191,23 @@ class Progress:
         question = MessageRef(turn.conversation, turn.message_key)
         opened = _opened(turn)
         # The end mark of the turn's ending before its replay: the start mark replaces it
-        # once placed, so the question always shows one mark.
+        # once placed, so the question always shows one mark. While it is recorded, an
+        # earlier pass may have claimed the start mark and failed to place it or to clear
+        # this one, so the start mark is placed again, which keeps one already there.
         replayed = opened.get("replayed")
-        placed = False
-        if await self._store.claim_mark(tid, "start", _ref(turn.conversation, turn.message_key)):
+        claimed = await self._store.claim_mark(
+            tid, "start", _ref(turn.conversation, turn.message_key)
+        )
+        if claimed or replayed:
             start = self._ui.marks.start
             if error := await self._retried(lambda: self._adapter.mark(question, start)):
                 # The record stays: removing a mark that is not there is a settled clear.
                 logs.warning("mark_failed", turn_id=tid, mark="start", error=error.code)
-            else:
-                placed = True
-                if replayed is None:  # a replay's question was asked long before
-                    waited = (datetime.now(UTC) - turn.created_at).total_seconds()
-                    metrics.FIRST_SIGNAL.record(waited, {"surface": _surface(turn, ctx.kind)})
-        if replayed and placed:
-            await self._clear(tid, "replayed", self._unmarking(replayed))
+            elif replayed:
+                await self._clear(tid, "replayed", self._unmarking(replayed))
+            else:  # the first signal; a replay's question was asked long before
+                waited = (datetime.now(UTC) - turn.created_at).total_seconds()
+                metrics.FIRST_SIGNAL.record(waited, {"surface": _surface(turn, ctx.kind)})
         if turn.delivery == "thread":
             await self._set_status(turn, ctx, title)
         elif status := opened.get("status"):

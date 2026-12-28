@@ -49,6 +49,7 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
         charts=answer.charts,
         charts_dropped=answer.charts_dropped,
         clarification=answer.clarification,
+        decision_history=answer.decision_history,
         # The model the answer ran on, as its completion names it, not the one the
         # settings name now.
         model=done.model,

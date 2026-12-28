@@ -142,8 +142,8 @@ function CopyAnswer({ text, answer }: { text: string; answer: number }) {
   );
 }
 
-/** The run a label names and the characters its note may hold. */
-interface LabelledRun {
+/** The run a label would name and the characters its note may hold. */
+interface FeedbackTarget {
   runId: string;
   noteChars: number;
 }
@@ -152,7 +152,7 @@ interface LabelledRun {
  *  recorded. A turn from a server that predates labels, or whose record was not kept, has
  *  none, so no thumb is offered that can only fail. With the chat off a conversation is
  *  read-only and keeps no label, so none is offered there either. */
-function labelledRun(turn: Turn): LabelledRun | null {
+function feedbackTarget(turn: Turn): FeedbackTarget | null {
   const c = turn.completion;
   return !chatOff() && turn.state === "done" && c?.runId && c.feedbackRecorded === true
     ? { runId: c.runId, noteChars: c.feedbackNoteChars ?? 0 }
@@ -190,13 +190,13 @@ function sentWords(label: AnswerLabel | "retracted", drafts: number): string {
  *  question from being asked does not. */
 function AnswerThumbs({
   turn,
-  run,
+  target,
   org,
   namespace,
   answer,
 }: {
   turn: Turn;
-  run: LabelledRun;
+  target: FeedbackTarget;
   org: string;
   namespace: string;
   answer: number;
@@ -208,8 +208,8 @@ function AnswerThumbs({
   const send = async (label: AnswerLabel | "retracted", note = ""): Promise<Sent> => {
     setBusy(true);
     try {
-      const out = await submitAnswerFeedback({ org, run_id: run.runId, label, ...(note ? { note } : {}) });
-      setFeedback(run.runId, label === "retracted" ? null : label);
+      const out = await submitAnswerFeedback({ org, run_id: target.runId, label, ...(note ? { note } : {}) });
+      setFeedback(target.runId, label === "retracted" ? null : label);
       // A thumb pressed with no note says it was stored by staying pressed.
       if (note || (label !== "correct" && label !== "unsure")) toast(sentWords(label, out.drafts_opened ?? 0));
       return { ok: true };
@@ -250,7 +250,7 @@ function AnswerThumbs({
             turn={turn}
             org={org}
             namespace={namespace}
-            noteChars={run.noteChars}
+            noteChars={target.noteChars}
             reopened={dialog.reopened}
             onSend={async (label, note) => {
               const sent = await send(label, note);
@@ -295,8 +295,8 @@ function AnswerActions({
   const read = readSteps(turn).length;
   const steps = turn.state === "done" && read > 0;
   const ran = turn.state === "done" && !steps ? turn.completion : undefined;
-  const run = labelledRun(turn);
-  if (!steps && !ran && !canCopy && !askAgain && !run) return null;
+  const target = feedbackTarget(turn);
+  if (!steps && !ran && !canCopy && !askAgain) return null;
   return (
     <div className="mt-1">
       <div className="flex flex-wrap items-center gap-1">
@@ -314,7 +314,7 @@ function AnswerActions({
         )}
         {ran && <span className="text-xs text-text-muted">{completionLine(ran)}</span>}
         <span className="ml-auto inline-flex items-center gap-1">
-          {run && <AnswerThumbs turn={turn} run={run} org={org} namespace={namespace} answer={answer} />}
+          {target && <AnswerThumbs turn={turn} target={target} org={org} namespace={namespace} answer={answer} />}
           {canCopy && <CopyAnswer text={turn.answer} answer={answer} />}
           {askAgain && (
             <GatedIconButton
@@ -551,6 +551,7 @@ export function AssistantChat({
                             idPrefix={rowPrefix}
                             namespace={namespace}
                             clarifying={!!asked}
+                            decisionHistory={t.decisionHistory}
                           />
                         )}
                         {/* What the answer's namespace set left unread, never named. */}

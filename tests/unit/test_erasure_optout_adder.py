@@ -1,6 +1,6 @@
 """A user erasure blanks the user as the admin who added people to a namespace's
 attribution opt-out list (`namespaces.forget_optout_adder`): under each such namespace's
-directory claim, under every spelling the directory ties to the user, the whole row carried
+directory claim, under each of the user's spellings, the whole row carried
 and every entry kept, a person's opt-out outliving the admin who recorded it."""
 
 from __future__ import annotations

@@ -74,6 +74,7 @@ parity! {
     "knowledge.vector_search_status" => knowledge_vector_search_status(VectorSearchStatusInput),
     "live.query" => live_query(LiveQueryInput),
     "live.source.list" => live_source_list(LiveSourceListInput),
+    "memory.chain" => memory_chain(MemoryChainInput),
     "memory.history" => memory_history(MemoryHistoryInput),
     "memory.search" => memory_search(MemorySearchInput),
     "namespace.worklist" => namespace_worklist(NamespaceWorklistInput),

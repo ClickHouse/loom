@@ -104,3 +104,34 @@ async def test_keys_a_caller_holds_read_the_sort_key_and_no_side_table() -> None
     assert ch.params[0]["keys"] == [("a.b::F", "s1"), ("a.b::G", "s2"), ("a.b::H", "s3")]
     assert await repo.symbols_by_keys("o", "n", []) == []
     assert len(ch.statements) == 1
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_independent_keys_cannot_absorb_another_name_on_their_line(reverse: bool) -> None:
+    rows = []
+    keys = []
+    for owner, kind in [("Registry", "field"), ("Device", "function"), ("Screen", "function")]:
+        qn = f"lib.print::{owner}::Size"
+        keys.append((qn, owner))
+        row = dict(
+            qualified_name=qn,
+            symbol_id=owner,
+            tier="treesitter",
+            name="Size",
+            path="lib/schema.go",
+            start_line=3,
+            end_line=3,
+            kind=kind,
+            signature="()",
+        )
+        rows.append(row)
+        if owner == "Device":
+            rows.append({**row, "tier": "scip"})
+    ch = _CH([], rows[::-1] if reverse else rows)
+    found = await _repo(ch).symbols_by_keys("o", "n", keys, independent=keys[1:])
+    assert {(r["symbol_id"], r["tier"]) for r in found} == {
+        ("Registry", "treesitter"),
+        ("Device", "scip"),
+        ("Screen", "treesitter"),
+    }
+    assert len(ch.statements) == 1

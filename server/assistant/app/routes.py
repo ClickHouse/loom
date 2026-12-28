@@ -700,6 +700,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
         wrapped_up=answer.wrapped_up,
         not_checked=answer.not_checked,
         history_used=answer.history_used,
+        decision_history=answer.decision_history,
         charts=answer.charts,
         charts_dropped=answer.charts_dropped,
         clarification=answer.clarification,

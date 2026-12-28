@@ -141,6 +141,8 @@ _ACTING_FOR: Final[Mapping[str, ActingFor]] = {
 Delegation = Literal["", "consented"]
 
 BotFlagReason = Literal["grants_only", "grants_only_read"]
+# Whether every live replica enforces bot flags (`state`).
+FlagsState = Literal["pending", "enforced"]
 # The refusal of a grants-only bot on a route outside the op endpoint.
 NOT_ON_ROUTE: Final = "this route is not open to a grants-only bot"
 # Why a replace would drop a flag this build's `bots.create` cannot pass.
@@ -497,7 +499,7 @@ def flags_out(flags: BotFlags, *, row: bool) -> dict[str, Any]:
     return out
 
 
-async def state() -> Literal["pending", "enforced"]:
+async def state() -> FlagsState:
     """`enforced` once every live replica runs `BOT_FLAGS_MIGRATION` or later, so each
     enforces read-only, grants-only and strict acting-for bots; `pending` before, and when
     the fleet cannot be read. Kept `instances.FLEET_CACHE_S` in this process, a failed read
@@ -513,6 +515,14 @@ async def for_subject(org: str, name: str) -> BotFlags:
     bot of `org` holds the name; BackendUnavailableError (503) when the row is unread."""
     row_org, flags = await authz.remembered(("bot_flags", name.lower()), _row_flags)
     return flags if row_org == org else NO_FLAGS
+
+
+async def is_public_client(org: str, name: str) -> bool:
+    """Whether bot `name` of `org` is a public client, a client on a person's device that
+    holds no key, from its row (`for_subject`), never a token: a token minted from a
+    delegation token keeps its bot but takes the kind its minter names.
+    BackendUnavailableError (503) when the row is unread."""
+    return (await for_subject(org, name)).public_client
 
 
 async def _row_flags(name: str) -> tuple[str, BotFlags]:

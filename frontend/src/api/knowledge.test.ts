@@ -289,8 +289,15 @@ describe("uploading a file", () => {
   });
 
   it("reads a server that predates knowledge.formats as listing nothing", async () => {
-    stubFetch(404, '{"detail":{"code":"NOT_FOUND"}}');
+    stubFetch(404, '{"detail":{"code":"UNKNOWN_OP","message":"no such operation"}}');
     await expect(knowledgeFormats(id)).resolves.toBeNull();
+  });
+
+  // Fails if a 404 that carries a code, which a server that serves the op answers, reads
+  // as a server that predates it.
+  it("rejects a knowledge.formats 404 that carries a code", async () => {
+    stubFetch(404, '{"detail":{"code":"NAMESPACE_NOT_FOUND","message":"no namespace team"}}');
+    expect((await rejection(knowledgeFormats(id))).code).toBe("NAMESPACE_NOT_FOUND");
   });
 });
 
@@ -582,6 +589,22 @@ describe("the vector search method", () => {
       [path, { org: "acme", namespace: "team", method: "hnsw", dry_run: false }],
       [path, { org: "acme", namespace: "team", method: "codes_first", dry_run: true }],
       [path, { method: "default", vector_class: "memory", scope: "shared", dry_run: false }],
+    ]);
+  });
+
+  // Fails when a fallback-only set names a method, which would set it again and queue a
+  // failed build, or a set drops the fallback it was given.
+  it("names the method and the fallback only when given", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify({ ...STATUS, changed: true }));
+    await vectorSearchSet({ org: "acme", namespace: "team" }, null, { fallback: "exact", dryRun: true });
+    await vectorSearchSet({ org: "acme", namespace: "team" }, "hnsw", { fallback: "copy" });
+    const sent = fetchMock.mock.calls.map(([, init]) => {
+      const { consumer: _consumer, ...body } = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return body;
+    });
+    expect(sent).toEqual([
+      { org: "acme", namespace: "team", fallback: "exact", dry_run: true },
+      { org: "acme", namespace: "team", method: "hnsw", fallback: "copy", dry_run: false },
     ]);
   });
 });

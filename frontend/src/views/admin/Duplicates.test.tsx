@@ -270,6 +270,37 @@ describe("DuplicatesPanel", () => {
     expect(vi.mocked(api.resolveMemoryDuplicate).mock.calls.map(([, group]) => group.canonical_id)).toEqual(["c", "c"]);
   });
 
+  it("does not report an empty memory list while refreshing after a document decision", async () => {
+    let finish: (value: { clusters: never[] }) => void = () => {};
+    vi.mocked(api.listMemoryDuplicates)
+      .mockResolvedValueOnce({ clusters: [] })
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    render(<DuplicatesPanel />);
+    const empty = "No duplicate memory groups to review.";
+    expect(await screen.findByText(empty)).toBeVisible();
+    await userEvent.click(await screen.findByRole("button", { name: "Retire copy: b.md" }));
+    await waitFor(() => expect(screen.queryByText(empty)).toBeNull());
+    finish({ clusters: [] });
+    expect(await screen.findByText(empty)).toBeVisible();
+  });
+
+  it("keeps documents available while duplicate memories catch up and retries the memory list", async () => {
+    vi.mocked(api.listMemoryDuplicates).mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: "PROJECTION_BEHIND",
+        message: "Earlier writes are still being published. Try again shortly.",
+      }),
+    );
+    render(<DuplicatesPanel />);
+    expect(await screen.findByText(/Earlier writes are still being published/)).toBeVisible();
+    expect(screen.queryByText("No duplicate memory groups to review.")).toBeNull();
+    expect(await screen.findByText("Runbook")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /Retry/ }));
+    expect(await screen.findByRole("button", { name: "user_city" })).toBeVisible();
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
   it("lets an overdue duplicate read time out even while the tab is open", async () => {
     const deadline = new AbortController();
     const timeout = vi.spyOn(api, "boundedSignal").mockReturnValue(deadline.signal);
@@ -532,6 +563,23 @@ describe("DuplicatesPanel", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Marked 1 search row.", "ok"));
   });
 
+  it.each(["gone", ""])("offers a comparison only for an available canonical (%s)", async (canonical_id) => {
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+      clusters: [
+        {
+          canonical_id,
+          canonical_key: "",
+          canonical_agent: "",
+          dup_count: 1,
+          duplicates: [{ memory_id: "o1", memory_key: "old_city", agent: "a" }],
+        },
+      ],
+    });
+    render(<DuplicatesPanel />);
+    expect(await screen.findByText(/1 duplicate of an? (deleted|unavailable) memory/)).toBeVisible();
+    expect(screen.queryByText(/Open a copy/)).toBeNull();
+  });
+
   it("offers no decision on a cluster whose canonical is gone, and warns of the siblings a keep orphans", async () => {
     vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
       clusters: [
@@ -557,6 +605,7 @@ describe("DuplicatesPanel", () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     render(<DuplicatesPanel />);
     expect(await screen.findByText(/1 duplicate of a deleted memory/)).toBeInTheDocument();
+    expect(screen.getByText(/Open a copy/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Keep both: old_city" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Actions for home_1" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home" }));
@@ -597,7 +646,7 @@ describe("DuplicatesPanel", () => {
     await waitFor(() => expect(api.resolveMemoryDuplicate).toHaveBeenCalled());
     expect(screen.getByRole("button", { name: "Keep both: user_city" })).toBeDisabled();
     answer({ clusters: [] });
-    expect(await screen.findByText("No pair waits for a decision.")).toBeInTheDocument();
+    expect(await screen.findByText("No duplicate memory groups to review.")).toBeInTheDocument();
   });
 
   it("shows the memory pairs when the document read fails", async () => {

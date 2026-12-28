@@ -68,7 +68,7 @@ const fetchMock = vi.fn(async (path: string) => {
   if (path === "/v1/knowledge.source.inspect" && failedWith)
     return json({ detail: { code: "INTERNAL_ERROR", message: "" } }, 500, { "X-Request-Id": failedWith });
   if (path === "/v1/knowledge.source.inspect") return json(inspected);
-  return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+  return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
 });
 
 const callerOf = (role: TestRole): SourceCaller => ({

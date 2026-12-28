@@ -9,8 +9,9 @@ platform admin see it in no field of a block, and r's block reads the same as be
 edge existed; the platform admin alone reads it on `P`'s mirror line, and a viewer gets no
 preview. r's person export serves the same derived sections with and without the row,
 x's serves it once. r's confirmation erases it and its census finds nothing left: the
-receipt counts it in no derived figure for r, the org admin or the viewer, and on `P`'s
-mirror line for the platform admin, in `erasure.status` and `erasure.list` alike.
+receipt counts it in no derived figure for r or the org admin and on `P`'s mirror
+line for the platform admin. The viewer l reads the row before erasure but gets no
+receipt from `erasure.status` or `erasure.list`.
 
 A row can also be built only from one of Ana's copies behind the mirror line: a planning
 call a mirrored recording source of `eng` keeps in `P`'s mirror, its list naming x, which
@@ -37,6 +38,7 @@ from __future__ import annotations
 import dataclasses
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -48,6 +50,7 @@ from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.sources import MIRRORED_ACCESS
+from server.knowledge.store import mirrors
 from server.knowledge.store import sources as sources_store
 from tests.integration import _speakers
 from tests.integration._eventually import eventually
@@ -58,6 +61,7 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     ROWS,
     PerItemWorld,
     email,
+    grant_people,
     labelled_reads,
     per_item,
     served,
@@ -76,10 +80,12 @@ NO_ROWS = {"document": 0, "memory": 0, "shadow": 0}
 HIDDEN_FROM = ("r-admin", "org-admin", "platform")
 
 
-def _tokens(w: PerItemWorld, mint: Callable[..., str]) -> None:
+async def _admins(w: PerItemWorld, mint: Callable[..., str]) -> None:
     """x and r as admins of `eng` and `r1`, an org admin and a platform admin."""
     person = {"roles": ["admin"], "is_service_account": False, "first_party": True}
-    for who in ("x", "r"):
+    admins = ("x", "r")
+    await grant_people(w.store, w.org, admins, role="admin", version=2)
+    for who in admins:
         w.tokens[f"{who}-admin"] = mint(
             org=w.org,
             namespaces=[ENG, R1],
@@ -111,6 +117,7 @@ async def _mirrored_planning(w: PerItemWorld) -> ItemRef:
     )
     await sources_store.insert_source(weekly)
     lines = [("Ana Ruiz", ROWS[KEY]), ("Ben Ortiz", "Then the demo moves to Monday morning.")]
+    started_at = datetime.now(UTC)
     uri = await _speakers.meeting(
         weekly,
         "Planning 2026-11-03",
@@ -118,11 +125,12 @@ async def _mirrored_planning(w: PerItemWorld) -> ItemRef:
         [ANA, BEN],
         permissions=AccessList(emails=(email("x"),)),
     )
+    await mirrors.record_listing(w.org, w.p.mirror, weekly.source_id, weekly.name, started_at)
     return ItemRef(w.p.mirror, uri)
 
 
 async def _preview(w: PerItemWorld, who: str) -> dict[str, Any]:
-    return await w.ok(who, "erasure.speaker_preview", PREVIEW)
+    return await w.ok(who, "erasure.speaker_preview", {**PREVIEW, "include_per_item": True})
 
 
 def _block(answer: dict[str, Any]) -> dict[str, Any]:
@@ -146,7 +154,8 @@ async def _derived_sections(w: PerItemWorld, who: str, answer: dict[str, Any], *
     """`who`'s person export of the preview `answer`, with `asked` (`include_per_item`):
     its derived sections and their counts."""
     body = _request(answer)
-    sent = {k: body[k] for k in ("scope_type", "scope_value", "requester")} | asked
+    sent = {k: body[k] for k in ("scope_type", "scope_value", "requester")}
+    sent.update({"include_per_item": True, **asked})
     exported = await w.ok(who, "erasure.export", sent)
     counts = {s: exported["counts"].get(s) for s in DERIVED_SECTIONS}
     return {s: exported[s] for s in DERIVED_SECTIONS}, counts
@@ -171,7 +180,7 @@ async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
     mint_test_token: Callable[..., str],
 ) -> None:
     w = per_item
-    _tokens(w, mint_test_token)
+    await _admins(w, mint_test_token)
     planning = await _planning(w)
     before = await _preview(w, "r-admin")
     exported_before = await _derived_sections(w, "r-admin", before)
@@ -193,8 +202,8 @@ async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
         assert [(m["code"], m["derived"]) for m in mirrors] == [(w.p.mirror, figure)], who
     viewer = await w.http.post(
         "/v1/erasure.speaker_preview",
-        json={"org": w.org, **PREVIEW},
-        headers={"Authorization": f"Bearer {w.tokens['r']}"},
+        json={"org": w.org, **PREVIEW, "include_per_item": True},
+        headers={"Authorization": f"Bearer {w.tokens['l']}"},
     )
     assert viewer.status_code == 403 and KEY not in viewer.text, viewer.text[:500]
 
@@ -206,8 +215,9 @@ async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
     assert counts["derived_rows"] == 1
 
     # r's confirmation erases the row x could read, and its census finds nothing left.
-    body = {"agent": AGENT, "namespace": ENG, "memory_key": KEY}
+    body = {"agent": AGENT, "namespace": ENG, "memory_key": KEY, "include_per_item": True}
     assert (await w.ok("x", "memory.get", body))["found"]
+    assert (await w.ok("l", "memory.get", body))["found"]
     started = await w.ok("r-admin", "erasure.request", _request(answers["r-admin"]))
     erasure_id = started["erasure_id"]
 
@@ -221,14 +231,13 @@ async def test_a_per_item_row_shows_only_to_a_requester_its_list_admits(
 
     # The receipt: the line the request included, its figure for the platform admin
     # alone, and no derived figure. A list row answers the line to the platform admin only.
-    for who in ("r-admin", "org-admin", "r", "platform"):
+    assert await _receipts(w, "l", erasure_id) == (None, None)
+    for who in ("r-admin", "org-admin", "platform"):
         status, row = await _receipts(w, who, erasure_id)
         platform = who == "platform"
         line = (w.p.mirror, "include", 1 if platform else None)
         for answered, lines in ((status, [line]), (row, [line] if platform else None)):
-            if answered is None:
-                assert who == "r", (who, "an admin reads the receipt")
-                continue
+            assert answered is not None, (who, "an admin reads the receipt")
             got = answered.get("mirror_lines")
             shown = got and [(m["code"], m["choice"], m.get("derived")) for m in got]
             assert shown == lines, (who, answered)
@@ -255,7 +264,7 @@ async def test_a_row_built_only_from_a_persons_copy_goes_with_its_line(
     mint_test_token: Callable[..., str],
 ) -> None:
     w = per_item
-    _tokens(w, mint_test_token)
+    await _admins(w, mint_test_token)
     copy = await _mirrored_planning(w)
     before = await _preview(w, "r-admin")
     exported_before = await _derived_sections(w, "r-admin", before)
@@ -290,7 +299,7 @@ async def test_a_row_built_only_from_a_persons_copy_goes_with_its_line(
     assert sections["derived_rows"]["rows"] == [] and counts["derived_rows"] == 0
 
     # r's confirmation that leaves the line keeps the copy's row.
-    body = {"agent": AGENT, "namespace": ENG, "memory_key": KEY}
+    body = {"agent": AGENT, "namespace": ENG, "memory_key": KEY, "include_per_item": True}
     left = _request(answers["r-admin"], leave_mirrors=[w.p.mirror])
     await _confirmed(w, "r-admin", left)
     assert (await w.ok("x", "memory.get", body))["found"]
@@ -318,7 +327,7 @@ async def test_a_confirmation_of_a_preview_that_recorded_a_copy_waits_for_the_ro
     the copy as no source of a row built from it, the confirmation is refused, nothing
     erased."""
     w = per_item
-    _tokens(w, mint_test_token)
+    await _admins(w, mint_test_token)
     copy = await _mirrored_planning(w)
     if carried:
         await w.carry([copy])

@@ -19,16 +19,18 @@ import pytest
 import server.transport.mcp_auth as mcp_auth
 import server.transport.mcp_call as mcp_call
 from server.core.errors import (
+    AudienceRequiredError,
     BackendTimeoutError,
     BackendUnavailableError,
     LoomServerError,
     NotFoundError,
     RunLabelUnavailableError,
+    ValidationError,
 )
 from server.core.refusals import REFUSALS, REFUSALS_BY_REASON, Refusal
 from server.settings import settings
 from server.transport.mcp_config import TOOL_EXEC_FAILED
-from server.transport.mcp_refusals import classify_tool_errors
+from server.transport.mcp_refusals import classify_tool_errors, refusal_result, with_error_detail
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, PATH, TOOL, serve_probe
 
 CONSENT_LINK = "https://loom.example/consent/abc"
@@ -175,6 +177,15 @@ CHECKS: dict[str, tuple[str, str, dict[str, Any], str, str | None]] = {
     ),
     "cell": ("server.auth.tenancy.acted_for_and_held", FLAT_TOOL, SCOPE, OP, OP),
     "defaults": ("server.transport.mcp_call._caller_defaults", FLAT_TOOL, SCOPE, OP, OP),
+    # The probe's caller has no default namespace, so a search that names an org and no
+    # namespace is addressed among that org's namespaces (`_address_away`).
+    "search address": (
+        "server.auth.fanout.resolve_fanout",
+        "loom_search",
+        {"org": "acme", "query": "q"},
+        "search.query",
+        "search.query",
+    ),
     "private save": ("server.memory.app.private_notes.address", FLAT_TOOL, SCOPE, OP, OP),
     "branch name": ("server.transport.gates.with_branch_name", FLAT_TOOL, SCOPE, OP, OP),
     "audience": ("server.transport.gates.audience", FLAT_TOOL, SCOPE, OP, OP),
@@ -210,11 +221,12 @@ def test_an_error_a_check_before_the_handler_raises_is_ledgered_and_answered(
     monkeypatch: pytest.MonkeyPatch, check: str, status: int
 ) -> None:
     """Fails when an error raised by a read of the screen, the primer, the cell check, the
-    caller's defaults, a private save's address, the branch name, the audience or the gate
-    leaves the tool call as a raise, which answers the HTTP request with no JSON-RPC frame
-    and loses a batch its other answers: a 5xx is the JSON-RPC error a gate's 503 gets,
-    with the error's own status, and a 4xx a tool result with its code. Each leaves one
-    row, the server's for a 5xx and the caller's for a 4xx."""
+    caller's defaults, a search's namespaces in the org it names, a private save's address,
+    the branch name, the audience or the gate leaves the tool call as a raise, which answers
+    the HTTP request with no JSON-RPC frame and loses a batch its other answers: a 5xx is
+    the JSON-RPC error a gate's 503 gets, with the error's own status, and a 4xx a tool
+    result with its code. Each leaves one row, the server's for a 5xx and the caller's for
+    a 4xx."""
     stubbed, tool, arguments, named, ledgered = CHECKS[check]
     raised = _raised(status)
 
@@ -330,12 +342,27 @@ def test_each_4xx_refusal_is_a_tool_result_with_its_reason_and_step(
 def test_a_401_refusal_stays_a_transport_error_and_no_part_holds_the_link(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The JSON-RPC error MCP serves for `delegation_required` holds neither the link nor
+    the row's step, which shows a link the answer leaves out: its data names a step that
+    holds without the link, and its message says the same."""
     row = REFUSALS_BY_REASON["delegation_required"]
     out = _mcp_answer(monkeypatch, _refusal(row))
     assert "result" not in out
-    assert f"({row.reason})" in out["error"]["message"]
-    assert CONSENT_LINK not in json.dumps(out["error"])
-    assert out["error"]["data"]["next_step"] == row.next_step
+    error = out["error"]
+    step = "Ask the person the call acts for to consent again, then retry."
+    assert {k: v for k, v in error["data"].items() if k != "request_id"} == {
+        "code": "AUTH_INVALID",
+        "message": "refused",
+        "reason": "delegation_required",
+        "next_step": step,
+        "status": 401,
+        "category": "auth",
+        "retryable": False,
+        "op": PATH.removeprefix("/v1/"),
+        "tool": TOOL,
+    }
+    assert f"AUTH_INVALID (delegation_required): refused Next: {step}" in error["message"]
+    assert "consent_link" not in json.dumps(error) and CONSENT_LINK not in json.dumps(error)
 
 
 def test_a_503_refusal_is_a_transport_error_with_its_reason_and_step(
@@ -376,3 +403,44 @@ def test_a_gate_failure_adds_the_wait_only_where_no_step_says_it(
     message = mcp_call.gate_unavailable(1, "memory.set", error)["error"]["message"]
     assert message.endswith(" (retry after 5 s)") is suffix
     assert ("Next:" in message) is not suffix
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        AudienceRequiredError("name an audience", reason="audience_required", field="audience"),
+        ValidationError("no such audience", reason="audience_unresolved", field="audience"),
+    ],
+    ids=lambda e: e.extra["reason"],
+)
+def test_an_ops_own_step_stands_in_for_its_reasons_row(error: LoomServerError) -> None:
+    """Fails when the text of an `assistant.ask` refusal whose reason has a row names the
+    row's step beside the assistant's own: the text names one step, the one HTTP's body
+    carries."""
+    from server.assistant.api.ops import assistant_ask
+
+    assert assistant_ask.error_detail is not None
+    row = REFUSALS_BY_REASON[error.extra["reason"]]
+    result = refusal_result(error)
+    assert f"Next: {row.next_step}" in result["content"][0]["text"]
+    resp = {"jsonrpc": "2.0", "id": 1, "result": result}
+    out = classify_tool_errors(with_error_detail(resp, assistant_ask.error_detail))["result"]
+    text, step = out["content"][0]["text"], out["structuredContent"]["next_step"]
+    assert step != row.next_step
+    assert row.next_step not in text and "Next:" not in text
+    assert text.count(step) == 1 and f"\n{step}\n" in text
+
+
+def test_an_ops_own_step_stands_in_for_its_reasons_row_in_an_error_message() -> None:
+    """Fails when the JSON-RPC error of an `assistant.ask` gate failure whose reason has a
+    row names the row's step in its message while its data carries the assistant's."""
+    from server.assistant.api.ops import assistant_ask
+
+    assert assistant_ask.error_detail is not None
+    error = BackendUnavailableError("not read", retry_after_s=5, reason="rate_limiter_unavailable")
+    resp = mcp_call.gate_unavailable(1, assistant_ask.name, error)
+    assert "Next:" in resp["error"]["message"]
+    out = with_error_detail(resp, assistant_ask.error_detail)["error"]
+    message, step = out["message"], out["data"]["next_step"]
+    assert "Next:" not in message and message.count(step) == 1
+    assert message.endswith(f"\n{step}") and message.startswith("assistant.ask did not run. ")

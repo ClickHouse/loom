@@ -865,7 +865,9 @@ describe("the memories that name something from a replaced decision", () => {
         group,
       ),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(screen.getByText(/^These only name something/)).toHaveTextContent(/press Still true\.$/);
+    expect(screen.getByText(/^These memories mention the subject/)).toHaveTextContent(
+      /A writer can correct it or choose Still true\.$/,
+    );
     expect(screen.getByText("setup/tests").closest("li")).toHaveTextContent(
       "setup/testsa for ananames REDIS_URL; a decision about Redis was replaced on 12 DecOpen",
     );
@@ -888,6 +890,46 @@ describe("the memories that name something from a replaced decision", () => {
     render(<UpstreamChangesPanel />);
     expect(await screen.findByText(U.NAMES_CUT_SHORT)).toBeInTheDocument();
     expect(screen.queryByText(U.EMPTY)).toBeNull();
+  });
+
+  it("rechecks an incomplete decision list without reloading the upstreams", async () => {
+    let finish!: (next: NamesReplacedPage) => void;
+    vi.mocked(listUpstreamChanges).mockResolvedValue(list([entry("decisions/db")]));
+    vi.mocked(listNamesReplaced)
+      .mockResolvedValueOnce(page([], { cut: true }))
+      .mockImplementationOnce(() => new Promise((r) => (finish = r)));
+    seed("viewer");
+    render(<UpstreamChangesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    expect(screen.getByText("decisions/db")).toBeInTheDocument();
+    const check = screen.getByRole("region", { name: "Memories about earlier decisions" });
+    expect(check).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(screen.queryByText(U.EMPTY)).toBeNull();
+    await act(async () => finish(page([naming("setup/tests")])));
+    expect(await screen.findByRole("button", { name: "Open setup/tests" })).toBeInTheDocument();
+    expect(check).toHaveFocus();
+    expect(listUpstreamChanges).toHaveBeenCalledTimes(1);
+    expect(listNamesReplaced).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an interrupted check distinct from a complete empty list through a failed retry", async () => {
+    vi.mocked(listNamesReplaced)
+      .mockResolvedValueOnce(page([], { cut: true }))
+      .mockRejectedValueOnce(new Error("offline"));
+    seed("viewer");
+    render(<UpstreamChangesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(U.NAMES_THINGS);
+    expect(screen.getByRole("region", { name: "Memories about earlier decisions" })).toHaveFocus();
+    expect(screen.queryByText(U.EMPTY)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(U.EMPTY)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Memories about earlier decisions" })).toHaveFocus();
+    expect(screen.queryByText(U.NAMES_CUT_SHORT)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(listNamesReplaced).toHaveBeenCalledTimes(3);
   });
 
   // Fails if one list's failure takes the other away, or reads as an empty list.

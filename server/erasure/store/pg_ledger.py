@@ -479,20 +479,28 @@ def _since(since_s: int, margin_s: int) -> datetime:
 
 
 async def unfinished_since(
-    org: str, since_s: int, margin_s: int, *, limit: int | None = None
+    org: str,
+    since_s: int,
+    margin_s: int,
+    *,
+    limit: int | None = None,
+    skip_abandoned: bool = False,
 ) -> list[dict[str, Any]]:
     """The org's erasures, a session's aside, that had not finished by `since_s`:
-    running, abandoned, or completed after `since_s - margin_s`, at most `limit` of them
-    (every one for None). Each row has `erasure_id`, `scope_type`, `scope_value` and
-    `state`: `completed`, `failed` for an abandoned one, else `in_progress`."""
+    running, abandoned (unless `skip_abandoned`), or completed after `since_s - margin_s`,
+    at most `limit` of them (every one for None). Each row has `erasure_id`, `scope_type`,
+    `scope_value` and `state`: `completed`, `failed` for an abandoned one, else
+    `in_progress`."""
     rows = await pg.fetch(
         f"SELECT id::text AS erasure_id, scope_type, {PG_FENCE_SCOPE_VALUE} AS scope_value, CASE "
         "WHEN completed_at IS NOT NULL THEN 'completed' "
         "WHEN abandoned_at IS NOT NULL THEN 'failed' ELSE 'in_progress' END AS state "
-        f"FROM loom.erasure_ledger WHERE {_UNFINISHED} LIMIT $3",
+        f"FROM loom.erasure_ledger WHERE {_UNFINISHED} "
+        "AND NOT ($4 AND abandoned_at IS NOT NULL) LIMIT $3",
         org,
         _since(since_s, margin_s),
         limit,
+        skip_abandoned,
     )
     return [dict(r) for r in rows]
 

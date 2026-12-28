@@ -17,9 +17,10 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, label_scope, naming
 from server.core.errors import ValidationError as Refused
 from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import (
     MemoryProposal,
@@ -609,6 +610,91 @@ async def test_both_statements_stay_inside_the_callers_scope(listing: Any) -> No
             "scope_uid": "u",
             "scope_sid": "s1",
         }
+
+
+def _own_kept_scope(monkeypatch: pytest.MonkeyPatch, *, shared: tuple[int, ...]) -> str:
+    """The request's label scope of `n`: its shadow's `shared` sets, and set 12, read on
+    the caller's (`human:p`) own rows alone. The shadow's name."""
+    shadow = naming.shadow_of("n")
+    held = LabelScope(
+        targets=("n",),
+        shadows={shadow: shared} if shared else {},
+        own_only={shadow: frozenset({12})},
+        own_actor="human:p",
+    )
+
+    async def scope(*_a: Any, **_k: Any) -> LabelScope:
+        return held
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    return shadow
+
+
+@pytest.mark.parametrize("rows", [Rows.OWN, Rows.ADMITTED])
+async def test_each_statement_reads_the_callers_own_kept_rows(
+    listing: Any, monkeypatch: pytest.MonkeyPatch, rows: Rows
+) -> None:
+    """Fails when a listing or a count leaves out the caller's own kept proposals of a set
+    read on the caller's rows alone, at per-item `own` and at `true` under a collection
+    limit's clamp (`LabelScope.own_only`), as a read of a table it does not name renders
+    neither: the counts (a `mine` count's deleted captures among them), the locate and the
+    same-text read let in the shadow rows of that set the caller wrote, and the fetch and
+    the history read the shadow's name with the namespace's."""
+    from server.memory.domain.provenance import pipeline_actor
+
+    async def every_capture(*_a: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(capture_review, "captures_of", every_capture)
+    shadow = _own_kept_scope(monkeypatch, shared=(11,))
+    ch = _pending(*_FIVE[:1])
+    counted = (
+        RecordingCH()
+        .on("AS expiring", [{"waiting": 1, "expiring": 0}])
+        .on("SELECT count() AS n", [{"n": 1}])
+    )
+    with label_scope.per_item_ceiling(rows):
+        await listing(ch, graded={})
+        await listing(counted, count_only=True)
+        with pipeline_actor("process:sa:agent"):
+            await listing(counted, mine=True, count_only=True, corrected=True)
+    [locate] = ch.statements(_LOCATE)
+    [same] = ch.statements(_SAME_TEXT)
+    assert len(counted.statements("tombstoned_at >=")) == 1
+    assert len(counted.calls) == 3
+    for statement in (locate, same, *counted.calls):
+        assert "AND actor = {ls_o:String}" in statement.sql
+        assert (statement.params["ls_l0"], statement.params["ls_l0_k"]) == ([11], [12])
+        assert statement.params["ls_o"] == "human:p"
+    [fetch] = ch.statements(_PAIRS)
+    [history] = ch.statements(_HISTORY)
+    for statement in (fetch, history):
+        assert statement.params["lk_n"] == ["n", shadow]
+
+
+async def test_the_barrier_waits_for_the_callers_kept_captures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres barrier of a listing at per-item `own`, or at `true` under a
+    clamp, leaves out the shadow whose only readable set is one read on the caller's own
+    rows, so a count reads ClickHouse before a kept capture committed there has landed; or
+    when one at `none`, which reads no row of that set, waits for it."""
+    from server.core import pg
+    from server.memory.app.search import pg_validation
+
+    shadow = _own_kept_scope(monkeypatch, shared=())
+    waited: list[list[str]] = []
+
+    async def admit(org: str, namespaces: list[str]) -> bool:
+        waited.append(namespaces)
+        return False
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit_review_rows", admit)
+    for rows in (Rows.OWN, Rows.ADMITTED, Rows.NONE):
+        with label_scope.per_item_ceiling(rows):
+            assert await proposals_ops._admit_proposals("o", "n") is False
+    assert waited == [["n", shadow], ["n", shadow], ["n"]]
 
 
 async def test_long_keys_are_bound_in_chunks() -> None:

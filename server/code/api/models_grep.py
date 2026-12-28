@@ -431,6 +431,9 @@ class CodeFilesOutput(AudienceEcho):
     # Optional links [declaration, target file, target declaration, "calls" or "inherits"]
     # use zero-based positions in this complete reply. They report parser evidence only.
     # A missing link cannot rule out a dependency.
+    # With include_links, local_functions can name nested script functions.
+    # total counts them across the listing. spans holds [enclosing declaration,
+    # relative name, first line, last line] for this file, with no extra link positions.
     files: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     total: int = 0  # matching files before `limit`
     # True when `total` is larger than the files returned.

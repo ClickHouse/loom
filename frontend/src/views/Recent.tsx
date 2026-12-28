@@ -51,10 +51,10 @@ import { Unavailable } from "../components/ui";
 import { cascadeKind } from "../lib/deletedDocuments";
 import { NONE_DELETED } from "../lib/deletedMemories";
 import { DeletedMemoryFooter, useDocumentsOfDecisions, useRetiredDecisionIds } from "./recent/DeletedMemoryFooter";
-import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { roleOnNamespace } from "../lib/namespaceRole";
+import { useRoleRead } from "../lib/useGrantRows";
 import { isMemoryNamespace } from "../lib/namespace";
-import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
-import { canCall } from "../lib/canCall";
+import { type GatedNamespaceOp, callReason, canCallPage, codeMember, needsLine } from "../lib/callReason";
 import {
   hasWriterTuple,
   parseSearchQuery,
@@ -303,7 +303,9 @@ function MemoryList({
   // Add memory stays in view for a role that cannot write, unavailable with why. A role known
   // to fall short (`needsLine`) reads the viewer's empty state. The checklist, which adds a
   // memory itself, shows only where Add memory is available, so it never shows and then goes.
-  const roleRead = useNamespaceRoleRead(identity.namespace);
+  // On a repository's trunk the role is the repository's own, as its Access tab reads it: an
+  // org or platform admin's own reach covers no repository.
+  const roleRead = useRoleRead(identity.org, identity.namespace, !!repository);
   const role = roleRead.role;
   const whoami = useStore((s) => s.whoami);
   const why = (op: GatedNamespaceOp) => callReason(op, roleRead, whoami, identity.namespace);
@@ -652,7 +654,7 @@ function MemoryList({
   const unsearched = rawQuery.trim().length < 2;
   const reviewedUnsearched = reviewedOnly && unsearched;
   const typeUnsearched = typeOn && unsearched;
-  const conflictsReadable = canCall("conflicts.list", role, whoami);
+  const conflictsReadable = canCallPage("conflicts.list", role);
 
   // The namespace's rows and the private notes that pass the filters, a search's by rank.
   const listed = useMemo(() => {

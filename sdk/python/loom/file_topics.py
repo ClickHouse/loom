@@ -8,7 +8,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-from loom.file_selection import _incidental_file, _needs_context, _parts, _root, _spelling
+from loom.file_intent import sentences
+from loom.file_selection import (
+    _QUESTION_START,
+    _competing_declaration,
+    _incidental_file,
+    _needs_context,
+    _parts,
+    _root,
+    _spelling,
+)
 
 
 def _terms(words: Iterable[str]) -> tuple[str, ...]:
@@ -26,7 +35,7 @@ class Topic:
     types: frozenset[tuple[str, str]]
     simple: frozenset[str]
     families: frozenset[tuple[str, str]]
-    compounds: frozenset[tuple[str, ...]]
+    spellings: frozenset[tuple[str, ...]]
     rivals: frozenset[str]
     owners: frozenset[str]
     members: tuple[tuple[frozenset[str], frozenset[str]], ...]
@@ -65,7 +74,7 @@ def topic(
     types: set[tuple[str, str]] = set()
     simple: set[str] = set()
     declared: set[str] = set()
-    compounds = set()
+    spellings = set()
     # Short words such as API can rule out a match even when they cannot
     # establish one on their own.
     rivals = {_compact(file.stem)}
@@ -91,10 +100,10 @@ def topic(
             terms = _spelling(name, all_words=True)
             if name.isalpha() and len(name) >= 4:
                 simple.add(name.lower())
-            if len(set(_terms(terms))) >= 2:
+            if (kind in ("method", "function") and len(terms) == 1) or len(set(_terms(terms))) >= 2:
                 if len(terms) == 2 and kind in ("class", "struct", "interface", "enum"):
                     types.add((terms[0], terms[1]))
-                compounds.add(terms)
+                spellings.add(terms)
     members = tuple(
         (frozenset(_parts(k.rsplit("::", 1)[-1])), frozenset(name.lower() for name in v))
         for k, v in functions.items()
@@ -110,7 +119,7 @@ def topic(
         frozenset(types),
         frozenset(simple),
         _families(declared, functions),
-        frozenset(compounds),
+        frozenset(spellings),
         frozenset(rivals),
         frozenset(owners),
         members,
@@ -134,7 +143,9 @@ def _declared(
 ) -> bool:
     # Two different phrases on the same topic, or one two-part declaration.
     overlaps = set()
-    for name in module.compounds:
+    for name in module.spellings:
+        if len(name) < 2:
+            continue
         matched = frozenset(name) & terms
         if len(matched) >= 2:
             # A longer name in another file can cover the same pair.
@@ -145,8 +156,32 @@ def _declared(
     return len(overlaps) >= 2 and len(set().union(*overlaps)) >= 3
 
 
-def _sibling(modules: tuple[Topic, ...], words: set[str]) -> tuple[str, ...]:
-    """A method and a more specific version on the same type, such as send and _do_send."""
+# Only count "to" when it introduces a noun phrase. In "which method is
+# used to register" it introduces the requested operation.
+_OTHER_SUBJECT = re.compile(
+    r"\b(?:and|or|then|plus|from|into|with|between|versus|vs"
+    r"|to\s+(?:an?|the|this|that|these|those|my|our|your|its|their))\b",
+    re.I,
+)
+
+
+def _sibling(modules: tuple[Topic, ...], words: set[str], query: str) -> tuple[str, ...]:
+    """A method and its variant support just one subject."""
+    # A report can describe several events before a single request. A
+    # conjunction in the request itself needs evidence for both sides.
+    parts = sentences(query)
+    if not parts:
+        return ()
+    for i, part in enumerate(parts):
+        if (
+            i < len(parts) - 1
+            and not part.asked
+            and not _QUESTION_START.match(part.action)
+            and _QUESTION_START.match(parts[-1].action)
+        ):
+            continue
+        if _OTHER_SUBJECT.search(part.action):
+            return ()
     matches = [m for m in modules if m.simple & words]
     if len(matches) != 1:
         return ()
@@ -205,7 +240,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     pairs = {a + _root(b) for a, b in adjacent}
     directories: set[str] = set()
     competing: set[str] = set()
-    winner = ""
+    winner = None
     pair = re.fullmatch(r"[a-zA-Z]{3,} [a-zA-Z]{3,}", query)
     for module in modules:
         stem = module.stem
@@ -222,8 +257,8 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
             competing.add(module.path)
             if (
                 key in module.names or (pair and _supports(words, module))
-            ) and not _incidental_file(query, stem):
-                winner = module.path
+            ) and not _incidental_file(query, stem, module.names):
+                winner = module
     terms = set(_terms(roots))
     phrases = [
         (_root(a), _root(b))
@@ -232,20 +267,33 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     # A complete type name can be more specific than its first word as
     # a directory. Another declaration can still own the same phrase.
     named = {m.path for m in modules if m.types.intersection(phrases)}
+    if (
+        winner
+        and not pair
+        and len(modules) > 1
+        and (not named or named == {winner.path})
+        and _competing_declaration(
+            query,
+            winner.stem,
+            winner.names,
+            (name for m in modules if m is not winner for name in m.spellings),
+        )
+    ):
+        return ()
     if named:
         alternatives = {m.path for m in modules if _declared(m, terms, phrases, competing)}
         return tuple(named) if len(named) == 1 and competing | alternatives <= named else ()
     competing.update(directories)
     if winner:
-        if competing != {winner}:
+        if competing != {winner.path}:
             return ()
         if pair:
             subject = {(_root(words[0]), _root(words[1]))}
-            if _variants(modules, terms).keys() - {winner} or any(
-                m.path != winner and _rival(m, subject, terms, phrases) for m in modules
+            if _variants(modules, terms).keys() - {winner.path} or any(
+                m is not winner and _rival(m, subject, terms, phrases) for m in modules
             ):
                 return ()
-        return (winner,)
+        return (winner.path,)
     exact = set(words)
     # A pair of operations named on one type is more specific than a
     # compound containing only two words of the question.
@@ -267,5 +315,5 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
         return (path,)
     hits = methods or {m.path for m in modules if _declared(m, terms, phrases, competing)}
     if not (hits or competing) and len(terms) >= 2:
-        return _sibling(modules, {w.removesuffix("s") for w in words})
+        return _sibling(modules, {w.removesuffix("s") for w in words}, query)
     return tuple(hits) if len(hits) == 1 and competing <= hits else ()

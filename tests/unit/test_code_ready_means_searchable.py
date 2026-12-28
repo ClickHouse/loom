@@ -117,6 +117,9 @@ class _Repo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        return {key: self.state.get(key, "") for key in keys}
+
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
         self.state[key] = value
         if key == bs.STAGE_KEY:
@@ -480,11 +483,13 @@ def test_memo_replay_carries_this_calls_note(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(cc, "index_as_of", _as_of)
     inp = CodeSearchInput(org=ORG, namespace=NS, query="q")
     across = cc.AsOfAcross(object(), ORG, NS, None)  # type: ignore[arg-type]
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr("server.code.app.search_memo.get", AsyncMock(return_value=row))
     out = asyncio.run(
-        h._replay_memo_hit(
-            row, inp, across, embedding_model="m", started=0.0, scope=h._scope_of(inp)
-        )
+        h._probe_memo("key", inp, across, embedding_model="m", started=0.0, scope=h._scope_of(inp))
     )
+    assert out is not None
     assert out.route == "hybrid+memo" and out.note == ""
 
 

@@ -791,16 +791,18 @@ async def _draw(
     """Up to `want` new samples, stored unlabelled, each above the version of a retired
     sample of its link in `retired`: live links of the version not drawn yet, each the
     caller may read and with the match that asserts it in its owner's text now. A round
-    opens one arm for each sample still wanted, from the starts with links left in turn:
-    the first round from the start whose place is the number of samples the version
-    holds, each later one past the last arm of the round before, so successive draws
-    spread their samples over every start before one gives a second. An arm keeps one
-    sample a round and stops at it; each link it examines before that moves it past the
-    link, left out (an owner or end the caller cannot read, an end Loom does not store, a
-    match no longer in the text). The rounds run until `want` are kept, the arms run out
-    or DRAW_ROUNDS have read, and the next call within the hour from the first draw reads
-    on from there. The arms move once the samples kept are stored, so a failed insert
-    leaves them where they were."""
+    opens an arm at each start with links left in turn, no more than the samples still
+    wanted: the first round from the start whose place is the number of samples the
+    version holds, each later one past the last arm of the round before, so successive
+    draws spread their samples over every start before one gives a second. An arm keeps
+    its share of the samples still wanted a round, one while the starts with links left
+    are at least as many, and stops at the last; every arm reads PER_START links for each
+    sample of the round's largest share. Each link an arm examines moves it past the link,
+    kept or left out (an owner or end the caller cannot read, an end Loom does not store, a
+    match no longer in the text). The rounds run until `want` are kept,
+    the arms run out or DRAW_ROUNDS have read, and the next call within the hour from the
+    first draw reads on from there. The arms move once the samples kept are stored, so a
+    failed insert leaves them where they were."""
     org, owner_namespace, asserter = cut.src.org, cut.owner_namespace, cut.asserter
     starts = await _draw_starts(cut.src, owner_namespace, tag)
     arms_key = (org, owner_namespace, asserter)
@@ -817,8 +819,11 @@ async def _draw(
         arms = arms[: want - len(out)]
         if not arms:
             break
+        # Each arm's share of the samples still wanted, the first arms one more.
+        share, more = divmod(want - len(out), len(arms))
+        per = PER_START * (share + bool(more))
         found = await store.candidates(
-            org, owner_namespace, asserter, [p for _, p in arms], sorted(seen), per=PER_START
+            org, owner_namespace, asserter, [p for _, p in arms], sorted(seen), per=per
         )
         uris = {str(r["owner_uri"]) for r in found}
         live = await store.live_samples(org, owner_namespace, asserter, sorted(uris))
@@ -830,6 +835,7 @@ async def _draw(
         for arm, (i, _) in enumerate(arms):
             start = starts[i]
             examined = by_arm.get(arm, [])
+            quota, kept = share + (arm < more), 0
             for link in examined:
                 at[start] = Position(
                     str(link["owner_uri"]),
@@ -861,9 +867,11 @@ async def _draw(
                 )
                 rows.append(row)
                 out.append((row, read))
-                break  # one sample an arm a round: it reads on from this link
+                kept += 1
+                if kept == quota:
+                    break  # the arm's share for the round: it reads on from this link
             else:
-                if len(examined) < PER_START:  # the arm read to the end of the links
+                if len(examined) < per:  # the arm read to the end of the links
                     at[start] = None
         turn = arms[-1][0] + 1
     await store.insert_samples(rows)

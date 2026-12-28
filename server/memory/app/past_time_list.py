@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any
 
+from server.core import per_item_scope
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
@@ -39,9 +41,10 @@ from server.core.tag_sql import TagFilter, list_tag_filter, tags_match
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
 from server.memory.api.models_decision_filters import DECISION_FILTER_FIELDS
 from server.memory.api.models_kinds import kind_state
-from server.memory.app import past_time
+from server.memory.app import past_time, rows_left_out
 from server.memory.app.get_output import item_fields
 from server.memory.app.past_time import KeyAnswer, ReadRule
+from server.memory.app.read_receipts import note_served_rows
 from server.memory.app.served_superseded import served_flags
 from server.memory.domain import memory_stage, trust
 from server.memory.domain.delete_marks import trace_body
@@ -270,28 +273,66 @@ async def list_at(
         prefix=input.prefix or None,
         head=head,
     )
-    page = await past_time.read_scope(
-        query,
-        instants,
-        after=after,
-        limit=input.limit,
-        stated_dates_only=input.stated_dates_only,
-        rule=ReadRule(served, served, expiry_applies=False),
-        lists=lambda answer: (
-            answer.found and answer.row is not None and _matches(input, tag_filter, answer.row)
-        ),
-    )
+    # A scope that serves fewer per-item rows than the caller's check admits, of a
+    # namespace that holds such rows, reads them all and leaves its own out here, by the
+    # row each key is judged by: none of it lists or covers, and of those a read would
+    # list it counts the ones of the keys the page covers.
+    label = await rows_left_out.every_label(input.org, input.namespace)
+    scope = per_item_scope.current()
+    hidden: set[KeyId] = set()
+    left: dict[KeyId, str] = {}
+
+    def serves(row: object) -> bool:
+        return label is None or not rows_left_out.left_out(row, label, scope)
+
+    def lists(answer: KeyAnswer) -> bool:
+        row = answer.row
+        judged = row or answer.decision.withheld or answer.newest
+        if judged is not None and not serves(judged):
+            key = (judged.agent, judged.user_id, judged.session_id, judged.memory_key)
+            hidden.add(key)
+            if answer.found and _matches(input, tag_filter, judged):
+                left[key] = str(judged.memory_id)
+            return False
+        return answer.found and row is not None and _matches(input, tag_filter, row)
+
+    with rows_left_out.reading_every_row() if label is not None else nullcontext():
+        page = await past_time.read_scope(
+            query,
+            instants,
+            after=after,
+            limit=input.limit,
+            stated_dates_only=input.stated_dates_only,
+            rule=ReadRule(served, served, expiry_applies=False),
+            lists=lists,
+            keeps=None if label is None else serves,
+        )
+    if label is not None:
+        # The page counts the keys it covers: the next page judges those after it again.
+        end = page.position
+        per_item_scope.note_left_out(
+            memory_id for key, memory_id in left.items() if end is None or key <= end
+        )
+        covered = {key: a for key, a in page.answers.items() if key not in hidden}
+        page = replace(page, answers=covered)
     next_cursor = None
     if page.position is not None:
         next_cursor = encode_bound_cursor(
             _cursor_scope(input), bound_time(instants.record_ns), _sealed(page.position)
         )
     preview_chars = _preview_chars(input)
+    listed = await past_time.served_answers(
+        input.org, input.namespace, {key: page.answers[key] for key in page.listed}, instants
+    )
     entries = [
         _entry(answer, row, preview_chars)
-        for key in page.listed
-        if (row := (answer := page.answers[key]).row) is not None
+        for answer in listed.values()
+        if (row := answer.row) is not None
     ]
+    if label is not None:
+        # A scope that reads every per-item row notes none of its sets that carry items on
+        # the run's record (`PerItemScope.checks_rows`): each row served notes its own.
+        note_served_rows(answer.row for answer in listed.values() if answer.row is not None)
     return _project_entries(
         MemoryListOutput(
             entries=entries,

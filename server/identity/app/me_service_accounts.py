@@ -621,12 +621,14 @@ async def me_service_accounts_list(request: Request) -> dict[str, object]:
     else:
         subject, org = await dev_caller(request, request.query_params)
 
-    # Every spelling of the caller, in any case, as grants match a subject.
+    # Every spelling of the caller, in any case, names a token they made; those that hold
+    # their grants (`aliases.grant_spellings`) name a namespace they administer.
     subs = await me_callers.lowered_aliases(org, subject)
+    admins = await me_callers.lowered_grant_aliases(org, subject)
     if pg.enabled():
-        rows = await _listed_postgres(org, subs)
+        rows = await _listed_postgres(org, subs, admins)
     else:
-        rows = await _listed_clickhouse(org, subs)
+        rows = await _listed_clickhouse(org, subs, admins)
 
     def _iso(v: datetime | None) -> str | None:
         # A token never used joins no row: its last use reads as the epoch.
@@ -670,13 +672,13 @@ _LAST_USED = (
 )
 
 
-async def _listed_postgres(org: str, subs: list[str]) -> list[dict[str, Any]]:
+async def _listed_postgres(org: str, subs: list[str], admins: list[str]) -> list[dict[str, Any]]:
     """The tokens from Postgres, read beside the grants that make the caller an admin of a
     namespace they name, with their last use read from ClickHouse, where its table lives."""
     from server.core.ch import get_client
 
     ch = get_client()
-    rows = await pg_service_accounts.listed_for(org, subs, LIST_MAX)
+    rows = await pg_service_accounts.listed_for(org, subs, admins, LIST_MAX)
     used = {}
     if rows:
         found = await ch.query_all(
@@ -686,7 +688,7 @@ async def _listed_postgres(org: str, subs: list[str]) -> list[dict[str, Any]]:
     return [{**r, "last_used_at": used.get(str(r["sa_subject"]))} for r in rows]
 
 
-async def _listed_clickhouse(org: str, subs: list[str]) -> list[dict[str, Any]]:
+async def _listed_clickhouse(org: str, subs: list[str], admins: list[str]) -> list[dict[str, Any]]:
     from server.core.ch import get_client
 
     return await get_client().query_all(
@@ -695,7 +697,7 @@ async def _listed_clickhouse(org: str, subs: list[str]) -> list[dict[str, Any]]:
             SELECT namespace
             FROM loom.namespace_grants FINAL
             WHERE org = {org:String}
-              AND lower(subject) IN {subs:Array(String)}
+              AND lower(subject) IN {admins:Array(String)}
               AND role = 'admin'
               AND {live}
         ),
@@ -736,7 +738,7 @@ async def _listed_clickhouse(org: str, subs: list[str]) -> list[dict[str, Any]]:
         ORDER BY s.created_at DESC
         LIMIT {list_max}
         """.replace("{live}", LIVE_GRANT).replace("{list_max}", str(LIST_MAX)),
-        params={"org": org, "subs": subs},
+        params={"org": org, "subs": subs, "admins": admins},
     )
 
 

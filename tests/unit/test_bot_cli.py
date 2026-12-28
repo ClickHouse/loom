@@ -20,38 +20,12 @@ from server.identity.app import account_admin
 
 
 def _args(key: Path) -> argparse.Namespace:
-    return argparse.Namespace(
-        name="triage",
-        org="acme",
-        namespace_role=["triage=writer"],
-        generate_key=str(key),
-        public_key=None,
-        issuer="",
-        audience="",
-        claim=[],
-        jwks_uri="",
-        max_token_age=3600,
-        max_agents=1000,
-        max_access_token_ttl=3600,
-        agent_claim="",
-        platform_admin=False,
-        read_only=False,
-        grants_only=None,
-        acting_for="attribution",
-        require_audience=False,
-        delegation="",
-        redirect_uri=[],
-        reads_as=[],
-        audience_groups=[],
-        dry_run=False,
-        companion_writer="",
-        declares_derivation=False,
-        isolates_contexts=False,
-        public_client=False,
-        client_id_url="",
-        replace=False,
-        clear_flags=False,
-    )
+    """`loom bot create` for the bot `triage` with a generated key, parsed as the command
+    parses it, so an argument the command gains has its default."""
+    parser = argparse.ArgumentParser()
+    bots.register_bot_cli(parser.add_subparsers(dest="cmd"))
+    words = "bot create --name triage --org acme --namespace-role triage=writer --generate-key"
+    return parser.parse_args([*words.split(), str(key)])
 
 
 @pytest.fixture(autouse=True)

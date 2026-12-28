@@ -7,10 +7,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from server.core import label_scope, pg
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
+from server.core.ch_params import chunks
 from server.core.hashing import hash_text
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -473,30 +474,92 @@ async def _delivered_traces(
     return {str(r["source_trace"] or "") for r in rows}
 
 
-async def _delivered_target(
-    org: str, memory_id: str, version: int, ch: _CHClient
-) -> HistoryTarget | None:
-    """`find_history_target` over ClickHouse's rows."""
-    cols = (
-        "org, memory_id, namespace, agent, user_id, session_id, memory_key, version, "
-        "toStringCutToZero(content_sha256) AS content_sha256, tags, redacted_at, expires_at, "
-        "source_trace, memory_type, input_namespaces, label_set_id, reach_removed"
-    )
-    at = "org = {org:String} AND memory_id = {mid:UUID} AND version = {v:UInt64}"
-    r = await ch.query_one(
-        f"""
+# The largest version a store holds: the Postgres journal keeps it in a bigint, and a
+# version is a nanosecond stamp, far below it.
+VERSION_MAX: Final = 2**63 - 1  # not a setting: the stores' integer width
+
+
+async def find_history_targets(
+    org: str, spans: Sequence[tuple[str, int, int]], *, ch: _CHClient | None = None
+) -> list[HistoryTarget]:
+    """The stored versions each span `(memory_id, first, last)` names in `org`: every
+    version of the memory (a UUID as the server spells it) from `first` to `last`, each
+    once, cut to the versions a store can hold (above 0, at most `VERSION_MAX`). Under the
+    Postgres authority the journal is read first and ClickHouse for the spans it holds no
+    version of; under ClickHouse alone with a sequential read. A decision read: a restore
+    takes a matched version's label, and a version missed would be written under its
+    caller's labels instead."""
+    ch = ch or _default_client()
+    cut = {(str(m), max(int(lo), 1), min(int(hi), VERSION_MAX)) for m, lo, hi in spans}
+    wanted = sorted(s for s in cut if s[1] <= s[2])
+    if not wanted:
+        return []
+    if pg.enabled():
+        found = [HistoryTarget.from_row(r) for r in await pg_memory.history_targets(org, wanted)]
+        held: dict[str, list[int]] = {}
+        for t in found:
+            held.setdefault(t.memory_id, []).append(t.version)
+        if left := [
+            (m, lo, hi) for m, lo, hi in wanted if not any(lo <= v <= hi for v in held.get(m, ()))
+        ]:
+            with decision_reads():
+                found += await _delivered_targets(org, left, ch)
+        return found
+    with sequential_reads(), decision_reads():
+        return await _delivered_targets(org, wanted, ch)
+
+
+# The columns `find_history_target` reads of a version.
+_TARGET_COLS = (
+    "org, memory_id, namespace, agent, user_id, session_id, memory_key, version, "
+    "toStringCutToZero(content_sha256) AS content_sha256, tags, redacted_at, expires_at, "
+    "source_trace, memory_type, input_namespaces, label_set_id, reach_removed"
+)
+
+
+def _target_sql(at: str, limit: str) -> str:
+    """The read of the versions where `at` holds, from both tables, a redacted copy of a
+    version first, cut by `limit`."""
+    return f"""
         SELECT org, toString(memory_id) AS memory_id, namespace, agent, user_id, session_id,
                memory_key, version, content_sha256, tags, redacted_at, expires_at,
                source_trace, memory_type, input_namespaces, label_set_id, reach_removed
         FROM (
-            SELECT {cols} FROM loom.memory_versions WHERE {at}
+            SELECT {_TARGET_COLS} FROM loom.memory_versions WHERE {at}
             UNION ALL
-            SELECT {cols} FROM loom.memory WHERE {at}
+            SELECT {_TARGET_COLS} FROM loom.memory WHERE {at}
         )
         ORDER BY isNotNull(redacted_at) DESC
-        LIMIT 1
-        """,
-        params={"org": org, "mid": memory_id, "v": version},
+        {limit}
+        """
+
+
+async def _delivered_targets(
+    org: str, spans: Sequence[tuple[str, int, int]], ch: _CHClient
+) -> list[HistoryTarget]:
+    """`find_history_targets` over ClickHouse's rows, a redacted copy of a version first,
+    as `_delivered_target` reads one: the ids narrow the read by the tables' index, and
+    each span bounds its id's versions."""
+    at = (
+        "org = {org:String} AND memory_id IN {ids:Array(UUID)} AND arrayExists("
+        "s -> s.1 = memory_id AND version BETWEEN s.2 AND s.3, "
+        "{spans:Array(Tuple(UUID, UInt64, UInt64))})"
+    )
+    sql = _target_sql(at, "LIMIT 1 BY memory_id, version")
+    rows: list[dict[str, Any]] = []
+    for part in chunks(spans):
+        ids = sorted({m for m, _, _ in part})
+        rows += await ch.query_all(sql, {"org": org, "ids": ids, "spans": part})
+    return [HistoryTarget.from_row(r) for r in rows]
+
+
+async def _delivered_target(
+    org: str, memory_id: str, version: int, ch: _CHClient
+) -> HistoryTarget | None:
+    """`find_history_target` over ClickHouse's rows."""
+    at = "org = {org:String} AND memory_id = {mid:UUID} AND version = {v:UInt64}"
+    r = await ch.query_one(
+        _target_sql(at, "LIMIT 1"), params={"org": org, "mid": memory_id, "v": version}
     )
     return None if r is None else HistoryTarget.from_row(r)
 

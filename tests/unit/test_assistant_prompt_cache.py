@@ -302,6 +302,41 @@ def test_the_anthropic_route_marks_the_system_block_and_the_last_message(
         assert json.dumps(body).count('"cache_control"') == 2
 
 
+@pytest.mark.parametrize("route", ["anthropic", "bedrock"])
+def test_a_request_asks_for_the_lifetime_its_turn_was_reserved_at(
+    monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """The lifetime setting changes while the first turn is being sent: its request still
+    asks for the five minutes its cost reservation priced, and the turns made after the
+    change ask for the hour."""
+    if route == "bedrock":
+        monkeypatch.setattr(settings, "assistant_provider", "bedrock")
+        monkeypatch.setattr(settings, "assistant_model", "bedrock:explicit.profile")
+    monkeypatch.setattr(settings, "assistant_prompt_cache_ttl", "5m")
+    sending = agent_http.customer.require
+
+    async def changed() -> Customer:
+        monkeypatch.setattr(settings, "assistant_prompt_cache_ttl", "1h")
+        return await sending()
+
+    # Both routes ask for the customer before they build the request's body.
+    monkeypatch.setattr(agent_http.customer, "require", changed)
+    provider = Provider(_three_turns(route))
+    _answers(monkeypatch, provider, QUESTION)
+    five: dict[str, Any] | None = {"type": "ephemeral"}
+    hour: dict[str, Any] | None = {"type": "ephemeral", "ttl": "1h"}
+    if route == "bedrock":
+        five, hour = agent_bedrock.cache_point(five), agent_bedrock.cache_point(hour)
+    sent = []
+    for body in provider.bodies:
+        system, last = body["system"], body["messages"][-1]["content"][-1]
+        if route == "anthropic":
+            sent.append((system[0]["cache_control"], last["cache_control"]))
+        else:
+            sent.append((system[-1], last))
+    assert sent == [(five, five), (hour, hour), (hour, hour)]
+
+
 def test_the_bedrock_route_ends_the_system_block_and_the_last_message_with_a_cache_point(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -607,6 +642,33 @@ def test_the_gate_keeps_a_prefix_as_long_as_its_route_asks_the_provider_to(
     assert not one_waits()  # both read, which restarts the lifetime
     kept.advance(kept_s + 1)
     assert one_waits()
+
+
+def test_the_gate_keeps_the_prefix_for_the_lifetime_the_first_request_asks_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lifetime setting changes during the host's reads, before the first model turn is
+    made: the gate keeps the prefix for the hour that turn's request asks the provider for,
+    not the five minutes set when the answer began."""
+    monkeypatch.setattr(settings, "assistant_prompt_cache_ttl", "5m")
+
+    async def changed(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        monkeypatch.setattr(settings, "assistant_prompt_cache_ttl", "1h")
+        return {"results": []}
+
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(changed))
+    gate = prompt_cache.turn
+    kept: list[float] = []
+
+    def recorded(digest: str, kept_s: float) -> Any:
+        kept.append(kept_s)
+        return gate(digest, kept_s)
+
+    monkeypatch.setattr(prompt_cache, "turn", recorded)
+    provider = Provider(_three_turns("anthropic"))
+    _answers(monkeypatch, provider, QUESTION)
+    assert provider.bodies[0]["system"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert kept == [3_600]
 
 
 # ---- the ledger

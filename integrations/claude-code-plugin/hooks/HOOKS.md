@@ -213,7 +213,9 @@ is JSON on stdin.
   these reads label the new session's writes from its start, and
   `run.reliance` lists what they served there. A memory window names as its
   `run_id` the run these reads go under, by which the server finds the
-  memories a user correction can name.
+  memories a user correction can name, and sends it as `X-Loom-Run-Id`:
+  `memory.set_from_messages` does not read `derived_from_run`, and the server
+  takes the per-item reads that attribute the window's facts from that run.
   No run is cited, each for its own cause, with `LOOM_RUN_LEDGER=off`, before
   the run's begin was answered, after the server refused it, when the
   connection reads under no run of the session (its helper missed the
@@ -499,6 +501,20 @@ SessionStart's detached `loom-instructions offer-refresh`
   SessionStart primer says so (`endpointPerItemNotice`): the plugin cannot
   change the URL Claude Code connects to. A server that does not read
   `include_per_item` from the MCP URL ignores it there.
+- **Own sections that carry per-item entries.** When the start pack served
+  profile sections you wrote whose labels carry per-item entries (the
+  `own_sections` of its `include_per_item` entry in `applied`), the primer
+  names them, and no item, or counts them when their names are too long to
+  list, in one line (`ownSectionsLine`): loading them is a per-item read, so
+  the session's writes carry their items, and readers the items' access lists
+  leave out cannot read those writes. The line gives the ways to end that:
+  `automatic_per_item` at `false` (and `include_per_item=false` in
+  `server_url`, or in the MCP server's URL for Codex and a hand-wired client,
+  which have no such option), or deleting the sections, and a new session. The
+  server counts a per-item read toward the reader's later writes for
+  `LOOM_LABELS_TOKEN_RUN_WINDOW_S`, so the new session's writes stop carrying
+  those items once that window has passed since the sections were last loaded.
+  Such a section is your own row, so the session is not flagged.
 
 ## Events, in firing order
 
@@ -4229,7 +4245,11 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   is never followed, a 4xx, or a 5xx with a Loom error code) or was never
   reached (a refused connection, a host or network that is unreachable or
   down, a failed name lookup or TLS handshake, no token, a server URL or
-  header that Node refused before connecting). A post
+  header that Node refused before connecting). SessionEnd's window has no
+  cursor to restore, so its flusher sends a post the server refused for now
+  (a 503 with `retry_after_s`, such as `windows_queued` while an earlier
+  window of the session waits in the extraction queue) again after that
+  wait, while the wait ends within the request bound. A post
   whose outcome is unknown (no answer in time, a reset, a 5xx without a Loom
   error body, `EXTRACTION_QUEUE_UNAVAILABLE` or `outcome_unknown`) keeps the
   moved cursor and is not sent again, since a resend could extract the window
@@ -4248,7 +4268,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   right after an inline reply, once memory.extraction_status_mine (asked every
   15 seconds) says a deferred batch is done, or every 30 seconds after a post
   whose outcome is unknown until one finds rows, for at most 10 minutes from
-  the post's answer, each request bounded at 15 seconds. It writes the counts
+  the post's answer, each request bounded at 15 seconds. After an inline reply
+  it also sends that list, in parallel, under each other namespace and user id
+  the reply names in `withheld.kept_in`. It writes the counts
   kept and held, the first three titles and the first 20 keys, or why the save
   failed, or that its outcome could not be learned: at the deadline, at
   once for a batch that failed or that the server does not know for the

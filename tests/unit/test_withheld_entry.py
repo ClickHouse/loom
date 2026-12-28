@@ -99,7 +99,10 @@ def test_a_user_erasure_leaves_a_writer_identitys_kept_entry() -> None:
         "AND NOT (endsWith(lowerUTF8(e), '#kept')"
         f" AND match(substring(lowerUTF8(e), 6), '{WRITER_IDENTITY_PATTERN}'))"
     )
-    pg_guard = f"AND NOT (lower(e.v) LIKE '%#kept' AND substr(lower(e.v), 6) ~ '{WRITER_IDENTITY_PATTERN}')"
+    folded = 'lower(e.v COLLATE "C")'
+    pg_guard = (
+        f"AND NOT ({folded} LIKE '%#kept' AND substr({folded}, 6) ~ '{WRITER_IDENTITY_PATTERN}')"
+    )
     assert ch_guard in steps_labels.LABEL_SET_USER
     assert pg_guard in steps_pg._LABEL_SET_OF_USER
     assert pg_guard in steps_pg._LABEL_SET_OF_SPELLINGS

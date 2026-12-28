@@ -482,6 +482,12 @@ def mcp_op_result(
         drop_evidence_defaults(out)  # the lean copy's, as for a hit
     if op_name == "context.pack":
         out = lean_pack(out)
+    if op_name == "memory.get" and isinstance(out, dict) and out.get("found") is False:
+        from server.transport.mcp_tools import recall_connection
+
+        # End the case lookup at its supplied scope, even when another user holds the key.
+        if recall_connection(toolset) and "next" in out:
+            out = {k: v for k, v in out.items() if k != "next"}
     if op_name == "memory.for_file" and isinstance(out, dict):
         out = {k: v for k, v in out.items() if k not in _FOR_FILE_NOT_IN_MCP}
     if op_name == "namespace.list_mine":

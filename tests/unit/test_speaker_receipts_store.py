@@ -1,16 +1,18 @@
-"""A person erasure's statements over the receipt stores and the ledger, on real tables
-in clickhouse-local: the values it resolves the person's spellings from, the delete of
-both receipt stores, the scrub of both ledger streams and the person's spend rollup rows,
-and the census that then counts nothing. Scoped to the namespaces it is given.
+"""A person erasure's statements over the receipt stores, the citation credits and the
+ledger, on real tables in clickhouse-local: the values it resolves the person's spellings
+from, the delete of both receipt stores and of the credits, the scrub of both ledger
+streams and the person's spend rollup rows, and the census that then counts nothing.
+Scoped to the namespaces it is given.
 
 A defect these fail on: another person's value read back, a value whose fold the
 statement cannot make left out, a row outside the namespaces touched, a store or stream
-left out, a receipt or a ledger row left naming the person as the end user or the subject a
-trusted caller acted for, a ledger row left naming them as the audience, a scrub that
-rewrites the trusted caller or a bot, a census that still counts what the step removed,
-a census that counts a row stamped after the second the erasure was recorded in (a person
-still being served adds them), a spelling that only the spend rollup still holds not
-found again, or a statement sent with no spelling to bind.
+left out, a receipt, a credit or a ledger row left naming the person as the end user,
+the subject a trusted caller acted for or their end-user token (`user:<id>`), a credit
+of a Loom user's citation deleted, a ledger row left naming them as the audience, a
+scrub that rewrites the trusted caller or a bot, a census that still counts what the
+step removed, a census that counts a row stamped after the second the erasure was
+recorded in (a person still being served adds them), a spelling that only the spend
+rollup still holds not found again, or a statement sent with no spelling to bind.
 """
 
 from __future__ import annotations
@@ -78,12 +80,33 @@ ARGS = {
 }
 
 
+def _credit(key: str, namespace: str, user_id: str, actor: str, ts: str = "") -> str:
+    """A citation credit of document `key` that `actor` made as end user `user_id`."""
+    stamp = f"'{ts}'" if ts else "now()"
+    return (
+        "INSERT INTO loom.citation_credits (ts, org, namespace, kind, item_key, run_id, basis,"
+        f" operation, actor, user_id) VALUES ({stamp}, 'acme', '{namespace}', 'document',"
+        f" '{key}', 'r1', 'citation_check', 'knowledge.citations.check', '{actor}', '{user_id}')"
+    )
+
+
 TABLES = (
     "read_receipts",
     "read_receipts_private",
+    "citation_credits",
     "agent_events",
     "agent_events_private",
     "agent_spend_hourly",
+)
+# The other read records the step reads and takes, empty here
+# (tests/unit/test_speaker_read_records.py fills them).
+READS = (
+    "run_reads",
+    "answer_feedback",
+    "search_misses",
+    "memory_exposures",
+    "search_trace_log",
+    "knowledge_gaps",
 )
 
 
@@ -104,7 +127,7 @@ def ch(tmp_path: Path) -> KeptCH:
     # The receipt step marks what it deletes for the audit chain, from the stream's start.
     client = KeptCH(
         tmp_path,
-        *(ddl(t) for t in TABLES),
+        *(ddl(t) for t in (*TABLES, *READS)),
         ddl("audit_removal_markers"),
         *migration("000_migrations.sql"),
     )
@@ -118,9 +141,25 @@ def ch(tmp_path: Path) -> KeptCH:
         _receipt("read_receipts", "f-with-user", "a", person="unmapped:U0ACME42", user_id="e"),
         # A bot's read that names Fay as its end user.
         _receipt("read_receipts", "f-end-user", "a", user_id="FAY@EXAMPLE.COM", actor="sa:bot"),
+        # Fay's end-user token, whose subject is `user:<id>`, with and without the end user
+        # it names.
+        _receipt(
+            "read_receipts", "f-token", "a", user_id="fay@example.com", actor="user:Fay@example.com"
+        ),
+        _receipt("read_receipts", "f-token-alone", "a", actor="user:fay@example.com"),
         _receipt("read_receipts_private", "f", "m-7f3a", audience="['user:unmapped:U0ACME42']"),
         _receipt("read_receipts", "other", "a", person="unmapped:U0OTHER", actor="tc"),
         _receipt("read_receipts", "named", "a", audience="['user:dee@example.com']"),
+        # A bot's check naming Fay as its end user, a trusted caller's check acting for her
+        # (its actor is the only place that spelling is held), and a check made for her
+        # unmapped id by a trusted caller acting as itself.
+        _credit("f-end-user", "a", "FAY@EXAMPLE.COM", "process:sa:bot"),
+        _credit("f-acted-for", "a", "-", "human:FAY@Example.COM"),
+        _credit("f-unmapped", "m-7f3a", "unmapped:U0ACME42", "human:tc"),
+        _credit("f-elsewhere", "b", "unmapped:U0ACME42", "human:tc"),
+        # A Loom user's check that names Fay: only a user erasure takes it.
+        _credit("f-with-user", "a", "fay@example.com", "human:ana"),
+        _credit("other", "a", "unmapped:U0OTHER", "human:tc"),
         _event("agent_events", "f", "a", "unmapped:U0ACME42", "tc", args=ARGS),
         _event("agent_events_private", "f", "m-7f3a", "unmapped:U0ACME42", "tc"),
         _event("agent_events", "f-elsewhere", "b", "unmapped:U0ACME42", "tc", args=ARGS),
@@ -129,6 +168,9 @@ def ch(tmp_path: Path) -> KeptCH:
         _event("agent_events", "acting-for", "a", "-", "Fay@Example.com", "tc"),
         _event("agent_events", "verdict", "a", "-", "fay@example.com", "", "", "verdict"),
         _event("agent_events", "digest", "a", "-", "sa:digest", "", "user:fay@example.com"),
+        # Fay's end-user token's call, with the end user it names and without one.
+        _event("agent_events", "token", "a", "fay@example.com", "user:Fay@example.com"),
+        _event("agent_events", "token-alone", "a", "-", "user:fay@example.com"),
         _spend(("a", "u", "unmapped:U0ACME42"), ("b", "u", "unmapped:U0ACME42")),
     )
     return client
@@ -140,10 +182,12 @@ async def test_the_values_are_the_persons_of_each_role(ch: KeptCH) -> None:
     # person's address or unmapped id hashes to none of Fay's: not read.
     assert got == [
         "FAY@EXAMPLE.COM",
+        "FAY@Example.COM",
         "FAY@example.com",
         "Fay@Example.com",
         "fay@example.com",
         "unmapped:U0ACME42",
+        "user:Fay@example.com",
         "user:fay@example.com",
         "user:unmapped:U0ACME42",
     ]
@@ -155,7 +199,7 @@ async def test_a_value_beyond_printable_ascii_comes_back_for_the_caller_to_fold(
     """The statement folds printable ASCII as the scope's hashes were folded; any other
     value, which a Unicode fold or a strip may make the person's, is the caller's to
     check."""
-    client = KeptCH(tmp_path, *(ddl(t) for t in TABLES))
+    client = KeptCH(tmp_path, *(ddl(t) for t in (*TABLES, *READS)))
     client.create(
         _receipt("read_receipts", "padded", "a", person="unmapped:U0ACME42 "),
         _receipt("read_receipts", "accent", "a", person="unmapped:Ü0OTHER"),
@@ -178,19 +222,22 @@ async def test_the_step_takes_the_persons_rows_of_its_namespaces_only(
     ns = ["a", "m-7f3a"]
     before = await steps_ledgers.count_speaker_rows("acme", ns, SP, ch=ch)  # type: ignore[arg-type]
     assert before == {
-        "loom.read_receipts": 3,
+        "loom.read_receipts": 5,
         "loom.read_receipts_private": 1,
-        "loom.agent_events": 4,
+        "loom.citation_credits": 3,
+        "loom.agent_events": 6,
         "loom.agent_events_private": 1,
         "loom.agent_spend_hourly": 1,
     }
-    assert await steps_ledgers.delete_speaker_receipts("acme", ns, SP, ch=ch) == 4  # type: ignore[arg-type]
+    assert await steps_ledgers.delete_speaker_receipts("acme", ns, SP, ch=ch) == 9  # type: ignore[arg-type]
     marked = await ch.query_all("SELECT count() AS n FROM loom.audit_removal_markers")
-    assert marked == [{"n": 4}]
-    assert await steps_memory.scrub_speaker_events("acme", ns, SP, ch=ch) == 6  # type: ignore[arg-type]
+    assert marked == [{"n": 6}]
+    assert await steps_memory.scrub_speaker_events("acme", ns, SP, ch=ch) == 8  # type: ignore[arg-type]
     assert await steps_ledgers.count_speaker_rows("acme", ns, SP, ch=ch) == {}  # type: ignore[arg-type]
     kept = await ch.query_all("SELECT item_key FROM loom.read_receipts ORDER BY item_key")
     assert [r["item_key"] for r in kept] == ["f-elsewhere", "f-with-user", "named", "other"]
+    credits = await ch.query_all("SELECT item_key FROM loom.citation_credits ORDER BY item_key")
+    assert [r["item_key"] for r in credits] == ["f-elsewhere", "f-with-user", "other"]
     events = await ch.query_all(
         "SELECT memory_key, user_id, subject, audience FROM loom.agent_events"
         " ORDER BY memory_key, user_id, subject, audience"
@@ -200,7 +247,9 @@ async def test_the_step_takes_the_persons_rows_of_its_namespaces_only(
     assert [tuple(r.values()) for r in events] == [
         (ERASED, "-", ERASED, ""),
         (ERASED, "-", ERASED, ""),
+        (ERASED, "-", ERASED, ""),
         (ERASED, "-", "sa:digest", ERASED),
+        (ERASED, ERASED, ERASED, ""),
         (ERASED, ERASED, "tc", ""),
         ("f-elsewhere", "unmapped:U0ACME42", "tc", ""),
         ("user", "u-123", "human:ana", ""),
@@ -222,7 +271,7 @@ async def test_the_step_takes_the_persons_rows_of_its_namespaces_only(
 async def test_a_spelling_only_the_spend_rollup_still_holds_is_found(tmp_path: Path) -> None:
     """The step scrubs the ledger before it deletes the spend rows: when that delete
     failed, its rerun reads the person's spelling from the rows it left."""
-    client = KeptCH(tmp_path, *(ddl(t) for t in TABLES))
+    client = KeptCH(tmp_path, *(ddl(t) for t in (*TABLES, *READS)))
     client.create(
         _spend(
             ("a", "u", "unmapped:U0ACME42"),
@@ -236,12 +285,12 @@ async def test_a_spelling_only_the_spend_rollup_still_holds_is_found(tmp_path: P
 
 
 async def test_the_census_counts_rows_stamped_up_to_the_recorded_second(tmp_path: Path) -> None:
-    """A person still being served after the step adds receipts, ledger rows and rollup
-    rows: the census counts those stamped up to the second the erasure was recorded in,
-    that second included, and none stamped later."""
+    """A person still being served after the step adds receipts, credits, ledger rows and
+    rollup rows: the census counts those stamped up to the second the erasure was recorded
+    in, that second included, and none stamped later."""
     # Recent, as the rollup's own TTL drops a row two days after its watermark.
     recorded = datetime.now(UTC).replace(microsecond=250000)
-    client = KeptCH(tmp_path, *(ddl(t) for t in TABLES))
+    client = KeptCH(tmp_path, *(ddl(t) for t in (*TABLES, *READS)))
     for at in (recorded.replace(microsecond=900000), recorded + timedelta(seconds=1)):
         stamp = f"{at:%Y-%m-%d %H:%M:%S}"
         client.create(
@@ -249,6 +298,7 @@ async def test_the_census_counts_rows_stamped_up_to_the_recorded_second(tmp_path
                 _receipt(t, stamp, "a", person="unmapped:U0ACME42", actor="tc", ts=stamp)
                 for t in ("read_receipts", "read_receipts_private")
             ),
+            _credit(stamp, "a", "unmapped:U0ACME42", "human:tc", ts=stamp),
             *(
                 f"INSERT INTO {t} (ts, org, namespace, agent, operation, user_id, subject)"
                 f" VALUES ('{at:%Y-%m-%d %H:%M:%S.%f}', 'acme', 'a', '-', 'memory.search',"
@@ -287,6 +337,7 @@ async def test_nothing_to_bind_sends_nothing(namespaces: list[str], spellings: l
     for step in (
         steps_ledgers.delete_speaker_receipts,
         steps_memory.scrub_speaker_events,
+        steps_ledgers.delete_speaker_reads,
         steps_ledgers.count_speaker_rows,
     ):
         await step("acme", namespaces, spellings, ch=rec)  # type: ignore[operator]

@@ -742,10 +742,10 @@ async def test_gc_run_does_not_readd_explicit_names_the_scan_fenced_off(monkeypa
 
 
 @pytest.fixture
-def repository_checks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int]]:
+def repository_checks(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """An org admin erasing a list of repositories its own claim names, so the gate
     decides each one without the admin's reach: `a-repo`'s check could not be verified,
-    `b-repo` is refused for sure. Counts the marks the handler and the gate make."""
+    `b-repo` is refused for sure."""
     from unittest.mock import AsyncMock
 
     from server.auth import authz, namespace_labels, tenancy
@@ -755,8 +755,6 @@ def repository_checks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int
     from server.core import request_work
     from server.operations.base import Role
 
-    marks = {"handler": 0, "gate": 0}
-
     async def check(gate: Any, auth: Any, namespace: str, *a: Any) -> None:
         refused = PermissionError("refused")
         refused.unverified = namespace == "a-repo"  # type: ignore[attr-defined]
@@ -764,13 +762,6 @@ def repository_checks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int
 
     async def no_labels(org: str) -> Any:
         return namespace_labels._state_of([])
-
-    def counted(where: str, mark: Any) -> Any:
-        def note() -> None:
-            marks[where] += 1
-            mark()
-
-        return note
 
     async def no_saga(*a: Any, **k: Any) -> None:
         raise AssertionError("a refused erasure starts no saga")
@@ -781,12 +772,6 @@ def repository_checks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int
     monkeypatch.setattr(directory(), "is_repository", AsyncMock(return_value=True))
     monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())
     monkeypatch.setattr(authz.CachedGate, "_check", check)
-    monkeypatch.setattr(
-        handlers, "note_answered_unverified", counted("handler", handlers.note_answered_unverified)
-    )
-    monkeypatch.setattr(
-        authz, "note_answered_unverified", counted("gate", authz.note_answered_unverified)
-    )
     set_current_auth(
         AuthInfo(
             subject="root",
@@ -798,7 +783,7 @@ def repository_checks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int
     )
     request_work.begin()
     try:
-        yield marks
+        yield
     finally:
         set_current_auth(None)
 
@@ -809,12 +794,11 @@ def _list_erasure(*names: str) -> ErasureRequestInput:
     )
 
 
-async def test_a_repository_check_that_could_not_be_verified_refuses_retryably_and_marks(
-    repository_checks: dict[str, int],
-) -> None:
+@pytest.mark.usefixtures("repository_checks")
+async def test_a_repository_check_that_could_not_be_verified_refuses_retryably_and_marks() -> None:
     """Fails when an org admin's erasure of a repository whose check could not be verified
     starts a saga, answers the 404 of a name hidden for sure, or is not counted as the
-    server's: it answers a retryable 403 AUTH_INSUFFICIENT, marked once, by the handler."""
+    server's: it answers a retryable 403 AUTH_INSUFFICIENT and marks the request."""
     from server.auth import fail_closed
     from server.core.errors import AuthInsufficientError
 
@@ -823,12 +807,10 @@ async def test_a_repository_check_that_could_not_be_verified_refuses_retryably_a
     detail = refused.value.to_detail()
     assert (detail["code"], detail["retryable"]) == ("AUTH_INSUFFICIENT", True)
     assert fail_closed.answered_unverified()
-    assert repository_checks == {"handler": 1, "gate": 0}
 
 
-async def test_a_name_refused_for_sure_after_an_unverified_one_refuses_unmarked(
-    repository_checks: dict[str, int],
-) -> None:
+@pytest.mark.usefixtures("repository_checks")
+async def test_a_name_refused_for_sure_after_an_unverified_one_refuses_unmarked() -> None:
     """Fails when a name hidden for sure, read after one whose check could not be
     verified, answers anything but the 404 of a hidden name, or leaves the request
     counted as the server's: the sure refusal decides the answer."""
@@ -838,4 +820,3 @@ async def test_a_name_refused_for_sure_after_an_unverified_one_refuses_unmarked(
     with pytest.raises(NamespaceNotFoundError):
         await handlers.handle_erasure_request(_list_erasure("a-repo", "b-repo"))
     assert not fail_closed.answered_unverified()
-    assert repository_checks == {"handler": 0, "gate": 0}

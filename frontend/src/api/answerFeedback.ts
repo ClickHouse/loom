@@ -18,8 +18,8 @@ export interface AnswerLabelItem {
   note_withheld: boolean;
   closed: boolean;
   /** The label waits for the namespace's admins as an answer report: a person's wrong,
-   *  partly correct or unsure with a note, not closed. A server a release behind sends none. */
-  waiting?: boolean;
+   *  partly correct or unsure with a note, not closed. */
+  waiting: boolean;
 }
 
 /** A memory or document the answer cited, in a namespace the caller reads. */

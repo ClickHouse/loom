@@ -1471,7 +1471,7 @@ async def test_a_phrase_search_whose_closure_a_sources_link_adds_to_is_not_repla
         return {e: [pr_links.issue_address("acme/uploads", 12)] for e in ends}
 
     monkeypatch.setattr(_CodeIndex, "pr_history_search", matched)
-    entry = SimpleNamespace(repo="acme/uploads")
+    entry = SimpleNamespace(remote_repo="acme/uploads")
     monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: entry)
     monkeypatch.setattr(item_links_read, "owned_ends", no_own_links)
     monkeypatch.setattr(closing, "_readable", readable)

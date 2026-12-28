@@ -152,9 +152,9 @@ def merge_memory_hits(
     base: list[_MemorySearchHit], extra: list[_MemorySearchHit], home_ns: str
 ) -> tuple[list[_MemorySearchHit], list[_MemorySearchHit]]:
     """One memory list and the `extra` hits added to it. `base` keeps its own order
-    (rank order, not always falling similarity); each `extra` hit goes after the
-    last base hit whose similarity is at least its own (the rank scores of two
-    searches do not compare). A base row its search ranked down for stale code
+    (rank order, not always falling similarity). A retained name or governed
+    definition stays ahead of the extra hits. Otherwise each extra hit goes
+    after the last base hit at least as similar. A row moved down for stale code
     (moved, or left in place with nothing to pass) holds no slot: an `extra` hit
     lands after it only when a row below it that its search did not rank down is at
     least as similar, and its `code_changed_places` counts only its own search's
@@ -183,12 +183,14 @@ def merge_memory_hits(
 
 
 def _slot_similarity(b: _MemorySearchHit) -> float:
-    """The similarity a base row holds its slot at: a governed definition stays above every
-    extra hit, and a row moved for stale code holds none."""
+    """A definition or a retained name owns its slot regardless of similarity.
+    A row moved down for stale code holds no slot."""
     if b.governed:
         return math.inf
     if code_change.moved_for_stale_code(b):
         return -math.inf
+    if b.score_components.get("named_match") and not b._code_settled:
+        return math.inf
     return b.similarity
 
 

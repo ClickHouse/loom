@@ -173,7 +173,8 @@ def _head(metadata: dict[str, Any], *, deleted: bool = False) -> HeadFacts:
 @pytest.fixture
 def reads(monkeypatch):
     """The page's reads, scripted: edges by key, item facts by address, the viewer check
-    and the document heads the fallback reads, each call counted."""
+    and the document heads the fallback reads, each call counted, and the keys whose
+    versions are being stated again."""
     state = SimpleNamespace(
         edges={},
         facts={},
@@ -191,6 +192,10 @@ def reads(monkeypatch):
         proposals={},
         proposal_calls=[],
         proposal_error=None,
+        active=[],
+        pending={},
+        rederiving={},
+        rederiving_calls=0,
     )
 
     async def edges_of_decisions(org, keys):
@@ -226,8 +231,8 @@ def reads(monkeypatch):
     async def guidance_heads(keys):
         return {k: state.head_rows[k] for k in keys if k in state.head_rows}
 
-    async def no_records(org, ns, keys):
-        return []
+    async def active_decision_records(org, ns, keys):
+        return [r for r in state.active if r.memory_key in keys]
 
     async def ids_of(org, ns, keys):
         state.proposal_calls.append((ns, sorted(keys)))
@@ -239,13 +244,23 @@ def reads(monkeypatch):
             if key[0] == ns and key[4] in keys
         }
 
+    async def pending_of(org, ns, keys):
+        return {k: list(v) for k, v in state.pending.items() if k in keys}
+
+    async def pending_rederivations(org, keys, **kw):
+        state.rederiving_calls += 1
+        return {k: set(v) for k, v in state.rederiving.items() if k in keys}
+
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
     monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
-    # The people read, which `records` scripts: here no decision record is found.
-    monkeypatch.setattr(decision_trust, "active_decision_records", no_records)
+    # The active decision records, which `active` scripts: by default none is found.
+    monkeypatch.setattr(decision_trust, "active_decision_records", active_decision_records)
     # The ids of each key's stored proposals, which `proposals` scripts by key.
     monkeypatch.setattr(decision_trust.decision_proposals, "ids_of", ids_of)
+    # The pending proposals the review actions show, which `pending` scripts by memory key.
+    monkeypatch.setattr(decision_trust.decision_proposals, "pending_of", pending_of)
+    monkeypatch.setattr(decision_trust.decision_rederivations, "pending_of", pending_rederivations)
     return state
 
 
@@ -255,6 +270,17 @@ def _with_edge(reads: Any, row: dict[str, Any], *edges: LineageEdge) -> None:
 
 async def _one(row: dict[str, Any], **kw: Any) -> TrustFields:
     return (await trust_fields(ORG, [row], **kw))[row["memory_id"]]
+
+
+@pytest.mark.asyncio
+async def test_the_pending_rederivations_are_read_only_for_a_field_that_needs_them(reads):
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    reads.rederiving[_key(row)] = {"v2"}
+    t = await _one(row, want=frozenset({"origin"}))
+    assert (t.origin, t.rederiving, reads.rederiving_calls) == ("meeting", False, 0)
+    t = await _one(row, want=frozenset({"rederiving"}))
+    assert (t.rederiving, reads.rederiving_calls) == (True, 1)
 
 
 @pytest.mark.asyncio
