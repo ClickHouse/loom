@@ -39,7 +39,7 @@ _PREFIX = re.compile(
 _ORIGIN = re.compile(
     rf"{_ACTION}(?:get|take|read|pull|copy|obtain) (the|that|this) ([a-z]+)(?: from)?"
 )
-_CODEC = r"(?i:utf[-_]?(?:8|16|32)|ascii|latin[-_]?1|iso[-_]?8859[-_]1)"
+_CODEC = r"(?i:utf[-_]?(?:8|16|32)|(?:us[-_])?ascii|latin[-_]?1|iso[-_]?8859[-_]1)"
 _REPORTED = re.compile(rf"(?<![\w-]){_CODEC}(?![\w-])")
 _CONDITION = (
     r"(?:if|when) (?:the|those|these|its) bytes "
@@ -52,7 +52,7 @@ _BEFORE = re.compile(rf"(?i:{_CONDITION}), {_ENCODING}")
 
 def _codec(name: str) -> str:
     result = name.lower().replace("-", "").replace("_", "")
-    return "latin1" if result == "iso88591" else result
+    return {"iso88591": "latin1", "usascii": "ascii"}.get(result, result)
 
 
 class Request(NamedTuple):
@@ -161,7 +161,7 @@ def request(catalog: FileCatalog, query: str) -> Request | None:
                     )
                     for owner in (a, b)
                 )
-                or not directories_agree(catalog, query, a.path, b.path)
+                or not directories_agree(catalog, locations, a.path, b.path)
                 or not _locations(locations, (a.path, b.path))
             ):
                 return None
@@ -273,9 +273,9 @@ def sites(
     """Reuse the parsed module to check names outside each verified method."""
     if not methods or not sources:
         return frozenset()
-    spans = {
-        (m.declaration.path, m.declaration.qualified, m.declaration.start, m.declaration.end)
-        for m in methods
+    # Tree-sitter verified both spans. The AST omits trailing comments.
+    methods_at = {
+        (m.declaration.path, m.declaration.qualified, m.declaration.start) for m in methods
     }
     found: Counter[tuple[str, bytes]] = Counter()
     for path in {m.declaration.path for m in methods}:
@@ -317,7 +317,7 @@ def sites(
                     or not fn.args.args
                     or fn.args.args[0].arg != "self"
                     or fn.args.posonlyargs
-                    or (path, name + "::" + fn.name, fn.lineno, fn.end_lineno) not in spans
+                    or (path, name + "::" + fn.name, fn.lineno) not in methods_at
                     or not only_implementation(cls, fn, members[fn.name])
                 ):
                     continue

@@ -433,3 +433,24 @@ def test_only_a_global_in_the_class_can_redirect_the_method() -> None:
         "    def reset(self):\n        global load\n        load = None\n",
     ):
         _check(_CHECKS, _CATCH + unrelated, _PATTERN, _PAIR)
+
+
+def test_an_indented_comment_is_part_of_the_indexed_range() -> None:
+    source = _CATCH + "        # End of input.\n"
+    sources = dict(zip(_PAIR, (source, _PATTERN), strict=True))
+    files = _listing(sources)
+    for row in files[0]["declarations"]:
+        row["end_line"] = len(source.splitlines())
+    catalog = _catalog(files)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    lazy = catalog.defer_sources(Mock(return_value=sources), expected_commit=_COMMIT)
+    assert local and local.shortlist(_CHECKS, expected_commit=_COMMIT) == _PAIR
+    assert lazy and lazy.shortlist(_CHECKS, expected_commit=_COMMIT) == _PAIR
+
+
+@pytest.mark.parametrize("alias", ["US-ASCII", "us_ascii"])
+def test_the_report_can_use_an_alias_for_the_first_decoder(alias: str) -> None:
+    report = f"Our title uses {alias}. "
+    _check(report + _READING, _COPY, _RETRY, ())
+    question = report + _READING.replace("UTF-8", "ASCII")
+    _check(question, _COPY, _RETRY.replace("utf-8", "ascii"), _PAIR)
