@@ -2,12 +2,14 @@
 (`per_item_scope.Rows`): each renders the label condition on the table it reads, so it
 keeps the caller's own rows of a set that carries items, and no other writer's. The anchor
 pool, key match and the digest descent rank search documents by the memory row each is of
-(`label_scope.OWN_ACTOR_KEYS`), as the fact leg does; the reads of the found rows' tags, of
-the entities the mention boost weighs and of a chunk's parent classes take the same term on
-the embeddings, and the read of their usage counters the writer column of `loom.memory`. A
-hit of the caller's own row is labelled by the shadow it is stored in, and under the
-Postgres authority the heads a hit is checked against keep the caller's own by writer, and
-the private fold reads its heads in the shadow too."""
+(`label_scope.OWN_ACTOR_KEYS`), as the fact leg does; the reads of the found rows' tags and
+of the entities the mention boost weighs take the same term on the embeddings, and the read
+of their usage counters the writer column of `loom.memory`. A hit of the caller's own row
+is labelled by the shadow it is stored in, and carries the tags and usage of its row there,
+and under the Postgres authority the heads a hit is checked against keep the caller's own
+by writer, and the private fold reads its heads in the shadow too. The read of a chunk's
+parent classes that `memory.get` and `memory.ask` run after their chunk reads takes the
+embeddings' term too."""
 
 from __future__ import annotations
 
@@ -117,13 +119,12 @@ def test_each_ranked_arm_reads_the_readers_own_rows(earlier: None, render: Any, 
 async def test_the_side_reads_of_a_search_read_the_readers_own_rows(
     earlier: None, scoped: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the read of the found rows' tags, the entities the mention boost weighs,
-    a chunk's parent classes or the rows' usage counters leaves out the caller's own rows of
-    a set that carries items: a tag filter would drop the row a leg found, its chunk would
-    name no class, and its boost and usage would be lost."""
+    """Fails when the read of the found rows' tags, the entities the mention boost weighs
+    or the rows' usage counters leaves out the caller's own rows of a set that carries
+    items: a tag filter would drop the row a leg found, and its boost and usage would be
+    lost."""
     from server.memory.app.search import payload, ranking
     from server.memory.app.search_tag_filter import read_row_tags
-    from server.memory.store import lookups
 
     statements: list[tuple[str, dict[str, Any]]] = []
 
@@ -134,23 +135,115 @@ async def test_the_side_reads_of_a_search_read_the_readers_own_rows(
 
     monkeypatch.setattr("server.memory.app.search_tag_filter.get_client", lambda: _CH())
     monkeypatch.setattr(ranking, "get_client", lambda: _CH())
-    monkeypatch.setattr(lookups.probation, "held_out", lambda: False)
     await read_row_tags(ORG, [NS], ["k"])
     hit = SimpleNamespace(memory_key="k", entities=None)
     ctx = SimpleNamespace(
         input=_input(mention_boost=0.5), all_hits=[hit], namespaces=[NS], actual_work={}
     )
     await ranking._apply_mention_boost(ctx)  # type: ignore[arg-type]
-    chunk = {"parent_memory_key": "k"}
-    await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=_CH())  # type: ignore[arg-type]
     await payload._usage_rows(_CH(), ORG, [NS], ["k"], {})  # type: ignore[arg-type]
-    tags, entities, parents, usage = statements
-    for sql, params in (tags, entities, parents):
+    tags, entities, usage = statements
+    for sql, params in (tags, entities):
         assert "FROM loom.memory_embeddings FINAL" in sql and _document_term("") in sql
         assert _own_bound(params) == ([PLAIN], [ITEMS], ME, ORG)
     sql, params = usage
     assert "FROM loom.memory FINAL" in sql and WRITER_TERM in sql
     assert (params["ls_l0_k"], params["ls_o"]) == ([ITEMS], ME)
+
+
+async def test_a_chunks_parent_classes_read_the_readers_own_rows(
+    earlier: None, scoped: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of a chunk's parent classes that `memory.get` and `memory.ask`
+    run after their chunk reads leaves out the caller's own rows of a set that carries
+    items: the chunk of such a row would name no class."""
+    from server.memory.store import lookups
+
+    statements: list[tuple[str, dict[str, Any]]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            statements.append((sql, params))
+            return []
+
+    monkeypatch.setattr(lookups.probation, "held_out", lambda: False)
+    chunk = {"parent_memory_key": "k"}
+    await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=_CH())  # type: ignore[arg-type]
+    [(sql, params)] = statements
+    assert "FROM loom.memory_embeddings FINAL" in sql and _document_term("") in sql
+    assert _own_bound(params) == ([PLAIN], [ITEMS], ME, ORG)
+
+
+class _StoredCH:
+    """Answers the usage, ledger and tag reads with the caller's own row stored in the
+    shadow: its usage row and tags under the shadow, and its ledger credits under both the
+    target (an outcome label) and the shadow (a write's evidence)."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        self.calls.append((sql, params))
+        if "loom.memory_usage_events" in sql:
+            credit = dict.fromkeys(
+                ("used_count", "used_cited_count", "harm_count", "evidence_count", "acted_count"),
+                0,
+            )
+            return [
+                {**credit, "namespace": NS, "mid": "m1", "used_count": 2},
+                {**credit, "namespace": SHADOW, "mid": "m1", "evidence_count": 1},
+            ]
+        if "AS mids" in sql:
+            row = {"mids": ["m1"], "pinned": 1, "evidence_count": 1, "reinforcement_base": 1}
+            return [{"namespace": SHADOW, "memory_key": "k", **row}]
+        if "FROM loom.memory_embeddings FINAL" in sql:
+            writer = {"agent": "a", "user_id": "u1", "session_id": "s1"}
+            return [{"namespace": SHADOW, "memory_key": "k", **writer, "tags": ["decision"]}]
+        return []
+
+
+def _stored_hit() -> Any:
+    """A wire hit of the caller's own row stored in the shadow, as a parked page restores
+    it: it names the target, and its row's namespace and writer ride privately."""
+    from server.memory.api.models_search import _MemorySearchHit
+
+    hit = _MemorySearchHit(
+        memory_key="k",
+        memory_type="semantic",
+        content_excerpt="x",
+        distance=0.1,
+        similarity=0.9,
+        namespace=NS,
+    )
+    hit._row_namespace = SHADOW  # type: ignore[attr-defined]
+    hit._row_identity = ("a", "u1", "s1")  # type: ignore[attr-defined]
+    return hit
+
+
+async def test_a_hit_of_the_readers_own_row_carries_its_usage_and_tags(
+    earlier: None, scoped: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a hit whose row is stored in the shadow is matched to the rows the usage
+    and tag reads return by the namespace it names, the target: those rows are keyed by the
+    shadow, so the hit would read zero counters, unpinned and no tags, and a hard tag
+    filter would drop it; or when the ledger's credits of the row are read under one of its
+    two names alone."""
+    from server.memory.app.search import payload
+    from server.memory.app.search_tag_filter import enforce_hard_tag_filter
+
+    ch = _StoredCH()
+    monkeypatch.setattr(payload, "get_client", lambda: ch)
+    monkeypatch.setattr("server.memory.app.search_tag_filter.get_client", lambda: ch)
+    hit = _stored_hit()
+    assert await payload._fill_hit_usage([hit], _input(include_usage=True), [NS]) == 1
+    assert (hit.used_count, hit.evidence_count, hit.pinned) == (2, 2, True)
+    [ledger] = [params for sql, params in ch.calls if "loom.memory_usage_events" in sql]
+    assert ledger["nss"] == [NS, SHADOW]
+    assert await payload._fill_hit_tags([hit], _input(include_tags=True), [NS]) == 1
+    assert hit.tags == ["decision"]
+    work: dict[str, Any] = {}
+    kept = await enforce_hard_tag_filter([_stored_hit()], _input(tags=["decision"]), work, [NS])
+    assert len(kept) == 1 and work["tag_filter_dropped"] == 0
 
 
 @pytest.mark.parametrize(

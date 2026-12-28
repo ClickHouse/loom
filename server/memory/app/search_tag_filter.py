@@ -20,7 +20,7 @@ from server.core.datetimes import parse_iso_dt
 from server.core.tag_sql import tags_match
 from server.memory.api.models_crud import _MemoryListEntry
 from server.memory.domain.search_sql import EMBEDDINGS, hard_tag_filter
-from server.memory.domain.search_types import is_shared_row
+from server.memory.domain.search_types import hit_row, is_shared_row
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -109,9 +109,11 @@ async def read_row_tags(org: str, namespaces: list[str], keys: list[str]) -> Row
 def tags_of_hit(hit: Any, found: RowTags, namespace: str) -> tuple[str, ...] | None:
     """The tags of the row `hit` serves, from a `read_row_tags` answer: its writer's row
     when the hit names its writer (`_row_identity`), else the tags every live row of its
-    key holds. None when the read found no such row, or the key's rows hold different
-    tags: another writer's tags would decide the row's scope."""
-    writers = found.get((str(getattr(hit, "namespace", "") or namespace), str(hit.memory_key)))
+    key holds. The row is looked up in the namespace it is stored in (`hit_row`), a
+    labelled row's shadow, where the hit names its target. None when the read found no
+    such row, or the key's rows hold different tags: another writer's tags would decide
+    the row's scope."""
+    writers = found.get((hit_row(hit, namespace)[0], str(hit.memory_key)))
     if not writers:
         return None
     identity = getattr(hit, "_row_identity", None)

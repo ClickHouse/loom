@@ -6,7 +6,8 @@ renders a removal test on `reach_removed`, and one whose removal summary could n
 ("unread") a test that the row carries none; each goes where the statement resolves
 versions. A search under `own` rows whose scope reads a shadow set that carries items
 ("own") reads the caller's own rows of it: by the writer on `loom.memory`, and on its
-search documents by the memory row each is of (`label_scope.OWN_ACTOR_KEYS`). These
+search documents by the memory row each is of (`label_scope.OWN_ACTOR_KEYS`), as the read
+of a chunk's parent classes by `memory.get` and `memory.ask` does too. These
 cases drive the cases that read memory rows again under each form, with the loader
 answering `label_scope.scope` and a leg driven alone reading the same scope
 (`_common.NARROWING`), so the analyzer resolves the label columns in every place a
@@ -143,6 +144,19 @@ async def _search_side_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     ctx = SimpleNamespace(input=input, all_hits=[hit], namespaces=[NS], actual_work={})
     await ranking._apply_mention_boost(ctx)  # type: ignore[arg-type]
     await payload._usage_rows(ch, ORG, [NS], ["k"], {})  # type: ignore[arg-type]
+
+
+async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The read of a chunk's parent classes that memory.get and memory.ask run after their
+    chunk reads, and under memory.ask's hold the read of the turns a chunk with no live
+    parent copies."""
+    from server.memory.domain import probation
+    from server.memory.store import lookups
+
+    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}
+    await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+    with probation.holding_out(True):
+        await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
 
 
 def _under_forms(drive: Drive) -> Drive:
@@ -374,6 +388,14 @@ def cases() -> list[Case]:
             "server.memory.app.search.payload",
             _under_forms(_search_side_reads),
             {"label": ("", "own")},
+        )
+    )
+    out.append(
+        Case(
+            "label.own.parent_classes",
+            "server.memory.store.lookups",
+            _under_forms(_parent_classes),
+            {"label": ("own",)},
         )
     )
     return out

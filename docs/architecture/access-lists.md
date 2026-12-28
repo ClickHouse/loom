@@ -319,16 +319,18 @@ or session, and a key's point-write chunk by its agent, user and key alone. An e
 keeps each chunk by the row it was cut from, judged by those key reads
 ([labels](labels.md#reading-labelled-rows)). The reads beside a search's legs render the
 condition on the table each reads, so they keep the rows the legs ranked: the found rows'
-tags, the entities the mention boost weighs and a chunk's parent classes on the
-embeddings, and the found rows' usage, the shadow a hit's audience label is read from
-(`hit_labels._homes`) and, under the Postgres memory authority, the heads each hit is
-checked against on the memory table. A page served from parked hits tests a fact or
-anchor hit on its row's head, which names its writer, so it serves the caller's own rows
-the first page ranked, and a chunk, record or observation on the label columns its leg
-read, which name none, so it serves none of those of such a set. A read whose statement
-names neither serves none of the caller's own labelled rows: a read by key and a search at
-another time are among them, and their vector leg lets none in either
-([past-time reads](../features/memory/past-time-reads.md)). The profile reads its
+tags and the entities the mention boost weighs on the embeddings, and the found rows'
+usage, the shadow a hit's audience label is read from (`hit_labels._homes`) and, under the
+Postgres memory authority, the heads each hit is checked against on the memory table. A
+hit names its target, so its row's tags and usage are matched in the shadow the row is
+stored in. The read of a chunk's parent classes that `memory.get` and `memory.ask` run
+after their chunk reads takes the same condition on the embeddings. A page served from
+parked hits tests a fact or anchor hit on its row's head, which names its writer, so it
+serves the caller's own rows the first page ranked, and a chunk, record or observation on
+the label columns its leg read, which name none, so it serves none of those of such a set.
+A read whose statement names neither serves none of the caller's own labelled rows: a read
+by key and a search at another time are among them, and their vector leg lets none in
+either ([past-time reads](../features/memory/past-time-reads.md)). The profile reads its
 sections under a scope bound for its statement that serves every row the check admits
 with no collection limit, and a snapshot reads its memories under one that admits every
 item too; each then serves them as the call's `rows` and limits say and counts the rest.
