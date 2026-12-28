@@ -522,7 +522,7 @@ operation.
   `loom knowledge source inspect` and in the source's details under **Repositories**,
   and `ops.incidents` names the repositories of a failing source that could not be
   read. A listing page that GitHub keeps failing with
-  a server error or no answer, asked again at smaller sizes
+  a server error, a body that is not JSON or no answer, asked again at smaller sizes
   (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`), leaves its
   repository stuck there (`stuck_since`, `stuck_size`): the CLI prints `stuck` and the
   `sync-now` command to run once the outage ends, and the details show **Stuck** with
@@ -592,6 +592,10 @@ operation.
   the channels waiting for their notice; `loom worklist --kind channel_proposed` lists
   them too
   ([propose channels by name](../guides/slack-channels.md#propose-channels-by-name)).
+- `knowledge.source.presenter_set` ([reference](../reference/operations/knowledge.md#knowledgesourcepresenter_set)):
+  in the dashboard, Settings → Connected accounts → Present to, after the notice;
+  `loom call knowledge.source.presenter_set` after `loom login`; not over MCP. Only a
+  person's own sign-in session may call it ([observed sources](#observed-sources)).
 - `knowledge.source.set_retention` ([reference](../reference/operations/knowledge.md#knowledgesourceset_retention)):
   in the dashboard, a source's Privacy and retention… → Retention;
   `loom sources retention --name <source> --retention-days 365 --retention-scope all`,
@@ -3454,8 +3458,10 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   rule and the history policy a direct call of the op passes, and leaves the
   `namespace.restricted_access` audit row a direct call leaves, under the part's op with
   transport `composite`. A part in a namespace the caller cannot read answers
-  `not_found`, as one in a namespace that does not exist; a read scope the op does not
-  keep refuses it `not_permitted`, and a policy rule that denies it `policy`.
+  `not_found`, as one in a namespace that does not exist; a `live` part in a namespace the
+  caller reads and the request's audience does not answers `skipped`/`audience`, as its
+  call sent alone does; a read scope the op does not keep refuses it `not_permitted`, and a
+  policy rule that denies it `policy`.
 - **A part that fails** answers its own status and reason, never a message, and the
   other parts still run. A part bound to one that did not answer is
   `skipped`/`input_unavailable`; one bound to a part that found nothing, or that was
@@ -3473,7 +3479,16 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   and `result`, its op's answer. A search part's coverage is its op's; a `live` part's
   result is its call's entry less `id`, `status`, `reason` and `receipt`. The
   `live.query` reply's coverage leg of the call counts the items its parts answered as
-  its `hits`, so a call whose parts found some is no empty result.
+  its `hits`, so a call whose parts found some is no empty result. Each `live` part the
+  audience cut counts one in the reply's `coverage.withheld.audience`, so `asker_note` on
+  the reply tells the asker. The leg reads `partial` with reason `audience`, or `skipped`
+  with it when no part answered, only when the cut alone kept the call from `ok`: every
+  other part answered whole, was read partly for the audience, was narrowed away, or was
+  skipped `input_unavailable` only because a part it reads from was held back for the
+  audience. With a part that failed on its own, such as a search part read partly for a
+  timeout or a part skipped for a column that a part that answered does not have, the leg
+  keeps the call's status, which the summary names under any audience. The call keeps its
+  own status.
 - **The reply budget.** Each part runs under an equal share of the call's reply budget,
   at least 2,000 characters. The entry then fits the call's share: while it is longer,
   the result of the last part that still holds one is left out (`result` null,
@@ -4096,24 +4111,89 @@ documents.
 
 Some page stores give an account the items it can open but no item's permission list.
 A source added with `access: "observed"` (`loom knowledge source add --access observed`)
-stores one copy of each item in the namespace's mirror, and the readers of each copy are
-the people who presented their own account to the source and whose own complete listing
-held the item: the source answers `presenters_listed`. Only a kind whose release proves
-it lists per person takes it (its contract's `person_listing` word): another kind
-answers 422 `BAD_CONFIG`, `reason: capability_missing`, naming the word and the probe
-that did not pass. Until every Loom process runs the build that stores presenters, the
+stores one copy of each item in the namespace's mirror, and each copy names the people
+who presented their own account to the source and whose own complete listing held the
+item: the source answers `presenters_listed`. This build stores those copies and admits
+no reader to them: a copy's list names a presenter set, which no read path admits anyone
+through, so an observed source's copies are read by nobody. Only a kind whose
+release proves it lists per person takes it (its contract's `person_listing` word):
+another kind answers 422 `BAD_CONFIG`, `reason: capability_missing`, naming the word
+and the probe that did not pass. Until every Loom process runs the build that stores presenters, the
 add answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30); a dry
 run is answered. It needs sign-in and mirrored sources on: 409 `PRECONDITION_FAILED`
 with `mirrored_sources_off` otherwise, and `mirror_readiness_red`, naming each red
 prerequisite in `red` and the setting in `setting`, while
 [mirror readiness](../architecture/document-sources.md#mirror-readiness) is not green.
-As for a mirrored source, the choice holds for the source's life. This build runs no
-listing pass with a presenter's account, so an observed source takes no sync turn and
-stores no copy: presenting records who presents, and nobody reads anything through it.
-Only its presenters' own accounts list it, never its credential, so `check`, `rotate`,
-`sync_now` and an `update` of its items, file kinds, kind options or config answer 422
+As for a mirrored source, the choice holds for the source's life. Only its presenters'
+own accounts list it, never its credential, so `check`, `rotate`, `sync_now` and an
+`update` of its items, file kinds, config or other kind options answer 422
 `SOURCE_NOT_SERVED`, whose message names the removal with its documents and the new add
 that change what it reads.
+
+Each sync pass lists the source's presenters through their own accounts: a presenter at
+once until their first listing completes or fails, then `listing_cadence_s` seconds after
+their last listing, a kind option an observed source alone takes (default 1,800; 900 to
+86,400 on the wire). The
+cadence used is at least the sync interval
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`) and at most half of
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. An add or update with a cadence above that
+half is refused 422 `BAD_CONFIG`, `reason: kind_options`, and one below the smallest
+cadence the source's rate can list every presenter at is refused 422
+`cadence_unmeetable`, with that cadence in `smallest_s`. An update of an observed source
+takes `listing_cadence_s` and `single_presenter_offer` sent alone; one that sends any
+other change with them answers 422 `SOURCE_NOT_SERVED`. The rate is
+checked against the requests each presenter's last complete listing sent, lookups
+included, in the first half of the part of each sync interval a pass's mirrored sources
+start in, where the source's listings start. The other half is left to storing what they
+list, so at every load the check admits a pass still fetches new revisions and retires
+copies. The check takes the mirrored sources' part to be the source's own: the
+deployment's other mirrored sources start their turns in it too, and where they take it
+the source's listings fall behind,
+their presenters go stale and admit nobody, and the `LoomObservedListingStale` alert
+fires. Until every Loom process runs the build that lists, a pass lists nothing and the
+source's turn ends incomplete. Each item is
+stored and embedded once, however many presenters list it, under the presenter set of
+those whose current listing holds it. An item only one presenter lists, or one the kind reports private to
+one person, is held back unstored unless the source offers the single-presenter opt-in
+and that presenter took it: the `single_presenter_offer` kind option, which an observed
+source alone takes, is on by default, and set false it holds every such item back
+whatever a presenter chose. Every synced block copy is left out of an observed copy,
+since its original may live on another page, and a mention of a page or database reads
+`[a linked page]` in place of its title, since that page may be one only the fetching
+presenter opens; each is counted in the copy's `skipped_blocks`, as the page store's sync
+counts what it leaves out. An
+item given up, such as a page past the size bound, is tried again only at a full listing
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`) or on a full sync request.
+Every pass brings each copy's list to its presenter set before it fetches anything: a
+copy whose item no presenter's current listing holds, or holds only held back, admits
+nobody from the next pass on, and is retired in the first pass whose fetches all fit its
+bound, every copy once nobody presents. A listing of nothing where the presenter's last
+listing held items counts as failed and keeps their last one, so it retires nothing.
+After its listings, while the listings' half of the turn lasts, every pass checks that
+each presenter whose
+listing counts toward an item is still active and still reads the collection, going on
+from where the last pass's checks stopped; one who is not is set `stopped`, their listing
+counts toward no item from that pass on, and their account sends no request. Each request through a
+presenter's account reads their own presenter row again, so a stop, or a present through
+another account, ends the pass's use of their credential at its next request. A pass
+deletes the listings no presenter row names any more, so the listing rows hold about one
+listing per presenter. The [architecture
+page](../architecture/document-sources.md#the-listing-pass) describes the pass.
+
+`knowledge.source.inspect` answers `observed` to an administrator of the source's
+namespace, counts only: `presenters`, `stale` (presenting with no complete listing within
+the bound), `waiting`, `in_progress` (first listing not complete), `cadence_s`,
+`smallest_cadence_s` and `listing_requests_per_day`. The dashboard shows them under the
+source's **Presenters** row. The namespace's worklist lists each observed source where
+people wait to be listed to its admins, kind `observed_waiting`, with the smallest cadence
+that lists everyone, or, when that is above the most an update takes (half the bound, a
+day at most), that no cadence does and what to raise instead
+([worklist](namespaces-and-sharing.md#people-waiting-on-an-observed-source-in-the-worklist)).
+The source's spend is its catalogue card's, as any source's
+([spend per source](observability/cost-and-usage.md#spend-per-source)): its turns' writes
+and embeddings, booked to it in its mirror's ledger; a listing request carries no price.
+The `LoomObservedListingStale` alert fires when more than a fifth of one source's
+presenters stay stale for an hour.
 
 A person presents to an observed source by their own act, in Settings → Connected
 accounts → **Present to**, after reading the notice, which says what Loom reads with
@@ -4121,7 +4201,19 @@ their account and who reads what it stores. `knowledge.source.list` with
 `presentable: true` answers `presentable`, the active observed sources on every
 collection the caller reads, each with `id`, `name`, `kind`, `namespace`, the caller's
 `presenter_state` (`presenting`, `waiting`, `stopped`, or `''` when they never presented)
-and the current `notice_version`, and `presenter_notice`, the notice's text. A server
+and the current `notice_version`, and `presenter_notice`, the notice's text. Each entry
+also answers the caller's `single_presenter_opt_in` and whether the source offers it
+(`single_presenter_offered`), and while they present, their `first_listing_state`
+(`in_progress`, `complete` or `failed`; `''` while they wait or after they stop). While
+they present with a complete listing it answers `readable_from`, when that listing
+started, `readable_count`, the items of it the source stores (an item still to be
+fetched counts once its copy is written), and `held_back_count`, the items only they open
+that were not stored because they did not opt in. Settings →
+Connected accounts shows them as listed and stored counts, since no reader is admitted to
+an observed copy in this build. A present starts `waiting` while the source's rate cannot
+list one more presenter at its cadence, or while someone waits ahead of them, and the pass
+admits waiting presenters in the order they presented. A present made while the person
+presents or waits keeps their `consented_at`, and with it their place. A server
 that cannot answer it names `presentable` in `ignored_args`: the dashboard shows no
 **Present to** section, and `loom knowledge source list --presentable` reports the field
 as not applied and exits 1, never listing the namespace's sources. Against a server that
@@ -4141,8 +4233,8 @@ sign_in_session_required`. With `present: true` it needs:
 | their own active connected account of the source's kind                                     | 409 `PRECONDITION_FAILED`, `reason: connection_missing`                                 |
 | fewer presenters than `LOOM_KNOWLEDGE_OBSERVED_PRESENTERS_MAX` (default 10,000)             | 422 `VALIDATION_FAILED`, `reason: limit_reached`, naming the setting                    |
 
-`single_presenter_opt_in` and `opt_in_spaces` say whether an item only the presenter can
-open is stored, read by them alone; by default it is not. A present answers the row's
+`single_presenter_opt_in` and `opt_in_spaces` say whether an item no other presenter
+can open is stored, read by them alone; by default it is not. A present answers the row's
 `presenter_state`, `notice_version`, `consented_at` and `changed`. With `present: false`
 the call reads no notice and no grant, and no history policy judges it, so a person with
 an old tab, or who lost the collection, can always stop; it answers 404 only when the
@@ -12560,7 +12652,9 @@ a switch keep downloading. A download over 4 MB streams from the bucket; an obje
 missing from the bucket answers `410 BLOB_GONE` and a bucket that fails answers
 `503 BACKEND_UNAVAILABLE`, never an empty file. Each process runs at most 8 bucket
 transfers (uploads, and downloads up to 4 MB) and 4 bucket streams at once; one more
-waits up to `LOOM_CH_POOL_WAIT_MS` and then answers `503 OVERLOADED`.
+waits up to `LOOM_CH_POOL_WAIT_MS` and then answers `503 OVERLOADED`. With
+`LOOM_TENANT_POOL_RESERVE` above 0 one org runs fewer of each at once, six and three at a
+quarter ([tenant reserve](../architecture/failure-and-recovery.md#tenant-reserve)).
 
 `loom knowledge migrate-originals` moves the originals still held in ClickHouse to the
 bucket (`--org`, and `--namespace` with it, narrow it; `--dry-run` counts them and their

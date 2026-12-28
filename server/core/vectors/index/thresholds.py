@@ -29,6 +29,11 @@ def setting(cls: VectorClass) -> str:
     return f"vector_method_threshold_{cls}"
 
 
+def exact_setting(cls: VectorClass) -> str:
+    """The name of the setting that holds the exact-scan threshold of `cls`."""
+    return f"vector_method_threshold_exact_{cls}"
+
+
 def scan_rows(cls: VectorClass) -> int:
     """The scan threshold of `cls`, read at call time: the seven settings are live."""
     match cls:

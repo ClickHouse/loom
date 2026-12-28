@@ -1268,15 +1268,23 @@ async def test_a_pair_that_fails_leaves_the_audit_row_of_the_pairs_done_before_i
     assert [p["peer_id"] for p in row_env.audits[0]] == ["m2"]
 
 
+@pytest.mark.parametrize("unlinked", [True, False])
 @pytest.mark.parametrize("changed", ["none", "hash", "restated", "one-way", "earlier"])
-async def test_only_reciprocal_active_links_since_both_assertions_settle_sessions(
-    changed: str,
+async def test_only_reciprocal_links_since_both_assertions_settle_sessions(
+    changed: str, unlinked: bool
 ) -> None:
     async def history(sql: str, params: Any) -> list[dict[str, Any]]:
         if "memory_versions" not in sql:
             return []
+        assert params["sessions"] == (["first", "second"] if unlinked else [])
+        first = 1 if changed == "earlier" else 10
+        second = [] if changed == "one-way" else ["first"]
+        # Flagging increments each row's own version. The older row's
+        # increment can be earlier than the first version of the other.
+        start, mark = (50, 51) if unlinked else (2, 11)
         run = [
             (1, True, False),
+            (2, not (changed == "earlier" and unlinked), False),
             (10, True, False),
             (20, changed != "hash", changed == "restated"),
             (30, True, False),
@@ -1285,19 +1293,27 @@ async def test_only_reciprocal_active_links_since_both_assertions_settle_session
             dict(
                 memory_id="first",
                 run=run,
-                kept_at=1 if changed == "earlier" else 10,
-                kept_ids=["second"],
+                kept_at=first,
+                kept_ids=[] if unlinked else ["second"],
+                flags=[(first, ["second"]), (1, ["second"])] if unlinked else [],
             ),
             dict(
                 memory_id="second",
-                run=[(2, True, False), (11, True, False)],
-                kept_at=11,
-                kept_ids=[] if changed == "one-way" else ["first"],
+                run=[(start, True, False), (mark, True, False)],
+                kept_at=mark,
+                kept_ids=[] if unlinked else second,
+                flags=[(mark, second)] if unlinked else [],
             ),
         ]
 
     ch: Any = NS(query_all=history)
-    result = await queue.asserted_versions("o", "ns", [("first", "a"), ("second", "b")], ch=ch)
+    result = await queue.asserted_versions(
+        "o",
+        "ns",
+        [("first", "a"), ("second", "b")],
+        ch=ch,
+        sessions=["first", "second"] if unlinked else [],
+    )
     both = {("first", "second"), ("second", "first")}
     assert result.kept == (both if changed == "none" else set())
 

@@ -121,6 +121,7 @@ from server.erasure.store import (
     derived_rows,
     hold_waits,
     ledger,
+    org_scope,
     outside_rows,
     removal_markers,
     speaker_code_rows,
@@ -670,9 +671,9 @@ async def _conversation_marks(client: _SettingsRecorder) -> None:
 async def _entry_list(client: _SettingsRecorder) -> None:
     """The spellings a user erasure matches an entry of another caller's ledger row by,
     read from the saga: the ties of the user's account in any state, the accounts that
-    hold each spelling, the verified aliases of that account and at its addresses, and
-    the accounts that decide an alias's admission. The recorder answers one account for
-    the user id and one verified alias of it, so all four are sent."""
+    hold each spelling, the verified aliases of that account, and the accounts that
+    decide an alias's admission. The recorder answers one account for the user id and one
+    verified alias of it, so all four are sent."""
     record = client.query_all
     account = {"owner_email": "ada", "contact_email": "ada@example.com"}
     alias = {"org": "acme", "person": "ada", "address": "ada@old.example.com"}
@@ -695,25 +696,27 @@ async def _entry_list(client: _SettingsRecorder) -> None:
 
 async def _users_spellings(client: _SettingsRecorder) -> None:
     """The spellings a user erasure selects by, read from the saga: the ties of the user
-    id, the accounts that hold each tied spelling, and the verified aliases at a kept
-    address no account holds. The recorder answers one account that stores an email no
-    provider vouched for, so all three are sent."""
+    id, then the accounts that hold each tied spelling. The recorder answers one account
+    with an email, so both are sent: the list holds the email the account holds verified,
+    and not the one it stores unverified."""
     record = client.query_all
-    account = {"owner_email": "ada", "contact_email": "ada@example.com"}
+    account = {"owner_email": "ada", "contact_email": "ada@example.com", "active": True}
+    stored = {"verified": True}
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
     ) -> list[dict[str, Any]]:
         await record(sql, params, settings, **kw)
-        if "FROM loom.person_aliases" in sql:
-            return []
-        return [account | {"active": True, "verified": False}]
+        return [account | stored]
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         spellings = await saga_steps.folded_spellings("acme", "ada")
-    assert spellings == ["ada", "ada@example.com"]
-    assert len(client.sent) == 3
+        assert spellings == ["ada", "ada@example.com"]
+        assert len(client.sent) == 2
+        stored["verified"] = False
+        assert await saga_steps.folded_spellings("acme", "ada") == ["ada"]
+    assert len(client.sent) == 4
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
@@ -1738,6 +1741,14 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
         patch.setattr(org_delete.store, "save", saved)
         await org_delete._count(org_delete._Pass([record], 60, record.stop_from))
     assert record.step == org_delete.CLOSE
+
+
+async def _org_batch_logs_count(client: _SettingsRecorder) -> None:
+    """The same count under the Postgres authority of an org with content writers, whose
+    batch logs it counts by the org's id in the content directory, outside the job's own
+    decision reads as in them."""
+    await org_scope.count_batch_logs({7: "acme"}, ch=client)  # type: ignore[arg-type]
+    assert any("content_batch_logs" in sql for sql, _ in client.sent)
 
 
 async def _catalog_walk(client: _SettingsRecorder) -> None:
@@ -2836,6 +2847,44 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         besides="ada",
         ch=c,  # type: ignore[arg-type]
     ),
+    # What an observed source's listing pass decides on: who presents and through which
+    # listing, the addresses the listings it just completed hold, those a new listing
+    # dropped, the presenter sets already interned, and the listings no row names any
+    # more, which it deletes; and the tally a present, an update and inspect count.
+    "presenter source rows": lambda c: presenter_store.source_rows("acme", "src-1", ch=c),  # type: ignore[arg-type]
+    "presenter tally": lambda c: presenter_store.tally(
+        "acme",
+        "src-1",
+        fresh_from=datetime(2026, 1, 1, tzinfo=UTC),
+        now=datetime(2026, 1, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "presenter superseded listings": lambda c: presenter_store.delete_superseded(
+        "acme",
+        "src-1",
+        before=datetime(2026, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "presenter current addresses": lambda c: presenter_store.current_addresses(
+        "acme",
+        "src-1",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "presenter dropped addresses": lambda c: presenter_store.dropped_addresses(
+        "acme",
+        "src-1",
+        "ada",
+        before="p1",
+        now="p2",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "presenter known sets": lambda c: presenter_store.known_sets(
+        "acme",
+        "acl-mirror",
+        ["f" * 32],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The shared proven-query records a user erasure purges by their writer.
     "proven query rows": lambda c: steps_proven.proven_query_rows(
         "acme",
@@ -3186,6 +3235,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "person entity plan": lambda c: entity_person_erasure.plan("acme", ["k"], user_id="ada"),
     "person entity rows left": lambda c: saga_steps.entity_person_residue("acme", ["k"], ["eng"]),
     "org deletion count": _org_deletion_count,
+    "org deletion batch log count": _org_batch_logs_count,
     "repository add registry read": _repo_add_registry_read,
     "erased receipt markers": _receipt_marking,
     "provisioning decision": _provisioning_decision,

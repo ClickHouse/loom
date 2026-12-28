@@ -73,13 +73,7 @@ from tests.integration.per_item_questions import (  # noqa: F401 — fixture reu
     writes,
 )
 from tests.integration.per_item_world import R1, ROWS, SHADOW, PerItemWorld, set_limits
-from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
-    PER_ITEM_KEYS,
-    Bulk,
-    Writes,
-    kept_entries,
-    labelled_reads,
-)
+from tests.integration.per_item_writes import PER_ITEM_KEYS, Bulk, Writes, kept_entries
 
 pytestmark = pytest.mark.asyncio
 

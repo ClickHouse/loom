@@ -82,6 +82,9 @@ CHANNEL_PENDING_NOTICE = "channel_pending_notice"
 # The kind of the public Slack channels a propose item offered that wait for an admin's
 # confirmation, listed by the knowledge plane: one entry a channel.
 CHANNEL_PROPOSED = "channel_proposed"
+# The kind of the observed sources whose rate cannot list everyone who presented at their
+# cadence, so people wait, listed by the knowledge plane: one entry a source.
+OBSERVED_WAITING = "observed_waiting"
 # The kind of the source extractor versions whose links serve as leads until their audit
 # passes, listed by the knowledge plane: one entry a version.
 EXTRACTOR_AUDIT_DUE = "extractor_audit_due"
@@ -496,6 +499,25 @@ KINDS: tuple[Kind, ...] = (
         listing_role="admin",
     ),
     Kind(
+        kind=OBSERVED_WAITING,
+        reason=(
+            "People presented their own account to an observed source whose rate cannot "
+            "list them beside its presenters at its listing cadence, so they wait and "
+            "nothing is listed through their account. The entry names the smallest cadence "
+            "that lists every presenter and every waiting person; a namespace admin sets "
+            "kind_options.listing_cadence_s to at least it with knowledge.source.update, and "
+            "the next pass admits those waiting, in the order they presented. When that "
+            "cadence is above the most an update takes (half of "
+            "knowledge_source_acl_stale_seconds, and a day at most), the entry says no "
+            "cadence lists everyone: the admin declares a higher rate for the source, or, "
+            "while the bound is what holds the cadence down, an operator raises it."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind="question",
         reason=(
             "An agent asked a person a question and waits for the answer. A writer of the "
@@ -765,8 +787,8 @@ class Entry:
     # vocabulary term; its key is `<kind>/<name>`), `extractor` (a source extractor
     # version; its key is `<source>/<id>@<version>`), `live_source` (its key is the live
     # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
-    # its key is the run id), or `labelled_rows` or `declared_complete` (its key is the
-    # target).
+    # its key is the run id), `labelled_rows` or `declared_complete` (its key is the
+    # target), or `source` (a document source; its key is the source's name).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.

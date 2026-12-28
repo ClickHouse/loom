@@ -252,11 +252,13 @@ _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_
 # A document's removal takes its published datasets with it.
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
 # A source's removal takes its copies, its registry rows, its listings and, for an
-# observed source, who presented to it.
+# observed source, who presented to it and what their accounts listed; its presenter
+# sets stay with the mirror.
 _SOURCES = _DOCUMENT_REMOVAL | {
     "loom.knowledge_sources",
     "loom.knowledge_source_listings",
     "loom.knowledge_source_presenters",
+    "loom.knowledge_presenter_listing",
 }
 _EVERY = frozenset({ALL})
 # Each vector class's graph index table and its staging table, and its state table.
@@ -1145,6 +1147,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.idempotency",
                 "loom.instance_transfers",
                 "loom.erasure_hold_waits",
+                "content.term_changes",
                 "pg:loom.idempotency",
                 "pg:loom.jobs",
                 "pg:loom.task_outbox",
@@ -1164,6 +1167,16 @@ _PATHS: dict[str, PathRule] = {
             "activated, or a row the authority holds a copy of; no reader is served them"
         ),
     ),
+    "knowledge.content_term_stats": PathRule(
+        "housekeeping",
+        frozenset({"loom.content_term_stats"}),
+        "worker",
+        reason=(
+            "takes back the term statistics a refresh wrote for a content slice whose "
+            "namespace left `active` meanwhile, so none outlives the step that deletes them; "
+            "term ids and counts, no text"
+        ),
+    ),
     "knowledge.decision_mining": PathRule(
         "housekeeping",
         frozenset({"loom.decision_mining"}),
@@ -1172,6 +1185,17 @@ _PATHS: dict[str, PathRule] = {
             "deletes the mining state of a document the decision mining worker reads as "
             "removed or no longer finds: its address and revisions, never its text, which no "
             "reader is served"
+        ),
+    ),
+    # The listing pass of an observed source (`presenters.delete_superseded`).
+    "knowledge.observed_listing": PathRule(
+        "housekeeping",
+        frozenset({"loom.knowledge_presenter_listing"}),
+        "worker",
+        reason=(
+            "deletes an observed source's listings that no presenting or waiting person's "
+            "row names: those a later complete listing replaced, failed ones and a stopped "
+            "person's, upstream addresses and edit times that no read admits by"
         ),
     ),
     "knowledge.catalog_index_purge": PathRule(

@@ -32,6 +32,7 @@ import math
 from collections.abc import Mapping
 from typing import Final, NamedTuple
 
+from server.core.numbers import percent
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import DERIVED_SCOPE, Method, VectorClass
@@ -41,7 +42,6 @@ from server.knowledge.domain.vector_search_option import (
     SHADOW_ONE_CLUSTER,
     WarningCode,
     duration_text,
-    percent,
     words,
 )
 from server.settings import (

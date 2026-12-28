@@ -724,11 +724,11 @@ results and the original entries before retrying.
 A saved merge preview names the first original it cannot verify. Check for an
 edit, a missing key, a pin, a lock, an expiry, high sensitivity, an external source
 or a change in scope. A protected fact, a definition, a requirement, a hypothesis,
-an experiment or a record with reserved tags also needs separate review.
-Examples include a decision with a named owner and a fact someone set aside. The server
-checks the whole group on apply. If a source changed, repeat `--merges-only AGENT`
-or `--weekly AGENT` and review the new group. If time ran out before a group,
-select just that group in the saved plan and retry with `--plan`.
+an experiment, a proven query or a record with reserved tags also needs separate
+review. Examples include a decision with a named owner and a fact someone set aside.
+The server checks the whole group on apply. If a source changed, repeat
+`--merges-only AGENT` or `--weekly AGENT` and review the new group. If time ran out
+before a group, select just that group in the saved plan and retry with `--plan`.
 
 A merge can save a summary under an original key before it retires all the other
 originals. If the preview finds that summary, compare it with the active originals.

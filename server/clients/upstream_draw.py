@@ -52,8 +52,8 @@ class BudgetDenied(Exception):
 @dataclass
 class DrawScope:
     """Whose budget an entry point's upstream calls draw from, and what they learned:
-    the latest time a refusal it gave up on or a throttle lets the next call out, and
-    whether the store failed."""
+    the latest time a refusal it gave up on or a throttle lets the next call out, whether
+    the store failed, and how many calls it let out."""
 
     org: str
     cls: gcra.PrincipalClass
@@ -66,6 +66,7 @@ class DrawScope:
     batch: int = 1  # the draws of one method class that may go out together (`step`)
     paused_until: datetime | None = None
     unavailable: bool = False  # sticky: after one Unavailable every draw raises at once
+    drawn: int = 0  # the calls the budget let out: the requests sent in the scope
     # Reads `credential_id` at the first draw, then is cleared: a scope opened before its
     # entry point authorized the call reads no credential to key a budget it never draws.
     resolve: Callable[[], str] | None = field(default=None, repr=False)
@@ -187,6 +188,7 @@ async def draw(method_class: str = "default", *, documented: Declared | None = N
             _count(s, method_class, "unavailable")
             raise
         if isinstance(out, upstream_budget.Grant):
+            s.drawn += 1
             _count(s, method_class, "waited" if waited else "granted")
             return
         left = None if s.deadline is None else s.deadline - _monotonic()

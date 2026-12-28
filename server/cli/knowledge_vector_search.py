@@ -48,6 +48,7 @@ from server.cli.knowledge_source import (
     _principal,
     no_route,
 )
+from server.core.numbers import percent
 from server.core.vectors.index.classes import DERIVED_SCOPE, VECTOR_CLASSES
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.domain.vector_search_option import (
@@ -58,7 +59,6 @@ from server.knowledge.domain.vector_search_option import (
     binding_text,
     duration_text,
     no_recommendation,
-    percent,
     size,
     whole,
 )

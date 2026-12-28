@@ -307,7 +307,11 @@ async def _check(item: _Step, result: Result) -> None:
         if not await _writable(ns):
             ns.stopped = True
             return
-        await store.insert_term_counts(ns.client, rows, _token(item, rows))
+        # Each attempt, a retry's too, starts only under a fresh workers lease: a runner
+        # whose lease went stale during the reads above may share this drift with the next
+        # runner, and both corrections would add up.
+        with ch.checked_attempts(pass_context.check_stop):
+            await store.insert_term_counts(ns.client, rows, _token(item, rows))
         result.corrections += len(rows)
     result.held += len(held)
     if written:
@@ -412,7 +416,9 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
             continue
         try:
             if await _writable(ns):
-                await store.clear_mark(ns.client, ns.mark)
+                # As the corrections: a runner past its lease writes nothing.
+                with ch.checked_attempts(pass_context.check_stop):
+                    await store.clear_mark(ns.client, ns.mark)
                 ns.cleared = True
                 result.recounted += 1
         except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others

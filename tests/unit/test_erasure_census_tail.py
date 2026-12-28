@@ -767,6 +767,7 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.chunks",
         "loom.code_chunks",
         "loom.code_summaries",
+        "loom.content_term_stats",  # term counts its step deletes, uncounted (STEP_ONLY_TABLES)
         "loom.conversation_embeddings",
         "loom.conversation_states",  # counted under the Postgres authority alone
         "loom.document_rules",  # configuration its step deletes, uncounted (STEP_ONLY_TABLES)

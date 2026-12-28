@@ -423,20 +423,36 @@ def request(catalog: FileCatalog, query: str) -> Question | None:
     if "  " in query:
         return None
     parts = sentences(query)
-    if len(parts) != 2 or parts[0].asked == parts[1].asked:
+    if len(parts) == 2 and parts[0].asked != parts[1].asked:
+        question, lead = parts if parts[0].asked else parts[::-1]
+    elif len(parts) == 1 and parts[0].asked:
+        question, lead = parts[0], None
+    else:
         return None
-    question, lead = parts if parts[0].asked else parts[::-1]
-    role = class_subject(question.action)
+    role = class_subject(question.action) or file_class_choices.indirect(question.action)
     if (
         not role
         or _OTHER_OWNER.search(query)
         or _OTHER_INTENT.search(question.text)
         or _EXCLUSION.search(query)
-        or _SCOPE.search(query)
         or _ordered_anchors(role.action)
     ):
         return None
     choice = file_class_choices.action(role.name, role.action)
+    # Only the decision grammar can consume a modal such as "needs to".
+    if _SCOPE.search(role.action if choice else question.text) or (
+        lead and _SCOPE.search(lead.text)
+    ):
+        return None
+    if not lead:
+        owner = indexed_class(catalog, role.name) if choice else None
+        if (
+            owner
+            and _locations(query, (owner.path,))
+            and directories_agree(catalog, query, owner.path)
+        ):
+            return Question(owner, role.action, "", choice)
+        return None
     if not choice and (
         not re.fullmatch("[a-z][a-zA-Z -]+", role.action)
         or OTHER_CLASS_TARGET.search(role.action)
@@ -460,7 +476,7 @@ def request(catalog: FileCatalog, query: str) -> Question | None:
     anchors = _ordered_anchors(query)
     if (
         context not in lead.words
-        or not anchors
+        or (not anchors and not choice)
         or set(anchors) - {context, role.name}
         or not (
             _observation(lead.text, context)
