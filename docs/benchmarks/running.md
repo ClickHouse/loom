@@ -2032,6 +2032,96 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
     --restart-command './restart-replica.sh {replica}' --restart-replica clickhouse-2
 ```
 
+#### Observed and recheck arms
+
+`--arms observed,recheck` runs the load test's arms after the base schedule
+([results](./results.md#observed-access-and-live-recheck)). Each arm's checks run before
+the base schedule and write nothing; an arm that cannot run is withheld with the reason,
+and the base schedule runs either way. `--dry-run` prints the order, the checks and each
+arm's wall time and calls nothing.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
+    --tokens tokens.json --spend-cap-usd 400 --arms observed,recheck \
+    --upstream-cert api-notion.pem --upstream-key api-notion-key.pem
+```
+
+**Wall time and spend.** Each arm runs the mix at the design rate for its window: the
+observed arm for four cadences (four hours at the default `--observed-cadence-s` of
+3,600 s), the recheck arm for about 17 minutes. Its spend is that time at the base
+schedule's spend an hour, and `--spend-cap-usd` covers the whole run, arms included: an
+arm whose window reaches the cap is `unresolved`, and one that starts past it is not
+run. Before the first arm a setup runs once with no mix running: the presenters'
+accounts, grants, connections and presenter rows, the source, and its first ingest,
+which fetches, chunks and embeds every item once. With a local embedder the first ingest
+takes hours and spends nothing. Everything is kept in the bench org, so a later run with
+the same workload passes `--observed-reuse` and skips it; `--observed-teardown` removes
+the source and revokes the presenters' `viewer` grants after the arms, and keeps the
+collection admin's grant, which the collection's last admin cannot lose.
+
+| Flag                     | Default                             | What it sets                                                  |
+| ------------------------ | ----------------------------------- | ------------------------------------------------------------- |
+| `--observed-items`       | 1,000,000                           | the source's items: the deployment's item count of the kind   |
+| `--observed-access-sets` | the presenters / 25                 | distinct presenter sets of the items                          |
+| `--observed-presenters`  | `knowledge_observed_presenters_max` | presenters, for a measurement before the cap is raised        |
+| `--observed-cadence-s`   | 3,600                               | the source's `listing_cadence_s`, which the deployment clamps |
+| `--idp-host`             | `127.0.0.1`                         | where the bench serves the identity provider                  |
+| `--idp-port`             | 7787                                | its port                                                      |
+| `--upstream-bind`        | `0.0.0.0:443`                       | where the bench upstream listens                              |
+| `--upstream-cert`        | none, required                      | the bench upstream's certificate for `api.notion.com`         |
+| `--upstream-key`         | none, required                      | its key                                                       |
+
+**Sign-in.** The arms act as signed-in people, so the bench deployment signs in through
+the fake identity provider that the bench process serves on `--idp-host` and
+`--idp-port`. `oidc_issuer` is read at boot, so start the deployment with
+`oauth_login_provider=oidc`, `oauth_issuer` its own address,
+`oidc_issuer=http://<idp-host>:<idp-port>`, the fake's client
+(`oidc_client_id=loom-oidc-client`, `oidc_client_secret=oidc-client-secret`),
+`oidc_jit_provision=true`, `oidc_jit_org` the bench org (`scale-docs`) and
+`oidc_jit_org_mode=fixed`, and pass the same `--idp-host` and `--idp-port` to every run.
+The bench binds the port itself, so a port in use withholds the arms. Only the 100
+sampled presenters and the collection admin sign in, since a deployment admits 300
+sign-in starts a client address in 15 minutes; the other presenters' accounts are made in
+the bench process.
+
+**The upstream.** The server's `notion` client sends only to `api.notion.com`, so a bench
+deployment reaches the bench upstream by that name, with no server change:
+
+1. Make a certificate authority for the bench and a certificate for `api.notion.com`
+   that it signs:
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj /CN=bench-ca \
+       -keyout bench-ca-key.pem -out bench-ca.pem
+   openssl req -newkey rsa:2048 -nodes -subj /CN=api.notion.com \
+       -keyout api-notion-key.pem -out api-notion.csr
+   openssl x509 -req -in api-notion.csr -CA bench-ca.pem -CAkey bench-ca-key.pem \
+       -CAcreateserial -days 7 -extfile <(printf 'subjectAltName=DNS:api.notion.com') \
+       -out api-notion.pem
+   ```
+
+2. On every server replica, set `SSL_CERT_FILE` to a bundle of the default roots and the
+   bench CA (`cat "$(python -m certifi)" bench-ca.pem > bundle.pem`): without the default
+   roots every other TLS call of the server fails.
+3. On every server host, resolve `api.notion.com` to the bench host, whose port 443
+   reaches `--upstream-bind` (a hosts entry; for a container, `--add-host`). Binding port
+   443 needs a user with `CAP_NET_BIND_SERVICE`, or a forward of 443 to an unprivileged
+   `--upstream-bind`.
+4. Set the kind's client to bench values the bench upstream accepts:
+   `connect_notion_client_id`, `connect_notion_client_secret` and
+   `connect_notion_read_content_only=true`. Without them every connection of the kind
+   reads as unavailable. Never set a real integration's values on a bench deployment.
+5. Under `outbound_hosts_mode=enforce`, list `api.notion.com` in
+   `outbound_hosts_allowlist`, as a real `notion` source needs.
+
+This routing belongs to a bench deployment only. The bench runs with the deployment's
+environment (its stores, its secrets-at-rest key, its sign-in settings and its
+`SSL_CERT_FILE`) on a host that resolves `api.notion.com` as the server replicas do,
+since it makes the unsampled presenters' accounts and seals their connections in its own
+process. The route is checked from the bench host before anything is written, from the
+replica that serves the source's add before any credential is written, and from the
+listing worker at the arm's start.
+
 ### Documents scale ladder
 
 `bench/documents_scale_ladder.py` loads one namespace a point straight into the stores at

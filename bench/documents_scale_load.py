@@ -43,6 +43,15 @@ the other entries with a bar), and the run's verdict is the worst of every row a
 entry. Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server,
 a token, an input file or the schedule refuses the setup, 3 for a withheld run.
 
+`--arms` names arms (`ARMS`, `bench/documents_scale_arms.py`) measured after the base
+schedule, each under the mix at the design rate in a window of its own and judged as a row
+of the report (`arms.<name>`), the run's verdict the worst of every row and arm. An arm's
+checks run before the base schedule and write nothing: one that cannot run is withheld,
+and the base schedule runs either way. The arms that read the observed source share one
+setup, run once before the first of them with no mix running
+(`bench/documents_scale_observed.py`). `--dry-run` prints the order, the checks and each
+arm's wall time and calls nothing.
+
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \\
         --tokens tokens.json --limits limits.json --spend-cap-usd 150
 """
@@ -62,16 +71,18 @@ import statistics
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Sequence
-from contextlib import nullcontext, suppress
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import ExitStack, nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Final, Literal, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 import httpx
 
 from bench import documents_scale as ds
+from bench import documents_scale_arms as arms
 from bench import documents_scale_corpus as cf
+from bench import documents_scale_observed as dso
 from bench._gate import Verdict, worst
 from bench.scale_load import (
     EMBED_DIM,
@@ -91,6 +102,9 @@ from bench.scale_load import (
     refused_429,
     schedule,
 )
+
+if TYPE_CHECKING:
+    from tests.integration._fake_idp import FakeIdP
 
 ConsumerClass = Literal["bot", "answer_app", "mcp_user", "sync", "peak"]
 CONSUMERS: Final[tuple[ConsumerClass, ...]] = get_args(ConsumerClass)
@@ -165,11 +179,68 @@ class SetupRefused(Exception):
 @dataclass
 class LoadRun:
     """What a load run's requests read: the documents run (its server, store, shape and
-    generator), each consumer class's bearer header, and the replayed questions."""
+    generator), each consumer class's bearer header, and the replayed questions; and what
+    its arms read (`documents_scale_arms.ArmRun`): the served identity provider, the plan
+    and mirror an arm's window runs the mix at, what the arms keep, the network, and the
+    mix's spend so far."""
 
     docs: ds.Run
     headers: dict[str, dict[str, str]]
     questions: list[dict[str, Any]]
+    idp: FakeIdP | str | None = None
+    plan: Plan | None = None
+    mirrored: tuple[Any, cf.Reader] | str = ""
+    held: dict[str, Any] = field(default_factory=dict)
+    transport: httpx.AsyncBaseTransport | None = None
+    spent_usd: float = 0.0
+    arm_ch: Any = None
+
+    @property
+    def org(self) -> str:
+        return ds.ORG
+
+    @property
+    def base_url(self) -> str:
+        return self.docs.base_url
+
+    @property
+    def env(self) -> dict[str, str]:
+        return self.docs.env
+
+    @property
+    def ch(self) -> Any:
+        """The arms' own ClickHouse client: the mix's spend poller reads on `docs.ch`."""
+        if self.arm_ch is None:
+            self.arm_ch = ch_client(self.docs.env)
+        return self.arm_ch
+
+    @property
+    def admin(self) -> dict[str, str]:
+        return self.headers["admin"]
+
+    def _sustained(self) -> float:
+        assert self.plan is not None
+        return next(s.rate for s in self.plan.parts if s.name == SUSTAINED)
+
+    def entry_rate(self, entry: str) -> float:
+        """The mix's arrivals a second of `entry` at the sustained rate."""
+        return MIX_BY_NAME[entry].share * self._sustained()
+
+    async def mix_window[T](
+        self, name: str, seconds: float, extra: Callable[[], Awaitable[T]]
+    ) -> tuple[arms.MixWindow, T]:
+        """`extra` beside the mix at the sustained rate for `seconds`, with no burst and no
+        restart, under what is left of the spend cap."""
+        assert self.plan is not None
+        plan = replace(
+            self.plan,
+            parts=(Segment(SUSTAINED, 0.0, seconds, self._sustained()),),
+            spend_cap_usd=max(self.plan.spend_cap_usd - self.spent_usd, 0.0),
+            restart=None,
+        )
+        report, value = await run_mix(self, plan, self.mirrored, extra)
+        self.spent_usd += float((report.get("spend") or {}).get("usd") or 0.0)
+        return arms.MixWindow(name, report), value
 
 
 Body = Callable[[LoadRun, random.Random], dict[str, Any]]
@@ -431,6 +502,8 @@ MIX: Final[tuple[MixEntry, ...]] = (
     ),
 )
 MIX_BY_NAME: Final = {e.name: e for e in MIX}
+# The arms `--arms` names, measured after the base schedule in the order given.
+ARMS: Final[dict[str, arms.Arm]] = {"observed": dso.OBSERVED_ARM, "recheck": dso.RECHECK_ARM}
 # The p95 the restart step's searches are held to: a plain search's bar.
 RESTART_P95_MS: Final = float(MIX_BY_NAME["search.plain"].p95_ms or 0)
 
@@ -1392,6 +1465,9 @@ def _print_row(name: str, row: dict[str, Any]) -> None:
 
 def run_load(args: argparse.Namespace) -> int:
     """The `load-mix` leg, from its parsed arguments: the exit status."""
+    requested = check_arms(args)
+    if args.dry_run:
+        return dry_run(args, requested)
     env = harness_env(args.env)
     base_url = args.base_url or env.get("LOOM_BASE_URL", "")
     if not base_url:
@@ -1435,7 +1511,7 @@ def run_load(args: argparse.Namespace) -> int:
         ds.Tokens(ops=headers["bot"], admin=headers["admin"]),
     )
     run = LoadRun(docs, headers, questions)
-    plan = Plan(
+    plan = run.plan = Plan(
         parts,
         MIX,
         args.peak_rate,
@@ -1446,16 +1522,170 @@ def run_load(args: argparse.Namespace) -> int:
     )
     check_tokens(base_url, headers)
     ds.serves_loaded_store(base_url, headers["bot"])
-    mirrored = mirror_reader(run, args.mirror_rows)
+    mirrored = run.mirrored = mirror_reader(run, args.mirror_rows)
     applied: list[LimitRow] = []
-    try:
-        apply_limits(base_url, headers["admin"], limits, applied)
-        result["limits"] = limits_record(applied)
-        verdict = asyncio.run(_measure(run, plan, mirrored, keep))
-    finally:
-        clear_limits(base_url, headers["admin"], applied)
+    with ExitStack() as stack:
+        # Served for the run's length: the identity provider the deployment signs the
+        # arms' people in through, and what the arms that share a setup serve.
+        run.idp = stack.enter_context(arms.serving_idp(args, wanted=bool(requested)))
+        served = {s.name: stack.enter_context(s.serve(run, args)) for s in shared_of(requested)}
+        try:
+            apply_limits(base_url, headers["admin"], limits, applied)
+            result["limits"] = limits_record(applied)
+            verdict = asyncio.run(_measured(run, plan, mirrored, keep, args, requested, served))
+        finally:
+            clear_limits(base_url, headers["admin"], applied)
     print(f"load-mix --size {shape.name}: {verdict}; wrote {out}")
     return {"pass": 0, "withheld": 3}.get(verdict, 1)
+
+
+def check_arms(args: argparse.Namespace) -> list[str]:
+    """The requested arms in order, once each; an unknown arm, or a source arm without a
+    readable `--upstream-cert` and `--upstream-key`, refuses the setup before any call."""
+    requested = list(dict.fromkeys(args.arms))
+    if unknown := [n for n in requested if n not in ARMS]:
+        raise SetupRefused(f"no such arm: {', '.join(unknown)}; the arms are {', '.join(ARMS)}")
+    if any(ARMS[n].shared is dso.OBSERVED for n in requested):
+        for flag in ("upstream_cert", "upstream_key"):
+            path = getattr(args, flag)
+            if not path or not Path(path).is_file() or not os.access(path, os.R_OK):
+                raise SetupRefused(
+                    f"--{flag.replace('_', '-')} must name a readable file for the arms "
+                    f"{', '.join(n for n in requested if ARMS[n].shared is dso.OBSERVED)}"
+                )
+    return requested
+
+
+def shared_of(requested: Sequence[str]) -> list[arms.Shared]:
+    """The setups the requested arms share, once each, in the order the arms name them."""
+    out: list[arms.Shared] = []
+    for name in requested:
+        shared = ARMS[name].shared
+        if shared is not None and shared not in out:
+            out.append(shared)
+    return out
+
+
+def dry_run(args: argparse.Namespace, requested: Sequence[str]) -> int:
+    """The run's order, its checks and each requested arm's wall time, calling nothing."""
+    print(f"1. parse checks: arms {', '.join(requested) or 'none'} known; upstream files readable")
+    if requested:
+        print(
+            f"2. checks, writing nothing: the identity provider on {args.idp_host}:"
+            f"{args.idp_port}; people sign in through it"
+        )
+        for shared in shared_of(requested):
+            print(
+                f"   {shared.name}: the upstream on {args.upstream_bind}, this host's route "
+                "to it, the kind's client, the build serves it"
+            )
+        for name in requested:
+            print(f"   {name}: its own checks")
+    else:
+        print("2. checks: none (no arm)")
+    print(f"3. the base schedule: {args.sustain_s:g} s")
+    seen: set[str] = set()
+    for k, name in enumerate(requested, 4):
+        arm = ARMS[name]
+        setup = ""
+        if arm.shared is not None and arm.shared.name not in seen:
+            seen.add(arm.shared.name)
+            setup = f", after the {arm.shared.name} setup with no mix running"
+        print(f"{k}. arm {name}: {arms.wall(arm.wall_s(args))} under the mix{setup}")
+    return 0
+
+
+async def preflight_arms(
+    run: LoadRun,
+    args: argparse.Namespace,
+    requested: Sequence[str],
+    served: Mapping[str, str],
+) -> dict[str, str]:
+    """Why each requested arm cannot run, writing nothing: the people's checks, then the
+    checks its setup shares with others (run once), then its own."""
+    if not requested:
+        return {}
+    people = await arms.people_preflight(run)
+    shared_why: dict[str, str | None] = {}
+    out: dict[str, str] = {}
+    for name in requested:
+        arm = ARMS[name]
+        why = people
+        if not why and arm.shared is not None:
+            key = arm.shared.name
+            if key not in shared_why:
+                shared_why[key] = served.get(key) or await arm.shared.preflight(run, args)
+            why = shared_why[key]
+        why = why or await arm.preflight(run, args)
+        if why:
+            out[name] = why
+            print(f"arms.{name}: withheld before the base schedule — {why}", flush=True)
+    return out
+
+
+async def measure_arms(
+    run: LoadRun,
+    args: argparse.Namespace,
+    requested: Sequence[str],
+    withheld: Mapping[str, str],
+    keep: Callable[[str, Any], None],
+) -> dict[str, dict[str, Any]]:
+    """Each requested arm's row, in order, kept at `arms.<name>`: a withheld one's
+    reason, else its measure, after its shared setup has run once."""
+    rows: dict[str, dict[str, Any]] = {}
+    set_up: dict[str, str | None] = {}
+    assert run.plan is not None
+    for name in requested:
+        arm = ARMS[name]
+        why = withheld.get(name)
+        if not why and run.spent_usd >= run.plan.spend_cap_usd:
+            row = arms.ArmResult(unresolved=[f"spend cap reached at ${run.spent_usd:.2f}"]).row()
+        else:
+            if not why and arm.shared is not None:
+                if arm.shared.name not in set_up:
+                    print(f"{arm.shared.name} setup, with no mix running", flush=True)
+                    set_up[arm.shared.name] = await arm.shared.setup(run, args)
+                why = set_up[arm.shared.name]
+            row = arms.withheld_row(why) if why else await arm.measure(run, args)
+        rows[name] = row
+        keep(f"arms.{name}", row)
+    if args.observed_teardown:
+        for shared in shared_of(requested):
+            if shared.name in set_up:
+                keep(f"teardown.{shared.name}", await shared.teardown(run, args))
+    return rows
+
+
+async def _measured(
+    run: LoadRun,
+    plan: Plan,
+    mirrored: tuple[Any, cf.Reader] | str,
+    keep: Callable[[str, Any], None],
+    args: argparse.Namespace,
+    requested: Sequence[str],
+    served: Mapping[str, str],
+) -> Verdict:
+    """The requested arms' checks, the base schedule, then the arms: the run's verdict,
+    the worst of every row and arm."""
+    base: dict[str, Any] = {}
+
+    def kept(path: str, value: Any) -> None:
+        if path == "spend":
+            run.spent_usd = float(value["usd"])
+        if path == "verdict":
+            base.update(value)
+        keep(path, value)
+
+    withheld = await preflight_arms(run, args, requested, served)
+    verdict = await _measure(run, plan, mirrored, kept)
+    rows = await measure_arms(run, args, requested, withheld, keep)
+    if not rows:
+        return verdict
+    verdict = worst([verdict, *(r["verdict"] for r in rows.values())])
+    reasons = list(base.get("reasons") or [])
+    reasons += [f"arms.{n}: {r['reason']}" for n, r in rows.items() if r["verdict"] != "pass"]
+    keep("verdict", {"verdict": verdict, "reasons": reasons})
+    return verdict
 
 
 def place(result: dict[str, Any], path: str, value: Any) -> None:
@@ -1564,6 +1794,10 @@ def _offsets(text: str) -> list[float]:
     return [float(x) for x in text.split(",") if x.strip()]
 
 
+def _names(text: str) -> list[str]:
+    return [x.strip() for x in text.split(",") if x.strip()]
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     p.add_argument("--size", choices=tuple(ds.SIZES), required=True)
@@ -1640,6 +1874,19 @@ def parser() -> argparse.ArgumentParser:
         type=float,
         default=1500.0,
         help="the seconds into the main schedule the replica restarts at",
+    )
+    p.add_argument(
+        "--arms",
+        type=_names,
+        default=[],
+        help=f"comma-separated arms measured after the base schedule: {', '.join(ARMS)}",
+    )
+    arms.add_idp_args(p)
+    dso.add_args(p)
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the order, the checks and each arm's wall time, and call nothing",
     )
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--env", default=".env")

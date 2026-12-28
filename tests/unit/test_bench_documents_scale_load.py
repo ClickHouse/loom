@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import dataclasses
 import json
 import random
@@ -17,6 +18,7 @@ import httpx
 import pytest
 
 from bench import documents_scale as ds
+from bench import documents_scale_arms as arms
 from bench import documents_scale_load as dsl
 from bench.scale_load import LoopResult
 
@@ -745,3 +747,240 @@ def test_the_median_in_flight_counts_the_main_schedule_each_second() -> None:
     assert dsl.in_flight_median(calls, 4.0) == 0
     assert dsl.in_flight_median(calls[:3], 3.0) == 1
     assert dsl.in_flight_median([], 3.0) == 0
+
+
+# --- the arms -----------------------------------------------------------------------------
+
+
+def _argv(*extra: str) -> list[str]:
+    return ["--size", "fifth", "--tokens", "t", "--spend-cap-usd", "150", *extra]
+
+
+def test_arms_parse_as_a_comma_list_beside_the_identity_providers_address() -> None:
+    args = dsl.parser().parse_args(_argv("--arms", "recheck, observed"))
+    assert args.arms == ["recheck", "observed"]
+    plain = dsl.parser().parse_args(_argv())
+    assert plain.arms == [] and not plain.dry_run
+    assert (plain.idp_host, plain.idp_port) == (arms.IDP_HOST, arms.IDP_PORT)
+    assert set(dsl.ARMS) == {"observed", "recheck"}
+
+
+@pytest.mark.parametrize(
+    ("extra", "said"),
+    [
+        (["--arms", "nope"], "no such arm: nope"),
+        (["--arms", "observed"], "--upstream-cert must name a readable file"),
+        (
+            ["--arms", "recheck", "--upstream-cert", "{cert}"],
+            "--upstream-key must name a readable file",
+        ),
+        (
+            ["--arms", "recheck", "--upstream-cert", "{cert}", "--upstream-key", "{gone}"],
+            "--upstream-key",
+        ),
+    ],
+)
+def test_an_unknown_arm_or_an_unreadable_upstream_file_refuses_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    extra: list[str],
+    said: str,
+) -> None:
+    monkeypatch.setattr(ds, "free_server", pytest.fail)
+    monkeypatch.setattr(dsl, "harness_env", pytest.fail)
+    cert = tmp_path / "cert.pem"
+    cert.write_text("c")
+    argv = [x.format(cert=cert, gone=tmp_path / "gone.pem") for x in extra]
+    assert dsl.main(_argv(*argv)) == 2
+    assert said in capsys.readouterr().err
+
+
+def test_the_dry_run_prints_the_order_the_checks_and_each_arms_wall_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(ds, "free_server", pytest.fail)
+    monkeypatch.setattr(dsl, "harness_env", pytest.fail)
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    cert.write_text("c")
+    key.write_text("k")
+    files = ["--upstream-cert", str(cert), "--upstream-key", str(key)]
+    assert dsl.main(_argv("--arms", "recheck,observed", *files, "--dry-run")) == 0
+    out = capsys.readouterr().out
+    assert "the identity provider on 127.0.0.1:7787" in out
+    assert "4. arm recheck: 17 min under the mix, after the observed setup" in out
+    assert "5. arm observed: 4.0 h under the mix\n" in out
+
+
+def _arm_world(order: list[str], *, shared_why: str | None = None) -> dict[str, arms.Arm]:
+    async def shared_preflight(run: Any, args: Any) -> str | None:
+        order.append("shared-preflight")
+        return shared_why
+
+    async def setup(run: Any, args: Any) -> str | None:
+        order.append("setup")
+        return None
+
+    async def teardown(run: Any, args: Any) -> dict[str, Any]:
+        order.append("teardown")
+        return {"kept": []}
+
+    @contextlib.contextmanager
+    def serve(run: Any, args: Any) -> Any:
+        yield ""
+
+    shared = arms.Shared("observed", serve, shared_preflight, setup, teardown)
+
+    def arm(name: str, verdict: str, why: str | None = None) -> arms.Arm:
+        async def preflight(run: Any, args: Any) -> str | None:
+            order.append(f"preflight:{name}")
+            return why
+
+        async def measure(run: Any, args: Any) -> dict[str, Any]:
+            order.append(f"measure:{name}")
+            return {"verdict": verdict, "reason": name, "misses": [], "withheld": None,
+                    "unresolved": [], "measured": {"of": name}}  # fmt: skip
+
+        return arms.Arm(preflight, measure, lambda args: 60.0, shared)
+
+    return {
+        "observed": arm("observed", "pass"),
+        "recheck": arm("recheck", "fail"),
+        "other": arm("other", "pass", why="the build has no knowledge.source.presenter_set"),
+    }
+
+
+def _measured(
+    monkeypatch: pytest.MonkeyPatch, order: list[str], requested: list[str], *extra: str
+) -> tuple[str, dict[str, Any]]:
+    async def base(run: Any, plan: Any, mirrored: Any, keep: Any, extra: Any = None) -> str:
+        order.append("base")
+        keep("spend", {"usd": 4.0, "cap_usd": plan.spend_cap_usd})
+        keep("verdict", {"verdict": "pass", "reasons": []})
+        return "pass"
+
+    async def people(run: Any) -> str | None:
+        order.append("people")
+        return None
+
+    monkeypatch.setattr(dsl, "_measure", base)
+    monkeypatch.setattr(arms, "people_preflight", people)
+    run = _run()
+    run.plan = _plan()
+    kept, keep = _kept()
+    args = dsl.parser().parse_args(_argv(*extra))
+    verdict = asyncio.run(dsl._measured(run, run.plan, "", keep, args, requested, {}))
+    return verdict, kept
+
+
+def test_every_arms_checks_run_before_the_base_schedule_and_their_setup_once_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(dsl, "ARMS", _arm_world(order))
+    verdict, kept = _measured(monkeypatch, order, ["recheck", "other", "observed"])
+    assert order == [
+        "people",
+        "shared-preflight",
+        "preflight:recheck",
+        "preflight:other",
+        "preflight:observed",
+        "base",
+        "setup",
+        "measure:recheck",
+        "measure:observed",
+    ]
+    assert kept["arms.recheck"] == {"verdict": "fail", "reason": "recheck", "misses": [],
+                                    "withheld": None, "unresolved": [], "measured": {"of": "recheck"}}  # fmt: skip
+    assert kept["arms.other"]["verdict"] == "withheld"
+    assert kept["arms.other"]["reason"] == "the build has no knowledge.source.presenter_set"
+    assert verdict == "withheld" and kept["verdict"]["verdict"] == "withheld"
+    assert "arms.recheck: recheck" in kept["verdict"]["reasons"]
+
+
+def test_the_run_verdict_is_the_worst_of_the_base_rows_and_the_requested_arms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(dsl, "ARMS", _arm_world(order))
+    verdict, kept = _measured(monkeypatch, order, ["recheck"])
+    assert verdict == "fail" and "arms.observed" not in kept and "arms.other" not in kept
+    assert order == [
+        "people",
+        "shared-preflight",
+        "preflight:recheck",
+        "base",
+        "setup",
+        "measure:recheck",
+    ]
+
+
+def test_a_shared_check_that_fails_withholds_every_arm_that_shares_it_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(dsl, "ARMS", _arm_world(order, shared_why="cannot serve the upstream"))
+    verdict, kept = _measured(monkeypatch, order, ["recheck", "observed"], "--observed-teardown")
+    assert order == ["people", "shared-preflight", "base"]
+    assert {kept[f"arms.{n}"]["reason"] for n in ("recheck", "observed")} == {
+        "cannot serve the upstream"
+    }
+    assert verdict == "withheld"
+
+
+def test_with_no_arm_no_fake_is_served_and_the_people_are_not_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    args = dsl.parser().parse_args(_argv())
+    with arms.serving_idp(args, wanted=False) as served:
+        assert served is None
+    order: list[str] = []
+    verdict, kept = _measured(monkeypatch, order, [])
+    assert order == ["base"] and verdict == "pass"
+    assert not any(k.startswith("arms.") for k in kept)
+
+
+def test_an_arm_after_the_spend_cap_is_unresolved_and_not_measured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(dsl, "ARMS", _arm_world(order))
+    run = _run()
+    run.plan = _plan(spend_cap_usd=3.0)
+    run.spent_usd = 3.5
+    kept, keep = _kept()
+    args = dsl.parser().parse_args(_argv())
+    rows = asyncio.run(dsl.measure_arms(run, args, ["observed"], {}, keep))
+    assert rows["observed"]["verdict"] == "unresolved" and order == []
+    assert rows["observed"]["reason"] == "spend cap reached at $3.50"
+
+
+async def test_an_arms_window_runs_the_mix_at_the_sustained_rate_under_the_cap_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dsl.Plan] = []
+
+    async def run_mix(run: Any, plan: dsl.Plan, mirrored: Any, extra: Any) -> Any:
+        seen.append(plan)
+        return {
+            "spend": {"usd": 2.5},
+            "verdict": {"verdict": "withheld", "reasons": ["x"]},
+        }, await extra()
+
+    async def stream() -> int:
+        return 3
+
+    monkeypatch.setattr(dsl, "run_mix", run_mix)
+    run = _run()
+    run.plan = _plan(seconds=2_400, rate=3.0)
+    run.plan = dataclasses.replace(run.plan, restart=dsl.Restart("true", "r1", 10.0))
+    run.spent_usd = 100.0
+    window, got = await run.mix_window("recheck", 1_000.0, stream)
+    assert got == 3 and run.spent_usd == 102.5
+    [plan] = seen
+    assert plan.parts == (dsl.Segment(dsl.SUSTAINED, 0.0, 1_000.0, 3.0 / dsl.SEARCH_SHARE),)
+    assert plan.spend_cap_usd == 50.0 and plan.restart is None
+    assert window.invalid == "recheck: the load mix was withheld (x)"
+    assert run.entry_rate("search.permissioned") == pytest.approx(
+        dsl.MIX_BY_NAME["search.permissioned"].share * 5.0
+    )
