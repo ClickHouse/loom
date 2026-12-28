@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from server.core import bm25, label_scope, pg
+from server.core import bm25, label_scope, naming, pg
 from server.core.ch import caller_shaped
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
@@ -488,22 +488,26 @@ async def sessions_with_conversations(
     """S4: those of `pairs` (namespace, session id) that have recorded conversation rows,
     live or deleted: an evidence hit of such a session is left out, so a session is found
     in one source only. A presence check that serves no row, so it names the namespaces
-    alone (`key_sql`): a hidden session's evidence hits are left out too."""
+    alone (`key_sql`): a hidden session's evidence hits are left out too. A row of the
+    namespace's derived shadow, a turn drawn from per-item reads, counts only where the
+    request's whole label condition admits it, as the conversation search serves it: a
+    session whose rows are all another reader's turns there keeps its evidence hits."""
     if not pairs:
         return set()
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "pairs": sorted(set(pairs))}
+    params: dict[str, Any] = {"org": org, "pairs": naming.under_every_key_name(pairs)}
     label = await label_scope.scope(org, {ns for ns, _ in pairs})
+    held = f"(NOT {naming.shadow_name_sql()} OR {label_scope.namespaces_sql(label, params)})"
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT namespace, thread_id
         FROM loom.conversations
-        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} AND {held}
           AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}}
         """,
         params=params,
     )
-    return {(str(r["namespace"]), str(r["thread_id"])) for r in rows}
+    return {(naming.target_of(str(r["namespace"])), str(r["thread_id"])) for r in rows}
 
 
 def _conversation_turns(sessions: str, carried: str, names: str) -> str:
@@ -511,20 +515,25 @@ def _conversation_turns(sessions: str, carried: str, names: str) -> str:
     namespaces alone): the one numbering a search hit's ref (S5) and a window read (S9)
     share, so both name the same turn. One row per user or assistant turn however many
     agents logged it, keyed (namespace, thread_id, msg_id, h), `h` the hash of its text,
-    numbered `n` from 1 in the order said. A deleted turn keeps its number, so deleting one
-    does not renumber the rest; `live` says whether a copy of it is live. A copy the
-    request's label condition `names` leaves out reads as deleted: it keeps its number and
-    carries no text or writer. Only the rows `carried` holds carry their text (`turn_text`,
-    a name that does not shadow the `content` the hash reads) and their live writers
-    (`writers`) through the numbering."""
+    numbered `n` from 1 in the order said. A thread's turns are numbered together whether
+    its namespace or that namespace's derived shadow holds them, and `namespace` is the
+    thread's namespace (`naming.target_sql`). A deleted turn keeps its number, so deleting
+    one does not renumber the rest; `live` says whether a copy of it is live. A copy in the
+    namespace that the request's label condition `names` leaves out reads as deleted: it
+    keeps its number and carries no text or writer. A copy in the shadow that `names`
+    leaves out, a turn drawn from per-item reads that another reader holds, is not
+    numbered: the thread counts nothing of it for this request. Only the rows `carried`
+    holds carry their text (`turn_text`, a name that does not shadow the `content` the hash
+    reads) and their live writers (`writers`) through the numbering."""
     live = turn_liveness.live_sql(f"org = {{org:String}} AND {sessions}", heads=pg.enabled())
     live = f"{live} AND {names}"
     return f"""
-        SELECT namespace, thread_id, msg_id, h, said, first_ts, turn_text, writers, live,
-               row_number() OVER (PARTITION BY namespace, thread_id
+        SELECT home AS namespace, thread_id, msg_id, h, said, first_ts, turn_text, writers,
+               live,
+               row_number() OVER (PARTITION BY home, thread_id
                                   ORDER BY first_ts, msg_id, h) AS n
         FROM (
-            SELECT namespace, thread_id, msg_id, cityHash64(content) AS h,
+            SELECT {naming.target_sql()} AS home, thread_id, msg_id, cityHash64(content) AS h,
                    any(toString(role)) AS said, min(ts) AS first_ts,
                    anyIf(content, {carried} AND {names}) AS turn_text,
                    groupUniqArrayIf(writer, {carried} AND {live}) AS writers,
@@ -532,7 +541,8 @@ def _conversation_turns(sessions: str, carried: str, names: str) -> str:
             FROM loom.conversations
             WHERE org = {{org:String}} AND {sessions}
               AND role IN ('user', 'assistant')
-            GROUP BY namespace, thread_id, msg_id, h
+              AND (NOT {naming.shadow_name_sql()} OR {names})
+            GROUP BY home, thread_id, msg_id, h
         )"""
 
 
@@ -569,32 +579,39 @@ async def session_writers(
     embedded or kept for extraction, live or deleted: who may delete it (`delete_verdict`).
     The embeddings count on their own: retention expires a turn's row but not its embedding,
     which keeps part of the turn's text. A row with no writer adds ''. A session with no
-    rows is left out."""
+    rows is left out. A session's rows in its namespace's derived shadow, its turns drawn
+    from per-item reads, count with it where the request's label condition admits them: a
+    turn another reader holds there counts for nobody else, so whether the caller may
+    delete the session tells them nothing of a turn they cannot read."""
     if not pairs:
         return {}
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "pairs": naming.under_every_key_name(pairs)}
+    names = await label_scope.where(params, org=org, targets={ns for ns, _ in pairs})
+    held = f"(NOT {naming.shadow_name_sql()} OR {names})"
     rows = await ch.query_all(
-        """
+        f"""
         SELECT DISTINCT namespace, thread_id AS session_id, writer
         FROM loom.conversations
-        WHERE org = {org:String}
-          AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+        WHERE org = {{org:String}}
+          AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}} AND {held}
         UNION ALL
         SELECT DISTINCT namespace, thread_id AS session_id, writer
-        FROM loom.conversation_embeddings
-        WHERE org = {org:String}
-          AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+        FROM loom.conversation_embeddings FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}} AND {held}
         UNION ALL
         SELECT DISTINCT namespace, session_id, writer
         FROM loom.memory_evidence
-        WHERE org = {org:String}
-          AND (namespace, session_id) IN {pairs:Array(Tuple(String, String))}
+        WHERE org = {{org:String}}
+          AND (namespace, session_id) IN {{pairs:Array(Tuple(String, String))}}
         """,
-        params={"org": org, "pairs": sorted(set(pairs))},
+        params=params,
     )
     writers: dict[tuple[str, str], set[str]] = {}
     for r in rows:
-        writers.setdefault((str(r["namespace"]), str(r["session_id"])), set()).add(str(r["writer"]))
+        session = (naming.target_of(str(r["namespace"])), str(r["session_id"]))
+        writers.setdefault(session, set()).add(str(r["writer"]))
     return writers
 
 
@@ -605,24 +622,30 @@ async def conversation_turn_numbers(
     session (`n`), the hash of its text (`h`), its text (`turn_text`) and the writers of
     its live rows (`writers`), numbered by `_conversation_turns`. Only the turns of `keys`
     carry their text through the numbering. A msg_id two agents gave to different turns
-    returns each."""
+    returns each. A key names its thread's namespace, the shadow's turns included."""
     if not keys:
         return []
     ch = ch or _default_client()
-    pairs = sorted({(ns, sid) for ns, sid, _ in keys})
-    params: dict[str, Any] = {"org": org, "pairs": pairs, "keys": sorted(set(keys))}
+    pairs = {(ns, sid) for ns, sid, _ in keys}
+    params: dict[str, Any] = {
+        "org": org,
+        "pairs": naming.under_every_key_name(pairs),
+        "keys": sorted(set(keys)),
+        # The turns of `keys` under either name of their thread's namespace.
+        "held": naming.under_every_key_name(keys),
+    }
     names, key = await label_scope.terms(params, org=org, targets={ns for ns, _ in pairs})
-    on_page = "(namespace, thread_id, msg_id) IN {keys:Array(Tuple(String, String, String))}"
     turns = _conversation_turns(
         f"{key} AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}}",
-        on_page,
+        "(namespace, thread_id, msg_id) IN {held:Array(Tuple(String, String, String))}",
         names,
     )
     return await ch.query_all(
         f"""
         SELECT namespace, thread_id, msg_id, h, n, turn_text, writers
         FROM ({turns})
-        WHERE {on_page} AND live
+        WHERE (namespace, thread_id, msg_id) IN {{keys:Array(Tuple(String, String, String))}}
+          AND live
         """,
         params=params,
     )
@@ -661,15 +684,20 @@ async def session_source(
     `conversation` when it has recorded rows, live or deleted (the rule search serves a
     session by), and `evidence` when it has kept user or assistant turns. A presence
     check that serves no row, so it names the namespaces alone (`key_sql`); the window
-    read applies the whole label condition."""
+    read applies the whole label condition. A row of a namespace's derived shadow counts
+    only where that condition admits it, as `sessions_with_conversations` counts it: a
+    session whose recorded rows are all another reader's turns there is served from its
+    kept turns."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "sid": session_id}
-    key = label_scope.key_sql(await label_scope.scope(org, namespaces), params)
+    label = await label_scope.scope(org, namespaces)
+    key = label_scope.key_sql(label, params)
+    held = f"(NOT {naming.shadow_name_sql()} OR {label_scope.namespaces_sql(label, params)})"
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT namespace, 'conversation' AS source
         FROM loom.conversations
-        WHERE org = {{org:String}} AND {key}
+        WHERE org = {{org:String}} AND {key} AND {held}
           AND thread_id = {{sid:String}}
         UNION ALL
         SELECT DISTINCT namespace, 'evidence' AS source
@@ -680,7 +708,8 @@ async def session_source(
         """,
         params=params,
     )
-    return {(str(r["namespace"]), str(r["source"])) for r in rows}
+    # A session's turns its namespace's derived shadow holds are that namespace's.
+    return {(naming.target_of(str(r["namespace"])), str(r["source"])) for r in rows}
 
 
 def _window_params(

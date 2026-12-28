@@ -344,6 +344,19 @@ async def test_clusters_are_read_wherever_they_serve(world: _World) -> None:
     assert _paths(await _plan(_q("i", "m"))) == {"i": ("ivf", None), "m": ("ivf", None)}
 
 
+async def test_no_clusters_are_read_with_every_index_turned_off(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With every index turned off no router loads, so a namespace whose clusters serve
+    is ranked by the class's scan with no reason, as a graph namespace is, and none is
+    read through its clusters."""
+    world.on("i", _method("ivf"))
+    world.on("h", _method("hnsw"))
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+
+    assert _paths(await _plan(_q("i", "h"))) == {"i": (SCAN, None), "h": (SCAN, None)}
+
+
 @pytest.mark.parametrize(("kept", "graph"), [(290, False), (300, True), (310, True)])
 async def test_a_filter_share_under_the_cut_takes_the_scan(
     world: _World, kept: int, graph: bool

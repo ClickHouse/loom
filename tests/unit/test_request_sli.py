@@ -1491,6 +1491,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # admitted by the call's own namespace check first: a card whose grant cannot be read
         # is left out, `identity: composite_reach_unverified`)
         ("server/knowledge/app/composites.py", "cards", never),
+        # (the other registrations of a source's upstream, which an add's `already_registered`
+        # warning and a source's overlaps name where the caller reads their namespace and only
+        # count elsewhere: `identity: source_registrations_unverified` and
+        # `identity: source_overlaps_unverified`)
+        ("server/knowledge/app/source_covering.py", "warning_for", never),
+        ("server/knowledge/app/overlap.py", "shown", never),
         # (the namespaces a coding session's rows lie in, that a listing names or else the
         # caller's runs', or the one a lookup of a request's receipts names:
         # `identity: session_reach_unverified`; a receipt, listing or lookup an unverified
@@ -1595,6 +1601,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The admin check of a live operation draft's approval, which answers as for a
         # missing draft: an unverified verdict marks.
         ("server/live/app/proven.py", "approve_draft", cond),
+        # The admin check of a delete of a row that reads for nobody, which answers as for a
+        # missing row: an unverified verdict marks.
+        ("server/memory/app/items_gone.py", "_may_delete", cond),
         # The admin check of the read receipts of a namespace an `audit.reads` call names:
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),

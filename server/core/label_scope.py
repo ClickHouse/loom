@@ -113,6 +113,12 @@ QUESTION_READERS_MIGRATION: Final = 468
 # it reads a person's kept version beside a shared one as its key's other version and
 # removes it with its next write or delete of the shared one.
 KEPT_SIDES_MIGRATION: Final = 477
+# The first build whose conversation plane holds a turn in its target's derived shadow
+# (schemas/migrations/499_turn_per_item_gate.sql, no statement): it numbers, dedupes,
+# saves and erases such a turn with its thread's, and never compacts it into a summary. A
+# turn drawn from per-item reads is stored with its items only once every live build runs
+# it.
+TURN_PER_ITEM_MIGRATION: Final = 499
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
@@ -1003,11 +1009,13 @@ def counts_items() -> bool:
     return _counting_items.get()
 
 
-# The item rows one request loads, and so the items it checks: a set counts its
-# `item_count` once. Past it the request's remaining per-item label sets are refused, and
-# a refused set marks the request's per-item count incomplete (`left_out: null`). Its
-# checks of items for a count alone load within a bound of their own of this size
-# (`namespace_labels.ItemMemo.counted`), so a count never refuses a read's own rows.
+# The item rows one request loads for the rows it serves: a set counts its `item_count`
+# once. Past it the request's remaining per-item label sets are refused, and a refused set
+# marks the request's per-item count incomplete (`left_out: null`). Its loads for a count
+# alone charge a bound of their own of this size (`namespace_labels.ItemMemo.counted`), so
+# a count never refuses a read's own rows and a request loads at most twice this many item
+# rows. A set either kind loaded costs neither again: a read checks the items of a set a
+# count loaded without charging this bound.
 # not a setting: a bound on the work one request does, far above what a reader holds
 LABEL_ITEM_ROWS_LOADED_MAX: Final = 20_000
 # The most per-item rows the reads of a block let in (`per_item_ceiling`).
@@ -2715,6 +2723,10 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.label_item_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
         "loom.publication_requests": _PUBLICATION_REQUESTS,
+        "loom.label_items_gone": (
+            "the label sets of a shadow whose items left Loom: namespace names and set ids, "
+            "no content, read only to list them for the people who may delete their rows"
+        ),
         "loom.run_reads": _RUN_READS,
         "loom.answer_feedback": _ANSWER_FEEDBACK,
         "loom.decision_strata": _DECISION_SAMPLE,

@@ -21,7 +21,7 @@ import { termKey } from "../../flows/TermDialog";
 import { docsCount, docsText } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
-import { useMounted, useUnmountSignal } from "../../lib/hooks";
+import { useUnmountSignal } from "../../lib/hooks";
 import { refusedField } from "../../lib/notApplied";
 import { applyRetried, fileBusySeconds, leaseBusy, refusedRows } from "../../lib/ontologyRefusals";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -87,6 +87,9 @@ export function newerLines(starters: readonly OntologyStarter[], entries: readon
   });
 }
 
+/** How many terms a plan adds: the count Add and its reach confirm name. */
+const adds = (plan: OntologyPlan) => plan.rows.filter((r) => r.action === "add").length;
+
 /** Whether a row adds one of the starter's own terms: a seed relation it puts in use moves
  *  to `layer: follow`, and Pending writes it accepted. */
 const addsOwnTerm = (r: PlanRow) =>
@@ -118,7 +121,8 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, wh
  * once more after the server's wait. Above the picker, a starter whose newer version adds
  * terms the namespace neither stores nor inherits from its org says so, from the listed
  * terms' sources, with no call. At the org scope Add first confirms where the ticked terms
- * reach; sent terms hold the dialog open until Add answers.
+ * reach, or, when they add nothing now, plans again with the table and Add hidden until it
+ * answers; sent terms hold the dialog open until Add answers.
  * A viewer previews: Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
@@ -156,8 +160,8 @@ export function StarterDialog({
   // The number of the latest plan asked for: an answer to an earlier one is dropped, so the
   // table and Add always follow the starter and the Add as picked last.
   const latestPlan = useRef(0);
-  const mounted = useMounted();
-  // Aborted as the dialog goes, so a reach confirm never opens over another page.
+  // Aborted as the dialog goes: an answer that lands after is dropped, and a reach confirm
+  // never opens over another page.
   const gone = useUnmountSignal();
   const focusSummary = useRef(false);
 
@@ -174,9 +178,9 @@ export function StarterDialog({
     setStarters(null);
     try {
       const listed = await listStarters(scope.org);
-      if (mounted.current) setStarters(listed);
+      if (!gone.current?.aborted) setStarters(listed);
     } catch (err) {
-      if (mounted.current) setListError(err);
+      if (!gone.current?.aborted) setListError(err);
     }
   };
   // Read once, when the dialog opens.
@@ -195,7 +199,7 @@ export function StarterDialog({
     setStatus(docsText("ui.structure.starter.checking", { starter: label(starter) }));
     try {
       const answer = await planOntology(scope, { starter: label(starter), status: as });
-      if (!mounted.current || asked !== latestPlan.current) return;
+      if (gone.current?.aborted || asked !== latestPlan.current) return;
       // Terms unticked stay unticked while the plan lists them; a refused one is never ticked.
       setOff((o) => new Set([...o].filter((key) => answer.rows.some((r) => termKey(r) === key))));
       focusSummary.current = focus;
@@ -206,13 +210,13 @@ export function StarterDialog({
           : docsText("ui.structure.starter.nothing", { namespace: where, starter: label(starter) }),
       );
     } catch (err) {
-      if (!mounted.current || asked !== latestPlan.current) return;
+      if (gone.current?.aborted || asked !== latestPlan.current) return;
       const s = fileBusySeconds(err);
       if (s !== null && !retried) {
         setStatus(docsText("ui.structure.starter.busy_retrying", { namespace: where, s: fmtInt(s) }));
         await wait(s * 1000);
         // A pick or Add as during the wait asked for a newer plan, which replaces this one.
-        if (mounted.current && asked === latestPlan.current) await replan(starter, as, focus, true);
+        if (!gone.current?.aborted && asked === latestPlan.current) await replan(starter, as, focus, true);
         return;
       }
       setStatus("");
@@ -232,18 +236,30 @@ export function StarterDialog({
     let sent = false;
     try {
       // An org Add writes every namespace that follows the org: confirm its reach first.
-      const ok =
-        !isOrgScope(scope) || (await confirmApplyReach("starter", sending, scope, request, gone.current, setChecking));
-      if (!mounted.current) return;
-      if (!ok) return setBusy(false);
+      const reach = isOrgScope(scope)
+        ? await confirmApplyReach("starter", scope, request, adds, gone.current, setChecking)
+        : "confirmed";
+      if (gone.current?.aborted) return;
+      if (reach !== "confirmed") {
+        setBusy(false);
+        // The ticked terms add nothing now: Loom has held them since this plan. Plan again, so
+        // the table shows them as Loom holds them. As for Add as, the table and Add go until
+        // that plan answers, so no Add is sent over the plan it replaces; the summary then takes
+        // the focus Add had.
+        if (reach === "unchanged") {
+          setPlan(null);
+          void replan(picked, addAs, true);
+        }
+        return;
+      }
       sent = true;
       setApplyError(null);
       const answer = await applyRetried(scope, request, plan.expect);
-      if (!mounted.current) return;
+      if (gone.current?.aborted) return;
       onApplied(addedWords(answer, label(picked), addAs, where));
       onClose();
     } catch (err) {
-      if (!mounted.current) return;
+      if (gone.current?.aborted) return;
       setBusy(false);
       const rows = refusedRows(err);
       if (rows?.length) {
@@ -273,7 +289,7 @@ export function StarterDialog({
   }));
   const writing = plan ? ticked(plan, off) : null;
   const refused = plan ? plan.rows.filter((r) => r.action === "refused") : [];
-  const sending = writing ? writing.rows.filter((r) => r.action === "add").length : 0;
+  const sending = writing ? adds(writing) : 0;
   const after = writing ? typesAfter(writing, NO_CHOICES) : null;
   const failure = (err: unknown, read: boolean) => {
     const s = fileBusySeconds(err);

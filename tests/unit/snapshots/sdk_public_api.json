@@ -1794,6 +1794,10 @@
               "body",
               "options"
             ],
+            "vector_search_report": [
+              "body",
+              "options"
+            ],
             "vector_search_set": [
               "body",
               "options"
@@ -1994,6 +1998,10 @@
               "options"
             ],
             "delete": [
+              "body",
+              "options"
+            ],
+            "delete_unreadable": [
               "body",
               "options"
             ],
@@ -5063,7 +5071,10 @@
               "valid_at",
               "valid_to",
               "namespace",
-              "if_record_version"
+              "if_record_version",
+              "derived_from_run",
+              "labels",
+              "derived_from_complete"
             ]
           }
         },

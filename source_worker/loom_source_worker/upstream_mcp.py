@@ -18,6 +18,7 @@ session.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any, Final, NoReturn
 
 from ._syntax import visible_ascii
@@ -117,7 +118,8 @@ def _definition(entry: Any) -> ToolDefinition:
 
 class McpSession:
     """`ToolCaller` for the server at `path` of `origin`, a path `McpSite` checked, for
-    one turn. `token` answers the bearer token each request carries; `limit` is the
+    one turn. `token` answers the bearer token each request carries, and
+    `credential_headers` are the headers each carries in its place; `limit` is the
     bound of one tool result. `spacing` says when each request starts and by when it
     ends; the requests of a tool listing or call, the ones that open the session
     included, end by the deadline it is given as well.
@@ -132,12 +134,14 @@ class McpSession:
         path: str,
         *,
         token: Token | None = None,
+        credential_headers: Mapping[str, str] | None = None,
         limit: int,
         spacing: Spacing,
         keep_refusals: bool = False,
         wire_bytes: int | None = None,
     ) -> None:
         self._origin, self._path, self._token = origin, path, token
+        self._credential_headers = credential_headers
         self._limit, self._spacing = limit, spacing
         self._keep_refusals = keep_refusals
         # The bytes its answers may still hold; None for no bound past each answer's own.
@@ -222,6 +226,7 @@ class McpSession:
                 headers=self._headers(),
                 json_body={"jsonrpc": "2.0", "method": "notifications/initialized"},
                 token=self._token,
+                credential_headers=self._credential_headers,
                 every_status=True,
             )
         if sent.status not in (200, 202, 204):
@@ -252,6 +257,7 @@ class McpSession:
                 headers=self._headers(),
                 json_body={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
                 token=self._token,
+                credential_headers=self._credential_headers,
                 feed=body.feed,
             )
         if self._wire_left is not None:

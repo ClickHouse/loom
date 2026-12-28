@@ -1,19 +1,22 @@
-"""`loom knowledge vector-search status|set`: a namespace's vector search method per
-vector class and scope, over a running server's `knowledge.vector_search_status` and
-`knowledge.vector_search_set` ops, as the token's principal.
+"""`loom knowledge vector-search status|set|report`: a namespace's vector search method
+per vector class and scope, over a running server's `knowledge.vector_search_status` and
+`knowledge.vector_search_set` ops, as the token's principal, and the vector scopes past
+their method's threshold over `knowledge.vector_search_report`.
 
 `status` prints one block per class that holds a scope, each scope on one line with its
-sentence, warnings, clusters, figures and a line per ClickHouse replica of a graph a
-search may read, then the other classes' defaults and the org's use of the memory
-budget. `set` names a method, what a documents scope reads while its graph cannot serve
-(`--fallback`), or both. It sends a dry run first and prints what the change costs, the
-fallback's share of the searches and CPU among it; only `--apply` sends the change, and
-only when the server took every field the dry run sent: a server that ignores
-`vector_class` or `scope` would set the documents method in place of the scope asked
-for, and one that ignores `fallback` would store the call without it. Behind one
-load balancer the apply can still reach such a server after another answered the dry
+sentence, warnings, clusters, figures, a line per ClickHouse replica of a graph a search
+may read and what the threshold watch last found of it; then the other classes' defaults
+and the org's use of the memory budget. `set` names a method, what a documents scope
+reads while its graph cannot serve (`--fallback`), or both. It sends a dry run first and
+prints what the change costs, the fallback's share of the searches and CPU among it; only
+`--apply` sends the change, and only when the server took every field the dry run sent:
+a server that ignores `vector_class` or `scope` would set the documents method in place
+of the scope asked for, and one that ignores `fallback` would store the call without it,
+so a dry run whose answer ignored any of them ends with the not-applied line and 1. Behind
+one load balancer the apply can still reach such a server after another answered the dry
 run, so an apply whose answer ignored either field says where the server applied the
-method instead and exits 1. With `--json` either command prints the op's answer.
+method instead and exits 1. `status --class` read by a server that ignored the class
+exits 1 the same way. With `--json` each command prints the op's answer.
 """
 
 from __future__ import annotations
@@ -24,16 +27,42 @@ import sys
 from decimal import Decimal
 from typing import Any, Final
 
-from server.cli._client import print_notes, refuse_unapplied, stored_without, unapplied
-from server.cli.knowledge_source import _call, _common
+from server.cli._client import (
+    add_client_options,
+    answered_detail,
+    connect,
+    detail_line,
+    post_op,
+    print_notes,
+    refuse_unapplied,
+    refused_for_agent,
+    stored_without,
+    unapplied,
+)
+from server.cli.knowledge_source import (
+    UNSERVED_LINE,
+    _call,
+    _common,
+    _phrase,
+    _principal,
+    no_route,
+)
 from server.core.vectors.index.classes import VECTOR_CLASSES
+from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.domain.vector_search_option import (
     MIRROR_SCOPE,
     NOTHING_TO_SET,
     REASON_DEFAULT_NOT_BUILT,
+    binding_text,
     duration_text,
+    no_recommendation,
+    percent,
     size,
 )
+
+REPORT_OP: Final = "knowledge.vector_search_report"
+# The scopes a report page holds unless `--page-size` says otherwise: the op's default.
+_PAGE_SIZE: Final[int] = VectorSearchReportInput.model_fields["page_size"].default
 
 _OP_STATUS: Final = "knowledge.vector_search_status"
 _OP_SET: Final = "knowledge.vector_search_set"
@@ -66,7 +95,6 @@ _OLDER_SERVER: Final = (
     "The server answers the status of an older release, which this command does not "
     "read; upgrade the server, or pass --json to print its answer."
 )
-_STOPPED: Final = "The server does not take {keys} yet; nothing was changed."
 # What a server that ignored the apply's class or scope set in its place.
 _SET_ELSEWHERE: Final = "the server applied the method to the {cls} class's whole namespace instead"
 _HINT: Final = "Pass --apply to set it."
@@ -121,6 +149,28 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
     p_set.add_argument("--apply", action="store_true", help="Set the method after the dry run")
     p_set.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
     p_set.set_defaults(func=_cmd_set)
+    report_help = (
+        "List the vector scopes past their method's report share, or whose graph is not "
+        f"helping their searches, ranked by their share of the scan CPU ({REPORT_OP})."
+    )
+    p_report = vsub.add_parser("report", help=report_help, description=report_help)
+    who = p_report.add_mutually_exclusive_group()
+    who.add_argument("--org", default="", help="Default: the token's org")
+    who.add_argument(
+        "--every-org", action="store_true", help="Every org's scopes; a platform admin's read"
+    )
+    _class_option(p_report, None, "Only this class's scopes")
+    p_report.add_argument(
+        "--page-size",
+        type=int,
+        default=_PAGE_SIZE,
+        help=f"Scopes a page holds, 1 to 200 (default {_PAGE_SIZE})",
+    )
+    p_report.add_argument("--cursor", default=None, help="The next_cursor of the page before")
+    p_report.add_argument("--all", action="store_true", help="Read every page")
+    p_report.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
+    add_client_options(p_report)
+    p_report.set_defaults(func=_cmd_report)
 
 
 def _class_option(p: argparse.ArgumentParser, default: str | None, text: str) -> None:
@@ -245,6 +295,35 @@ def copy_line(block: dict[str, Any]) -> str:
     )
 
 
+def threshold_line(scope: dict[str, Any]) -> list[str]:
+    """What the threshold watch last found of a scope: a line while it is past its report
+    share, or its graph is not helping; none otherwise."""
+    held = scope.get("threshold")
+    if not held:
+        return []
+    state, not_helping = held["threshold_state"], "method_not_helping" in held.get("flags", [])
+    if held.get("binding") is None or (state == "clear" and not not_helping):
+        return []
+    text = binding_text(
+        held["binding"], held["share"], held["evaluated_method"], held.get("filtered_share")
+    )
+    recommended = held.get("recommended") or []
+    if state == "clear":
+        head = f"not helping: {text}"
+    else:
+        head = (
+            f"threshold {state}{', not helping' if not_helping else ''}: {text}; projected "
+            f"p95 {held['projected_p95_ms']:,.0f} ms, {held['cpu_ms_per_search']:,.0f} ms CPU "
+            "per search"
+        )
+    if recommended:
+        return [f"{head} (recommended {', '.join(recommended)})"]
+    why = no_recommendation(
+        scope.get("scope") or "", held.get("pending_build"), held.get("graph_refused")
+    )
+    return [f"{head}. {why}"]
+
+
 def _class_block(block: dict[str, Any]) -> list[str]:
     """A class's header, its copy line and each scope's lines."""
     head = f"{block['vector_class']} (default {block['default']}"
@@ -260,7 +339,8 @@ def _class_block(block: dict[str, Any]) -> list[str]:
         table = _table_line(scope)
         replicas = [_replica_line(r) for r in scope.get("replicas") or []]
         figures = ivf_line(scope) + _figures(scope) + ([table] if table else [])
-        lines += ["    " + line for line in notes + figures + replicas]
+        figures += replicas + threshold_line(scope)
+        lines += ["    " + line for line in notes + figures]
     return lines
 
 
@@ -294,11 +374,17 @@ def status_lines(out: dict[str, Any], only: str | None = None) -> list[str]:
 
 def _cmd_status(args: argparse.Namespace) -> int:
     body = {"vector_class": args.vector_class} if args.vector_class else {}
+    # A server that ignored the class did not answer for it.
+    sent = list(body)
     if args.json:
         # With no `show`, `_call` prints the op's answer as JSON.
-        return _call(args, _OP_STATUS, body)
+        return _call(args, _OP_STATUS, body, sent=sent)
     return _call(
-        args, _OP_STATUS, body, show=lambda out: _print(status_lines(out, args.vector_class))
+        args,
+        _OP_STATUS,
+        body,
+        show=lambda out: _print(status_lines(out, args.vector_class)),
+        sent=sent,
     )
 
 
@@ -407,12 +493,11 @@ def _cmd_set(args: argparse.Namespace) -> int:
     if rc:
         return rc
     dry = answers[0]
-    ignored = sorted(set(dry.get("ignored_args") or ()) & (set(body) - {"method"}))
-    if ignored:
+    sent = [k for k in body if k != "method"]
+    if unapplied(dry, sent):
         if args.json:
             print(json.dumps(dry, indent=2, sort_keys=True))
-        print(_STOPPED.format(keys=", ".join(ignored)), file=sys.stderr)
-        return 2
+        return refuse_unapplied(dry, sent) or 1
     if not args.apply:
         if args.json:
             print(json.dumps(dry, indent=2, sort_keys=True))
@@ -426,7 +511,6 @@ def _cmd_set(args: argparse.Namespace) -> int:
     applied = answers[1]
     # Another server than the dry run's can take the apply: one a release behind sets
     # the method without the class or the scope it ignored, which is no success.
-    sent = [k for k in body if k != "method"]
     missed = unapplied(applied, sent)
     if args.json:
         print(json.dumps(applied, indent=2, sort_keys=True))
@@ -464,3 +548,140 @@ def _dry_run_text(args: argparse.Namespace, body: dict[str, Any], dry: dict[str,
     if fallback and not method:
         return [head, fallback_cost_line(fallback, cost.get("fallback_cost"))]
     return [head, *dry_run_lines(cost, fallback)]
+
+
+# --- The report ---
+
+
+def _report_state(out: dict[str, Any]) -> list[str]:
+    """The line above the report's rows, as the dashboard words it; none for a page with
+    rows that is whole."""
+    degraded = [str(d) for d in out.get("degraded") or []]
+
+    def noted(effect: str) -> bool:
+        return any(d.startswith(f"knowledge: {effect}") for d in degraded)
+
+    lines = []
+    if noted("watch_unread"):
+        lines.append("Partial: the threshold watch could not be read.")
+    elif out.get("last_pass_at") is None:
+        lines.append("Not evaluated yet: the threshold watch has not completed a pass.")
+    elif noted("watch_stale"):
+        lines.append(
+            f"Partial: the threshold watch last completed a pass at {out['last_pass_at']}."
+        )
+    if noted("restricted_unread"):
+        lines.append("Partial: the namespaces your organization restricts could not be read.")
+    if not lines and not out.get("entries"):
+        lines.append(f"No scope is past {percent(out['report_share'])}% of its threshold.")
+    return lines
+
+
+_SCOPE_WORDS = {"": "whole namespace", "mirror": "mirrored sources"}
+
+
+def _report_rows(rank: int | None, e: dict[str, Any]) -> list[str]:
+    """Three lines of one scope, the first led by its rank when it is known."""
+    where = f"{e['org']}/{e.get('label') or e['namespace']}"
+    state = e["threshold_state"]
+    if e["not_helping"]:
+        state += ", not helping"
+    text = binding_text(e["binding"], e["share"], e["serving"], e.get("filtered_share"))
+    filtered = e.get("filtered_share")
+    head = (
+        f"{'' if rank is None else f'{rank:>2}  '}{e['vector_class']}  {where}  "
+        f"{_SCOPE_WORDS.get(e['scope'], e['scope'])}  {e['configured']}→{e['serving']}  "
+        f"{state}  {text}"
+    )
+    figures = (
+        f"      scan CPU {percent(e['scan_cpu_share'])}%; projected p95 "
+        f"{e['projected_p95_ms']:,.0f} ms, {e['cpu_ms_per_search']:,.0f} ms CPU per search; "
+        f"filtered {'—' if filtered is None else f'{percent(filtered)}%'}"
+    )
+    recommended = e.get("recommended") or []
+    if not recommended:
+        why = no_recommendation(e["scope"], e.get("pending_build"), e.get("graph_refused"))
+        return [head, figures, f"      {why}"]
+    advice = f"      recommended {', '.join(recommended)}"
+    if cost := e.get("cost"):
+        minutes = max(1, round(cost["build_seconds"] / 60))
+        advice += (
+            f" ({recommended[0]}: {size(cost['memory_bytes'])} loaded, about {minutes:,} min "
+            "to build)"
+        )
+    return [head, figures, advice]
+
+
+def _show_report(
+    out: dict[str, Any], args: argparse.Namespace, org: str | None, next_cursor: str | None
+) -> None:
+    """The report as text. A page read from `--cursor` prints no rank, which counts from
+    the first page; a page with more after it ends with the command that reads the next,
+    whose cursor is bound to the org and the class, at the page size of this one."""
+    lines = _report_state(out)
+    for rank, e in enumerate(out.get("entries") or [], start=1):
+        lines += _report_rows(None if args.cursor else rank, e)
+    if next_cursor:
+        who = "--every-org" if org is None else f"--org {org}"
+        cls = f" --class {args.vector_class}" if args.vector_class else ""
+        page = f" --page-size {args.page_size}" if args.page_size != _PAGE_SIZE else ""
+        lines.append(
+            f"More scopes: rerun with {who}{cls}{page} --cursor {next_cursor}, or --all for "
+            "every page."
+        )
+    print("\n".join(lines))
+
+
+def _report_page(
+    args: argparse.Namespace, token: str, body: dict[str, Any]
+) -> dict[str, Any] | None:
+    """One page of the report, or None once the refusal is printed."""
+    status, out = post_op(args.server_url, REPORT_OP, body, token)
+    if status == 0:
+        print(f"{REPORT_OP} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
+        return None
+    if status != 200:
+        line = detail_line(status, _phrase(status), answered_detail(out))
+        print(f"{REPORT_OP} → {line}", file=sys.stderr)
+        if no_route(status, out.get("detail")):
+            print(UNSERVED_LINE.format(op=REPORT_OP), file=sys.stderr)
+        return None
+    return out
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    # Its own call: `_call` sends a namespace, which the op refuses, and makes one call.
+    org: str | None = None
+    if args.every_org:
+        token, source = connect(args)
+        if refused_for_agent(source):
+            return 2
+    else:
+        principal = _principal(args)
+        if principal is None:
+            return 2
+        token, org = principal
+    body: dict[str, Any] = {"org": org, "page_size": args.page_size}
+    if args.vector_class:
+        body["vector_class"] = args.vector_class
+    cursor, pages = args.cursor, []
+    while True:
+        out = _report_page(args, token, body | ({"cursor": cursor} if cursor else {}))
+        if out is None:
+            return 1
+        pages.append(out)
+        cursor = out.get("next_cursor")
+        if not (args.all and cursor):
+            break
+    last = pages[-1]
+    merged = {
+        "entries": [e for page in pages for e in page.get("entries") or []],
+        "last_pass_at": last.get("last_pass_at"),
+        "report_share": last.get("report_share"),
+        "degraded": sorted({str(d) for page in pages for d in page.get("degraded") or []}),
+    }
+    if args.json:
+        print(json.dumps(merged if args.all else last, indent=2, sort_keys=True))
+    else:
+        _show_report(merged, args, org, cursor)
+    return 0

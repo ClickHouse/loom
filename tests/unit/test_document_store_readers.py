@@ -120,6 +120,7 @@ READS: dict[str, frozenset[str]] = {
             "set_members",
             "shared_document_count",
             "shared_document_exists",
+            "shared_items",
             "tags_of",
             "uris_at_address_sha256",
             "written_outside",
@@ -591,6 +592,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move.handle_knowledge_move": "writer",
     # a declassify's move of a document whose label emptied, read by its head
     "knowledge.app.move.relabel": "writer",
+    # the items a source and another registration of its tenant both hold, after a turn
+    "knowledge.app.overlap._counted": "count",
     "knowledge.app.pg_serving.stale": "retirement and sync",
     "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
@@ -767,6 +770,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/ingest_run.py": "listed",
     "server/knowledge/app/legal_holds.py": "text",
     "server/knowledge/app/lexical_leg.py": "text",
+    # Names `loom.documents.access_keys` in a docstring; its statements are the access
+    # sets store's below.
+    "server/knowledge/app/mirror_access_sets.py": "text",
     "server/knowledge/app/past_time.py": "listed",
     "server/knowledge/app/pg_delivery.py": "writer",
     "server/knowledge/app/restore_reconcile.py": "listed",
@@ -793,6 +799,9 @@ TABLE_MODULES: dict[str, str] = {
     # given revision, and its text names the table for that row.
     "server/knowledge/domain/serving.py": "text",
     "server/knowledge/domain/vector_index.py": "text",
+    # A mirror's access-set audit reads its live documents' access keys to find the copy
+    # rows of one source whose set is not their document's; it serves no row.
+    "server/knowledge/store/access_sets.py": "mirror, retirement and sync",
     # `import_copies` pages the live copies one import job wrote, under the source's key
     # range of the documents table.
     "server/knowledge/store/archive_imports.py": "retirement and sync",

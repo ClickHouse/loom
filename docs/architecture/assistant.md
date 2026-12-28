@@ -1806,15 +1806,17 @@ fences included. They are whole when they all fit; otherwise each takes at most 
 share of what the shorter ones left, so a long guide never crowds out the others, and one
 over its share is cut at its last line break inside it when that keeps four fifths of it,
 else at the share, with a note after its fence saying it was cut. When the bound cannot
-hold a character of each guide, the last in that order are left out and a last line
-counts them. 0, or a bound too small to hold the heading, a fence and the note, leaves
-the guides out and reads none. Only a corpus answer reads the guides, after the catalogue
-read decides the mode, one read per namespace, all sent together. Neither the guides nor
-the catalogue change the tools, their forced arguments or any bound. A catalogue read
-that fails leaves a line saying the catalogue could not be read, and the answer runs
-outside corpus mode; a guide read that fails leaves a line under its namespace's name
-saying the guide could not be read, and the other guides render as they would. Both
-bounds are read when the answer builds its context.
+hold 200 characters of each guide with the note, or the whole of a shorter one, the last
+in that order are left out and a last line counts them, so a guide shown carries text an
+answer can use. 0, or a bound too small to hold the heading, a fence and the note,
+leaves the guides out and reads none. Only a corpus answer reads the guides, after the
+catalogue read decides the mode, in one statement for the namespaces whose guides the
+process does not keep. Neither the guides nor the catalogue change the tools, their
+forced arguments or any bound. A catalogue read that fails leaves a line saying the
+catalogue could not be read, and the answer runs outside corpus mode; a guide read that
+fails leaves a line under the name of each namespace it read saying the guide could not
+be read, and the kept guides render as they would. Both bounds are read when the answer
+builds its context.
 
 The system block is the same for every answer in the namespace while the cards, the
 guides and the declared facet fields are, so the prompt prefix the provider caches holds:
@@ -2921,15 +2923,13 @@ on one lifetime. The `bedrock` route ends the system block and the last message 
 cache point. The tools carry no marker. The `openai`, `local` and `vertex` routes send
 no marker: those providers cache a stable prefix by themselves. The provider ignores a
 prefix shorter than its model's minimum, at most 4,096 tokens. At four characters a
-token the corpus prefix is about 4,900 tokens and the default one longer, and
+token the corpus prefix is about 6,700 tokens and the default one longer, and
 `tests/unit/test_assistant_corpus.py` keeps the corpus prefix above that minimum. On
 chDB storage ([Loom Lite](loom-lite.md)) a statement cannot run as the analyst user, so
 an answer is sent no SQL tool and no SQL instruction, and the corpus prefix is about
-4,100 tokens: on a model with that minimum, a corpus answer may read no prefix another
-answer wrote, while its later turns still read the conversation its earlier turns
-cached. A route whose endpoint refuses the markers, such as a Bedrock model without
-prompt caching, fails its answers with `provider_refused` and runs with
-`assistant_prompt_cache` false, which sends none.
+5,500 tokens, also above that minimum. A route whose endpoint refuses the markers, such
+as a Bedrock model without prompt caching, fails its answers with `provider_refused`
+and runs with `assistant_prompt_cache` false, which sends none.
 
 `assistant_prompt_cache_ttl` is `5m`, the provider's default, sent as no lifetime, or
 `1h`: a write then costs twice the input rate against 1.25 times, and each read within

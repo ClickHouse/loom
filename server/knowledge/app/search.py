@@ -486,7 +486,12 @@ async def _label_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     withheld for their label (`label_scope.withheld_scope`) in `q.namespaces` and those
     its audience cut, under the request's filters whatever the state of their copies, each
     its key and distance alone (`cut_hit`), in one scan: no index, cluster or copy holds a
-    shadow's chunks. It runs as `_cut_nearest` runs, and serves none of its rows."""
+    shadow's chunks. The scan reads at full precision when the request asks for the exact
+    scan of every namespace (`q.brute_force`), as the page's and the cut's scans then do;
+    otherwise codes first where they apply, whatever each namespace's method, since one
+    statement reads the shadows of all of them: its distances are rescored at full
+    precision, so it can miss only a row past its shortlist. It runs as `_cut_nearest`
+    runs, and serves none of its rows."""
     with (
         query_step_tag("audience_count"),
         degradations.scoped(),
@@ -494,6 +499,7 @@ async def _label_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
         leg_work.search_leg(_leg(q, "knowledge_vector")),
     ):
         where, params = await _common_where(_with_cut(q), withheld=True)
+        quantized = False if q.brute_force else None
         sql = f"""
             SELECT
                 namespace,
@@ -505,7 +511,7 @@ async def _label_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
             WHERE {" AND ".join(where)}
             ORDER BY distance ASC
             LIMIT {{top_k:UInt32}}
-            {vector_search_settings(limit=int(q.top_k), table="loom.chunks")}
+            {vector_search_settings(limit=int(q.top_k), quantized=quantized, table="loom.chunks")}
         """
         rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
         return [cut_hit(r, float(r["distance"])) for r in rows]

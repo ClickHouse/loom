@@ -3060,6 +3060,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.upsert", body, **options),
         )
 
+    async def vector_search_report(
+        self, body: _ops.KnowledgeVectorSearchReportBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeVectorSearchReportOutput:
+        """`knowledge.vector_search_report`."""
+        return cast(
+            "_ops.KnowledgeVectorSearchReportOutput",
+            await self._agent.call("knowledge.vector_search_report", body, **options),
+        )
+
     async def vector_search_set(
         self, body: _ops.KnowledgeVectorSearchSetBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeVectorSearchSetOutput:
@@ -3488,6 +3497,15 @@ class MemoryOps:
         """`memory.delete`."""
         return cast(
             "_ops.MemoryDeleteOutput", await self._agent.call("memory.delete", body, **options)
+        )
+
+    async def delete_unreadable(
+        self, body: _ops.MemoryDeleteUnreadableBody | None = None, /, **options: Any
+    ) -> _ops.MemoryDeleteUnreadableOutput:
+        """`memory.delete_unreadable`."""
+        return cast(
+            "_ops.MemoryDeleteUnreadableOutput",
+            await self._agent.call("memory.delete_unreadable", body, **options),
         )
 
     async def delete_version(

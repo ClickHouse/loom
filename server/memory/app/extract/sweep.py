@@ -68,15 +68,15 @@ def slim_sweep_system_prompt(
     # The header line and its rule of '=' just above it.
     start = system_prompt.rfind("\n", 0, max(0, i - 1))
     start = system_prompt.rfind("\n", 0, start) + 1 if start > 0 else 0
-    j = system_prompt.find("EXAMPLE", i)
-    schema = system_prompt[start : j if j > 0 else len(system_prompt)].rstrip()
+    # The coding prompt has no examples. Keep the fence, categories and caller
+    # instructions after the profile, even if the caller mentions an EXAMPLE.
+    marker = f"\n\n{profile_block}" if profile_block else ""
+    before, found, after = system_prompt.partition(marker) if marker else (system_prompt, "", "")
+    j = before.find("EXAMPLE", i)
+    schema = before[start : j if j > 0 else len(before)].rstrip()
+    if found and j < 0:
+        schema += after.replace(types_block, "", 1) if types_block else after
     if profile_block:
-        # When the base prompt has no EXAMPLE after OUTPUT SCHEMA (such as the
-        # coding-session prompt), strip the profile block and anything appended
-        # after it so the density guidance appears once after the addendum.
-        k = schema.find(f"\n\n{profile_block}")
-        if k >= 0:
-            schema = schema[:k].rstrip()
         profile_suffix = f"\n{profile_block}"
     else:
         profile_suffix = ""

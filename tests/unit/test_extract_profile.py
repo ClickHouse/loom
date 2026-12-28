@@ -21,6 +21,7 @@ from server.memory.domain.extraction_policy import with_policy
 from server.memory.domain.extraction_prompts import (
     _CODING_SESSION_SYSTEM_PROMPT,
     _EXTRACTION_SYSTEM_PROMPT,
+    ExtractProfile,
     extraction_profile_block,
 )
 from server.memory.domain.prompt_fence import FENCE_NOTE
@@ -162,7 +163,6 @@ async def test_extract_from_messages_uses_setting_default_and_per_call_override(
 
 def test_slim_sweep_prompt_preserves_profile_block_once_and_orders_sections() -> None:
     compact_block = extraction_profile_block("compact", input_chars=600)
-    quality_block = extraction_profile_block("quality", input_chars=600)
     types_block = entity_types_block(
         [OfferedType(name="service", description="A deployed service", aliases=(), parent="")], []
     )
@@ -189,22 +189,6 @@ def test_slim_sweep_prompt_preserves_profile_block_once_and_orders_sections() ->
 
         with_op = with_policy(slim, "Never store secrets.")
         assert with_op.index(compact_block) < with_op.index("OPERATOR EXTRACTION POLICY")
-
-    # Coding-session prompt has no EXAMPLE after OUTPUT SCHEMA; stripping keeps
-    # the profile block once and drops trailing FENCE_NOTE from schema.
-    coding_base = _extraction_system_prompt(
-        False,
-        existing_memories=[{"memory_key": "k0", "value": "Existing fact."}],
-        namespace_categories=None,
-        custom_instructions="caller note",
-        coding_session=True,
-        extract_profile="quality",
-        input_chars=600,
-    )
-    coding_slim = slim_sweep_system_prompt(coding_base, "", profile_block=quality_block)
-    assert coding_slim.count(quality_block) == 1
-    assert FENCE_NOTE not in coding_slim
-    assert "caller note" not in coding_slim
 
     # Balanced leaves the sweep prompt unchanged.
     balanced_base = _extraction_system_prompt(
@@ -347,3 +331,22 @@ def test_deferred_extraction_queue_preserves_extract_profile() -> None:
     rebuilt = extraction_queue.rebuild_input({"payload": payload})
     assert rebuilt.extract_profile == "compact"
     assert rebuilt.defer is False
+
+
+@pytest.mark.parametrize("profile", ["compact", "quality"])
+def test_coding_sweep_keeps_the_namespace_and_caller_instructions(profile: ExtractProfile) -> None:
+    block = extraction_profile_block(profile, input_chars=600)
+    base = _extraction_system_prompt(
+        False,
+        existing_memories=[{"memory_key": "k0", "value": "Existing fact."}],
+        namespace_categories=[{"name": "release_policy", "description": "Release dates"}],
+        custom_instructions="EXAMPLE: Only store release dates.",
+        coding_session=True,
+        extract_profile=profile,
+        input_chars=600,
+    )
+    slim = slim_sweep_system_prompt(base, "", profile_block=block)
+    assert slim.count(block) == 1
+    assert FENCE_NOTE in slim
+    assert "release_policy" in slim
+    assert "Only store release dates." in slim

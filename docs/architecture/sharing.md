@@ -556,13 +556,20 @@ hidden value:
   grep line cut around its match, a title a labelled list or a declassification's dry run
   cut to its answer's bound) also masks the part of a value it begins or ends with on each
   cut side, at least three characters, as the cut can split a value in two; a whole value
-  such as a title or a tag masks only whole spellings. A person value also matches its
-  handle, an address its key. When the item's values are more than one read takes, its
-  texts read `masked` whole;
+  such as a title or a tag masks only whole spellings. Spellings that overlap in a text
+  read as one `masked`, as does the part masked on a cut side with a spelling it overlaps,
+  and the text is counted under the class of each that does not lie inside another. A
+  person value also matches its handle, an address its key. When the item's values are
+  more than one read takes, its texts read `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
+- a link's edge, in a graph and on a search hit, by the values of its two ends and of
+  every item that asserts the link, one of which stored its attributes, taken together,
+  each under the namespace that stores it: an attribute under a name hidden in any of them
+  reads `masked`, and its text is masked in one pass, so a value of one item inside a
+  longer value of another is replaced whole. A derived link's edge carries no attribute;
 - a derived link's `projected` values by the item they were read from, the link's end,
   under the namespace that stores it, wherever the path started: a field hidden there
   reads `["masked"]`. A derived link whose end's masking is not known serves no
@@ -571,7 +578,8 @@ hidden value:
   a fetch, a list's `drafts` and a draft decision's answer; a fetch that answers a
   mirrored copy serves no draft;
 - in a live leg's rows, every cell under a column or JSON key of the field's name, a list
-  as `["masked"]` there too, and each other string by the row's own hidden values;
+  as `["masked"]` there too, and each other string by the row's own hidden values, whole
+  when it holds one longer than 1,024 characters;
 - in the entity record `knowledge.get` of an `entity:` address serves, as in a live row,
   under the names the record's namespace hides: an identity attribute whose name, or the
   column of the catalogue's live operation it is read from, is the field's reads
@@ -628,8 +636,7 @@ the title of each document `governance.labelled_list` names (a listed row, a cit
 declared write) and a dry run of `governance.declassify` lists, the knowledge entries of a
 stack (`memory.stack`, and a context pack's), the passages a run's reliance record serves
 (`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own
-item, an edge by the item the hit's links were read from and by each item that asserts
-it), and the live broker mask.
+item, an edge as a graph's), and the live broker mask.
 A stored live result is masked again on each page read, under the namespace each row is
 filed under, so a class revoked since the call that stored it is honoured. A synthesis
 masks each chunk, and the line a demoting mark leads a section with, before a model reads

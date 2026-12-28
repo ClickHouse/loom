@@ -55,6 +55,7 @@ from server.memory.domain.memory_stage import MemoryStage
 from server.memory.domain.protection import REASON
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.set_chunk_session import SetChunks
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -81,7 +82,7 @@ class _AppendBatchEntry(BaseModel):
         return caller_trace(v)
 
 
-class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
+class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
     """Append distinct episodic occurrences atomically on the Postgres authority.
 
     Every key must be fresh. Equal values remain separate occurrences. A refused
@@ -673,6 +674,10 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # Not on the wire: the entry's row states its facts (`bulk_set._mark_stated_facts`);
     # its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)
+    # Not on the wire: what the chunk step did, or on a dry run would do, with the value
+    # of the row the entry stores (`set_chunks.planned`, `SetChunks.stored`), for an entry
+    # written alone or of a call that asks for long values' chunks (`handle_memory_bulk_set`).
+    _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
 
 
 # The verdicts of an entry refused for its label (version 0): the reason a write of it

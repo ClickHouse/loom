@@ -95,6 +95,7 @@ from tests.integration._older_notes import lapsed_removal, make_older
 from tests.integration._payloads import _post, _Seed, _synth_payload, unsent
 from tests.integration._proven import held_sources as held_sources  # the fixture
 from tests.integration._resources import (
+    as_person,
     decided_nothing_for_a_writer,
     grant_rows,
     in_postgres,
@@ -342,6 +343,7 @@ _UNPROBED_READS: dict[str, str] = {
 _REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
     "connection.list": "a person's own connected accounts: it checks no namespace",
     "namespace.list": "asks for org_admin, which no entry of a role map holds",
+    "knowledge.vector_search_report": "asks for org_admin, which no entry of a role map holds",
     "grants.accept_invite": "an invitation is accepted on a person's own token",
     "code.repo.add": "adding a repository is closed to a token scoped to namespaces",
     "code.repo.remote_branches": "the read that prepares code.repo.add",
@@ -3066,6 +3068,36 @@ def test_coverage_names_only_namespaces_the_caller_reads(
         assert named <= readable, f"{op} names {sorted(named - readable)}"
         assert seed.ns_a not in json.dumps(coverage), op
         assert not seed.leaked(r.text), f"{op}: {seed.leaked(r.text)}"
+
+
+async def test_an_already_registered_warning_names_no_namespace_its_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the warning an add answers for an upstream other sources already read
+    names a namespace the caller does not read. Two central sources of one tenant, one in
+    the namespace the caller's token names and one in a namespace it does not: the warning
+    names the first and only counts the second, which appears nowhere in it."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.knowledge.app import source_covering
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as source_store
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    org = unique_org("leak-registered")
+    tenant = f"notion:ws-{uuid.uuid4().hex[:8]}"
+    mine, hidden = f"reg-{uuid.uuid4().hex[:8]}", f"reg-hidden-{uuid.uuid4().hex[:8]}"
+    async with _in_process.stores():
+        for ns in (mine, hidden):
+            src = KnowledgeSource(org, ns, "wiki", "notion", str(uuid.uuid4()), tenant_key=tenant)
+            await source_store.insert_source(src)
+        with as_person("leak-reader", org, mine):
+            warning = await source_covering.warning_for(org, tenant)
+    assert warning is not None and warning.code == "already_registered"
+    assert [(r.namespace, r.name) for r in warning.registrations] == [(mine, "wiki")]
+    assert warning.hidden == 1
+    assert hidden not in warning.model_dump_json()
 
 
 def test_a_default_answer_set_names_no_namespace_its_reader_cannot_read(
@@ -22133,6 +22165,54 @@ async def test_a_parked_page_withholds_a_namespace_its_caller_lost_and_serves_th
     assert "tideline" not in json.dumps(page)
 
 
+async def test_a_parked_page_names_only_the_namespaces_its_caller_reads_when_it_is_served(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A page names only namespaces its caller reads when the page is served. The first
+    answer's memory leg names a namespace it left unread, and the caller's grant there is
+    revoked before the page is read. Fails when that page names the namespace, in a leg
+    or in its summary; or when it lists the leg with another state or reason, reads
+    complete, or serves other hits of the first namespace than before."""
+    from tests.integration import test_parked_pages as pages
+    from tests.integration import test_search_page_coverage as staged
+
+    org, tag = unique_org("leak-parked-names"), uuid.uuid4().hex[:6]
+    first, later, reader = f"first-{tag}", f"later-{tag}", f"reader-{tag}"
+    admin = mint_test_token(
+        org=org, namespaces=[first, later], roles=["admin", "writer"], subject="owner@loom.test"
+    )
+    await staged._seed(control_plane_url, mint_test_token, org, first, later)
+    grant = {"org": org, "namespace": later, "subject": reader}
+    asked = staged._question(org, first)
+    token = staged._scoped_token(org, first, later, subject=reader)
+    async with (
+        pages._client(control_plane_url, admin) as owner,
+        pages._client(control_plane_url, token) as http,
+    ):
+        # The token's claim on a namespace lasts as long as its subject's grant there.
+        await pages._post(owner, "grants.create", {**grant, "role": "viewer"})
+        full = await staged._stopped(http, asked)
+        unread = ("partial", "tier_stop", [later])
+        assert staged._unread(full) == unread
+        cut = await staged._cut_after_one(http, asked, full)
+        before = await pages._rest(http, "search.query", cut)
+        assert staged._unread(before) == unread
+
+        async def refused() -> bool:
+            alone = {**asked, "namespace": later, "namespace_scope": "this"}
+            return (await http.post("/v1/search.query", json=alone)).status_code == 403
+
+        await pages._post(owner, "grants.revoke", grant)
+        await eventually(refused, max_wait=30, description="the revoke is read")
+        page = await pages._rest(http, "search.query", cut)
+    assert "abstain_code" not in page
+    assert staged._unread(page) == ("partial", "tier_stop", None), page["coverage"]
+    assert page["coverage"]["complete"] is False
+    assert later not in json.dumps(page)
+    kept = [key for key in staged._keys(before) if key.startswith(f"note-{first}-")]
+    assert kept and staged._keys(page) == kept
+
+
 async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller_reads(
     control_plane_url: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -24590,6 +24670,326 @@ def test_a_declassification_s_audit_row_names_only_the_dropped_namespaces_its_re
     assert rows("audit.list", alone.json()) == [none]
 
 
+def test_a_restore_names_where_its_snapshot_was_taken_only_to_a_reader_of_that_namespace(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A restore is audited under its target by two `namespace.restore` rows: the one the
+    restore writes for what it stored, which names where the snapshot was taken
+    (`source_org`, `source_namespace`), and the op's own, which keeps the snapshot's id
+    and counts and names no namespace but the target. A viewer and an admin of the target
+    who do not read the source get the first with `source_namespace` blank: by
+    `audit.list`, `erasure.export` and the audit tail of `namespace.snapshot` alike, with
+    the source's name nowhere in an answer, the description of the namespace the restore
+    made included. The control: the org admin, who reads both, gets the row as stored
+    from each of the three, and lists no `namespace.restore` row outside the target."""
+    event = "namespace.restore"
+    org, tag = unique_org("restore-audit"), uuid.uuid4().hex[:6]
+    src, dst = f"board-{tag}", f"team-{tag}"
+    boss_subject = f"boss-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    body = {"org": org, "namespace": src, "owner_email": boss_subject}
+    r = _post(control_plane_url, boss, "namespace.register", body)
+    assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    kept = {"org": org, "namespace": src, "agent": "clerk", "memory_key": "minutes"}
+    r = _past_own_pace(control_plane_url, boss, "memory.set", {**kept, "value": "Quorum is five."})
+    assert r.status_code == 200, r.text[:300]
+    taken: list[httpx.Response] = []
+
+    def snapshot_holds_it() -> bool:
+        call = {"org": org, "namespace": src, "include_audit_tail_n": 0}
+        taken.append(_past_own_pace(control_plane_url, boss, "namespace.snapshot", call))
+        return taken[-1].status_code == 200 and taken[-1].json()["memory_count"] >= 1
+
+    wait_until(snapshot_holds_it, max_wait=30, interval=0.5, description="a snapshot of the row")
+    payload = taken[-1].json()
+    restore = {"org": org, "target_namespace": dst, "payload": payload}
+    restored = _past_own_pace(control_plane_url, boss, event, restore)
+    assert restored.status_code == 200 and restored.json()["restored"] is True, restored.text[:300]
+    acl_change_adopted()
+
+    bodies = {
+        "audit.list": {"org": org, "namespace": dst, "event_type": event, "limit": 10},
+        "erasure.export": {
+            "org": org,
+            "scope_type": "namespace",
+            "scope_value": dst,
+            "requester": "ops@example.com",
+        },
+        "namespace.snapshot": {"org": org, "namespace": dst},
+    }
+
+    def rows(op: str, answer: dict[str, Any]) -> list[dict[str, Any]]:
+        """The subjects of the restore's rows in `op`'s answer."""
+        if op == "erasure.export":
+            answer = answer["audit_log"]
+        listed = answer["audit_tail" if op == "namespace.snapshot" else "rows"]
+        field = "subject_json" if op == "namespace.snapshot" else "subject"
+        return [json.loads(r[field]) for r in listed if r["event_type"] == event]
+
+    def answered(op: str, token: str, who: str) -> httpx.Response:
+        """`op`'s 200 to `token` that holds both rows, which land after the restore answers."""
+        got: list[httpx.Response] = []
+
+        def landed() -> bool:
+            got.append(_past_own_pace(control_plane_url, token, op, bodies[op]))
+            return got[-1].status_code == 200 and len(rows(op, got[-1].json())) == 2
+
+        wait_until(landed, max_wait=30, interval=0.5, description=f"{who} reads them by {op}")
+        return got[-1]
+
+    def split(op: str, answer: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        """(the row of what the restore stored, the op's own row)."""
+        [stored] = [s for s in rows(op, answer) if "counts" in s]
+        [own] = [s for s in rows(op, answer) if "counts" not in s]
+        return stored, own
+
+    lacking = {
+        "viewer": person(f"val-{tag}@example.com", [dst], "viewer"),
+        "admin": person(f"ana-{tag}@example.com", [dst], "admin"),
+    }
+    for op in bodies:
+        # The positive control: the restore is audited, with where the snapshot was taken.
+        stored, own = split(op, answered(op, boss, "the org admin").json())
+        assert (stored["source_org"], stored["source_namespace"]) == (org, src), (op, stored)
+        assert stored["snapshot_id"] == payload["snapshot_id"], (op, stored)
+        # The op's own row names the target alone, to every reader.
+        assert own["target_namespace"] == dst and src not in json.dumps(own), (op, own)
+        assert own["payload"]["snapshot_id"] == payload["snapshot_id"], (op, own)
+        # `audit.list` admits a viewer of the target; an export and a snapshot are its admin's.
+        for who in ("viewer", "admin") if op == "audit.list" else ("admin",):
+            r = answered(op, lacking[who], f"the {who} of the target")
+            assert src not in r.text, (op, who, r.text[:300])
+            assert split(op, r.json()) == ({**stored, "source_namespace": ""}, own), (op, who)
+    # The namespace the restore made says it was restored, and not from where.
+    made = _past_own_pace(
+        control_plane_url, lacking["viewer"], "namespace.get", {"org": org, "namespace": dst}
+    )
+    assert made.status_code == 200 and made.json()["found"] is True, made.text[:300]
+    assert made.json()["description"] == "Restored from a snapshot", made.text[:300]
+    assert src not in made.text, made.text[:300]
+    # Every row of the restore is filed under its target: the org admin's read of the whole
+    # org lists none under another namespace.
+    whole = _past_own_pace(
+        control_plane_url, boss, "audit.list", {"org": org, "event_type": event, "limit": 50}
+    )
+    assert whole.status_code == 200, whole.text[:300]
+    assert [row["namespace"] for row in whole.json()["rows"]] == [dst, dst], whole.text[:600]
+
+
+def test_a_forked_procedure_names_its_original_s_namespace_only_to_a_reader_of_it(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A fork copies a procedure of one namespace into another. The copy's stored value,
+    which every memory read of the target serves, keeps the original's revision and
+    digest and not its org, namespace or key; the fork's answer carries them for its
+    caller, who read the original. The fork's audit row and ledger row are filed under
+    the target and keep the original's namespace (`from_namespace`): a viewer and an
+    admin of the target who do not read the original get it blank, by `audit.list`,
+    `erasure.export` and the audit tail of `namespace.snapshot`, with the ledger row's
+    digest of the call's arguments blank beside it and the original's namespace nowhere
+    in an answer. The control: the org admin, who reads both, gets the rows as stored."""
+    event = "procedure.fork"
+    org, tag = unique_org("fork-audit"), uuid.uuid4().hex[:6]
+    lib, team_ns = f"library-{tag}", f"squad-{tag}"
+    boss_subject = f"boss-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    for namespace in (lib, team_ns):
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
+        r = _post(control_plane_url, boss, "namespace.register", body)
+        assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    proven = {
+        "org": org,
+        "namespace": lib,
+        "name": f"rollout {tag}",
+        "situation": "A service is ready to ship.",
+        "steps": ["Build the image.", "Shift the traffic."],
+    }
+    added = _past_own_pace(control_plane_url, boss, "procedure.add", proven)
+    assert added.status_code == 200, added.text[:300]
+    key = added.json()["memory_key"]
+    sent = {
+        "org": org,
+        "namespace": team_ns,
+        "from_namespace": lib,
+        "memory_key": key,
+        "reason": "adopted",
+    }
+    forked: list[httpx.Response] = []
+
+    def copied() -> bool:
+        # The original is read after its write lands.
+        forked.append(_past_own_pace(control_plane_url, boss, event, sent))
+        return forked[-1].status_code == 200
+
+    wait_until(copied, max_wait=30, interval=0.5, description="the fork reads the original")
+    lineage = forked[-1].json()["forked_from"]
+    # The caller read the original: its answer says where it is.
+    assert (lineage["org"], lineage["namespace"], lineage["memory_key"]) == (org, lib, key)
+    copy_key = forked[-1].json()["memory_key"]
+
+    lacking = {
+        "viewer": person(f"val-{tag}@example.com", [team_ns], "viewer"),
+        "admin": person(f"ana-{tag}@example.com", [team_ns], "admin"),
+    }
+    held: list[httpx.Response] = []
+
+    def served() -> bool:
+        call = {"org": org, "namespace": team_ns, "memory_key": copy_key}
+        held.append(_past_own_pace(control_plane_url, lacking["viewer"], "memory.get", call))
+        return held[-1].status_code == 200 and held[-1].json().get("found") is True
+
+    wait_until(served, max_wait=30, interval=0.5, description="the copy is served")
+    assert lib not in held[-1].text, held[-1].text[:600]
+    value = held[-1].json()["value"]
+    kept = (json.loads(value) if isinstance(value, str) else value)["forked_from"]
+    assert not {"org", "namespace", "memory_key"} & set(kept), kept
+    assert (kept["revision"], kept["digest"]) == (lineage["revision"], lineage["digest"]), kept
+
+    bodies = {
+        "audit.list": {"org": org, "namespace": team_ns, "event_type": event, "limit": 10},
+        "erasure.export": {
+            "org": org,
+            "scope_type": "namespace",
+            "scope_value": team_ns,
+            "requester": "ops@example.com",
+        },
+        "namespace.snapshot": {"org": org, "namespace": team_ns},
+    }
+
+    def rows(op: str, answer: dict[str, Any]) -> list[dict[str, Any]]:
+        """The subjects of the fork's audit rows in `op`'s answer."""
+        if op == "erasure.export":
+            answer = answer["audit_log"]
+        listed = answer["audit_tail" if op == "namespace.snapshot" else "rows"]
+        field = "subject_json" if op == "namespace.snapshot" else "subject"
+        return [json.loads(r[field]) for r in listed if r["event_type"] == event]
+
+    def ledger(answer: dict[str, Any]) -> list[dict[str, Any]]:
+        """The arguments of the fork's ledger rows in an export."""
+        return [r["args"] for r in answer["agent_events"]["rows"] if r["operation"] == event]
+
+    def answered(op: str, token: str, who: str) -> httpx.Response:
+        """`op`'s 200 to `token` that holds the fork's rows, which land after it answers."""
+        got: list[httpx.Response] = []
+
+        def landed() -> bool:
+            got.append(_past_own_pace(control_plane_url, token, op, bodies[op]))
+            if got[-1].status_code != 200 or len(rows(op, got[-1].json())) != 1:
+                return False
+            return op != "erasure.export" or len(ledger(got[-1].json())) == 1
+
+        wait_until(landed, max_wait=30, interval=0.5, description=f"{who} reads it by {op}")
+        return got[-1]
+
+    for op in bodies:
+        # The positive control: the fork is audited, with the namespace of the original.
+        whole = answered(op, boss, "the org admin")
+        [stored] = rows(op, whole.json())
+        assert (stored["from_namespace"], stored["memory_key"]) == (lib, key), (op, stored)
+        if op == "erasure.export":
+            [args] = ledger(whole.json())
+            assert args["from_namespace"] == lib and args["_sha256"], (op, args)
+        # `audit.list` admits a viewer of the target; an export and a snapshot are its admin's.
+        for who in ("viewer", "admin") if op == "audit.list" else ("admin",):
+            r = answered(op, lacking[who], f"the {who} of the target")
+            assert lib not in r.text, (op, who, r.text[:600])
+            assert rows(op, r.json()) == [{**stored, "from_namespace": ""}], (op, who)
+            if op == "erasure.export":
+                [cut] = ledger(r.json())
+                assert (cut["from_namespace"], cut["_sha256"]) == ("", ""), (op, cut)
+                assert cut["memory_key"] == key, (op, cut)
+
+
+def test_a_minted_token_s_audit_row_names_only_the_namespaces_its_reader_s_org_read_shows(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A token mint is audited by a `token.minted` row that lists the namespaces the token
+    holds and, for a token scoped to namespaces, its role on each (`ns_roles`). A mint on
+    more than one namespace files the row under `-`, which an org admin reads with the
+    rest of the org. An org admin who holds no grant on a restricted namespace the token
+    holds gets the row with that namespace counted (`namespaces_hidden`,
+    `ns_roles_hidden`) and named nowhere in the answer, and no `row_hash` beside it. The
+    control: the org admin who holds the grant gets the row as stored, with its hash."""
+    event = "token.minted"
+    org, tag = unique_org("mint-audit"), uuid.uuid4().hex[:6]
+    desk, vault = f"desk-{tag}", f"file-{tag}"
+    boss_subject, vera_subject = f"boss-{tag}@example.com", f"vera-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    vera = person(vera_subject, [desk, vault], "org_admin", "admin", "writer")
+    # Before the org's first call: the server reads which namespaces are restricted when
+    # a call first needs it, and keeps that answer for a while.
+    _restricted(org, vault, vera_subject)
+    body = {"org": org, "namespace": desk, "owner_email": vera_subject}
+    r = _post(control_plane_url, vera, "namespace.register", body)
+    assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    held = {desk: "viewer", vault: "viewer"}
+    mint = {"name": f"bot-{tag}", "org": org, "ns_roles": held}
+    minted = _post(control_plane_url, vera, "admin/token.mint", mint)
+    assert minted.status_code == 200, minted.text[:300]
+
+    def listed(token: str, who: str) -> tuple[httpx.Response, dict[str, Any]]:
+        """`token`'s read of the org's mint rows, once it holds the row, which lands after
+        the mint answers; the answer and the row."""
+        got: list[httpx.Response] = []
+        call = {"org": org, "event_type": event, "limit": 10}
+
+        def landed() -> bool:
+            got.append(_past_own_pace(control_plane_url, token, "audit.list", call))
+            return got[-1].status_code == 200 and len(got[-1].json()["rows"]) == 1
+
+        wait_until(landed, max_wait=30, interval=0.5, description=f"{who} lists the mint")
+        return got[-1], got[-1].json()["rows"][0]
+
+    # The positive control: the mint is audited under `-`, with both namespaces.
+    _, whole = listed(vera, "the org admin who holds the grant")
+    stored = json.loads(whole["subject"])
+    assert whole["namespace"] == "-" and whole["row_hash"], whole
+    assert sorted(stored["namespaces"]) == [desk, vault] and stored["ns_roles"] == held, stored
+    answer, row = listed(boss, "the org admin who holds no grant")
+    assert vault not in answer.text, answer.text[:600]
+    assert json.loads(row["subject"]) == {
+        **stored,
+        "namespaces": [desk],
+        "namespaces_hidden": 1,
+        "ns_roles": {desk: "viewer"},
+        "ns_roles_hidden": 1,
+    }
+    assert row["row_hash"] == "", row
+
+
 @pytest.mark.usefixtures("unhurried")
 @pytest.mark.parametrize("read", list(PRIVATE_NOTE_READS))
 async def test_a_private_note_reaches_no_other_reader_of_the_team_it_is_about(
@@ -26894,6 +27294,7 @@ def test_knowledge_links_confirm_out_of_reach_answers_as_missing(
         ns_a,
         schema_name="finding",
         fields=values,
+        labels=[],  # a bot's record from outside Loom, from a token that read nothing
     )
     assert written.status_code == 200, written.text[:300]
     finding = written.json()["finding"]
@@ -27564,7 +27965,7 @@ async def test_content_namespaces_of_two_orgs_never_resolve_across(
         mine = {(e.org_id, e.ns_id) for e in served.placed.values()}
         assert mine == {(placed[org, n].org_id, placed[org, n].ns_id) for n in ("team", "notes")}
         theirs = [placed[other, n] for n in ("team", "notes")]
-        client = await content_directory.client(shard)
+        client = await content_directory.search_client(shard)
         assert not await content_placement.rows(
             client, placed[org, "team"].org_id, [e.ns_id for e in theirs]
         )
@@ -27574,7 +27975,7 @@ async def test_content_namespaces_of_two_orgs_never_resolve_across(
         dict((await content_directory.resolve(unique_org("leak-content-c"), ["team"])).placed) == {}
     )
     # Org A deleted: its rows on the shard are `dropped`, ids only.
-    client = await content_directory.client(shard)
+    client = await content_directory.writer_client(shard)
     gone = [
         content_placement.Placed(e.org_id, e.ns_id, e.generation + 1, "dropped", 0, "", "")
         for (org, _), e in placed.items()
@@ -27633,7 +28034,7 @@ async def test_content_ids_from_two_cells_or_a_rewound_sequence_never_meet(
             mine.org_id,
             mine.ns_id,
         )
-        client = await content_directory.client(shard)
+        client = await content_directory.search_client(shard)
         assert not await content_placement.rows(client, mine.org_id, [theirs.ns_id])
     # This cell's sequences rewound below what the shard holds.
     after = await sequences()
@@ -27662,7 +28063,7 @@ async def test_a_content_move_target_holding_another_orgs_ids_is_refused(
 
     entry = await _content_place(unique_org("leak-move"), "team", content_shards.pooled[0])
     target = content_shards.pooled[1]
-    client = await content_directory.client(target)
+    client = await content_directory.writer_client(target)
     for org, cell in (("someone-else", 0), (entry.org, 9)):
         foreign = content_placement.Placed(
             entry.org_id, entry.ns_id, 5, "active", cell, org, entry.namespace
@@ -28129,7 +28530,7 @@ async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
     for org, names in ((a, ("team", "private")), (b, ("team",))):
         async with pg.transaction() as conn:
             made[org] = await source_keys.writer_keys(conn, org, [(n, cs.DIRECT) for n in names])
-    client = await content_directory.client(shard)
+    client = await content_directory.writer_client(shard)
     sealed = {}
     for org in (a, b):
         key_no, key = made[org][("team", cs.DIRECT)]
@@ -28175,7 +28576,7 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     from tests.integration import _content_documents as documents
 
     shard = content_shards.pooled[0]
-    c = await content_directory.client(shard)
+    c = await content_directory.writer_client(shard)
     spaces = []
     for label in ("leak-terms-a", "leak-terms-b"):
         org = unique_org(label)
@@ -28297,7 +28698,7 @@ async def test_a_content_namespace_reads_only_its_own_orgs_segments(
         async with pg.transaction() as conn:
             made = await source_keys.writer_keys(conn, org, [("team", cs.DIRECT)])
         keys[org] = made[("team", cs.DIRECT)]
-    client = await content_directory.client(shard)
+    client = await content_directory.writer_client(shard)
     text = "The board approved the merger. It closes once the regulator signs off."
     for org in (a, b):
         await _content_text(client, entries[org], _SEAL_VERSION, keys[org], text)

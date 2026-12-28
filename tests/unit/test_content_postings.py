@@ -651,7 +651,7 @@ class Recount:
         ):
             monkeypatch.setattr(store, name, getattr(self, name))
         monkeypatch.setattr(content_recount.content_placement, "rows", self.rows)
-        monkeypatch.setattr(content_recount.content_directory, "client", self.client)
+        monkeypatch.setattr(content_recount.content_directory, "writer_client", self.client)
         monkeypatch.setattr(content_recount.org_registry, "work_refused", self.refused)
         monkeypatch.setattr(content_recount.org_registry, "takes_work", lambda org, r: True)
         # The fake clock is the pass's too, so its time left runs down with the reads.

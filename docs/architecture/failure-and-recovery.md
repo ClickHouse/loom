@@ -1356,7 +1356,12 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   (`loom.search.pool_slots_held`), and
   [`LoomSearchScanPoolHeld`](../operations/alerts.md#loomsearchscanpoolheld) fires while 80%
   of the pool stays held; the cell's figures are in [cell
-  administration](../operations/cell-administration.md#size-a-cells-search-scan-slots).
+  administration](../operations/cell-administration.md#size-a-cells-search-scan-slots). A
+  memory search's recall-credit closer read counts on the claim of the search that starts
+  it. Searches by the same consumer in the org that miss the process's closer cache while
+  that read runs share its answer and send no closer read or claim of their own; each is
+  served `not_credited (no_closer)`, not 429 or 503, when that claim is refused or
+  unanswered (`recall_credit.consumer_closed_loop`).
 - **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one namespace
   (default 1,000,000, the first ceiling the [scale
   measurements](../benchmarks/results.md#memory-at-scale) extrapolate for one read scope,
@@ -1779,14 +1784,14 @@ The gate passes on zero violations of these checks:
   differently is read again, up to three reads, and only a difference that stays fails.
 - **No cold scanned read** (`content` only). No search statement on a content shard reads a
   byte of a scanned table (`vector_codes`, `vector_centres`) from the object store, loads a
-  mark or a primary index, or misses the mark cache, outside the windows in which a member
-  may read a scanned part cold: the member that takes the inserts after an unplanned switch,
-  and a search-only member's new part before the writer's warm read reaches it or its merged
-  or mutated part before its warmer fetches it. A keyed table's data file may be read from
-  the object store. The gate reads each statement's source reads from the shard's filesystem
-  cache log, joined to `system.remote_data_paths` for their table and file
-  (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window records
-  it, and a cold read inside it is reported, not gated.
+  mark or a primary index, or misses the mark cache, outside the windows in which its
+  warehouse's search service may read a scanned part cold: a part the writer service
+  inserted, merged or mutated, which the search service loads when a query first reads it
+  ([warehouse services](content-directory.md#warehouse-services)). A keyed table's data file
+  may be read from the object store. The gate reads each statement's source reads from the
+  shard's filesystem cache log, joined to `system.remote_data_paths` for their table and
+  file (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window
+  records it, and a cold read inside it is reported, not gated.
 - A statement released under a workers-lease term that ended changes no row, and no guarded
   insert (a publication insert, or under ClickHouse-only a leased one) that started after its
   deadline writes one.

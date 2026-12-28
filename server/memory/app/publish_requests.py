@@ -39,7 +39,7 @@ from dataclasses import replace
 from typing import Any, Final, cast
 
 import server.memory.store as memory_repo
-from server.auth import machines, namespace_labels, sharing
+from server.auth import fail_closed, machines, namespace_labels, sharing
 from server.auth.context import current_auth
 from server.auth.namespace_labels import OpenRequest
 from server.core import audit_label, ch, grant_cache, label_scope, naming, request_work
@@ -170,7 +170,7 @@ async def still_holds(org: str, request: OpenRequest) -> bool:
     `request`: writer on its target, the declassify role on each item's collection, a
     place on every item's list with sources that allow disclosure (`disclosure.
     may_disclose`), and a place on every entry of the row's label but the kept one. False
-    when a fact cannot be read."""
+    when a fact cannot be read, which marks the reply the server's."""
     try:
         if not await disclosure.writes_target(org, request.target):
             return False
@@ -184,6 +184,8 @@ async def still_holds(org: str, request: OpenRequest) -> bool:
         return await namespace_labels.entries_admitted(org, others)
     except Exception as e:  # noqa: BLE001 — a holder whose place cannot be read is not one
         log.info("publication request check unread: %s", type(e).__name__)
+        # A row hidden because the check could not be made is the server's answer.
+        fail_closed.note_answered_unverified()
         return False
 
 
@@ -555,14 +557,16 @@ async def handle_publish_decline(input: MemoryPublishDeclineInput) -> MemoryPubl
     """`memory.publish_decline`: an open request naming the caller, which it still passes
     the test of, is declined; any other is answered as for a missing request. Any call but
     the holder's own (`_own_call`) is refused 403 before anything is read: the answer is the
-    person's, as the request is."""
+    person's, as the request is. The request is read before the requests naming the caller,
+    which read as none while their store does not answer (`namespace_labels.requested`): a
+    decline of a request that cannot be read fails, and is not answered as for a missing
+    one. Both are read for every id, so what a decline reads does not tell one id from
+    another."""
     if not _own_call():
         raise AuthInsufficientError(DECLINE_OWN_CALL_TEXT, reason="person_only")
-    named = {r.request_id for r in await named_requests(input.org)}
-    if input.request_id not in named:
-        return MemoryPublishDeclineOutput(declined=False)
     request = await store.by_id(input.org, input.request_id)
-    if request is None or request.state != store.OPEN:
+    named = {r.request_id for r in await named_requests(input.org)}
+    if request is None or request.state != store.OPEN or request.request_id not in named:
         return MemoryPublishDeclineOutput(declined=False)
     await _close(input.org, {request.request_id: store.DECLINED})
     return MemoryPublishDeclineOutput(declined=True)

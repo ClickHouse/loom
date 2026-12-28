@@ -23,6 +23,7 @@ from server.core.event_source import ALL_EVENTS
 from server.core.leg_work import SEARCH_LEGS
 from server.core.naming import mirror_name_sql, not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
+from server.core.vectors.index import budget as vector_budget
 from server.core.vectors.index import warm
 from server.core.vectors.index.classes import VECTOR_CLASSES, graph_tables
 from server.observability import integrity_census
@@ -1097,13 +1098,25 @@ GROUP BY table
 
 def _probe_vector_parts() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """The active parts of every graph table of every vector class, a table with none at
-    0, and the part budget."""
+    0, and the part budget of each table ClickHouse names, from its max_parts_in_total
+    as the build reads it (`budget.limit_of`, `budget.budget_of` in
+    `server/core/vectors/index/budget.py`)."""
     client = _probe_client()
-    rows = client.query(_VECTOR_PARTS_SQL, parameters={"tables": list(_GRAPH_TABLES)})
+    tables = {"tables": list(_GRAPH_TABLES)}
+    rows = client.query(_VECTOR_PARTS_SQL, parameters=tables)
     found = {str(t): float(n) for t, n in rows.result_rows}
+    limits = client.query(vector_budget.MAX_PARTS_OF, parameters=tables)
+    budgets = {
+        str(table): vector_budget.budget_of(
+            vector_budget.limit_of(str(engine), str(own), int(plain), int(replicated))
+        )
+        for table, engine, own, plain, replicated in limits.result_rows
+    }
     return {
         "vector_parts": [(found.get(t, 0.0), {"table": t}) for t in _GRAPH_TABLES],
-        "vector_part_budget": [(float(settings.vector_index_part_budget), {})],
+        "vector_part_budget": [
+            (float(budgets[t]), {"table": t}) for t in _GRAPH_TABLES if t in budgets
+        ],
     }
 
 

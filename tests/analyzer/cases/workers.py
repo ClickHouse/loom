@@ -890,6 +890,23 @@ async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reemit_embedding_rows_for_keys([(key, {"expires_at": None})], ch=ch)
 
 
+async def _vector_method_watch(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The vector method threshold watch's reads: the scope sizes of every vector base
+    table, the rows and parts of every graph table, the ledger's vector legs and conflict
+    check p95, and the threshold and not-helping slots of every org, of one org and of one
+    namespace."""
+    from server.core.vectors.index.classes import VECTOR_CLASSES
+    from server.knowledge.store import vector_method_watch as store
+
+    await store.scope_rows(model="m", ch=ch)
+    await store.graph_rows(ch=ch)
+    await store.ledger_legs(window_s=3600, ch=ch)
+    await store.conflict_p95(window_s=3600, ch=ch)
+    await store.report_slots(ch=ch)
+    await store.report_slots(ORG, ch=ch)
+    await store.namespace_slots(ORG, NS, VECTOR_CLASSES, ch=ch)
+
+
 async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A kind's record retired with its writer's row and a decision's superseded once none
     of its rows stands (under Postgres a reconcile's, against the writers whose heads the
@@ -1269,6 +1286,21 @@ async def _transfer_ledger(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await steps_ledgers._end_ledger_transfers(["t"], ch)
 
 
+async def _label_item_upkeep(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The label item upkeep's reads: the orgs, a page of item-carrying label sets after a
+    key, the stored states of a page, a page of the stored gone sets after a key, a shadow's
+    gone sets, and the heads that carry them."""
+    from server.memory.store import label_item_upkeep as store
+
+    shadow = f"{NS}~derived"
+    await store.orgs(refused=[ORG])
+    await store.carried_sets(ORG, (shadow, 7), store.PAGE)
+    await store.states(ORG, [(shadow, 7), (shadow, 9)])
+    await store.stored_gone(ORG, (shadow, 7), store.STORED_MAX)
+    await store.gone_in(ORG, shadow)
+    await store.rows_carrying(ORG, shadow, [7, 9])
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1392,6 +1424,12 @@ def cases() -> list[Case]:
             _vector_retirement,
             {"bare": (False, True)},
         ),
+        Case(
+            "workers.vector_method_watch",
+            "server.knowledge.store.vector_method_watch",
+            _vector_method_watch,
+            {},
+        ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
         Case(
@@ -1425,6 +1463,12 @@ def cases() -> list[Case]:
         Case("boot.moved_away", "server.core.moved_away", _moved_away, {}),
         Case("deployment_status", "server.core.absorbs_here", _deployment_status, {}),
         Case("transfer_ledger", "server.identity.store.instance_transfers", _transfer_ledger, {}),
+        Case(
+            "workers.label_item_upkeep",
+            "server.memory.store.label_item_upkeep",
+            _label_item_upkeep,
+            {},
+        ),
         Case("workers.period_keys", "server.memory.app.period_digest", _period_keys, {}),
         Case(
             "workers.observe_extract",

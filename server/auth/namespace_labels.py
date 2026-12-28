@@ -1391,7 +1391,8 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     counts what it leaves out (`_counts_items`), outside a listing that counts those rows
     themselves, the items of every set that carries items whose lists admit it, checked as
     a count checks them, whose other writers' rows, or every row, it leaves out: that
-    check lets no set in. Under a `none` mode, a ceiling's or the request's rows, and under
+    check lets no set in, and skips the shadows of namespaces the request's audience cut
+    (`_audience_read`). Under a `none` mode, a ceiling's or the request's rows, and under
     the request's `none` items, where the check admits no item (`source_access.prepare`
     serves no copy), unless it serves its own rows, no item is checked to serve a row and no
     such set is read; a `none` ceiling, and a request that serves no item and counts
@@ -1409,9 +1410,9 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     the gate could not verify holds no set naming it; either way the scope says so
     (`shadows_unread`), and the removal part of `scope` is kept. Where the scope checks
     items, to serve or to count them, the request's count then names no number: the label
-    state left unread, or a set that carries items left out for an unverified grant, holds
-    rows no check judged. The kept person entries the readable sets carry, those read on the
-    reader's own rows alone included, are noted in `kept_person_entries`. Under the
+    state left unread, or a set that carries items left out while any grant went unverified,
+    may hold rows no check judged. The kept person entries the readable sets carry, those read
+    on the reader's own rows alone included, are noted in `kept_person_entries`. Under the
     `admitted` mode, with the request's items admitted, a shadow's rows that an open
     publication request naming the caller lets it read are `requested` (`_requested`).
     `check_items` checks the sets that carry items whatever the mode, for a caller that
@@ -1458,7 +1459,8 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         for shadow, held in sets.items()
     }
     if unverified and (checks or counts) and _left_out_items(sets, entered):
-        # A set refused for a grant the gate could not verify is checked by no one.
+        # Any set that carries items left out may be one a grant the gate could not verify
+        # refused, which no one checked: `_admission` answers for every grant at once.
         per_item_scope.note_uncounted()
     per_item, own_only, checked = (
         await _per_item_sets(org, entered, with_items=mode is Rows.OWN)
@@ -1467,7 +1469,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     )
     # Only counted: the count answers items alone, so no set it admits is read, `per_item`
     # or `own_only`.
-    counted = await _counted_items(org, entered) if counts else frozenset()
+    counted = await _counted_items(org, _audience_read(entered)) if counts else frozenset()
     capped = frozenset(s for s, held in sets.items() if held.capped)
     if capped and (checks or counts):
         # A set past the read is checked by no one: the rows of one that carries items
@@ -1541,11 +1543,12 @@ _SetsByShadow = dict[str, frozenset[int]]
 
 
 async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, tuple[str, ...]]:
-    """The entries of each label set of `ids` that `shadow` holds, removed or not: one
-    primary-key read (`FINAL`, sequentially consistent, or from Postgres under its
-    authority), for the few sets of one key's heads a capped shadow's loaded sets lack
-    (`labels.with_capped_kept`). An id no set holds is absent. Raises what the read
-    raises."""
+    """The entries of each label set of `ids` that `shadow` holds, removed or not, read on
+    the primary key (`FINAL`, sequentially consistent, one statement per part of the ids
+    that fits a form field, or one Postgres statement under its authority): the few sets of
+    one key's heads a capped shadow's loaded sets lack (`labels.with_capped_kept`), or the
+    gone sets a worklist lists that the shadow's loaded sets lack. An id no set holds is
+    absent. Raises what a read raises."""
     wanted = sorted({set_ids.u64(i) for i in ids if i})
     if not wanted:
         return {}
@@ -1554,12 +1557,14 @@ async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, t
             _SETS_BY_ID_PG, org, shadow, [set_ids.pg_int64(i) for i in wanted]
         )
     else:
+        rows = []
         with ch.query_tag("labels.sets_by_id"), ch.sequential_reads():
-            rows = await ch.get_client().query_all(
-                _SETS_BY_ID_SQL,
-                {"org": org, "shadow": shadow, "ids": wanted},
-                settings=ch.decision_settings(),
-            )
+            for part in ch_params.chunks(wanted):
+                rows += await ch.get_client().query_all(
+                    _SETS_BY_ID_SQL,
+                    {"org": org, "shadow": shadow, "ids": part},
+                    settings=ch.decision_settings(),
+                )
     return {
         set_ids.u64(int(r["label_set_id"])): tuple(str(e) for e in r["input_namespaces"] or ())
         for r in rows
@@ -1692,6 +1697,18 @@ async def _counted_items(
         org, [s for sets in kept.values() for s in sets], with_items=True, counting=True
     )
     return checked.items
+
+
+def _audience_read(
+    entered: Mapping[str, Sequence[ShadowSet]],
+) -> Mapping[str, Sequence[ShadowSet]]:
+    """`entered` less the shadows of the namespaces the request's audience cut
+    (`reach.withheld_namespaces`), such as those a search's count of what the audience
+    withheld reads: no `include_per_item` serves their rows, so no count holds them."""
+    cut = {naming.shadow_of(n) for n in reach.withheld_namespaces()}
+    if not cut:
+        return entered
+    return {shadow: held for shadow, held in entered.items() if shadow not in cut}
 
 
 def _left_out_items(
@@ -2903,7 +2920,7 @@ async def requested(org: str) -> Requested:
     above 0, so a caller named in none issues no statement. The checks run side by side,
     `REQUEST_CHECKS_AT_ONCE` at a time, each as no per-item read (`label_scope.
     per_item_ceiling`), so a scope it builds holds no request. A read or a check that fails
-    admits none."""
+    admits none, and marks the reply the server's."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -2920,6 +2937,8 @@ async def requested(org: str) -> Requested:
         kept = tuple(r for r, ok in zip(found, held, strict=True) if ok)
     except Exception as e:  # noqa: BLE001 — a request that cannot be read or checked admits nobody
         log.warning("publication requests of %s unread: %s", log_value(org), error_summary(e))
+        # A row hidden because its request could not be read is the server's answer.
+        fail_closed.note_answered_unverified()
         found, kept = [], ()
     rows: dict[str, list[label_scope.RequestedRow]] = {}
     for r in kept:

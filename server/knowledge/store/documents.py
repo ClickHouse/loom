@@ -1448,6 +1448,45 @@ async def copies_under(
     ]
 
 
+class CopySet(NamedTuple):
+    """One source's live copies: the namespace they live in, the tag that marks them its
+    own, and the end its stored addresses carry past the item's address ('' for none)."""
+
+    namespace: str
+    tag: str
+    suffix: str
+
+
+async def shared_items(
+    org: str, own: CopySet, other: CopySet, *, ch: _CHClient | None = None
+) -> int:
+    """How many item addresses both copy sets hold a live copy of: one statement, which
+    reads `other`'s rows only at the stored addresses `own`'s items would have there (the
+    table key's `source_uri`), so a small set counted against a large one reads the small
+    one's share of it; the text of neither is read."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT count() AS n FROM (SELECT DISTINCT source_uri FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {other_ns:String} "
+        "AND superseded_at IS NULL AND has(tags, {other_tag:String}) "
+        "AND source_uri IN (SELECT concat(address, {other_suffix:String}) FROM ("
+        "SELECT DISTINCT if(endsWith(source_uri, {own_suffix:String}), "
+        "substring(source_uri, 1, length(source_uri) - length({own_suffix:String})), "
+        "source_uri) AS address FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {own_ns:String} "
+        "AND superseded_at IS NULL AND has(tags, {own_tag:String}))))",
+        params={
+            "org": org,
+            "own_ns": own.namespace,
+            "own_tag": own.tag,
+            "own_suffix": own.suffix,
+            "other_ns": other.namespace,
+            "other_tag": other.tag,
+            "other_suffix": other.suffix,
+        },
+    )
+    return int(row["n"]) if row else 0
+
+
 class StoredFields(NamedTuple):
     """What a writer that rebuilds whole documents compares of one live document under
     an address prefix, besides its text: its address, who wrote it, the title,
