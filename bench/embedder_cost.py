@@ -1,55 +1,19 @@
-"""What a self-hosted content embedder costs a million tokens on its GPU, and how fast it
-embeds a search's query while it embeds documents: the check a model passes, beside the
-answer-quality comparison, before content namespaces embed with it by default
-(docs/architecture/content-shards.md#the-content-embedder).
+"""What a self-hosted content embedder costs a million tokens on its GPU, and its query
+embed's p50 and p99: the cost check a model passes before content namespaces embed with it
+by default.
 
-It sends to the endpoint the content settings name (`LOOM_CONTENT_EMBEDDING_PROVIDER`
-`compatible`, `LOOM_CONTENT_EMBEDDING_BASE_URL`, `LOOM_CONTENT_EMBEDDING_MODEL` and
-`LOOM_CONTENT_EMBEDDING_API_KEY`), such as the chart's `contentEmbedder`, through the client
-content embedding builds (`server.embedding.content.content_embedder`), as the deployment's
-own calls, which no cache serves. A BEIR dataset (`beir_knowledge.py --fetch`), or a corpus
-in its shape, is cut into the windows a write cuts (`prefix_dims.windows`), held in memory,
-and each window is sent once under a mixed load:
-
-- ingest: `--concurrency` batch calls (`embed_many`) in flight, each one request of
-  `--batch` window inputs;
-- queries: the dataset's test queries in turn, one single-text embed (`embed`) started every
-  1 / `--queries-a-second` seconds while ingest runs, each timed from its call to its
-  vector.
-
-Tokens are Loom's count of every text sent (`count_tokens`, cl100k), the unit the provider
-bills and Loom sizes a corpus in, so a dollar figure compares with the provider's for the
-same text; the endpoint's own count, from its answers' usage, is reported beside it. Tokens
-a second is that count over the run's wall time, and a GPU's share of it that over `--gpus`.
-Dollars a million tokens prices a GPU hour at `--gpu-hour-usd`. The verdict, in this order:
-
-- `provider`: above the provider's small model's price in Loom's table (`--provider-model`),
-  so content's default embedder stays the provider;
-- `slow`: a query p99 above `QUERY_P99_MS`;
-- `reprice`: above `--line-usd` a million tokens, so the self-hosted cost line is repriced
-  at the measured figure;
-- `pass`: at or below the line, with the query p99 at or below `QUERY_P99_MS`.
-
-The GPU's price and the line come from the cost model, which is revised apart from this
-code, so the command names both. The parameter count and the server's batch tokens (its
-`--max-batch-tokens`) are the operator's to state, and the report records them. `--gpus 0`
-is a CPU run: it checks that the endpoint answers every input and that the harness counts
-and times them, and gives no verdict, since a CPU's rate says nothing of a GPU's. The rate
-is a steady one, so a sample of the corpus that keeps the GPU busy for some minutes measures
-it. A CPU serves a light load:
-
-    PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/scifact \\
-        --parameters 3.35e8 --batch-tokens 16384 --gpus 0 --windows 60 --concurrency 1 \\
-        --batch 4 --queries-a-second 0.5
-
-Exit 0 when a GPU run passes or a CPU run answered every input, else 1.
+It runs two phases against the endpoint the content settings name, through the content
+embedder's client (`content_embedder`): a BEIR corpus's windows in batch calls and nothing
+else, whose tokens a second price a million tokens, then single-text queries with no batch
+call in flight, which give the p50 and p99. Exit 0 when a GPU run passes or a CPU run
+(`--gpus 0`) answers every input, else 1. How to run it and how it judges:
+docs/benchmarks/running.md#self-hosted-embedder-cost.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import itertools
 import json
 import math
@@ -66,6 +30,7 @@ from server.embedding.compatible import CompatibleEmbedder
 from server.embedding.content import content_embedder
 from server.llm import customer
 from server.observability import cost_accumulator
+from server.settings import settings
 
 # The query embed's share of a search's latency budget.
 QUERY_P99_MS = 30.0
@@ -76,20 +41,21 @@ PROGRESS = 1000  # batches between two progress lines
 class Load(NamedTuple):
     concurrency: int  # batch calls in flight
     batch: int  # window inputs a batch call
+    queries: int  # single-text embeds timed
     queries_a_second: float
 
 
 class Run(NamedTuple):
-    seconds: float
+    seconds: float  # the batch calls' wall time
     inputs: int  # window inputs embedded
-    tokens: int  # Loom's count of every text sent
+    tokens: int  # Loom's count of every window sent
     endpoint_tokens: int  # the endpoint's count, 0 when its answers carry no usage
     query_ms: list[float]  # each query's time to its vector
 
 
 def percentile(values: Sequence[float], q: float) -> float:
-    """The nearest-rank `q` quantile: the smallest value that a `q` share of `values` is
-    at or below, so the p99 of fewer than 100 values is their largest."""
+    """The nearest-rank `q` quantile: the smallest value that a `q` share of `values` is at
+    or below, so the p99 of fewer than 100 values is their largest."""
     ranked = sorted(values)
     return ranked[max(0, math.ceil(q * len(ranked)) - 1)]
 
@@ -110,51 +76,53 @@ def verdict(dollars: float, query_p99_ms: float, *, line: float, provider: float
     return "reprice" if dollars > line else "pass"
 
 
-async def measure(
-    embedder: CompatibleEmbedder, inputs: Sequence[str], queries: Sequence[str], mix: Load
-) -> Run:
-    """Send `inputs` once in batch calls and `queries` one at a time while they go, as the
-    deployment's own calls."""
-    batches = [list(inputs[i : i + mix.batch]) for i in range(0, len(inputs), mix.batch)]
-    counts = {text: embedder.count_tokens(text) for text in {*inputs, *queries}}
-    tokens = sum(counts[text] for text in inputs)
-    query_ms: list[float] = []
-    ingested = asyncio.Event()
-    pending = iter(enumerate(batches, 1))  # each worker takes the next batch
+async def ingest(embedder: CompatibleEmbedder, inputs: Sequence[str], load: Load) -> float:
+    """Send `inputs` once in batch calls, `load.concurrency` in flight and no query beside
+    them, so the server's queue stays full; the seconds they took."""
+    batches = [list(inputs[i : i + load.batch]) for i in range(0, len(inputs), load.batch)]
+    pending = iter(enumerate(batches, 1))  # each caller takes the next batch
 
-    async def ingest() -> None:
+    async def call() -> None:
         for n, batch in pending:
             await embedder.embed_many(batch)
             if n % PROGRESS == 0:
                 print(f"embedded {n} of {len(batches)} batches", file=sys.stderr)
 
-    async def ask(text: str) -> None:
+    start = time.perf_counter()
+    await asyncio.gather(*(call() for _ in range(load.concurrency)))
+    return time.perf_counter() - start
+
+
+async def ask(embedder: CompatibleEmbedder, queries: Sequence[str], load: Load) -> list[float]:
+    """Time `load.queries` single-text embeds, one started every 1 / `load.queries_a_second`
+    seconds with no batch call in flight; each one's milliseconds to its vector."""
+    query_ms: list[float] = []
+
+    async def one(text: str) -> None:
         start = time.perf_counter()
         await embedder.embed(text)
         query_ms.append((time.perf_counter() - start) * 1000)
 
-    async def ask_while_ingesting() -> None:
-        nonlocal tokens
-        asked: list[asyncio.Task[None]] = []
-        for text in itertools.cycle(queries):
-            asked.append(asyncio.create_task(ask(text)))
-            tokens += counts[text]
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(ingested.wait(), 1 / mix.queries_a_second)
-            if ingested.is_set():
-                break
-        await asyncio.gather(*asked)
+    asked: list[asyncio.Task[None]] = []
+    for text in itertools.islice(itertools.cycle(queries), load.queries):
+        if asked:
+            await asyncio.sleep(1 / load.queries_a_second)
+        asked.append(asyncio.create_task(one(text)))
+    await asyncio.gather(*asked)
+    return query_ms
 
-    async def ingest_all() -> None:
-        try:
-            await asyncio.gather(*(ingest() for _ in range(mix.concurrency)))
-        finally:
-            ingested.set()
 
-    with customer.system(), cost_accumulator.isolated_op() as spent:
-        start = time.perf_counter()
-        await asyncio.gather(ingest_all(), ask_while_ingesting())
-        seconds = time.perf_counter() - start
+async def measure(
+    embedder: CompatibleEmbedder, inputs: Sequence[str], queries: Sequence[str], load: Load
+) -> Run:
+    """The batch calls, then the queries, as the deployment's own calls. A query sent while
+    batch calls keep the server's queue full waits behind every input queued before it, so
+    the queries go once the queue is empty, as on a replica that serves only queries."""
+    with customer.system():
+        with cost_accumulator.isolated_op() as spent:
+            seconds = await ingest(embedder, inputs, load)
+        query_ms = await ask(embedder, queries, load)
+    tokens = sum(embedder.count_tokens(text) for text in inputs)
     return Run(seconds, len(inputs), tokens, spent.embed_tokens, query_ms)
 
 
@@ -172,23 +140,24 @@ def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> di
         "query_p50_ms": round(percentile(run.query_ms, 0.5), 2),
         "query_p99_ms": round(p99, 2),
     }
-    found = {
+    result = {
         "instrument": instrument,
         "params": {
             "concurrency": args.concurrency,
             "batch": args.batch,
+            "queries": args.queries,
             "queries_a_second": args.queries_a_second,
         },
         "metrics": metrics,
         "verdict": None,
     }
     if args.gpus == 0:
-        return found
+        return result
     a_gpu = run.tokens / run.seconds / args.gpus
     dollars = dollars_a_million(a_gpu, args.gpu_hour_usd)
     provider = cost_accumulator.embed_cost_usd(args.provider_model, 1_000_000)
     metrics |= {"tokens_a_second_a_gpu": round(a_gpu, 1), "dollars_a_million": dollars}
-    found["verdict"] = {
+    result["verdict"] = {
         "outcome": verdict(dollars, p99, line=args.line_usd, provider=provider),
         "gpu_hour_usd": args.gpu_hour_usd,
         "line_usd": args.line_usd,
@@ -196,7 +165,7 @@ def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> di
         "provider_usd": provider,
         "query_p99_line_ms": QUERY_P99_MS,
     }
-    return found
+    return result
 
 
 OUTCOMES = {
@@ -209,13 +178,13 @@ OUTCOMES = {
 }
 
 
-def finish(found: dict[str, Any], out: Path | None) -> int:
-    """Write the report to `out`, print it and its outcome; 0 only when a GPU run passes
-    or a CPU run answered every input."""
+def finish(result: dict[str, Any], out: Path | None) -> int:
+    """Write the report to `out`, print it and its outcome; 0 only when a GPU run passes or
+    a CPU run answered every input."""
     if out:
-        out.write_text(json.dumps(found, indent=1) + "\n")
-    print(json.dumps(found, indent=1))
-    judged = found["verdict"]
+        out.write_text(json.dumps(result, indent=1) + "\n")
+    print(json.dumps(result, indent=1))
+    judged = result["verdict"]
     if judged is None:
         print("a CPU run checks correctness only: no verdict", file=sys.stderr)
         return 0
@@ -238,7 +207,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--line-usd", type=float, help="the dollars a million tokens the embedder must reach"
     )
-    ap.add_argument("--provider-model", default=PROVIDER_SMALL, help="the provider model it beats")
+    ap.add_argument(
+        "--provider-model", help=f"the provider model it beats (default {PROVIDER_SMALL})"
+    )
     ap.add_argument("--concurrency", type=int, default=16, help="batch calls in flight")
     ap.add_argument(
         "--batch",
@@ -246,21 +217,40 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=CompatibleEmbedder.REQUEST_INPUTS,
         help="window inputs a batch call, at most the client's inputs a request",
     )
+    ap.add_argument("--queries", type=int, default=1000, help="single-text embeds to time")
     ap.add_argument("--queries-a-second", type=float, default=10.0)
     ap.add_argument("--out", type=Path, help="write the report as JSON")
     args = ap.parse_args(argv)
-    counts = (args.parameters, args.batch_tokens, args.concurrency, args.queries_a_second)
-    if min(counts) <= 0 or args.gpus < 0 or (args.windows is not None and args.windows < 1):
-        ap.error("--gpus takes 0 or more; the other counts and the query rate, above 0")
+    if args.gpus < 0:
+        ap.error("--gpus takes 0 or more")
+    positive = {
+        "--parameters": args.parameters,
+        "--batch-tokens": args.batch_tokens,
+        "--concurrency": args.concurrency,
+        "--queries": args.queries,
+        "--queries-a-second": args.queries_a_second,
+    }
+    if args.windows is not None:
+        positive["--windows"] = args.windows
+    for flag, value in positive.items():
+        if value <= 0:
+            ap.error(f"{flag} takes a value above 0")
     if not 0 < args.batch <= CompatibleEmbedder.REQUEST_INPUTS:
         ap.error(f"--batch takes 1 to {CompatibleEmbedder.REQUEST_INPUTS}, one request")
-    prices = {"--gpu-hour-usd": args.gpu_hour_usd, "--line-usd": args.line_usd}
-    given = [flag for flag, usd in prices.items() if usd is not None]
-    if args.gpus == 0 and given:
-        ap.error(f"a CPU run (--gpus 0) prices nothing, so {', '.join(given)} would be ignored")
-    if args.gpus and not all(usd is not None and usd > 0 for usd in prices.values()):
+    priced = {
+        "--gpu-hour-usd": args.gpu_hour_usd,
+        "--line-usd": args.line_usd,
+        "--provider-model": args.provider_model,
+    }
+    if args.gpus == 0:
+        given = [flag for flag, value in priced.items() if value is not None]
+        if given:
+            ap.error(f"a CPU run (--gpus 0) prices nothing, so {', '.join(given)} would be ignored")
+        return args
+    if not all(usd is not None and usd > 0 for usd in (args.gpu_hour_usd, args.line_usd)):
         ap.error("a GPU run needs --gpu-hour-usd and --line-usd, each above 0")
-    if args.gpus and not cost_accumulator.is_priced_for(args.provider_model, embedding=True):
+    args.provider_model = args.provider_model or PROVIDER_SMALL
+    if not cost_accumulator.is_priced_for(args.provider_model, embedding=True):
         ap.error(f"--provider-model {args.provider_model!r} has no price in Loom's table")
     return args
 
@@ -268,22 +258,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        embedder = content_embedder()
+        embedder = content_embedder(settings.content_model())
     except ValueError as e:
-        raise SystemExit(f"the content settings name no endpoint: {e}") from None
+        raise SystemExit(f"the content settings name no usable endpoint: {e}") from None
     if not isinstance(embedder, CompatibleEmbedder):
         raise SystemExit(
             "content embeds with the embedding provider's prefix: set "
             "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible and the endpoint's URL and model"
         )
     docs, queries, _ = beir_knowledge.load(args.data)
-    found = prefix_dims.windows(docs, embedder)[: args.windows]
-    inputs = [w["input"] for w in found]
-    mix = Load(args.concurrency, args.batch, args.queries_a_second)
+    windows = prefix_dims.windows(docs, embedder)[: args.windows]
+    inputs = [w["input"] for w in windows]
+    load = Load(args.concurrency, args.batch, args.queries, args.queries_a_second)
 
     async def run() -> Run:
         try:
-            return await measure(embedder, inputs, list(queries.values()), mix)
+            return await measure(embedder, inputs, list(queries.values()), load)
         finally:
             await aclose()  # the shared client is bound to this event loop
 
