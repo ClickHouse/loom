@@ -351,9 +351,7 @@ async def announce_notice(
     change = {
         "org": org,
         "namespace": namespace,
-        "agent": "-",
-        "user_id": "-",
-        "session_id": "-",
+        **NO_MEMORY,
         "memory_key": source,
         "memory_id": source_id,
         "version": documents,

@@ -7178,15 +7178,29 @@ writes sends nothing from this one (`source_state_notices.record`).
   wrote nothing has no notice state, nor has a worker commit partway through the turn
   after it, whose counts are of that later turn. It sends nothing and leaves the record
   as it is, so a failing source whose first call meets a rate limit between two failures
-  sends no recovery. A status outside `sync_health.KNOWN`, which a newer build wrote
-  during a rolling upgrade, does the same, so an older replica never reads a newer
-  failing status as a recovery.
-- **Sync health differs on one turn.** A worker source's rate-limited turn ends `failed`,
-  and the Library row, the catalogue card and a read's coverage read every `failed` turn
-  of a worker source as not syncing (`source_worker_schedule.source_freshness`), while
-  its notice treats it as a native `rate_limited` turn. A worker source whose every turn
-  meets a rate limit on its first call reads not syncing there and sends no failure
-  notice; a native source in the same case reads by the age of its last sync.
+  sends no recovery. A turn held because its upstream did not answer its fetches
+  (`dependency_hold` with an `upstream` hold, `sources.dependency_hold_of`) does the same
+  until it wrote a document (`changed`), so a listing that answers while every fetch fails
+  is no recovery. A hold of a dependency the deployment shares (the embedder, the object
+  store) reads `ok`, as sync health reads it. A status outside `sync_health.KNOWN`, which
+  a newer build wrote during a rolling upgrade, sends nothing and leaves the record too,
+  so an older replica never reads a newer failing status as a recovery.
+- **Where sync health reads differently.** The notice reads only the status a write
+  records, while the Library row, the catalogue card, Health → Sources and a read's
+  coverage also read the time since the last sync:
+  - A worker source's rate-limited turn ends `failed`, which those surfaces read as not
+    syncing for a worker source (`source_worker_schedule.source_freshness`), while its
+    notice treats it as a native `rate_limited` turn. A worker source whose every turn
+    meets a rate limit on its first call reads not syncing there and sends no failure
+    notice.
+  - A worker source whose worker stops committing reads not syncing once a day passes
+    with no verified turn (`source_worker_schedule.SILENT_SECONDS`). No write rewrites
+    its status, so no notice is sent; the worker's next commit is compared with the
+    record as any write is.
+  - A native source whose turns a rate limit, an unanswered budget store or its
+    upstream's hold stop before they write keeps the notice state it had, while those
+    surfaces read it paused while its budget's pause runs and otherwise by the age of its
+    last sync: a source the notice reads as failing can read current there.
 - **Where.** The writes that end a turn or edit a status record the notice in the detail
   they write (`source_state_notices.DueNotice.recorded`): a native turn's `_write_state`, a
   worker source's commit and `edit_sync_detail`, through which a scheduled probe records

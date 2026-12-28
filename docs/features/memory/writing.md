@@ -2423,8 +2423,13 @@ these, such as a governance block, is sent when one of them next writes the sour
 state. A turn that synced, a first import and a turn that never ran read as `ok`. A turn
 that a rate limit or an unanswered upstream budget stopped reads as `ok` when it listed or
 wrote a document first, and otherwise sends nothing: it neither fails nor recovers the
-source. A worker source whose turns stop at a rate limit before they list anything reads
-not syncing in Library → Sources, yet sends no event. A token refused as revoked sends
+source. A turn held because the upstream did not answer its fetches sends nothing until
+it writes a document, even when the listing answered. The event follows the status the
+writes record, not the time since the last sync, so Library → Sources and Health →
+Sources can read a source as not syncing while no event says so: a worker source whose
+turns stop at a rate limit before they list anything, and one whose worker has not
+committed for a day. A source whose turns a limit or the upstream's hold stop can read
+current there while its last event said it failed. A token refused as revoked sends
 `credential_invalid`; its status `credential_revoked` a day later is the same state and
 sends nothing. The event names the source by `source_id`, which `knowledge.source.list`
 answers beside its name, and carries the state it left, the one it entered and the

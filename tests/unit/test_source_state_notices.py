@@ -1,7 +1,8 @@
 """A source's state notices, as the pure rule decides them: a notice state per status, one
 notice per move into or out of a failing state, none for a turn a limit stopped before it
-listed or wrote a document, a transition sent within the spacing not sent again, and the
-record of sent transitions pruned to the spacing."""
+listed or wrote a document or its upstream's hold stopped before it wrote one, a
+transition sent within the spacing not sent again, and the record of sent transitions
+pruned to the spacing."""
 
 from __future__ import annotations
 
@@ -100,6 +101,41 @@ def test_a_failing_sources_turn_that_wrote_before_a_limit_sends_its_recovery() -
     _write(detail, "failed", T0)
     detail["changed"] = 5
     back = _write(detail, "rate_limited", T0 + timedelta(seconds=SPACING_S + 1))
+    assert back is not None and (back.previous, back.state) == ("failed", "ok")
+
+
+def _held(dependency: str, **counts: int) -> dict[str, Any]:
+    """A native turn's detail once a dependency confirmed down held it, with its counts."""
+    hold = {"dependency": dependency, "since": T0.isoformat(), "until": T0.isoformat()}
+    return {"status": "dependency_hold", "dependency_hold": hold, **counts}
+
+
+@pytest.mark.parametrize("counts", [{}, {"documents_seen": 20, "changed": 0}])
+def test_a_turn_its_upstream_held_before_it_wrote_has_no_notice_state(counts: Any) -> None:
+    """The listing answered and every fetch failed: the upstream is down all the same."""
+    assert notice_state(_held("upstream", **counts)) is None
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [_held("upstream", documents_seen=20, changed=3), _held("embedder", documents_seen=20)],
+)
+def test_a_held_turn_that_wrote_or_whose_hold_is_not_its_upstreams_reads_ok(
+    detail: Any,
+) -> None:
+    """The upstream answered a fetch, or every fetch: the hold is of a dependency the
+    deployment shares, which sync health does not read as the source failing either."""
+    assert notice_state(detail) == "ok"
+
+
+def test_a_failing_source_whose_fetches_its_upstream_held_sends_no_recovery() -> None:
+    detail: dict[str, Any] = {}
+    _write(detail, "failed", T0)
+    detail.update(_held("upstream", documents_seen=20, changed=0))
+    assert _write(detail, "dependency_hold", T0 + timedelta(seconds=SPACING_S + 1)) is None
+    assert detail[NOTIFIED]["state"] == "failed"
+    detail["changed"] = 20
+    back = _write(detail, "ok", T0 + timedelta(seconds=SPACING_S + 2))
     assert back is not None and (back.previous, back.state) == ("failed", "ok")
 
 

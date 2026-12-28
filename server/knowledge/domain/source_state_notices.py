@@ -8,8 +8,10 @@ synced or its failure was cleared. A token refused as revoked for a day
 sends nothing. A turn stopped by a rate limit, or by a budget store that did not answer,
 is `ok` when it listed or wrote a document first: the upstream answered it. One that
 listed and wrote nothing has none, so a failing source whose first call meets a rate
-limit is no recovery; nor has a status this build does not know (`sync_health.KNOWN`),
-which a newer build wrote. Both send nothing and leave the record to the next status
+limit is no recovery; nor has a turn held because its upstream did not answer the
+fetches, until it wrote a document, so a listing that answers while every fetch fails is
+no recovery either; nor has a status this build does not know (`sync_health.KNOWN`),
+which a newer build wrote. These send nothing and leave the record to the next status
 that has one. The sync detail keeps the state the last notice was sent for,
 `notified: {state, at, sent}`, written with the status it describes, so each write
 compares with it and not with the previous status: a write that changed a status without
@@ -29,13 +31,21 @@ from typing import Any, Final
 
 from server.core.datetimes import iso_utc_ms, parse_iso_aware
 from server.knowledge.domain.source_worker_schedule import rate_limited
-from server.knowledge.domain.sources import BUDGET_UNAVAILABLE, CREDENTIAL_REVOKED, shown_status
+from server.knowledge.domain.sources import (
+    BUDGET_UNAVAILABLE,
+    CREDENTIAL_REVOKED,
+    dependency_hold_of,
+    shown_status,
+)
 from server.knowledge.domain.sync_health import FAILING, KNOWN
 
 OK: Final = "ok"
 # The statuses of a native turn stopped by a rate limit, or by a budget store that did
 # not answer: it sent nothing more, and may have listed and written documents first.
 _LIMITED: Final = frozenset({"rate_limited", BUDGET_UNAVAILABLE})
+# The status of a turn a dependency confirmed down held (`dependency_hold_of`): it charged
+# no item, and may have listed and written documents first.
+_HELD: Final = "dependency_hold"
 # The sync detail key of the last notice: {state, at, sent}, `sent` mapping each
 # "<previous>><state>" transition to the time it was last sent.
 NOTIFIED: Final = "notified"
@@ -51,11 +61,13 @@ class Notice:
 
 def notice_state(detail: dict[str, Any]) -> str | None:
     """The shown status when it is failing, else "ok": a never-run or cleared, ok,
-    importing or provider-removed status, and a rate-limited or budget-unavailable turn
-    that listed or wrote a document (a worker source's rate-limited turn,
-    `source_worker_schedule.rate_limited`, by the `counts` of its last commit). None,
-    which leaves the record as it is, for such a turn that listed and wrote nothing, for
-    a worker commit partway through the turn after one, and for a status this build does
+    importing or provider-removed status, a rate-limited or budget-unavailable turn that
+    listed or wrote a document (a worker source's rate-limited turn,
+    `source_worker_schedule.rate_limited`, by the `counts` of its last commit), and a
+    turn a dependency held that wrote one or whose hold is not its upstream's. None,
+    which leaves the record as it is, for such a limited turn that listed and wrote
+    nothing, for a worker commit partway through the turn after one, for a turn its
+    upstream's hold stopped before it wrote a document, and for a status this build does
     not know (`sync_health.KNOWN`). `credential_revoked` reads `credential_invalid`."""
     status = shown_status(detail)
     if status == CREDENTIAL_REVOKED:
@@ -65,6 +77,9 @@ def notice_state(detail: dict[str, Any]) -> str | None:
         return None
     if status in _LIMITED:
         return OK if _counted(detail, "documents_seen", "changed") else None
+    if status == _HELD and (dependency_hold_of(detail) or {}).get("dependency") == "upstream":
+        # Its upstream was asked and did not answer: a listing alone is no recovery.
+        return OK if _counted(detail, "changed") else None
     if rate_limited(status, detail.get("reason")):
         # A commit writes the running turn's counts, but its status only on the turn's last
         # commit (`turn_done`): before that, the counts are of a later turn than the status.
