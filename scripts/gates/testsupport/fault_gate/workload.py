@@ -353,6 +353,7 @@ class Workload:
     def _record(self, w: Write, a: Answer) -> None:
         w.answered = time.time()
         w.status, w.code, w.committed, w.unknown_outcome = a.status, a.code, a.committed, a.unknown
+        w.retryable = a.retryable
         self.ledger.writes.append(w)
         if w.acknowledged():
             self._acked[w.org].append(w)
@@ -1034,14 +1035,15 @@ class Workload:
         }
 
     async def _taken(self, send: Callable[[], Awaitable[Answer | None]]) -> Answer:
-        """A preload call's answer, the call sent again while the servers are too busy for it;
-        each send has ledger rows of its own. `_check_preload` judges a refusal for what the
+        """A preload call's answer, the call sent again while the servers cannot take it; each
+        send has ledger rows of its own. `_check_preload` judges a refusal for what the
         call says."""
         end = time.monotonic() + RESEND_S
         while True:
             a = await send()
             assert a is not None, "the preload runs before any erasure"
-            if a.committed or (a.status < 500 and a.status not in (0, 429)):
+            refused = a.status in (0, 429) or a.status >= 500 or a.retryable
+            if a.committed or not refused:
                 return a
             if time.monotonic() > end:
                 raise RuntimeError(f"the preload was refused for {RESEND_S:.0f} s: {a}")
@@ -1073,7 +1075,7 @@ class Workload:
         run would go on to judge a store that holds next to nothing. memory.bulk_set answers
         200 and names a refused entry's reason in its verdict."""
         for w in self.ledger.writes[self._checked :]:
-            refused = 400 <= w.status < 500 and w.status != 429
+            refused = 400 <= w.status < 500 and w.status != 429 and not w.retryable
             if w.op == "memory.bulk_set":
                 skipped = any(n.startswith("skipped_") or n == "rejected_pinned" for n in w.lists)
                 nowhere = skipped or not (w.version or w.lists or w.keeper)
@@ -1234,19 +1236,20 @@ class Workload:
         return memory, documents
 
     async def _retry(self, call: Callable[[], Awaitable[Answer]]) -> Answer:
-        """A read after the quiesce, retried through a transient refusal; the last answer. A
+        """A read after the quiesce, retried through a transient refusal; the last answer. One
+        whose caller is refused says nothing of the row, so it fails the run. A
         rate limit refuses for as long as the gate reads faster than it refills, so only its
         429 is waited out for RESEND_S."""
         end = time.monotonic() + RESEND_S
         a = await call()
         tries = 0
-        while a.status in (0, 429, 502, 503, 504):
+        while a.status in (0, 429, 502, 503, 504) or a.retryable:
             tries += a.status != 429
             if tries > 5 or (a.status == 429 and time.monotonic() > end):
                 break
             await asyncio.sleep(2.0)
             a = await call()
-        if a.status == 0 or a.status >= 500 or a.status == 429:
+        if a.status in (0, 401, 403, 429) or a.status >= 500 or a.retryable:
             raise RuntimeError(f"a read after the quiesce kept failing: {a}")
         return a
 

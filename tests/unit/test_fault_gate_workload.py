@@ -34,6 +34,13 @@ from scripts.gates.testsupport.fault_gate.schedule import WRITE_OPS, Op
 from scripts.gates.testsupport.fault_gate.workload import Answer, Client, Tokens, Workload
 from tests.unit.clock_fake import ManualClock, idle_time
 
+# Refusals the server says may pass: a busy process, and a reach check a store did not answer.
+_REFUSALS = pytest.mark.parametrize(
+    "refusal",
+    [Answer(503, None, "OVERLOADED"), Answer(403, None, "AUTH_INSUFFICIENT", retryable=True)],
+    ids=("busy", "reach unread"),
+)
+
 
 def test_the_first_request_gets_a_token_on_a_host_booted_minutes_ago(
     monkeypatch: pytest.MonkeyPatch,
@@ -162,11 +169,7 @@ async def test_a_write_declares_outside_content_under_its_namespaces_token(
         assert all(e["labels"] == [] for e in body.get("entries", [body]))
 
 
-@pytest.mark.parametrize(
-    "refusal",
-    [Answer(503, None, "OVERLOADED"), Answer(403, None, "AUTH_INSUFFICIENT", retryable=True)],
-    ids=("busy", "reach unread"),
-)
+@_REFUSALS
 @pytest.mark.parametrize(("registered", "sends"), [(False, 2), (True, 1)])
 async def test_an_erasure_refused_before_it_registered_is_sent_again(
     refusal: Answer,
@@ -176,7 +179,8 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
     tmp_path: Path,
 ) -> None:
     """A busy server answers 503 before the saga's row exists, and one that could not read
-    the caller's reach a 403 it marks retryable; the cut is the send the server took. A refusal after the row exists is followed, not sent again."""
+    the caller's reach a 403 it marks retryable; the cut is the send the server took. A
+    refusal after the row exists is followed, not sent again."""
     load = Workload(7, {"A": "http://a"}, tmp_path)
     asked: list[str] = []
 
@@ -199,6 +203,25 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
     assert [o["answer"] for o in load.ledger.other] == [str(refusal)]
     # Registered when the server says so, also when the request's own answer was lost.
     assert e.accepted == datetime(2026, 1, 1, 0, 0, 9, tzinfo=UTC).timestamp()
+
+
+@_REFUSALS
+async def test_a_refused_speaker_preview_is_sent_again(
+    refusal: Answer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A person's erasure is built from it. A refusal for what it says ends the erasure."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    answers = [refusal, refusal, Answer(422, None, "VALIDATION_FAILED")]
+
+    async def call(_url: str, _op: str, _body: Any, **_: Any) -> Answer:
+        return answers.pop(0)
+
+    monkeypatch.setattr(load.client, "call", call)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        with pytest.raises(RuntimeError, match="VALIDATION_FAILED"):
+            await load.erase("speaker", "fg-a", "meeting")
+    await load.client.close()
+    assert not answers
 
 
 async def test_an_erasure_is_not_sent_again_until_the_list_says_it_is_absent(
@@ -554,9 +577,10 @@ async def test_a_round_of_the_preload_does_not_pass_its_chunks(
     assert placed == {(o, ns) for o in small.orgs for ns in schedule.NAMESPACES}
 
 
+@_REFUSALS
 @pytest.mark.parametrize("refusals", [2, 1_000])
 async def test_the_preload_sends_a_call_a_busy_server_refused_again(
-    refusals: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    refusal: Answer, refusals: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A preload that stored nothing would leave nothing to lose, so it ends in a bound."""
     load = Workload(7, {"A": "http://a"}, tmp_path)
@@ -565,15 +589,37 @@ async def test_the_preload_sends_a_call_a_busy_server_refused_again(
     async def send() -> Answer:
         nonlocal asked
         asked += 1
-        return Answer(503, None, "OVERLOADED") if asked <= refusals else Answer(200, {})
+        return refusal if asked <= refusals else Answer(200, {})
 
     with idle_time(asyncio.get_running_loop(), ManualClock()):
         if refusals == 2:
             assert (await load._taken(send)).status == 200 and asked == 3
         else:
             monkeypatch.setattr(workload, "RESEND_S", 0.0)
-            with pytest.raises(RuntimeError, match="refused for 0 s: 503 OVERLOADED"):
+            with pytest.raises(RuntimeError, match=f"refused for 0 s: {refusal}"):
                 await load._taken(send)
+    await load.client.close()
+
+
+@pytest.mark.parametrize("retryable", [True, False])
+async def test_a_refused_read_after_the_quiesce_is_no_absent_row(
+    retryable: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A 403 says nothing of the row: one that may pass later is read again, and one that
+    stays, or is final, fails the run."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    refusal = Answer(403, None, "AUTH_INSUFFICIENT", retryable=retryable)
+    answers = [refusal, Answer(200, {})]
+
+    async def call() -> Answer:
+        return answers.pop(0)
+
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        if retryable:
+            assert (await load._retry(call)).status == 200
+            answers = [refusal] * 7
+        with pytest.raises(RuntimeError, match="403"):
+            await load._retry(call)
     await load.client.close()
 
 
