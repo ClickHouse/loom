@@ -2917,8 +2917,8 @@ async def sets_carrying(
     return {(shadow, label_set_id): held[set_id] for shadow, label_set_id, set_id in carried}
 
 
-# Who the label sets a re-point stores were written by: the process, never a principal.
-REPOINT_ACTOR: Final = "process:items-repoint"
+# A service account can have the same name. Its actor starts with `process:`.
+REPOINT_ACTOR: Final = "worker:items-repoint"
 
 
 async def repoint_items(org: str, mapping: Mapping[ItemRef, ItemRef]) -> int:

@@ -59,6 +59,14 @@ def test_a_pipelines_own_actor_names_no_principal() -> None:
     assert trust.subject_of("sa:cell-t1:agent-8") == ""  # no kind: not an actor string
 
 
+def test_repointing_items_keeps_the_worker_distinct_from_a_service_account() -> None:
+    from server.memory.app.labels import REPOINT_ACTOR
+
+    actor = trust.actor_for("items-repoint", is_service_account=True)
+    assert trust.subject_of(REPOINT_ACTOR) == ""
+    assert trust.subject_of(actor) == "items-repoint"
+
+
 def test_a_question_stamp_leaves_a_service_account_of_its_name_its_writer() -> None:
     """The question task's stamps are no token's actor, so a service account whose
     subject spells one's name is still its rows' writer, and no pipeline that
