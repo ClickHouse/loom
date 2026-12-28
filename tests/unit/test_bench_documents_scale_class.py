@@ -694,19 +694,21 @@ def test_a_threshold_is_held_to_its_settings_bounds() -> None:
 
 
 def _mix_report(
-    *, rate: str = "pass", plain: tuple[float, float] = (900.0, 2100.0)
+    *, rate: str = "pass", plain: tuple[float, float] = (900.0, 2100.0), verdict: str = "pass"
 ) -> dict[str, Any]:
     """A load mix's report whose link, facet and live entries were not built, and whose
-    plain search answered at the p95 and p99 `plain`."""
+    plain search answered at the p95 and p99 `plain`, judged `verdict`."""
     left_out = ("links.depth1", "facet.counts", "live.query")
     entries = {
-        name: {"name": name, "verdict": "withheld", "reason": "not built"} for name in left_out
+        name: {"name": name, "verdict": "withheld", "reason": "not built", "calls": 0}
+        for name in left_out
     }
     p95, p99 = plain
     entries["search.plain"] = {
         "name": "search.plain",
-        "verdict": "pass",
+        "verdict": verdict,
         "reason": "ok",
+        "calls": 42,
         "ok": 40,
         "p95_ms": p95,
         "p99_ms": p99,
@@ -775,11 +777,16 @@ def test_the_report_keeps_each_mix_entrys_worst_latency_over_the_windows_that_me
         "name": "catalog",
         "verdict": "pass",
         "reason": "every bar holds",
+        "calls": 3,
         "ok": 0,
         "p95_ms": 0.0,
         "p99_ms": 0.0,
     }
-    reports = iter([_mix_report(), unanswered, _mix_report(rate="withheld", plain=(9e3, 9e3))])
+    # Too many errors fail the plain search in the last window, under its bars.
+    failed = _mix_report(plain=(800.0, 1500.0), verdict="fail")
+    reports = iter(
+        [_mix_report(), unanswered, _mix_report(rate="withheld", plain=(9e3, 9e3)), failed]
+    )
 
     async def run_mix(_load: Any, _plan: Any, _mirrored: Any, extra: Any) -> Any:
         return next(reports), await extra()
@@ -791,17 +798,52 @@ def test_the_report_keeps_each_mix_entrys_worst_latency_over_the_windows_that_me
     async def stream() -> None:
         return None
 
+    def targets() -> dict[str, tuple[float | None, bool]]:
+        block = dsc.admission({**run.result, "class": "10m", "shape": "s"}, DRILL, "pass")
+        return {t["key"]: (t["measured"], t["met"]) for t in block["targets"]}
+
     for _ in range(3):
         dsc.under_mix(run, 1.0, stream)
-    # A withheld window, an entry left out and one that answered no call measure nothing.
-    assert run.result["mix"] == {"search.plain": {"p95_ms": 1200.0, "p99_ms": 2100.0, "windows": 2}}
-    block = dsc.admission({**run.result, "class": "10m", "shape": "s"}, DRILL, "pass")
-    got = {t["key"]: (t["measured"], t["met"]) for t in block["targets"]}
+    # A withheld window and an entry left out count nothing; one that answered no call
+    # counts its window, and no latency.
+    assert run.result["mix"] == {
+        "search.plain": {"p95_ms": 1200.0, "p99_ms": 2100.0, "windows": {"pass": 2}},
+        "catalog": {"windows": {"pass": 1}},
+    }
+    got = targets()
     assert got["knowledge_p95_ms"] == (1200.0, True)
     assert got["knowledge_p99_ms"] == (2100.0, True)
     # The links were not built in any window, and no permissioned search ran.
     for key in ("link_depth1_ms", "link_3hop_ms", "permission_filtered_p95_ms"):
         assert got[key] == (None, False)
+    # A window that failed the entry leaves its targets unmeasured, though its latencies
+    # are under them.
+    dsc.under_mix(run, 1.0, stream)
+    assert run.result["mix"]["search.plain"]["windows"] == {"pass": 2, "fail": 1}
+    got = targets()
+    assert got["knowledge_p95_ms"] == (None, False)
+    assert got["knowledge_p99_ms"] == (None, False)
+
+
+@pytest.mark.parametrize(
+    ("windows", "measured"),
+    [
+        ({"pass": 1}, 900.0),
+        # Windows too short to bound the bar, beside one that passed it.
+        ({"pass": 1, "unresolved": 3}, 900.0),
+        # No window bounded it.
+        ({"unresolved": 4}, None),
+        ({"pass": 3, "fail": 1}, None),
+        # A window that sent it calls and answered none.
+        ({"pass": 3, "withheld": 1}, None),
+        ({}, None),
+    ],
+)
+def test_a_mix_target_reads_its_entry_once_a_window_passed_it_and_none_failed_it(
+    windows: dict[str, int], measured: float | None
+) -> None:
+    seen = {"search.plain": {"p95_ms": 900.0, "p99_ms": 2000.0, "windows": windows}}
+    assert dsc.SOURCES["knowledge_p95_ms"]({"mix": seen}) == measured
 
 
 def _ladder(
@@ -3318,12 +3360,14 @@ def test_the_class_sizes_are_the_published_bounds() -> None:
         assert dsc.CLASS_SIZES[cls] == dsc.ClassSize(b.vectors, b.largest_collection, b.namespaces)
 
 
-# The load mix's worst latencies over the legs it ran beside (`ClassRun.beside_mix`).
+# The load mix's worst latencies over the legs it ran beside (`ClassRun.beside_mix`),
+# some windows too short to bound an entry's bar.
+_WINDOWS = {"pass": 2, "unresolved": 7}
 _MIX_SEEN = {
-    "search.plain": {"p95_ms": 1100.0, "p99_ms": 3200.0, "windows": 9},
-    "search.permissioned": {"p95_ms": 1500.0, "p99_ms": 2500.0, "windows": 9},
-    "links.depth1": {"p95_ms": 250.0, "p99_ms": 400.0, "windows": 9},
-    "links.walk3": {"p95_ms": 800.0, "p99_ms": 1400.0, "windows": 9},
+    "search.plain": {"p95_ms": 1100.0, "p99_ms": 3200.0, "windows": _WINDOWS},
+    "search.permissioned": {"p95_ms": 1500.0, "p99_ms": 2500.0, "windows": _WINDOWS},
+    "links.depth1": {"p95_ms": 250.0, "p99_ms": 400.0, "windows": _WINDOWS},
+    "links.walk3": {"p95_ms": 800.0, "p99_ms": 1400.0, "windows": _WINDOWS},
 }
 
 

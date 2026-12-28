@@ -228,6 +228,8 @@ from bench.documents_scale_remedy import probe_recalls
 from bench.scale_load import (
     BASE_TS,
     EMBED_MODEL,
+    LOGGED_SINCE,
+    LOGGED_UNTIL,
     LoopResult,
     _pct,
     _save,
@@ -491,6 +493,10 @@ HOT_SHARE: Final = 0.8  # the most searched namespaces taking this share are the
 MIX_BACKFILL_DOCS_PER_S: Final = dsl.BACKFILL_DOCS_PER_HOUR / 3600
 # The latencies of each load mix entry that the report's `mix` keeps the worst of.
 MIX_LATENCIES: Final = ("p95_ms", "p99_ms")
+# The verdicts of a mix entry's windows that let a target read it once one window passed
+# it: a window too short to bound the entry's bar is `unresolved` whatever the server
+# does, as `CONCURRENCY_MIX_S` is for each entry a target reads.
+MIX_HOLDS: Final = frozenset({"pass", "unresolved"})
 # The back-fill leg: its length, the searches of the other graph scope and their bar, the
 # samples, the window a graph read must show in, and the steady write.
 BACKFILL_S: Final = 3600.0
@@ -503,14 +509,6 @@ STEADY_S: Final = 1800.0
 # documents at the back-fill's addresses, so its text must differ.
 BACKFILL_SEED: Final = "backfill"
 STEADY_SEED: Final = "steady"
-# A system log's rows from the epoch second `{s:UInt32}` on, and up to `{u:UInt32}`,
-# bounded on the log's sort key `(event_date, event_time)` so a read skips older parts.
-LOGGED_SINCE: Final = (
-    "event_date >= toDate(toDateTime({s:UInt32})) AND event_time >= toDateTime({s:UInt32})"
-)
-LOGGED_UNTIL: Final = (
-    "event_date <= toDate(toDateTime({u:UInt32})) AND event_time <= toDateTime({u:UInt32})"
-)
 NO_COPY_BACKFILL: Final = "no copy back-fill in this build: nothing to upgrade"
 UNSTAGED: Final = "the build staged no row: it ran before the first write landed"
 BACKFILL_ROWS: Final = ("writes", "search", "intact", "build", "merge")
@@ -1157,14 +1155,16 @@ class ClassRun:
 
     def beside_mix(self, mix: Row) -> None:
         """A window of the load mix beside a leg (`mix_row`) into the report's `mix`: per
-        entry, the worst of each latency over the windows that measured it, and how many
-        did. The next `keep` saves it."""
+        entry, how many windows sent it a call, by its verdict in each, and the worst of
+        each latency over those that answered one. The next `keep` saves it."""
         seen = self.result.setdefault("mix", {})
         for name, got in mix.get("entries", {}).items():
-            was = seen.setdefault(name, {**dict.fromkeys(MIX_LATENCIES, 0.0), "windows": 0})
+            was = seen.setdefault(name, {"windows": {}})
+            windows = was["windows"]
+            windows[got["verdict"]] = windows.get(got["verdict"], 0) + 1
             for k in MIX_LATENCIES:
-                was[k] = max(was[k], got[k])
-            was["windows"] += 1
+                if k in got:
+                    was[k] = max(was.get(k, 0.0), got[k])
 
     def charge(self) -> None:
         """Read the spend; at the cap, stop."""
@@ -1412,10 +1412,9 @@ def statement_stats(ch: Any, comments: Sequence[str], since: float) -> dict[str,
         "groupArray(ProfileEvents['OSCPUVirtualTimeMicroseconds'] / 1000), "
         "groupArray(read_rows), groupArray(read_bytes) "
         "FROM system.query_log WHERE type = 'QueryFinish' AND log_comment IN {c:Array(String)} "
-        "AND event_date >= toDate(fromUnixTimestamp64Micro({a:Int64})) "
-        "AND event_time >= toDateTime(fromUnixTimestamp64Micro({a:Int64})) "
+        f"AND {LOGGED_SINCE} "
         "AND event_time_microseconds >= fromUnixTimestamp64Micro({a:Int64}) GROUP BY log_comment",
-        parameters={"c": list(comments), "a": int(since * 1e6)},
+        parameters={"c": list(comments), "s": int(since), "a": int(since * 1e6)},
     ).result_rows
     out: dict[str, dict[str, Any]] = {}
     for comment, durations, cpu, read_rows, read_bytes in rows:
@@ -1509,12 +1508,13 @@ def under_mix[T](
 
 
 def mix_row(report: Mapping[str, Any]) -> Row:
-    """The load mix's row beside a leg, with the p95 and p99 of each entry it judged
-    that answered a call (`entries`). It is withheld only when the load did not run as
-    scheduled: a rate shortfall, the spend cap or an unread spend withholds the mix's
-    rate row (`dsl.judge`) and every entry. The entries the mix left out of its schedule
-    (not built) or that sent no call withhold nothing; the row is the worst of the
-    entries it judged, and names those it left out."""
+    """The load mix's row beside a leg, with each entry it sent a call (`entries`): the
+    entry's verdict and, once it answered one, the p95 and p99 of its answered calls. It
+    is withheld only when the load did not run as scheduled: a rate shortfall, the spend
+    cap or an unread spend withholds the mix's rate row (`dsl.judge`) and every entry.
+    The entries the mix left out of its schedule (not built) or that sent no call
+    withhold nothing; the row is the worst of the entries it judged, and names those it
+    left out."""
     rate = (report.get("rows") or {}).get("rate") or row("withheld", "the mix reported no rate")
     shown = {
         "left_out": sorted(report.get("not_built") or {}),
@@ -1522,11 +1522,16 @@ def mix_row(report: Mapping[str, Any]) -> Row:
     }
     if rate["verdict"] == "withheld":
         return row("withheld", rate["reason"], **shown)
-    judged = [e for e in (report.get("entries") or {}).values() if e["verdict"] != "withheld"]
+    every = list((report.get("entries") or {}).values())
+    judged = [e for e in every if e["verdict"] != "withheld"]
     verdict = worst(e["verdict"] for e in judged)
     reasons = [f"{e['name']}: {e['reason']}" for e in judged if e["verdict"] == verdict]
     said = "; ".join(reasons) if verdict != "pass" else "every entry it judged holds its bars"
-    entries = {e["name"]: {k: e[k] for k in MIX_LATENCIES} for e in judged if e["ok"]}
+    entries = {
+        e["name"]: {"verdict": e["verdict"], **{k: e[k] for k in MIX_LATENCIES if e["ok"]}}
+        for e in every
+        if e["calls"]
+    }
     return row(verdict, said, **shown, entries=entries)
 
 
@@ -5136,8 +5141,17 @@ def _leg(*path: str, scale: float = 1.0) -> Source:
 
 def _mix(entry: str, latency: str) -> Source:
     """The worst `latency` of the load mix's `entry` over every window a leg ran beside
-    it (`ClassRun.beside_mix`); None when no window measured it."""
-    return _figure("mix", entry, latency)
+    it (`ClassRun.beside_mix`). None unless a window passed the entry and each other
+    window that sent it a call passed it too or could not bound its bar (`MIX_HOLDS`): a
+    window that failed the entry, on a bar or on its errors, or answered none of its
+    calls, leaves the target unmeasured."""
+    figure = _figure("mix", entry, latency)
+
+    def read(report: Mapping[str, Any]) -> float | None:
+        windows = ((report.get("mix") or {}).get(entry) or {}).get("windows") or {}
+        return figure(report) if windows.get("pass") and windows.keys() <= MIX_HOLDS else None
+
+    return read
 
 
 def _most(*reads: Source) -> Source:
@@ -5183,7 +5197,8 @@ def _unmeasured(_report: Mapping[str, Any]) -> float | None:
 _OTHER: Final[tuple[VectorClass, ...]] = ("entities", "tracker", "other")
 # Per published target, the figure of the report that measured it in this run: a leg's
 # row, or the load mix's entry over every leg it ran beside. A target nothing of this
-# harness measures reads None, so the run does not admit its class.
+# harness measures, or whose mix entry a window failed (`_mix`), reads None, so the run
+# does not admit its class.
 SOURCES: Final[Mapping[str, Source]] = MappingProxyType(
     {
         "knowledge_p95_ms": _mix("search.plain", "p95_ms"),
