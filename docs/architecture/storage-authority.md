@@ -1550,9 +1550,9 @@ has waited that sender out. A claim handed back with none of its inserts out
 leaves no sender behind when none before it did (`quiet_token`): the next claim's
 completion deletes the delivery at once too. One whose send was refused and is sent again
 stays settled, under any later claim too: the client may have sent the refused insert
-twice, and its first copy may still land. A writer that writes ClickHouse rows of its own under its
-commit's lease (a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is its
-deliveries' first holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the
+twice, and its first copy may still land. A writer that writes ClickHouse rows of its own
+under its commit's lease (a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is
+its deliveries' first holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the
 lanes when it is done. It sends none of their memory or audit rows: once every follow-up
 returned, none of its inserts can still land, so its lease ends the insert bound ago and
 the lane sends their audit rows at once. The lane's claim takes a token past the writer's

@@ -25553,6 +25553,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_speaker_derived_step.py`, `tests/unit/test_apart_turns_sql.py` and
       `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
       check this rule.
+
 1027. **A claim handed back with no insert out leaves no sender to wait for**
       (Postgres migration `196_memory_deliveries_quiet_token.sql` adds a column with a
       default; no wire change). N's `pg_memory.hold_back` records in `quiet_token` the
