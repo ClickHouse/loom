@@ -301,12 +301,14 @@ class ScopeThreshold(BaseModel):
     # `below_minimum`; null for a scope clear with its graph helping.
     binding: Binding | None = None
     # Every method this release serves that would bring the scope back under the report
-    # share, cheapest first: the class's scan (`codes_first` where its vector column
-    # carries a codec, else `exact`), then `hnsw`, then `ivf`; empty when none would, as
+    # share, cheapest first: the scope's scan (the class's, `codes_first` where its vector
+    # column carries a codec, else `exact`; a derived shadow's own, that of the table
+    # holding its rows), then `hnsw`, then `ivf`; empty when none would, as
     # the report's `recommended` is. A scope whose threshold is clear lists the scan while
     # its graph is not helping, and nothing otherwise.
     recommended: list[Method] = Field(default_factory=list, max_length=4)
-    # The physical rows the serving method scans or its graph holds.
+    # The physical rows the serving method scans or its graph holds; for memory's
+    # `derived`, those of the shadow's largest scope.
     scope_vectors: int
     # The p95 latency of one search, projected from `share`.
     projected_p95_ms: float
@@ -375,7 +377,10 @@ class ScopeStatus(BaseModel):
     # ivf: upkeep of the clusters is under way or due.
     recentre_due: bool = False
     # Live rows of the scope, not past their expiry under a retention, and the rows its
-    # index holds.
+    # index holds. For the scope `derived`, an admin's, the shadow's vectors of the class
+    # a scan of it ranks; memory's sums the shadow's private, shared and chunks scopes,
+    # where `threshold.scope_vectors` counts the largest of them alone, as the watch
+    # judges it.
     rows: int | None = None
     indexed_rows: int | None = None
     # The share, 0 to 1, of the index's rows whose source row is no longer live.
@@ -537,13 +542,15 @@ class VectorSearchReportEntry(BaseModel):
     filtered_share: float | None = None
     rate_source: RateSource
     # Every method this release serves that would bring the scope back under the report
-    # share, cheapest first: the class's scan (`codes_first` where its vector column
-    # carries a codec, else `exact`), then `hnsw`, then `ivf`. A not-helping scope whose
-    # threshold is clear lists the scan. Empty for a scope no set writes (a mirror, whose
-    # method is fixed, and memory's `chunks`, which follows the `private` and `shared`
-    # scopes), for one whose configured method is still to serve (`pending_build`), where
-    # every method that would help is withheld (`graph_refused`), and where none would;
-    # each surface says which in a recommendation's place.
+    # share, cheapest first: the scope's scan (the class's, `codes_first` where its vector
+    # column carries a codec, else `exact`; a derived shadow's own, that of the table
+    # holding its rows), then `hnsw`, then `ivf`. A not-helping scope whose threshold is
+    # clear lists the scan. Empty for a scope no set writes (a mirror, whose method is
+    # fixed, memory's `chunks`, which follows the `private` and `shared` scopes, and
+    # memory's `derived`, which the memory scan ranks), for one whose configured method
+    # is still to serve (`pending_build`), where every method that would help is
+    # withheld (`graph_refused`), and where none would; each surface says which in a
+    # recommendation's place.
     recommended: list[Method] = Field(default_factory=list, max_length=4)
     # What a change to the first recommended method takes: an HNSW index's or an `ivf`
     # copy's clusters' estimate; null for a scan, which builds nothing, and with no

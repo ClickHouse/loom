@@ -10,8 +10,8 @@ documents scope reads while its graph cannot serve (`fallback`), or both. A scop
 conversations; memory's are `private` and `shared`, and its status lists `chunks` beside
 them, which follows them and no set writes (`READ_ONLY`). Documents, memory and
 conversations also take `derived`, the namespace's derived shadow, whose rows a reader
-reads by their label set: it takes a scan alone (`derived_refusal`), and memory's is its
-fact statement's, which no set writes (`READ_ONLY`).
+reads by their label set: it takes a scan alone (`derived_refusal`), and memory's follows
+the memory scan of its fact statement, which no set writes (`READ_ONLY`).
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -357,7 +357,9 @@ DETAIL: Final[Mapping[str, str]] = {
     REASON_MIRROR_REMEDY: f"{_MIRROR_READ}; they take no other method in this release.",
     REASON_MEMORY_SCAN: (
         "Ranked by the memory scan, in the statement that ranks the namespace's own "
-        "memories, which reads at full precision where the memory default is an exact scan."
+        "memories. That statement reads the compressed codes first only while "
+        "vector_search_quantized_codes is on, the memory default is not an exact scan and "
+        "the memory table holds no patch parts; otherwise it reads at full precision."
     ),
 }
 # Why an `ivf` build failed, by the reason its `build` row names, then what its searches

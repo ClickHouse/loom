@@ -1074,7 +1074,9 @@ async def _shadow_rows(org: str, namespace: str, cls: VectorClass) -> int:
     model, which a scan of it ranks: its live chunks; for memory, a value vector of each
     live memory, a key vector beside it of the same width and its chunks, each scope's
     and the chunks' counted at once, none outliving another's failure; its conversation
-    turns."""
+    turns. Memory's is the sum of the shadow's three scopes, which its searches rank;
+    the threshold watch judges the shadow by the rows of the largest of them alone
+    (`threshold.scope_vectors`)."""
     shadow = shadow_of(namespace)
     if cls == "documents":
         return await repo.live_chunks(org, shadow, model=get_embedder().model_name)
@@ -1303,7 +1305,11 @@ async def _dry_run(
     (`vector_index_build.copy_rows`), and a graph of another class by the live rows of
     the build's width of its base tables, every agent's of a conversation
     (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more, but
-    for a derived shadow's, which states the scan of the shadow's own vectors. The
+    for a derived shadow's, which states the scan of the shadow's own vectors alone: a
+    conversation search reads the shadow's turns in its target's statement, so a set of
+    `exact` on conversations' `derived` also takes every search that reads the shadow to
+    full precision over the target's turns (`class_index.nearest`), which it does not
+    price. The
     table whose parts it counts gives the part budget too (`budget.part_budget`). A
     cleared override whose class default is a graph or clusters costs the class's scan,
     which reads the scope (`reference.unbuilt_default`), but where it leaves the

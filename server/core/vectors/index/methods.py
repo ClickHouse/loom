@@ -359,9 +359,11 @@ def class_scan(cls: VectorClass) -> Scan:
 def shadow_scan(cls: VectorClass) -> Scan:
     """The scan of a derived shadow's rows: that of the class's first base table, which
     holds them, since no coded copy does. A memory search ranks a shadow's memories in
-    the fact statement that ranks the namespace's, which reads the codes first unless
-    the memory default is `exact` (`patch_parts.fact_codes_first`), so memory's is that
-    statement's scan."""
+    the fact statement that ranks the namespace's, so memory's is `exact` where the
+    memory default is `exact`, which takes that statement to full precision, and the
+    base table's scan otherwise. The statement also reads at full precision while
+    `vector_search_quantized_codes` is off or the table holds patch parts
+    (`patch_parts.fact_codes_first`), which this does not read."""
     if cls == "memory" and class_default(cls) == "exact":
         return "exact"
     return scan_method(CLASS_TABLES[cls][0].base)

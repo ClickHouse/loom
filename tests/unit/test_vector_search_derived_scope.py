@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -42,6 +43,7 @@ from server.knowledge.api.models_vector_search import (
 )
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_search_option as rules
+from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app import vector_index_build as memory_build
 from server.settings import settings
 from tests.unit.vector_search_world import NS, ORG, World, install
@@ -241,8 +243,10 @@ async def test_memorys_derived_scope_takes_no_set(world: World, method: str) -> 
 async def test_memorys_derived_scope_reports_the_fact_statements_scan(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The fact statement reads the codes first unless the memory default is `exact`
-    (`patch_parts.fact_codes_first`), whatever a scope's row says."""
+    """The scope names `exact` where the memory default is `exact`, which takes the fact
+    statement to full precision, and the memory table's scan otherwise, whatever a
+    scope's row says; the codes switch and patch parts the statement also reads
+    (`patch_parts.fact_codes_first`) are the reason's sentence's to name."""
     world.shadowed = frozenset({"memory"})
     world.slots_of("memory")[(NS, "method")] = vi.HNSW
     for default, scan in ((vi.HNSW, methods.class_scan("memory")), ("exact", "exact")):
@@ -351,6 +355,51 @@ async def test_the_status_lists_the_derived_scope_of_each_class_the_shadow_holds
             vi.HNSW: rules.LABEL_PREDICATE,
             vi.IVF: rules.DERIVED_UNCLUSTERED,
         }
+
+
+def _derived_finding(cls: str, serving: str) -> list[watch_store.SlotRow]:
+    """The threshold watch's rows of the class's derived scope, which it keeps under the
+    target as `threshold/<class>/derived`: reported, past its exact threshold."""
+    at = datetime.now(UTC)
+    detail = {
+        "vector_class": cls,
+        "scope_kind": "derived",
+        "configured": serving,
+        "serving": serving,
+        "share": 0.9,
+        "binding": "vector_rows",
+        "recommended": [],
+        "scope_vectors": 270_000,
+        "projected_p95_ms": 180.0,
+        "cpu_ms_per_search": 360.0,
+        "filtered_share": None,
+        "scan_cpu_share": 0.2,
+        "rate_source": "default",
+        "evaluated_at": at.isoformat(),
+    }
+    return [
+        watch_store.SlotRow(ORG, NS, f"threshold/{cls}/{DERIVED_SCOPE}", "report", detail, at),
+        watch_store.SlotRow(ORG, NS, f"not_helping/{cls}/{DERIVED_SCOPE}", "clear", detail, at),
+    ]
+
+
+@pytest.mark.parametrize("cls", sorted(SHADOWED_CLASSES))
+async def test_the_derived_scope_carries_the_watchs_finding_of_it(world: World, cls: str) -> None:
+    """The watch reports a shadow under its target with scope `derived`: the status reads
+    that finding on the `derived` scope alone, with the method it judged and the empty
+    recommendation of a scope a scan already serves, or of memory's, which takes no set."""
+    world.shadowed = frozenset({cls})
+    scan = methods.shadow_scan(cls)  # type: ignore[arg-type]
+    world.threshold = _derived_finding(cls, scan)
+
+    scopes = _scopes(await _status(vector_class=cls), cls)
+
+    found = scopes[DERIVED_SCOPE].threshold
+    assert found is not None
+    assert (found.threshold_state, found.evaluated_method, found.share) == ("report", scan, 0.9)
+    assert (found.scope_vectors, found.recommended) == (270_000, [])
+    assert all(s.threshold is None for scope, s in scopes.items() if scope != DERIVED_SCOPE)
+    assert world.threshold_read == [(cls,)]
 
 
 async def test_a_failed_memory_shadow_count_stops_the_others_before_it_escapes(

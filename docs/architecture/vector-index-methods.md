@@ -312,6 +312,9 @@ a call that names one class reads the shadow's tables of that class alone
 (`methods.shadow_classes`). The scope reads its own method
 ([derived shadows](#derived-shadows)), memory's with reason `memory_scan`, and for an
 admin the shadow's vectors of the class as `rows` and `refused` naming `hnsw` and `ivf`.
+Memory's `rows` sums the shadow's `private`, `shared` and `chunks` scopes, which its
+searches rank, while the threshold watch judges the shadow by the largest of them alone,
+whose rows its finding names (`threshold.scope_vectors`).
 A viewer reads it without its rows or refusals, and no answer names the shadow itself.
 
 ## Setting a method
@@ -637,17 +640,23 @@ serves at once. With no graph the scope has no fallback either: a set that names
 refused with `fallback_not_offered`, and its status carries none.
 
 Memory's scope takes no set (`scope_not_settable`, reason `memory_scan`): a memory search
-ranks a shadow's memories in the fact statement that ranks the namespace's own, which
-reads the codes first unless the memory default is `exact`, whatever a scope's row says
+ranks a shadow's memories in the fact statement that ranks the namespace's own, whatever a
+scope's row says
 ([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
-Its status reads that statement's scan.
+Its status names `exact` where the memory default is `exact`, which takes that statement
+to full precision, and the scan of the memory table's column otherwise. The statement
+also reads at full precision while `vector_search_quantized_codes` is off or the table
+holds patch parts (`patch_parts.fact_codes_first`), which the status does not read; the
+reason's sentence says so.
 
 A search reads the shadow by its own method, whatever the target's. A document search
 scans a readable shadow's chunks beside whatever reads its target, at full precision
 where the shadow's method is `exact` or the request asks for brute force, and codes
 first otherwise. A conversation search reads the shadow's turns in its target's
 statement, which reads at full precision where either method is `exact`
-(`class_index.nearest`).
+(`class_index.nearest`). So a set of `exact` on conversations' `derived` takes every
+conversation search that reads the shadow to full precision over the target's turns
+too, while its dry run prices the shadow's turns alone.
 
 ## The upgrade
 
