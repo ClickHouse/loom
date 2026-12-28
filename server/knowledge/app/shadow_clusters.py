@@ -160,10 +160,8 @@ class Pass:
     # The targets' build states, for their pending resets.
     states: Mapping[tuple[str, str], IndexState]
     started: float
-    # The pass's reader of the builds in flight of every index, those under way of the
-    # shadows among them (`build.AfterPass.flights`), called when a build begins: a pass
-    # whose turns begin none reads none, and a failed read is that turn's error. A
-    # shadow's build takes a slot as a unit's does.
+    # The pass's reader of the builds in flight of every index, the shadows' under way among
+    # them (`build.AfterPass.flights`), awaited by a build that takes a slot as a unit's does.
     flights: build.PassFlights
 
     @property

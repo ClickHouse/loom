@@ -1018,6 +1018,31 @@ async def test_with_every_index_turned_off_a_retire_takes_its_turns_and_no_build
     assert len(world.writes) == written and not read
 
 
+async def test_a_pass_over_a_ready_shadow_reads_no_builds_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A served shadow's steady state, a ready build younger than the hourly look, takes
+    no build slot, so its turn writes nothing and the pass never reads the builds in
+    flight."""
+    world = _World(
+        monkeypatch,
+        **{
+            methods.SHADOW_BUILD_SLOT: _build(vi.READY, generation=4, sets=SETS),
+            methods.SHADOW_GENERATION_SLOT: _named(4),
+        },
+    )
+    _pass_seams(monkeypatch)
+    read: list[str] = []
+
+    async def flights() -> budget.Flights:
+        read.append("flights")
+        return budget.Flights()
+
+    after = build.AfterPass([], time.monotonic(), [], flights)
+    assert await app.run_once(after) == {"shadow_ivf.ready": 1}
+    assert not world.writes and not read
+
+
 async def test_a_build_reads_the_builds_in_flight_when_it_begins(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
