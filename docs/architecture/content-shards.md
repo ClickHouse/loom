@@ -520,15 +520,18 @@ left. A turn walks the hour's changed (namespace, term) keys in key order, a pag
 One shard statement picks the page and returns each key's counts from `term_df`, with the
 namespace's names while its `placement` row is `active`, and one insert writes the page's
 rows of `active` namespaces, each namespace's corpus row among them. A term `term_df` no
-longer counts is written as deleted, which `FINAL` leaves out. Right after the insert the
-refresh reads the page's `placement` rows again and deletes the rows it wrote of a slice
-whose namespace left `active` meanwhile. Then the turn drops the hour's partition, once it
-has carried on what the hour still owes: the keys after its last page, when its share ran
-out, to a partition one second on, which the next turn reads first, and the keys of an org
-that takes no work, to the current hour, so they are read again an hour on and no other
-namespace of the hour is written again. A pass that runs out of time with hours left is
-followed by the next one after `knowledge_content_term_stats_behind_interval_seconds`. A
-rewrite reads the current counts, so a page read again writes the same rows.
+longer counts is written as deleted, which `FINAL` leaves out. A corpus row never is, even
+for a slice that counts no chunk (a mirror, or a namespace whose documents all carry access
+lists), so the slice's stamp still moves. Right after the insert the refresh reads the
+page's `placement` rows again and deletes the rows it wrote of a slice whose namespace left
+`active` meanwhile. Then the turn drops the hour's partition, once it has carried on what
+the hour still owes: the keys after its last page, when its share ran out, to a partition
+one second on, which the next turn reads first, and the keys of an org that takes no work,
+to the current hour, so they are read again an hour on and no other namespace of the hour is
+written again. A pass that runs out of time with hours left is followed by the next one
+after `knowledge_content_term_stats_behind_interval_seconds`, even when a shard's turn
+failed in it: that shard sits out the rest of the pass and holds back no other. A rewrite
+reads the current counts, so a page read again writes the same rows.
 
 A slice's stamp is the write time of its corpus row, which every insert that writes the
 slice's terms writes too, so a reader sees the stamp move with them. A process keeps each
@@ -540,13 +543,18 @@ spares reads: a miss, or a term the entry lacks, reads the rollup, and the merge
 scope's slices runs off the event loop.
 
 A deleted row stays as its key's last version until a merge with cleanup, which ClickHouse
-keeps experimental and Loom does not turn on, so it holds the key and no counts, and leaves
-with its slice or its org. A namespace's erasure deletes its rows
-(`term_aggregates.delete`), and the drop of an old `ns_id` from its shards (`content.drop`)
-deletes that id's rows once its `placement` row left `active`: no refresh writes a slice
-that is not `active`, and a refresh that read it before deletes what it wrote. Until the
-shards drop an erased namespace, its `term_df` keeps its counts, and the rollup can copy
-them again.
+keeps experimental and Loom does not turn on. So the table keeps a row for every term a
+slice ever counted, and grows with the distinct terms its slices ever held rather than with
+what they hold now: a namespace whose documents churn, most of all one with ID-like tokens,
+adds a deleted row for each word that leaves it. A deleted row holds the key and no counts,
+about 13 bytes compressed against about 19 for a live row of a rare term. A read takes only
+the query's terms by key, so it meets a deleted row only of a slice that once held one of
+them. A slice's rows leave with it: a namespace's erasure deletes them
+(`term_aggregates.delete`), and an org's deletion takes them. No refresh writes a slice that
+is not `active`, and a refresh that read it before deletes what it wrote. The content drop
+step, which the erasure census names `content.drop` and no code runs yet, must also delete
+an old `ns_id`'s rows once its `placement` row left `active`. Until the shards drop an
+erased namespace, its `term_df` keeps its counts, and the rollup can copy them again.
 
 ## The daily recount
 

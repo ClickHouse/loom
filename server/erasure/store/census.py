@@ -1450,6 +1450,9 @@ _CENSUS: tuple[Substrate, ...] = (
 # its document by the first 8 bytes of the key (`content_postings.doc_key8`), so postings
 # are read by the user's heads' keys cut to them.
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
+# The census names these content erasure steps, but no saga step runs them yet and no code
+# moves a `placement` row off `active`: until they land, an erased namespace's rows stay on
+# its shards.
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
 _OF_USER_HEADS = (
@@ -1669,10 +1672,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
         *(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
         CONTENT_TERM_STATS_TABLE,
     ),
-    # A content namespace's term statistics are copies of its shards' counts: the step that
-    # drops the old `ns_id` from its shards, once its `placement` left `active`, deletes its
-    # rows here by (org_id, ns_id) too. No refresh writes a slice that is not `active`, and
-    # one that wrote it meanwhile takes its rows back
+    # A content namespace's term statistics are copies of its shards' counts, so the content
+    # drop step must delete its rows here by (org_id, ns_id) too, once its `placement` row
+    # left `active` (no step runs `content.drop` yet: see `CONTENT_DROP`). No refresh writes
+    # a slice that is not `active`, and one that wrote it meanwhile takes its rows back
     # (docs/architecture/content-shards.md#term-statistics).
     CONTENT_DROP: (CONTENT_TERM_STATS_TABLE,),
     "code_index.purge": ("loom.code_term_df", "loom.code_repo_audience"),

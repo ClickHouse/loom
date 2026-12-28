@@ -27,7 +27,9 @@ from server.knowledge.domain.content_postings import (
 )
 from server.knowledge.store import content_postings as postings_store
 from server.knowledge.store import content_term_stats as store
-from server.workers import pass_context
+from server.settings import settings
+from server.workers import pass_context, supervisor
+from server.workers.registry import worker_spec
 from tests.unit import clickhouse_local
 from tests.unit.clock_fake import ManualClock
 
@@ -372,13 +374,24 @@ class Shard:
             org_id, ns_id, 1, state, 0, org, f"ns{ns_id}"
         )
 
-    def count(self, hour: int, org_id: int, ns_id: int, rows: dict[tuple[int, int], int]) -> None:
-        """A writer's delta: (term, level) -> chunks, a posting each, and its corpus row."""
+    def count(
+        self,
+        hour: int,
+        org_id: int,
+        ns_id: int,
+        rows: dict[tuple[int, int], int],
+        *,
+        counted: bool = True,
+    ) -> None:
+        """A writer's delta: (term, level) -> postings, each a counted chunk, and its corpus
+        row. Uncounted postings, an access-listed document's, add no chunk and no corpus
+        row."""
         for (term, level), n in rows.items():
-            self.term_df.append((org_id, ns_id, term, level, n, n))
+            self.term_df.append((org_id, ns_id, term, level, n if counted else 0, n))
             self.changes.setdefault(hour, set()).add((org_id, ns_id, term))
-        self.term_df.append((org_id, ns_id, CORPUS_TERM, 0, sum(rows.values()), 0))
-        self.changes[hour].add((org_id, ns_id, CORPUS_TERM))
+        if counted:
+            self.term_df.append((org_id, ns_id, CORPUS_TERM, 0, sum(rows.values()), 0))
+            self.changes[hour].add((org_id, ns_id, CORPUS_TERM))
 
     def _counts(self, key: tuple[int, int, int]) -> dict[str, Any]:
         rows = [r for r in self.term_df if r[:3] == key]
@@ -665,12 +678,22 @@ async def test_each_shard_takes_a_share_of_the_pass_so_none_waits_out_anothers_b
         return shards[shard_id]
 
     monkeypatch.setattr(content_directory, "client", client)
+    spec = worker_spec("content_term_stats")
     result, ctx = await _pass(clock, 100.0, [1, 2])
     # Shard 1's turn ends with half of the 100 s left less a page's room, after 3 pages;
     # shard 2 copies its hour in 3; shard 1 reads 2 more in what is left.
     assert (shards[1].pages, shards[2].pages) == (5, 3)
     assert shards[2].dropped == [1] and not shards[2].changes
     assert (result.hours, result.carried) == (1, 2) and ctx.behind
+    behind = settings.knowledge_content_term_stats_behind_interval_seconds
+    assert supervisor.next_interval_seconds(spec, ctx, partial=bool(ctx.count)) == behind
+    # A shard that fails sits out the pass and does not slow the others' backlog: the
+    # next pass still comes after the behind interval.
+    shards[2].count(2, 5, 1, {(B, 9): 1})
+    shards[2].fail_drop = True
+    _, ctx = await _pass(clock, 100.0, [1, 2])
+    assert [what for what, *_ in ctx.failures] == ["content shard 2"] and ctx.behind
+    assert supervisor.next_interval_seconds(spec, ctx, partial=bool(ctx.count)) == behind
 
 
 async def test_the_refresh_writes_only_active_namespaces_and_carries_an_orgs_that_takes_no_work(
@@ -730,6 +753,12 @@ async def test_a_failing_shard_is_noted_and_the_pass_goes_on(world: Any) -> None
 
 
 # -- the pod cache ------------------------------------------------------------------------
+
+
+def _postings(stats: TermStats) -> int:
+    """A term's postings over every level: the last crossing's running count."""
+    _, before, n = stats.crossings[-1]
+    return int(before + n)
 
 
 async def test_a_scope_reads_the_rollup_once_and_serves_its_entry_for_its_ttl(
@@ -802,3 +831,30 @@ async def test_an_entrys_stamp_holds_every_slice_and_its_weight_counts_them(
     clock.advance(61)
     assert (await content_bm25.scope_stats(5, scope, [A])).terms[A].chunks == 3
     assert cell.reads == 2
+
+
+async def test_a_slice_that_counts_no_chunk_still_moves_its_stamp(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shard, cell = world.shard, world.cell
+    clock = ManualClock(t=100.0)
+    monkeypatch.setattr(content_bm25, "time", clock)
+    monkeypatch.setattr(ttl_cache, "time", clock)
+    monkeypatch.setattr(content_bm25.settings, "knowledge_bm25_corpus_ttl_s", 60.0)
+    shard.place("org-a", 5, 1)
+    # Access-listed documents alone: postings, no counted chunk, no corpus row in term_df.
+    shard.count(1, 5, 1, {(B, 9): 1}, counted=False)
+    await content_term_stats.refresh()
+    # The corpus row is written live with no counts, so the slice has a stamp.
+    corpus = cell.rows[5, CORPUS_TERM, 1, 1]
+    assert (corpus["chunks"], corpus["postings"], corpus["is_deleted"]) == (0, 0, 0)
+    scope = [(1, 1)]
+    assert _postings((await content_bm25.scope_stats(5, scope, [B])).terms[B]) == 1
+    # Beta grows. A read for another word within the TTL finds the stamp moved and
+    # replaces the entry, so beta is read again rather than kept from the old stamp.
+    shard.count(2, 5, 1, {(B, 9): 100}, counted=False)
+    await content_term_stats.refresh()
+    clock.advance(50)
+    await content_bm25.scope_stats(5, scope, [C])
+    assert _postings((await content_bm25.scope_stats(5, scope, [B])).terms[B]) == 101
+    assert cell.reads == 3

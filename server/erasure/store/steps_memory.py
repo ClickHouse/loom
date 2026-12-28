@@ -1546,8 +1546,10 @@ TERM_AGGREGATE_TABLES: tuple[str, ...] = (
 )
 # The term statistics of content namespaces on the cell: term hashes and counts of the
 # text on their content shards. Only the Postgres authority writes them. The step deletes
-# what the refresh has copied; the shards' drop of the old `ns_id` deletes them again once
-# no refresh copies it (docs/architecture/content-shards.md#term-statistics).
+# what the refresh has copied. The refresh can copy the counts again while the shards
+# still hold them, so the content drop step must delete them too once it drops the old
+# `ns_id`; no step runs it yet (`census.CONTENT_DROP`,
+# docs/architecture/content-shards.md#term-statistics).
 CONTENT_TERM_STATS_TABLE = "loom.content_term_stats"
 
 

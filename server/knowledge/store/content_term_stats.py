@@ -48,12 +48,12 @@ WHERE _partition_id = {partition:String}
 ORDER BY org_id, ns_id, term
 LIMIT {page:UInt32}
 """
-# A page of keys, `paged` 1, and the corpus row of each namespace the page holds but does
-# not start, `paged` 0, so every write of a slice's terms moves its stamp (the second branch
-# takes its column names from the first: an alias `term` there would shadow the column its
-# `min(term)` reads). Each row carries its namespace's names while its `placement` row is
-# `active` with its org (empty otherwise) and the counts `term_df` sums for it, zero for a
-# term it no longer counts.
+# A page of keys (`paged` 1), plus the corpus row of each namespace whose keys in the page
+# leave it out (`paged` 0), so every write of a slice's terms moves its stamp. Each row
+# carries its namespace's names while its `placement` row is `active` with its org, and
+# empty names otherwise. Its counts are those `term_df` sums, zero for a term the slice no
+# longer counts. The second branch takes its column names from the first: an alias `term`
+# there would shadow the column its `min(term)` reads.
 PAGE_SQL = f"""
 WITH keys AS ({_KEYS}),
 wanted AS (
