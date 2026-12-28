@@ -280,6 +280,28 @@ describe("DecisionMining", () => {
     expect(screen.getByRole("switch", { name: SWITCH })).toBeChecked();
   });
 
+  // Fails when a rolling source's switch or its reader's line does not say that its
+  // decisions, confirmed ones too, are purged with the window, or an attested source that
+  // keeps no window says so.
+  it("says a rolling source's mining purges its decisions with the window", async () => {
+    const drive = { kind: "gdrive", kind_options: { rolling_days: 14, rolling_rederive: true } };
+    const { reload } = shown(source({}, drive));
+    const help = /^On: decisions and what is derived from them are purged with the window/;
+    expect(screen.getByText(help)).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("switch", { name: SWITCH }));
+    await settle();
+    expect(sent()).toEqual([{ name: "eng-chat", mine_decisions: true }]);
+    reload(source({}, { ...drive, terms_attested_at: "2026-12-02T09:00:00Z", kind_options: {} }));
+    expect(screen.queryByText(help)).toBeNull();
+    cleanup();
+    useStore.setState(roleState("viewer"));
+    shown(source({ mine_decisions: true }, { ...drive, mining_enabled_at: "2026-12-01T09:30:00+00:00" }));
+    expect(screen.getByText("On: decisions purged with the window, even when confirmed")).toBeInTheDocument();
+    cleanup();
+    shown(source({}, drive));
+    expect(screen.getByText("Off")).toBeInTheDocument();
+  });
+
   it("focuses the budget input from Raise the budget beside the queued documents", async () => {
     shown(source({ mine_decisions: true, queued: 120 }));
     expect(screen.getByText(/^Queued: 120 documents wait for the next day's budget/)).toBeInTheDocument();

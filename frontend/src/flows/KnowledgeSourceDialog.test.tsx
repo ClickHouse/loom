@@ -763,13 +763,23 @@ describe("AddSourceDialog", () => {
   it("sends no mining switch by default, true or false once chosen, and none for a source never mined", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
-    // A Drive source is rolling, which is never mined: the reason, and no control.
+    // A Drive source is rolling, mined only once turned on: its switch starts off, and
+    // says what turning it on purges.
     await fill();
-    expect(screen.queryByLabelText(MINING)).toBeNull();
-    expect(screen.getByText(`${MINING}: Off: rolling sources are not mined`)).toBeInTheDocument();
+    const drive = screen.getByRole("switch", { name: MINING });
+    expect(drive).not.toBeChecked();
+    expect(drive).toBeEnabled();
+    expect(
+      screen.getByText(/^On: decisions and what is derived from them are purged with the window/),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    await userEvent.click(drive);
+    expect(drive).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ mine_decisions: true, dry_run: true });
     cleanup();
     vi.mocked(addKnowledgeSource).mockClear();
 

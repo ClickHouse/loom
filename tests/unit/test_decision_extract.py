@@ -1240,6 +1240,27 @@ async def test_a_document_written_again_while_it_is_read_waits(monkeypatch, move
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", [3, 2], ids=["head", "older"])
+async def test_a_rolling_copy_is_mined_only_at_the_revision_the_worker_recorded(
+    monkeypatch, recorded: int
+) -> None:
+    """Fails when a copy of a rolling source is mined at a revision the mining worker did
+    not record (`rolling_revision`): a copy derived again since would leave its decisions
+    citing a revision no recorded range holds, which the governance pass stamps at once.
+    Such a copy waits before any model call, as the document's own wait, so its next
+    mining records the new revision."""
+    world = _World(monkeypatch, [_candidate()])
+    world.metadata = {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"}
+    report = await _run(rolling_revision=recorded)
+    if recorded == 3:  # the head's revision
+        assert (report.label_wait, report.error) == ("", "")
+        assert world.recorded
+        return
+    assert (report.label_wait, report.label_wait_own) == ("document_revised", True)
+    assert world.prompts == [] and world.recorded == []
+
+
+@pytest.mark.asyncio
 async def test_a_document_of_an_access_mirror_is_not_mined(monkeypatch) -> None:
     world = _World(monkeypatch, [_candidate()])
     report = await de.extract_document("o", "acl-0123456789abcdef01234567", "doc.md", dry_run=False)

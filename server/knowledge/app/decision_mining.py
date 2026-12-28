@@ -50,8 +50,13 @@ start gets the most of that pass. A document whose decisions a mining of another
 scope asked to compare again (`compare_keys`, `decision_lineage_write.ask_compare`) is
 mined again at its revision, comparing them as decisions that run no link from it yet.
 Once it is mined, a key stays only for a decision the run left on the document without
-comparing it (`ExtractReport.asked_left`), for the document's next mining. Nothing runs
-before every live process runs `DECISION_MINING_MIGRATION`.
+comparing it (`ExtractReport.asked_left`), for the document's next mining. A rolling
+source mines only once an admin turned mining on for it (`mining.switch_of`): before its
+copies are mined, each one's revision and derivation time is recorded in its sync state,
+which the governance pass stamps the decisions by before the copy's window ends, and a
+copy whose decisions would come due at once waits for its next derivation
+(`_record_rolling`). Nothing runs before every live process runs
+`DECISION_MINING_MIGRATION`.
 
 Options and budget. A source's mining options skip what they leave out
 (`mining.not_mined_for`: a container not selected, a facet value excluded); a turn that
@@ -94,20 +99,21 @@ from server.core import instances, leases, org_registry, source_context
 from server.core.background import TaskSet, gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
-from server.core.datetimes import as_aware_utc, utc_now
+from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import LLMDisabledError
 from server.identity.app import upload_mining
 from server.knowledge.app import mining_budget
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S
 from server.knowledge.app.mining_budget import TurnBudget
 from server.knowledge.app.source_sync import SourceTally, as_source
-from server.knowledge.domain import failures, mining
+from server.knowledge.domain import failures, mining, rolling
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.sources import (
     CHAT_KIND,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     copy_tag,
+    home,
     is_assigned,
     json_object,
     served,
@@ -671,8 +677,72 @@ async def _import_mined(m: Mining) -> None:
 
 
 async def _clear_mined(src: KnowledgeSource) -> None:
-    """Remove the `mined` and `extract_waits` keys from a native source's sync state under
-    the namespace's sources lease: the one write of the worker that takes it."""
+    """Remove the `mined` and `extract_waits` keys from a native source's sync state
+    (`_update_state`)."""
+
+    def clear(detail: dict[str, Any]) -> None:
+        detail.pop("mined", None)
+        detail.pop("extract_waits", None)
+
+    await _update_state(src, clear)
+
+
+async def _record_rolling(src: KnowledgeSource, rows: Sequence[MiningRow]) -> dict[str, int] | None:
+    """Before a rolling source's chosen `rows` are mined, record each copy's revision and
+    derivation time (`rolling.MINED_KEY`, `rolling.record_mined`) in one state write: the
+    governance pass stamps the decisions mined from a copy by its range before the copy's
+    window ends, and an edge whose revision no range holds at once. Address -> the
+    revision recorded, the one the extractor mines (`extract_document`'s
+    `rolling_revision`): a copy derived again since waits for its next mining. A copy whose
+    decisions would come due at once (`rolling.decision_due` of its `rolling.mined_at`,
+    from the clock's start) is left out, so no model call is spent on decisions the next
+    sweep would stamp: one near its expire age, or a legacy one counted from a clock that
+    started long ago, waits for its next derivation. A revision recorded and then not
+    mined adds nothing the pass could stamp. None for a source that is not rolling."""
+    window = rolling.rolling_of(src)
+    if window is None:
+        return None
+    if not rows:
+        return {}
+    namespace, tag = home(src)
+    with sequential_reads():
+        states = await source_store.read_states(
+            src.org, src.namespace, {src.name: src.source_id}, maps=True
+        )
+        live = await source_store.revisions_at(
+            src.org, namespace, tag, [r.source_uri for r in rows]
+        )
+    detail = json_object((states.get(src.name) or {}).get("detail", ""))
+    since = parse_iso_aware(detail.get(rolling.SINCE_KEY))
+    stored = detail.get(rolling.MINED_KEY)
+    stored = stored if isinstance(stored, dict) else {}
+    now = utc_now()
+    recorded: dict[str, int] = {}
+    added: dict[str, list[list[Any]]] = {}
+    for d in live:
+        at = rolling.mined_at(parse_iso_aware(d["derived_at"]), since)
+        if at is None or rolling.decision_due(at, window) <= now:
+            continue
+        uri, revision = d["source_uri"], int(d["revision"])
+        recorded[uri] = revision
+        ranges = rolling.mined_ranges(stored.get(uri))
+        if (more := rolling.record_mined(ranges, revision, at)) != ranges:
+            added[uri] = rolling.stored_ranges(more)
+    if added:
+
+        def record(latest: dict[str, Any]) -> None:
+            kept = latest.get(rolling.MINED_KEY)
+            latest[rolling.MINED_KEY] = (kept if isinstance(kept, dict) else {}) | added
+
+        await _update_state(src, record)
+    return recorded
+
+
+async def _update_state(src: KnowledgeSource, update: Callable[[dict[str, Any]], None]) -> None:
+    """Apply `update`, which sets or removes keys of the detail rather than changing their
+    values in place, to a native source's sync state read again under the namespace's
+    sources lease, and write it when that changed anything; nothing once the source is
+    gone. The worker's one write that takes the lease."""
     from server.knowledge.app import sources as source_ops  # it imports the sync
 
     async with source_ops.sources_lease(src.org, src.namespace):
@@ -684,8 +754,10 @@ async def _clear_mined(src: KnowledgeSource) -> None:
             )
         current = states.get(src.name) or {}
         detail = json_object(current.get("detail", ""))
-        detail.pop("mined", None)
-        detail.pop("extract_waits", None)
+        before = dict(detail)
+        update(detail)
+        if detail == before:
+            return
         await source_store.write_state(
             src.org,
             src.namespace,
@@ -945,7 +1017,8 @@ async def mine_batch(
 class _Turn:
     """One source as a pass mines it under its lease: its channel entries a chat
     document's notice hold reads, its budget for the turn, the facets of its chosen
-    documents an exclusion rule names, and how many rows its options left out."""
+    documents an exclusion rule names, a rolling source's recorded revisions, and how many
+    rows its options left out."""
 
     m: Mining
     # `mining.notice_entries`: {} for a source of another kind.
@@ -954,6 +1027,9 @@ class _Turn:
     # (document namespace, address) -> facet -> values: only the excluded facets' values,
     # of the documents whose facets are derived at their revision.
     facets: Mapping[tuple[str, str], Mapping[str, Sequence[str]]]
+    # A rolling source's copies recorded before they are mined (`_record_rolling`): address
+    # -> the revision recorded. None for a source that is not rolling.
+    rolling_revisions: Mapping[str, int] | None = None
     left_out: int = 0
 
     def not_mined(self, row: MiningRow, head: MiningHead) -> str:
@@ -1051,9 +1127,10 @@ async def _mine_source(
     """Mine one source's chosen rows in order under its lease, as the source's work
     (`as_source`: its tenant's model calls, the sync's writer actor, which wrote the
     decisions mined before); a busy lease leaves them to the process that holds it, and
-    the rows a stop leaves are chosen again. The source's budget is read once the lease is
-    held, so it counts what every earlier turn of the source spent. A turn whose options
-    left rows out checks them against the stored ones before the lease goes (`_rejudge`)."""
+    the rows a stop leaves are chosen again. A rolling source's copies are recorded before
+    any is mined (`_record_rolling`). The source's budget is read once the lease is held,
+    so it counts what every earlier turn of the source spent. A turn whose options left
+    rows out checks them against the stored ones before the lease goes (`_rejudge`)."""
     src = m.src
     if _HELD.left((src.org, src.namespace)) > 0:
         await _wait_all(src.org, rows, "held", result)
@@ -1069,6 +1146,7 @@ async def _mine_source(
             rows = [
                 r for r in rows if (c := current.get(r.key)) is not None and c.version == r.version
             ]
+            recorded = await _record_rolling(src, rows)
             with (
                 as_source(src, WORKER),
                 source_context.for_source(src.source_id, operation=f"worker.{WORKER}"),
@@ -1080,7 +1158,7 @@ async def _mine_source(
                 budget = await TurnBudget.open(
                     src.org, src.namespace, src.source_id, m.budget_usd, utc_now()
                 )
-                turn = _Turn(m, channels, budget, facets)
+                turn = _Turn(m, channels, budget, facets, recorded)
                 try:
                     await _mine_rows(turn, rows, heads, clock, may_write, result)
                 finally:
@@ -1191,6 +1269,7 @@ async def _mine_row(
                 may_write,
                 spend,
                 compare_again=row.compare_keys,
+                rolling_revision=(turn.rolling_revisions or {}).get(row.source_uri),
             )
         )
     except LLMDisabledError:
@@ -1281,8 +1360,8 @@ async def _settled(
 ) -> bool:
     """Settle a row that is not mined at `revision`: mined there already with no decision
     asked to be compared again, left out by the source's options, machine-authored, or
-    waiting (for its facets, its chunks, its channel's notice or every live build to keep
-    its label); whether it did."""
+    waiting (for its facets, its chunks, a rolling copy's next derivation, its channel's
+    notice or every live build to keep its label); whether it did."""
     org = turn.m.src.org
     # A row never mined has '' too: a document with no revision is mined, and once mined
     # `pending_row` keeps it from being pending again at ''.
@@ -1308,6 +1387,12 @@ async def _settled(
         # Its chunks are written after its row, or embedded again: it waits, never given up.
         result.waiting += 1
         await _settle(org, row, _waited(row, revision, "not_searchable"))
+        return True
+    if turn.rolling_revisions is not None and row.source_uri not in turn.rolling_revisions:
+        # A rolling copy whose decisions would come due at once: it waits for its next
+        # derivation, never given up.
+        result.waiting += 1
+        await _settle(org, row, _waited(row, revision, _ROLLING_WAIT))
         return True
     if hold := mining.notice_hold(turn.m.src, row.source_uri, turn.channels):
         result.waiting += 1
@@ -1343,6 +1428,9 @@ async def _not_now(turn: _Turn, result: MiningPassResult) -> _Stop | None:
 _HOLD_REASONS = {"notice": "pending_notice", "no_entry": "no_entry"}
 # Why a row waits for a label no live build may keep yet (`ExtractReport.label_wait`).
 _ROLLOUT_WAIT = "label:rollout_incomplete"
+# Why a rolling source's copy waits for its next derivation: the decisions mined from it
+# now would come due at once (`_record_rolling`).
+_ROLLING_WAIT = "rolling_due"
 # Why a row waits for a decision a candidate would be placed onto, which its remaining
 # sources are stating again after a privacy removal (`ExtractReport.rederive_wait`).
 _REDERIVE_WAIT = "rederiving"
@@ -1442,9 +1530,11 @@ async def _mine_one(
     spend: _Spend,
     *,
     compare_again: Sequence[str] = (),
+    rolling_revision: int | None = None,
 ) -> ExtractReport:
     """`extract_document` on one document, comparing the decisions `compare_again` names
-    with the link scopes again (`MiningRow.compare_keys`), its spend billed to the
+    with the link scopes again (`MiningRow.compare_keys`), a rolling copy at the revision
+    `_record_rolling` recorded alone (`rolling_revision`), its spend billed to the
     source's namespace, which the cap reads, and kept in `spend`, whether the run ends or
     raises. Run as its own task, so the cost accumulator it binds leaves the pass's own as
     it was. Once its writes finished, the decisions it recorded from a held document that
@@ -1469,6 +1559,7 @@ async def _mine_one(
             # `_mine_row` left out the documents the channels' notices hold back.
             notice_checked=True,
             compare_again=compare_again,
+            rolling_revision=rolling_revision,
         )
     finally:
         try:

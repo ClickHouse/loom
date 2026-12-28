@@ -8,14 +8,14 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol
 
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.knowledge.domain.discussion import discussion_kind
-from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain import trust
@@ -580,20 +580,27 @@ def _earlier_marked(e: EdgeView) -> bool:
     return e.cause in PRIVACY_CAUSES or _gone_privacy(e)
 
 
-def privacy_cause(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> str:
-    """The privacy cause behind P or M: an own gone document's, an own edge's mark, then
-    an earlier edge's mark or its document's; '' when none."""
+def _privacy_causes(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> Iterator[str]:
+    """Every privacy cause behind P or M: each own gone document's and own edge's mark,
+    then each earlier edge's mark and its document's."""
     for e in own:
         if _gone_privacy(e):
-            return e.doc_cause
+            yield e.doc_cause
         if privacy_marked(e):
-            return e.cause
+            yield e.cause
     for e in earlier:
         if e.cause in PRIVACY_CAUSES:
-            return e.cause
+            yield e.cause
         if _gone_privacy(e):
-            return e.doc_cause
-    return ""
+            yield e.doc_cause
+
+
+def privacy_cause(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> str:
+    """The privacy cause behind P or M: a provider's terms (`TERMS_CAUSES`) when any edge
+    carries one, which keep no row and purge what was derived from it first, whatever
+    other cause stands beside it; else the first of `_privacy_causes`; '' when none."""
+    causes = list(_privacy_causes(own, earlier))
+    return ([c for c in causes if c in TERMS_CAUSES] or causes or [""])[0]
 
 
 def decide(
@@ -619,7 +626,9 @@ def decide(
         return _tombstoned(head, own, gone=gone, live=live, p=p, m=m, cause=removed, now=now)
     if not head.served:  # a standing superseded or duplicate row
         return _standing(head, own, gone=gone, live=live, p=p, m=m, cause=removed)
-    return _served(own, frozen, gone=gone, live=live, p=p, m=m, cause=removed)
+    return _served(
+        own, frozen, gone=gone, live=live, p=p, m=m, cause=removed, terms=private in TERMS_CAUSES
+    )
 
 
 def _judge(head: HeadView | None, own: Sequence[EdgeView]) -> Verdict:
@@ -703,17 +712,20 @@ def _served(
     p: bool,
     m: bool,
     cause: str,
+    terms: bool = False,
 ) -> Verdict:
     """R7-R13: a served head. A person's restore freezes the row only while an own
     document is gone: once every one is live the row answers to them again, so R11
-    releases its edges, or under the mark R9 purges it."""
-    if gone and any(e.state == "retired" for e in own):
+    releases its edges, or under the mark R9 purges it. Under a provider's terms
+    (`terms`) neither keep applies: the terms bound every row the source's text produced,
+    so a row a person restored, confirmed or pinned is purged too."""
+    if not terms and gone and any(e.state == "retired" for e in own):
         return Verdict("keep", cause, RESTORED)  # R7: a person restored the row
     if frozen == RESTORED and live:
         frozen = ""
-    if frozen and (gone or m):
+    if not terms and frozen and (gone or m):
         return Verdict("keep", cause, frozen)  # R8
-    if not frozen and ((gone and p) or m):
+    if (not frozen or terms) and ((gone and p) or m):
         return Verdict("delete", cause)  # R9
     if gone:
         return Verdict("retire", cause)  # R10

@@ -275,9 +275,80 @@ def test_a_source_that_stops_rolling_clears_every_rolling_key() -> None:
     assert keys[rolling.SINCE_KEY] == "" and keys[rolling.EXPIRY_SWEPT_KEY] == ""
     assert keys[rolling.DECISIONS_DONE_KEY] is False and keys[rolling.DECISIONS_HELD_KEY] == []
     assert keys[rolling.DECISIONS_AFTER_KEY] == []
+    assert keys[rolling.MINED_KEY] == {} and keys[rolling.TERMS_READ_AT_KEY] == ""
+    assert keys[rolling.TERMS_SWEPT_KEY] is False
     assert keys[rolling.EXPIRED_KEY] == {} and keys[rolling.REMOVED_DONE_KEY] is False
     assert (keys[rolling.MAX_AGE_KEY], keys[rolling.PURGED_KEY]) == (0, 0)
     assert (keys[rolling.REDERIVED_KEY], keys[rolling.REDERIVE_QUEUED_KEY]) == (0, 0)
     # Each call answers fresh containers: a caller's write never reaches the next.
     keys[rolling.EXPIRED_KEY]["f"] = "r"
     assert rolling.cleared()[rolling.EXPIRED_KEY] == {}
+
+
+def test_a_mined_decision_comes_due_well_before_its_copy_expires() -> None:
+    """Fails when the decisions mined from a copy are stamped after its window ends, or
+    so late that the cascade and the vector purge may not finish first."""
+    window = rolling.Rolling(28, True)
+    due = rolling.decision_due(NOW, window)
+    assert due == NOW + window.expire_age - rolling.DECISION_LEAD
+    assert due < NOW + window.expire_age - timedelta(hours=24)
+    # The least window that mines still stamps well after the copy was derived.
+    least = rolling.Rolling(rolling.MINING_MIN_DAYS, True)
+    assert rolling.decision_due(NOW, least) - NOW >= timedelta(hours=42)
+    assert rolling.decision_due(NOW, rolling.Rolling(rolling.MINING_MIN_DAYS - 1, True)) - NOW < (
+        timedelta(hours=24)
+    )
+
+
+def test_the_decision_lead_covers_the_cascade_the_purge_and_a_sweep() -> None:
+    """Fails when the cascade's forced sweep, the purge's bound or the governance sweep's
+    interval grows past what `DECISION_LEAD` holds: a decision stamped at its revision's
+    due time could then outlive its copy's window."""
+    from server.knowledge.app import rolling_sweep
+    from server.memory.app import decision_cascade, decision_cascade_acts
+
+    needed = (
+        decision_cascade.FORCED_SWEEP_EVERY
+        + decision_cascade_acts.PURGE_DUE_BY
+        + rolling_sweep.SWEEP_EVERY
+    )
+    assert rolling.DECISION_LEAD >= needed
+
+
+def test_a_mined_copy_is_recorded_at_its_derivation_time_or_the_clock_start() -> None:
+    since = NOW - timedelta(days=3)
+    assert rolling.mined_at(NOW, since) == NOW
+    # A legacy copy counts its age from the clock's start, as `Clock.due` does.
+    assert rolling.mined_at(NOW - timedelta(days=9), since) == since
+    assert rolling.mined_at(None, since) == since
+    assert rolling.mined_at(NOW, None) == NOW
+    assert rolling.mined_at(None, None) is None
+
+
+def test_mined_revisions_are_kept_in_at_most_four_ranges() -> None:
+    """Fails when a revision's range comes due later than its own derivation time would,
+    when the record grows past `MINED_MAX` ranges, or when a revision is recorded twice."""
+    ranges: list[rolling.Mined] = []
+    for revision in range(1, 6):
+        ranges = rolling.record_mined(ranges, revision, NOW + timedelta(days=revision))
+    assert len(ranges) == rolling.MINED_MAX
+    # The two oldest merged at the earlier time: revision 2 comes due no later than its own.
+    assert ranges[0] == (1, 2, NOW + timedelta(days=1))
+    assert [r[:2] for r in ranges[1:]] == [(3, 3), (4, 4), (5, 5)]
+    assert rolling.record_mined(ranges, 2, NOW + timedelta(days=20)) == ranges
+    stored = rolling.stored_ranges(ranges)
+    assert rolling.mined_ranges(stored) == ranges
+    # A malformed entry is left out, never taken for a range.
+    assert rolling.mined_ranges([*stored, [3, 1, NOW.isoformat()], ["1", 2, ""], 5]) == ranges
+    assert rolling.mined_ranges("x") == []
+
+
+def test_an_edge_comes_due_by_its_revisions_range_or_at_once() -> None:
+    window = rolling.Rolling(14, True)
+    ranges = rolling.record_mined([], 3, NOW - timedelta(days=1))
+    assert rolling.stamp_at(ranges, 3, window, NOW) == rolling.decision_due(
+        NOW - timedelta(days=1), window
+    )
+    # Mined before mining was turned on, or its range dropped once due: stamped now.
+    assert rolling.stamp_at(ranges, 2, window, NOW) == NOW
+    assert rolling.stamp_at([], 3, window, NOW) == NOW

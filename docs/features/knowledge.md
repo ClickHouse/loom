@@ -434,6 +434,13 @@ operation.
   `--collection-wide-ack <hash>` or `--access observed`;
   `loom call knowledge.source.add`. Not served over MCP, as the add is not
   ([a shared page store's paths](#a-shared-page-stores-paths)).
+- Mining a rolling Drive source (`mine_decisions: true` on `knowledge.source.add` and
+  `.update`, answered as `mining_enabled_at` by `knowledge.source.list`): in the
+  dashboard, the **Mine decisions from these documents** switch of Add a source and of the
+  source's Decision mining block, whose line says that the decisions, confirmed or not,
+  and what is derived from them are purged with the window;
+  `loom knowledge source update --mining`; `loom call knowledge.source.update`; over MCP,
+  through `loom_op` ([rolling Drive sources](#rolling-drive-sources)).
 - A `notion` source's unshare bound (`kind_options.unshare_bound_s` on
   `knowledge.source.add` and `.update`): in the dashboard, its Edit items' **Unshare bound**
   in hours and minutes; `loom knowledge source add` or `update` with
@@ -5548,11 +5555,14 @@ mines, with the extraction `loom decisions extract --apply` runs
 ([extract decisions from a document](tasks-and-decisions.md#extract-decisions-from-a-document)).
 A source mines when its documents are stored in its namespace and shown to every reader
 of it, native or assigned to a worker subject (a mapped, table or push source included),
-and its switch is on. A mirrored source never mines, nor does a rolling Drive source,
-whose copies are derived again within its window while a decision would outlive them.
-The rows go to the source's namespace, each citing its document in
-`source_resource_id`, written through `decision.record` as agent `loom-decisions` with
-the actor `worker:knowledge-source-sync` and the audit row the transport would write.
+and its switch is on. A mirrored source never mines, and a rolling Drive source mines
+only once an admin turned mining on for it, its decisions then purged with its window
+([rolling Drive sources](#rolling-drive-sources)): before the worker mines one of its
+copies, it records the copy's revision and derivation time, and a copy whose decisions
+would come due at once waits for its next derivation (`rolling_due`). The rows go to the
+source's namespace, each citing its document in `source_resource_id`, written through
+`decision.record` as agent `loom-decisions` with the actor `worker:knowledge-source-sync`
+and the audit row the transport would write.
 
 Each pass finds the documents written since its last one with one scan of the
 namespaces that hold a mining source's documents, and records each one's mining state
@@ -5685,10 +5695,11 @@ worker subject takes it from the shape its first assignment declares (`email` fo
 `email_thread`, else `document`). A switch sent with the add or with the assignment that
 makes the source is stored as sent: one other than its origin's default as set by an
 admin, and one equal to it as the default, which is what the add that confirms a Slack
-notice sends. A source whose documents are never mined (a mirrored one, a rolling Drive
-source) takes no default, stores off and refuses `true` (`BAD_CONFIG`). The setting is
-live (`loom settings set knowledge_mine_decisions_default_origins meeting,chat`), and
-changing it changes no stored source.
+notice sends. A source whose documents are never mined (a mirrored one) takes no default,
+stores off and refuses `true` (`BAD_CONFIG`). A rolling Drive source takes no default
+either: it stores off unless the add sends `true`. The setting is live (`loom settings
+set knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no
+stored source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
@@ -6008,15 +6019,16 @@ asks to wait, for an embedding too (left for the time the gateway names), and ev
 while the switch cannot be read are left the same way, with no try counted. A deployment
 with no usable model mines nothing. A source left for a later pass shows why in
 `extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model` or `held`, and
-a document that waits shows `not_searchable`, `facets_pending` for a source with exclusion
-rules, `pending_notice` or `no_entry` for a Slack channel that waits for its notice, or
+a document that waits shows `not_searchable`, `rolling_due` for a rolling copy whose
+decisions would come due at once, `facets_pending` for a source with exclusion rules, `pending_notice` or `no_entry` for a Slack channel that waits for its notice, or
 `label:<reason>` while its decisions' label cannot be derived or kept yet
 ([labels](../architecture/labels.md#mined-decisions)): the label its document gives them,
 or the one the decisions a candidate's placement or link scopes' search found add.
 `label:rollout_incomplete` waits until every live build stores the label and keeps a
 decision's removals on its record, `label:derivation_pending` until the label state can be
-read, and `label:document_revised` marks a document written again while the run read it. A
-label wait counts no try, but a candidate's, which comes after the document's model calls,
+read, and `label:document_revised` marks a document written again while the run read it,
+or a rolling copy derived again since the worker recorded its revision. A label wait
+counts no try, but a candidate's, which comes after the document's model calls,
 counts one once the document has waited for that label three times in a row at its
 revision, and a wait for every live build to keep the label is mined again only once each
 does. Each decision is labelled from its document and the decisions its placement showed
@@ -6215,13 +6227,22 @@ change. A legal hold keeps what it covers, with a `deferred` record. Each copy c
 the copies derived again, `sync.purged_unrederived` those removed with none derived
 again, and `sync.max_derived_age_s` is the age of the oldest copy within its window. A
 shared source in its namespace shows the three; a connected, crawl or mirrored source
-shows none. A rolling source is never mined for decisions: `mine_decisions: true` is
-refused for one, an add that sends none stores false, and `loom decisions extract`
-refuses a copy of one. The
-decisions mined from it before its window are purged early in the window, except one a
-person stood behind. A `memory.ask` over a Drive passage is never answered from the
-response cache and stores no precedent, and the curator drafts no answer from a Drive
-copy. A connected or crawl Drive source takes the defaults, 28 days with re-derivation
+shows none. A rolling source is mined for decisions only once an admin turns mining on
+for it with an explicit `mine_decisions: true` on add or update, with a window of at
+least 4 days; an add that sends none stores it off, whatever origin default the
+deployment lists, and the entry answers when mining was turned on as
+`mining_enabled_at`. Its decisions, confirmed, pinned or restored ones included, and the
+rows derived from them are then purged with the window: each decision before its copy is
+a day short of the window's end, and one mined before mining was turned on early in the
+window. `loom decisions extract` refuses a copy of one: only the decision mining worker
+mines it, after it records the copy's revision. From the command line it is `loom
+knowledge source update --mining`, which prints that the decisions are purged with the
+window, and `list` says so per source; the dashboard's mining switch on a rolling source
+says it too. During a rolling upgrade turning mining on for a rolling source answers 503
+`OVERLOADED` until every Loom process runs the build that keeps none of its decisions
+past the window (rule 1047). A `memory.ask` over a Drive passage is never answered from
+the response cache and stores no precedent, and the curator drafts no answer from a
+Drive copy. A connected or crawl Drive source takes the defaults, 28 days with re-derivation
 on, and no `kind_options`. From the command line it is
 `loom knowledge source update --rolling-days N` and
 `--kind-option rolling_rederive=false`; the dashboard's Edit items has **Rolling window

@@ -25,7 +25,10 @@ import {
   miningPending,
   miningWaitLine,
   okChannelNames,
+  ROLLING_MINED_LINE,
+  ROLLING_MINING_HELP,
   SOURCE_FIELD_LABELS,
+  underWindow,
 } from "../../lib/knowledgeSources";
 import { useNamespaceRole } from "../../lib/namespaceRole";
 import { requireApplied } from "../../lib/notApplied";
@@ -84,10 +87,12 @@ type Field = "switch" | "budget" | "budget-reset" | "quiet" | "quiet-reset";
  * `mining`), and Use the deployment default names its field in `mining.reset`, so the
  * selection never changes with the budget. A source that cannot mine shows why and
  * nothing else. A server a release behind that names a field in `ignored_args` stored
- * nothing of it, which is shown as not applied. A switch change that rewrote a chat
- * source's notice shows the notice to post again, with the channels left waiting for it;
- * otherwise a chat source's channels waiting for the notice that names mining are counted,
- * for the place's administrator as a link to the waiting list that confirms them.
+ * nothing of it, which is shown as not applied. A source under a rolling window says that
+ * mining purges its decisions, confirmed or not, with the window. A switch change that
+ * rewrote a chat source's notice shows the notice to post again, with the channels left
+ * waiting for it; otherwise a chat source's channels waiting for the notice that names
+ * mining are counted, for the place's administrator as a link to the waiting list that
+ * confirms them.
  */
 export function DecisionMining({
   org,
@@ -216,11 +221,11 @@ function MiningBlock({
             aria-describedby={`${id}switch-help`}
           />
           <p id={`${id}switch-help`} className="mt-1 text-xs text-text-muted">
-            {MINE_DECISIONS_HELP}
+            {underWindow(detail) ? ROLLING_MINING_HELP : MINE_DECISIONS_HELP}
           </p>
         </div>
       ) : (
-        <p className="text-sm">{on ? "On" : "Off"}</p>
+        <p className="text-sm">{on ? (detail.mining_enabled_at ? ROLLING_MINED_LINE : "On") : "Off"}</p>
       )}
       {!!reason && <p className="text-sm">{reason}</p>}
       {!!progress && <p className="text-sm">{progress}</p>}

@@ -2562,16 +2562,18 @@ class KnowledgeSourceSync(BaseModel):
     # refused (a read or write it needed was refused for a reason of the moment, or
     # failed), out_of_time (its model reads ran past the pass's read deadline),
     # too_large_for_pass (it ran out of a whole pass's read time) or failed:<error>; or why
-    # documents wait: not_searchable (their chunks are not searchable yet),
+    # documents wait: not_searchable (their chunks are not searchable yet), rolling_due (a
+    # rolling copy whose decisions would come due at once waits for its next derivation),
     # facets_pending (their facets are not derived at their revision yet, for a source
     # with exclusion rules), pending_notice or no_entry (a chat channel's members were not
     # told that a model reads it), over_cap, switched_off, switch_unread, no_model, held,
     # label:<reason> (label:rollout_incomplete until every live build stores a decision's
     # label and keeps its removals on its record, label:derivation_pending until the label
     # state can be read, label:document_revised for a document written again while the run
-    # read it) or rederiving (a decision a candidate would be placed onto is being stated
-    # again after a privacy removal); or why documents are queued: budget (the source's
-    # daily mining budget is spent) or paused (it is 0). '' when none.
+    # read it, or a rolling copy derived again since the worker recorded its revision) or
+    # rederiving (a decision a candidate would be placed onto is being stated again after
+    # a privacy removal); or why documents are queued: budget (the source's daily mining
+    # budget is spent) or paused (it is 0). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,
@@ -3050,6 +3052,11 @@ _AUTHOR_TAG_TYPES = (
     "The document item types (metadata `source_item_type`, '' for a kind's plain "
     "documents) the stored `author_tags` choice covers; None when `kind_options` is."
 )
+_MINING_ENABLED_AT = (
+    "When an admin turned decision mining on for the source while it was rolling, ISO UTC: "
+    "its decisions, confirmed or not, and the rows derived from them are purged with its "
+    "window. '' for a source that is not mined, and for one mined without a window."
+)
 _TERMS_ATTESTED_AT = (
     "When an org admin recorded the content owner's written permission for the source "
     "(kind_options.terms_attestation), ISO UTC; '' with none, and for a caller not shown "
@@ -3407,14 +3414,16 @@ class KnowledgeSourceEntry(BaseModel):
     uri_prefix: str = ""
     # Whether decisions are mined from the source's documents: a source shown to every
     # reader of its namespace, native or assigned to a worker (mapped, table and push
-    # sources included), with mining turned on. A connected or crawl source is mirrored
-    # and never mined, nor is a rolling Drive source.
+    # sources included), with mining turned on, and a rolling Drive source only once an
+    # admin turned mining on for it. A connected or crawl source is mirrored and never
+    # mined.
     mine_decisions: bool = False
     mining: KnowledgeSourceMiningView | None = Field(
         default=None,
         description="The source's decision mining state, as its card shows it, to a caller "
         "shown its sync block; null otherwise.",
     )
+    mining_enabled_at: str = Field(default="", description=_MINING_ENABLED_AT)
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
     # them only to a reader the list names.
@@ -4013,7 +4022,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     mine_decisions: bool | None = Field(
         None,
         description="Shared credential only: whether decisions are mined from the source's "
-        "documents; null takes the default for the source's origin, reported in `applied`.",
+        "documents; null takes the default for the source's origin, reported in `applied`. "
+        "A rolling gdrive source takes no default and is mined only when sent true: its "
+        "decisions, confirmed or not, and the rows derived from them are then purged with "
+        "its rolling_days window, which must be at least 4 days (BAD_CONFIG otherwise).",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
@@ -4501,10 +4513,12 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "unchanged. A source shown to every reader of its namespace mines, native or assigned "
         "to a worker (mapped, table and push sources included); a connected or crawl source "
         "is mirrored and never mined. false stops mining from the next document and leaves "
-        "the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source and "
-        "a rolling gdrive source. For a source assigned to a worker it is sent with no other "
-        "change but `mining`, by a namespace admin, and answers 503 rollout_incomplete until "
-        "every Loom process mines with the decision mining worker.",
+        "the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source. A "
+        "rolling gdrive source is mined only once true is sent for it, with a rolling_days "
+        "window of at least 4 days: its decisions, confirmed or not, and the rows derived "
+        "from them are purged with the window. For a source assigned to a worker it is sent "
+        "with no other change but `mining`, by a namespace admin, and answers 503 "
+        "rollout_incomplete until every Loom process mines with the decision mining worker.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
@@ -4836,6 +4850,7 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     proposed_channels: list[str] = Field(default_factory=list)
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    mining_enabled_at: str = Field(default="", description=_MINING_ENABLED_AT)
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
     author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # What the probe of the added items found, or with none added, of the kept file items
@@ -5290,14 +5305,16 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     uri_prefix: str = ""
     # Whether decisions are mined from the source's documents: a source shown to every
     # reader of its namespace, native or assigned to a worker (mapped, table and push
-    # sources included), with mining turned on. A connected or crawl source is mirrored
-    # and never mined, nor is a rolling Drive source.
+    # sources included), with mining turned on, and a rolling Drive source only once an
+    # admin turned mining on for it. A connected or crawl source is mirrored and never
+    # mined.
     mine_decisions: bool = False
     mining: KnowledgeSourceMiningView | None = Field(
         default=None,
         description="The source's decision mining state, as its card shows it, to a caller "
         "shown its sync block; null otherwise.",
     )
+    mining_enabled_at: str = Field(default="", description=_MINING_ENABLED_AT)
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
     # them only to a reader the list names.

@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from server.knowledge.domain.removals import TERMS_CAUSES
 from server.memory.domain import lineage
 from server.memory.domain.lineage import DECIDABLE_STATUSES, EdgeView, HeadView, Verdict, decide
 
@@ -50,6 +51,7 @@ def edge(**over: object) -> EdgeView:
 
 GONE = {"doc_live": False, "doc_cause": "deleted"}
 GONE_PRIVATE = {"doc_live": False, "doc_cause": "retention"}
+TERMS = TERMS_CAUSES[0]
 
 
 def verdict(h: HeadView | None, edges: list[EdgeView], frozen: str = "") -> Verdict:
@@ -217,6 +219,36 @@ def test_decidable_statuses_are_the_served_ones() -> None:
             ],
             "restored",
             Verdict("keep", "retention", "restored"),
+        ),
+        # A provider's terms keep no row: neither R7 nor R8 applies, so R9 purges it.
+        (
+            "R9 under the terms over a pin",
+            head(),
+            [edge(cause=TERMS)],
+            "pinned",
+            Verdict("delete", TERMS),
+        ),
+        (
+            "R9 under the terms over a confirmed row whose document is gone",
+            head(),
+            [edge(state="kept", cause=TERMS, kept_by="pinned", doc_live=False, doc_cause=TERMS)],
+            "pinned",
+            Verdict("delete", TERMS),
+        ),
+        (
+            "R9 under the terms over a restore",
+            head(),
+            [edge(state="retired", cause="deleted", **GONE), edge(cause=TERMS)],
+            "restored",
+            Verdict("delete", TERMS),
+        ),
+        # The terms decide whatever other privacy cause an edge before them names.
+        (
+            "R9 under the terms behind another privacy cause",
+            head(),
+            [edge(doc_live=False, doc_cause="optout"), edge(cause=TERMS)],
+            "pinned",
+            Verdict("delete", TERMS),
         ),
         ("R13", head(), [edge()], "", Verdict("none")),
         ("R13 unjudged", head(), [edge(judged_version=0)], "", Verdict("none")),
@@ -399,6 +431,9 @@ def test_the_privacy_cause_reads_own_edges_first() -> None:
     assert lineage.privacy_cause(own, earlier) == "retention"
     assert lineage.privacy_cause([edge(**GONE)], earlier) == "erasure"
     assert lineage.privacy_cause([edge(**GONE)], []) == ""
+    # A provider's terms come first, wherever they stand: they keep no row.
+    assert lineage.privacy_cause([*own, edge(cause=TERMS)], earlier) == TERMS
+    assert lineage.privacy_cause(own, [edge(cause=TERMS, memory_id=EARLIER)]) == TERMS
 
 
 def test_a_verdict_names_the_first_gone_document_when_no_privacy() -> None:

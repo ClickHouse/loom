@@ -718,6 +718,7 @@ async def extract_document(
     writes: TaskSet | None = None,
     notice_checked: bool = False,
     compare_again: Collection[str] = (),
+    rolling_revision: int | None = None,
 ) -> ExtractReport:
     """Mine `source_uri`, a document in `namespace`, into decision records; `repo` names
     the repository its code names resolve in and `into` where the rows go (`_target`).
@@ -728,10 +729,11 @@ async def extract_document(
     pass is not stopped and it holds the source's lease); each such unit runs whole, held
     in `writes` (a fresh set when none is given) for `finish_writes`. A copy of a rolling
     source (`document_reads.rolling_window`) is refused before any chunk read or model
-    call, a dry run too: a decision would outlive the copy's window, and the model's
-    answer cache would keep text derived from it. So is a Slack copy whose channel's
+    call, a dry run too, unless `rolling_revision` names the revision the decision mining
+    worker recorded for it, so its decisions are purged with the copy's window: a copy
+    written again since waits (`document_revised`). So is a Slack copy whose channel's
     members were not told that a model reads it (`mining_notice.copy_mining_hold`), unless
-    `notice_checked`: the sync worker's leg left such copies out already. A document of an
+    `notice_checked`: the mining worker left such copies out already. A document of an
     access mirror is refused before any read, and one whose decisions cannot take the
     label derived from it (`_label`) before any chunk read. One written again while the run
     read it waits (`_moved`). `compare_again` names decisions of the document a mining of
@@ -761,13 +763,17 @@ async def extract_document(
             report.error = f"no live document {source_uri!r} in {org}/{namespace}"
             return report
         meta = doc.metadata or {}
-        if (window := await rolling_window(org, namespace, meta)) is not None:
+        if rolling_revision is None and await rolling_window(org, namespace, meta) is not None:
             report.error = (
                 f"{source_uri!r} is a copy of the rolling source "
-                f"{str(meta.get('source_name') or '')!r}: its terms (source_terms: rolling) "
-                f"bound each derived copy to a {window.days}-day window, so it is not mined "
-                "for decisions"
+                f"{str(meta.get('source_name') or '')!r}: a rolling source's copies are mined "
+                "only by the decision mining worker, which tracks each mined revision's window"
             )
+            return report
+        if rolling_revision is not None and head.revision != rolling_revision:
+            # Derived again since the worker recorded it: no recorded range holds the
+            # revision its decisions would cite.
+            report.error, report.label_wait, report.label_wait_own = _revised()
             return report
         if not notice_checked and (
             hold := await copy_mining_hold(org, namespace, source_uri, meta)
@@ -894,6 +900,12 @@ async def _moved(
     now = await ordinary_row(address)
     if newest <= head.revision and now is not None and _served_as(now) == _served_as(head):
         return None
+    return _revised()
+
+
+def _revised() -> _Unlabelled:
+    """The wait of a document written again since a revision of it was read: the
+    document's own, so the next run reads the new revision."""
     reason = "document_revised"
     return _Unlabelled(
         f"could not label its decisions yet ({reason}): {_LABEL_WAITS[reason]}", reason, True

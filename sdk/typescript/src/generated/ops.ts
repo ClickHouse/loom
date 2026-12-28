@@ -14613,7 +14613,7 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`,  */
   credential?: string;
-  /** Shared credential only: whether decisions are mined from the source's documents; null takes the default for the source's origin, reported in `applied`. */
+  /** Shared credential only: whether decisions are mined from the source's documents; null takes the default for the source's origin, reported in `applied`. A rollin */
   mine_decisions?: boolean | null;
   /** Shared credential only: the source's decision mining options, its daily budget, quiet period, the containers mined and the facet rules that exclude documents, s */
   mining?: KnowledgeSourceMiningOptions | null;
@@ -16034,6 +16034,8 @@ export interface KnowledgeSourceInspectOutput {
   mine_decisions?: boolean;
   /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
   mining?: KnowledgeSourceMiningView | null;
+  /** When an admin turned decision mining on for the source while it was rolling, ISO UTC: its decisions, confirmed or not, and the rows derived from them are purged */
+  mining_enabled_at?: string;
   discover_org_wide?: boolean;
   reads_as?: Record<string, string[]> | null;
   reads_as_person?: string[] | null;
@@ -16208,6 +16210,8 @@ export interface KnowledgeSourceEntry {
   mine_decisions?: boolean;
   /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
   mining?: KnowledgeSourceMiningView | null;
+  /** When an admin turned decision mining on for the source while it was rolling, ISO UTC: its decisions, confirmed or not, and the rows derived from them are purged */
+  mining_enabled_at?: string;
   discover_org_wide?: boolean;
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
@@ -17313,6 +17317,8 @@ export interface KnowledgeSourceUpdateOutput {
   confirmed?: string[];
   proposed_channels?: string[];
   repo?: string;
+  /** When an admin turned decision mining on for the source while it was rolling, ISO UTC: its decisions, confirmed or not, and the rows derived from them are purged */
+  mining_enabled_at?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
   /** The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. */

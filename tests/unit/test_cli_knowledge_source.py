@@ -632,6 +632,25 @@ def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_cha
     assert capsys.readouterr().err == ""
 
 
+def test_turning_mining_on_for_a_rolling_source_says_its_decisions_go_with_the_window(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an update that turned mining on for a rolling source does not say that
+    its decisions, confirmed ones too, are purged with the window, or says so for a
+    source that is not rolling."""
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks", "--mining"]
+    stamp = "2026-12-01T09:00:00+00:00"
+    answer_every_call(monkeypatch, 200, {"name": "decks", "mining_enabled_at": stamp})
+    assert run_source(update) == 0
+    assert capsys.readouterr().err.strip() == (
+        "Mining is on for a rolling source: its decisions, confirmed or not, and what is "
+        "derived from them are purged with its window."
+    )
+    answer_every_call(monkeypatch, 200, {"name": "decks", "mining_enabled_at": ""})
+    assert run_source(update) == 0
+    assert capsys.readouterr().err == ""
+
+
 def test_remove_without_confirm_sends_nothing(
     calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2384,6 +2403,12 @@ def test_list_says_how_long_a_rolling_source_keeps_its_copies(
         assert _list_lines(monkeypatch, capsys, {**decks, "sync": young}) == [
             f"decks: 28-day window: 12 copies re-derived; oldest copy {words}"
         ]
+    # One an admin turned mining on for: its decisions go with the window.
+    mined = {**short, "mining_enabled_at": since}
+    assert _list_lines(monkeypatch, capsys, mined) == [
+        "decks: 14-day window: 0 copies re-derived",
+        "decks: mining on: decisions purged with the 14-day window",
+    ]
     # Below the gate, and from an older server: no line.
     for quiet in ({**decks, "sync": {"rolling_since": ""}}, {**decks, "sync": {}}):
         assert _list_lines(monkeypatch, capsys, quiet) == [""]

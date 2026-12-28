@@ -1257,9 +1257,8 @@ def _update_options(
 ) -> dict[str, Any]:
     """The kind options an update leaves `src` with: `sent` parsed over the stored ones,
     a tracker source's private-team options refused first, and mining turned on
-    (`mine_decisions`) refused on them (`_require_mined`), since a terms attestation sent
-    beside it can lift the window. Its lifecycle options are checked on the items the
-    update leaves (`_commit_update`)."""
+    (`mine_decisions`) refused on them (`_require_mined`). Its lifecycle options are
+    checked on the items the update leaves (`_commit_update`)."""
     if src.kind == "linear":
         _require_private_teams_unchanged(sent)
     options = kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
@@ -2305,6 +2304,7 @@ async def handle_knowledge_source_list(
                     mail=s.name in cards.mailed,
                 ),
                 mine_decisions=_mines(s, views.get(s.name)),
+                mining_enabled_at=_mining_shown(s),
                 discover_org_wide=s.discover_org_wide,
                 repo=s.repo,
                 **options_shown(s, shown=details),
@@ -2992,6 +2992,7 @@ async def handle_knowledge_source_inspect(
                 mail=src.name in cards.mailed,
             ),
             mine_decisions=_mines(src, views.get(src.name)),
+            mining_enabled_at=_mining_shown(src),
             discover_org_wide=src.discover_org_wide,
             reads_as=mapped.mapping,
             reads_as_person=mapped.persons,
@@ -3722,6 +3723,9 @@ async def _add_shared(
     # members, and a participants audience each meeting's for its attendees.
     mirrored = per_item or members
     choice, not_mined = await _add_mining(input, kind, options, mirrored=mirrored or observed_add)
+    mining_at = await _mining_enabled_at(
+        rolling.window_of(kind, options), input.mine_decisions, "", dry_run=input.dry_run
+    )
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
     if kind == "linear":
@@ -3793,6 +3797,7 @@ async def _add_shared(
         config=config,
         items=items,
         mine_decisions=choice.on,
+        mining_enabled_at=mining_at,
         repo=repo,
         kind_options=_options_probed(input, kind, options, probe),
         rate_budget=budget,
@@ -5106,6 +5111,11 @@ async def _update(
     sent = _update_sent(src, input.kind_options)
     config = await _config_change(src, input.config) if input.config is not None else None
     options = _update_options(src, sent, input.mine_decisions)
+    # On the options the update leaves: a terms attestation sent beside it can lift the
+    # window, and a shorter window can fall below a mined source's least.
+    mining_at = await _mining_enabled_at(
+        rolling.window_of(src.kind, options), input.mine_decisions, src.mining_enabled_at
+    )
     if sent:
         await _require_kind_options_settable(src, sent, options)
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
@@ -5142,6 +5152,7 @@ async def _update(
         plan is None
         and not links.write
         and input.mine_decisions in (None, src.mine_decisions)
+        and mining_at == src.mining_enabled_at
         and repo in (None, src.repo)
         and options == src.kind_options
         and config is None
@@ -5156,6 +5167,7 @@ async def _update(
         sent,
         config.config if config is not None else None,
         completed,
+        mining_at=mining_at,
     )
     if window := mode_advice.applied_window(src, updated):
         await mode_advice.clear(updated, window)  # a rolling source's window is its mode
@@ -5876,6 +5888,7 @@ def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[st
         "include": _answered_include(src),
         "config": domain.answered_config(src),
         "repo": src.repo,
+        "mining_enabled_at": _mining_shown(src),
         **options_shown(src),
         "recording_links": recording_links,
     }
@@ -5979,14 +5992,19 @@ async def _commit_update(
     sent: Mapping[str, Any],
     config: dict[str, Any] | None = None,
     completed: Mapping[str, Any] | None = None,
+    *,
+    mining_at: str,
 ) -> tuple[KnowledgeSource, _Change]:
     """Write an update under the namespace's sources lease, to the source as it is now:
     its items as `plan` changes them, a recording source's `config` when given, and its
     switches, the `sent` kind options among them, each one the handler `completed` after
-    its probe as completed (an attestation with the hash of what it covers), a tracker
-    source's lifecycle options refused on items that read no team, and an acknowledged
-    source whose added items name a new root stamped due (`collection_wide_ack.regrown`).
-    Returns the source as written and the items added and removed."""
+    its probe as completed (an attestation with the hash of what it covers), and a sent
+    mining switch with `mining_at` (`_mining_enabled_at`), a tracker source's lifecycle
+    options refused on items that read no team, and an acknowledged source whose added
+    items name a new root stamped due (`collection_wide_ack.regrown`). A source the
+    written options leave without a window keeps no `mining_enabled_at`, and one left
+    mined under a window too short is refused (`_require_mining_window`). Returns the
+    source as written and the items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -6016,11 +6034,10 @@ async def _commit_update(
             # On the items the update leaves, as the source is now: this update's own item
             # change, or another one since, may leave no team to read.
             _require_team_options(updated.items, sent)
-        # After every refusal, so a refused update leaves the links switch as it was.
-        if links.write:
-            await _write_recording_links(fresh, links.value)
         if input.mine_decisions is not None:
-            updated = dataclasses.replace(updated, mine_decisions=input.mine_decisions)
+            updated = dataclasses.replace(
+                updated, mine_decisions=input.mine_decisions, mining_enabled_at=mining_at
+            )
         if repo is not None:
             updated = dataclasses.replace(updated, repo=repo)
         if sent:
@@ -6031,6 +6048,20 @@ async def _commit_update(
             updated = dataclasses.replace(updated, config=config)
         # An item added to an acknowledged source widens what every reader reads.
         updated = collection_wide_ack.regrown(fresh, updated)
+        if updated.mining_enabled_at:
+            window = rolling.window_of(updated.kind, updated.kind_options)
+            if window is None:
+                # The time is a rolling source's alone: once an attestation lifts the
+                # window, a later withdrawal leaves the source unmined until an admin
+                # turns mining on.
+                updated = dataclasses.replace(updated, mining_enabled_at="")
+            else:
+                # Judged again on the source as it is now: a mining switch or a window
+                # another update wrote since this one read the source.
+                _require_mining_window(window)
+        # After every refusal, so a refused update leaves the links switch as it was.
+        if links.write:
+            await _write_recording_links(fresh, links.value)
         # The probe can name an added folder as a drive the source already holds. A changed
         # recording config starts a full listing of its own (`recording_discovery`).
         if (
@@ -6067,7 +6098,7 @@ async def _commit_update(
 
 def _switches(src: KnowledgeSource) -> tuple[Any, ...]:
     """The columns an update sets with no item change."""
-    return (src.mine_decisions, src.repo, src.kind_options)
+    return (src.mine_decisions, src.mining_enabled_at, src.repo, src.kind_options)
 
 
 async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSource:
@@ -6223,19 +6254,60 @@ async def _add_mining(
     (`mining_defaults.choose`), which a Slack add's notice names and its first sync state
     records, and why its documents are never mined ('' when they may be,
     `mining.refusal`): the switch as sent, else the default for its origin, and off with no
-    default for a source never mined. Before any probe, the mining sent is checked
-    (`_require_add_mining`) and options sent wait for every live process to mine within
-    them (503 `rollout_incomplete`); a dry run stores nothing, so it does not wait."""
+    default for a source never mined and for a rolling one, which mines only once an admin
+    turns mining on for it (`_mining_enabled_at`). Before any probe, the mining sent is
+    checked (`_require_add_mining`) and options sent wait for every live process to mine
+    within them (503 `rollout_incomplete`); a dry run stores nothing, so it does not wait."""
     why = _require_add_mining(input, _added_source(input, kind, options, mirrored=mirrored))
     if input.mining is not None and not input.dry_run:
         await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
     choice = mining_defaults.choose(
         mining_defaults.source_origin(kind),
         input.mine_decisions,
-        refused=bool(why),
+        refused=bool(why) or rolling.window_of(kind, options) is not None,
         listed=mining_defaults.listed_origins(settings.knowledge_mine_decisions_default_origins),
     )
     return choice, why
+
+
+async def _mining_enabled_at(
+    window: rolling.Rolling | None, sent: bool | None, stored: str, *, dry_run: bool = False
+) -> str:
+    """The `mining_enabled_at` a source keeps after a call that sends `mine_decisions` as
+    `sent` (None: not sent), under `window`, its window after the call (None: not
+    rolling), from the `stored` one: '' once mining is turned off or the source is not
+    rolling; for an explicit `true` on a rolling source that holds none, now, once every
+    live process keeps none of its decisions past the window (ROLLING_MINING_MIGRATION; a
+    dry run writes nothing, so it does not wait); else `stored`. A rolling source that
+    mines needs a window of at least `rolling.MINING_MIN_DAYS`, so each decision's stamp
+    falls well after its copy was derived."""
+    if sent is False or window is None:
+        return ""
+    turning_on = bool(sent) and not stored
+    if turning_on or stored:
+        _require_mining_window(window)
+    if not turning_on:
+        return stored
+    if not dry_run:
+        await machines.require_fleet(ch.get_client(), domain.ROLLING_MINING_MIGRATION)
+    return utc_now().isoformat()
+
+
+def _require_mining_window(window: rolling.Rolling) -> None:
+    """Refuse a rolling source that mines under a window shorter than
+    `rolling.MINING_MIN_DAYS`."""
+    if window.days < rolling.MINING_MIN_DAYS:
+        raise BadConfigError(
+            "mine_decisions: a rolling source mines only with a window of at least "
+            f"{rolling.MINING_MIN_DAYS} days; this source keeps copies {window.days} days",
+            reason="mine_decisions",
+        )
+
+
+def _mining_shown(src: KnowledgeSource) -> str:
+    """An entry's `mining_enabled_at`: when mining was turned on for a source that mines
+    (`mining.served_mines`), else ''."""
+    return src.mining_enabled_at if mining.served_mines(src) else ""
 
 
 def _added_source(
@@ -6278,12 +6350,13 @@ async def _added_mining_json(
     """The mining options a new source stores with its controls: the reason its switch
     holds (`choice`) and the options the add sent, which `_add_mining` waited for every
     live process to mine within; '' for a source whose documents are never mined
-    (`not_mined`). Without options the reason alone, which only the source card and
-    `inspect` read, is stored once this process last saw every live one keep it
-    (`fleet_at_cached`), since an older build's controls write drops it."""
-    if not_mined:
-        return ""
+    (`not_mined`), and for a switch that holds by no reason with no options sent (a
+    rolling source added without one). Without options the reason alone, which only the
+    source card and `inspect` read, is stored once this process last saw every live one
+    keep it (`fleet_at_cached`), since an older build's controls write drops it."""
     sent = input.mining
+    if not_mined or (sent is None and not choice.reason):
+        return ""
     if sent is None and not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
         return ""
     stored = mining_defaults.reason_options(choice)
