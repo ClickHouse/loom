@@ -107,8 +107,13 @@ async def test_the_search_check_gives_a_pending_write_the_orphan_scans_time(
         load.ledger.writes.append(w)
         found_at[w.sentinel] = at
 
+    refused: set[str] = set()
+
     async def search(_url: str, _op: str, body: dict[str, Any], **_: Any) -> Answer:
         await asyncio.sleep(0.01)
+        if body["query"] not in refused:  # says nothing of the row, so it is asked again
+            refused.add(body["query"])
+            return Answer(503, None, "OVERLOADED")
         found = clock.t >= found_at[body["query"]]
         return Answer(200, {"results": [{"content_excerpt": body["query"]}] if found else []})
 
@@ -203,6 +208,26 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
     assert [o["answer"] for o in load.ledger.other] == [str(refusal)]
     # Registered when the server says so, also when the request's own answer was lost.
     assert e.accepted == datetime(2026, 1, 1, 0, 0, 9, tzinfo=UTC).timestamp()
+
+
+async def test_a_last_request_whose_answer_was_lost_may_still_have_its_saga(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Refused would say its scope was never erased, while the saga goes on."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    done = {"erasure_id": "e-1", "status": "completed"}
+
+    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        if op == "erasure.request":
+            return Answer(0, None, "CONNECTION", unknown=True)
+        return Answer(200, {"results": [{**done, "reference": "fg-1"}], **done})
+
+    monkeypatch.setattr(load.client, "call", call)
+    monkeypatch.setattr(workload, "TAKEN_S", 0.0)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        e = await load.erase("user_id", "fg-a", "u-1")
+    await load.client.close()
+    assert (e.state, e.ref) == ("completed", "e-1")
 
 
 @_REFUSALS
@@ -688,6 +713,27 @@ async def test_a_preload_the_server_refuses_fails_the_run(
     with pytest.raises(RuntimeError, match=reason):
         await load.preload(16, 1, 1, lambda _plan: [])
     await load.client.close()
+
+
+async def test_a_preload_write_refused_for_now_does_not_fail_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Its first send keeps a ledger row, which the check after the round reads too."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    refused: list[str] = []
+
+    async def call(_url: str, op: str, body: dict[str, Any], **_: Any) -> Answer:
+        if not refused:
+            refused.append(op)
+            return Answer(403, None, "AUTH_INSUFFICIENT", retryable=True)
+        made = [{"memory_key": e["memory_key"], "version": 1} for e in body.get("entries", ())]
+        return Answer(200, {"written": made, "version": 1})
+
+    monkeypatch.setattr(load.client, "call", call)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        out = await load.preload(16, 0, 0, lambda plan: ["uri"] * len(plan))
+    await load.client.close()
+    assert refused and out["not_acknowledged"] == 1 and out["memories"] > 16
 
 
 async def test_a_document_the_server_refuses_in_a_bulk_call_fails_the_run(
