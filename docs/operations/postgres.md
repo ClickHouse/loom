@@ -527,7 +527,9 @@ as each reads or commits its job there (`loom.knowledge_jobs`); a run stopped by
 counts that attempt and runs again once Postgres answers.
 
 `parked_deliveries` counts every memory delivery with an endless lease: revisions committed
-in Postgres that ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, and the
+in Postgres that ClickHouse refused `LOOM_PG_DELIVERY_MAX_ATTEMPTS` times, those whose
+stored row a claim could not decode as many times (`last_error` names the decoding error,
+such as `RuntimeError`; a release parks it again until the row is repaired), and the
 superseded versions whose cleared payload left nothing to send (below). One whose `targets`
 holds none of 1, 2 and 4 has its memory row in ClickHouse (its search document too when it
 gets one), its audit row there or in `loom.audit_outbox`, and owes only retirements: 8, its

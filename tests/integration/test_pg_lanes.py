@@ -259,7 +259,7 @@ async def test_a_revision_that_does_not_decode_holds_back_no_other_and_is_parked
         org,
     )
     done = await pg_delivery.lane_pass()
-    assert (done.claimed, done.published, done.failed) == (1, 1, 0)
+    assert (done.claimed, done.published, done.failed) == (2, 1, 1)
     refused = await _delivery(org, "plain")
     assert (refused["attempts"], refused["last_error"]) == (1, "RuntimeError")
     assert 0 < refused["due_in"] < float("inf")  # retried once the claim's lease ends
@@ -275,7 +275,13 @@ async def test_a_revision_that_does_not_decode_holds_back_no_other_and_is_parked
         "WHERE org = $1 AND namespace = 'plain'",
         org,
     )
-    assert (await pg_delivery.lane_pass()).claimed == 0
+    # Owing its search document alone it gets no stub either: none can be built from it.
+    await pg.execute(
+        "UPDATE loom.memory_deliveries SET targets = $2 WHERE org = $1 AND namespace = 'plain'",
+        org,
+        pg_memory.SEARCH_DOC,
+    )
+    assert (await pg_delivery.lane_pass()).failed == 1
     parked = await pg.fetchrow(
         "SELECT attempts, lease_until = 'infinity' AS parked FROM loom.memory_deliveries "
         "WHERE org = $1 AND namespace = 'plain'",

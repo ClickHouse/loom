@@ -698,6 +698,7 @@ async def test_an_unavailable_clickhouse_counts_no_delivery_attempt(
             taken_over=False,
             suspect=False,
             isolate=False,
+            undecoded=None,
             deadline=time.monotonic() + 30,
         )
         for ns in ("a", "b")
@@ -5127,6 +5128,7 @@ def _pass_claim(seq: int, *, ns: str = "n", attempts: int = 0, taken_over: bool 
         taken_over=taken_over,
         suspect=False,
         isolate=False,
+        undecoded=None,
         silent_sends=0,
         deadline=time.monotonic() + 30,
     )
@@ -11401,7 +11403,14 @@ async def test_a_stopped_pass_releases_no_claim_of_a_refused_org(
 
     seen = _delivery_pass(monkeypatch, _hang)
     held = SimpleNamespace(
-        org="hold", namespace="h", seq=9, attempts=0, taken_over=False, suspect=False, isolate=False
+        org="hold",
+        namespace="h",
+        seq=9,
+        attempts=0,
+        taken_over=False,
+        suspect=False,
+        isolate=False,
+        undecoded=None,
     )
     suspect = SimpleNamespace(**{**vars(_pass_claim(2, ns="b")), "suspect": True})
     claims = [_pass_claim(1, ns="a"), suspect, held]
