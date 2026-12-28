@@ -86,13 +86,19 @@ export function rowsOf(enrolments: readonly AudienceEnrolment[]): AudienceRow[] 
   return enrolments.flatMap((e) => e.bindings.map((b) => ({ bot: e.bot, ...b })));
 }
 
+/** A row's group as the update reads it: a group spelled without `group:` given the prefix. */
+function groupOf(r: AudienceRow): string {
+  const group = r.group.trim();
+  return group.startsWith("group:") ? group : `group:${group}`;
+}
+
 /** The rows as the update's `audience_admission`: one enrolment per bot, in the order first
  *  named, a group spelled without `group:` given the prefix, and an empty accountable left
  *  out so the server takes the caller. */
 export function sentOf(rows: readonly AudienceRow[]): AudienceEnrolmentSent[] {
   const byBot = new Map<string, AudienceBindingSent[]>();
   for (const r of rows) {
-    const group = r.group.trim().startsWith("group:") ? r.group.trim() : `group:${r.group.trim()}`;
+    const group = groupOf(r);
     const binding: AudienceBindingSent = r.host_enforced
       ? { group, host_enforced: true }
       : { group, conversation: r.conversation.trim() };
@@ -106,9 +112,8 @@ export function sentOf(rows: readonly AudienceRow[]): AudienceEnrolmentSent[] {
 /** A row's identity, as the update reads it: two rows with the same key are one binding,
  *  so the draft holds each once. */
 export function rowKey(r: AudienceRow): string {
-  const group = r.group.trim().startsWith("group:") ? r.group.trim() : `group:${r.group.trim()}`;
   const where = r.host_enforced ? "host_enforced" : r.conversation.trim();
-  return [r.bot.trim(), group, where, r.accountable.trim()].join("|");
+  return [r.bot.trim(), groupOf(r), where, r.accountable.trim()].join("|");
 }
 
 /** Whether a row names what a binding needs: a bot, a group and a conversation unless its

@@ -517,12 +517,13 @@ async def sets_holding(
     """Each presenter set the mirror holds under one of `set_ids`, with which of
     `spellings` (several people's own) it names: one statement per form field's worth of
     set ids and of spellings (`ch_params.chunks`), which never reads a set's other members
-    back. A set naming none of them is left out."""
+    back. A set naming none of them is left out. It counts for a binding's dry run, whose
+    confirm never reads the counts, so it is not a decision read."""
     if not set_ids or not spellings:
         return {}
     named_parts = list(ch_params.chunks(sorted(set(spellings))))
     out: dict[str, set[str]] = {}
-    with query_tag("knowledge.presenters.holding"), decision_reads():
+    with query_tag("knowledge.presenters.holding"):
         for ids in ch_params.chunks(sorted(set(set_ids))):
             for part in named_parts:
                 found = await (ch or _default_client()).query_all(

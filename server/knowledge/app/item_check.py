@@ -486,7 +486,8 @@ async def lists_admitting(
     evidence_of = [(access, key) for access in lists]
     named = sorted({a.owner for a in lists if a.owner})
     try:
-        with ch.decision_reads(), ch.sequential_reads(), private_work():
+        # A dry run's count, which no confirm reads: not a decision read.
+        with ch.sequential_reads(), private_work():
             identities = await reader_identity.resolve_readers(
                 org, list(dict.fromkeys([*wanted, *named]))
             )

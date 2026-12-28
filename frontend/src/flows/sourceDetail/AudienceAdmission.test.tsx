@@ -1,11 +1,13 @@
 /** A source's Answer in team channels in its Access section: the stored bindings shown, a
  *  check sent as `audience_admission` with `dry_run` and its counts shown, Save sending the
- *  same list with the check's hash, a change after a check needing a new one, and a server
- *  that ignored the field shown as not applied. */
+ *  same list with the check's hash, a change after a check needing a new one, a reload of
+ *  an equal list keeping the draft, and a server that ignored the field shown as not
+ *  applied. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import {
   ADD_BINDING,
+  AUDIENCE_NONE,
   AUDIENCE_SAVED,
   type AudienceEnrolment,
   CHECK_AUDIENCE,
@@ -161,6 +163,35 @@ describe("Answer in team channels", () => {
     await user.click(screen.getByRole("button", { name: CHECK_AUDIENCE }));
     await settle();
     expect(sent()[0]).toMatchObject({ audience_admission: KEPT, dry_run: true });
+  });
+
+  // Fails when a reload that answers an equal list, as one after a save of the source's
+  // tier or acknowledgement does, drops the unsaved bindings and their check.
+  it("keeps the draft and its check over a reload of an equal list, and takes a changed one", async () => {
+    const user = userEvent.setup();
+    const card = (enrolments: AudienceEnrolment[]) => (
+      <AudienceAdmission
+        org="dev"
+        namespace={ROLE_NAMESPACE}
+        name="handbook"
+        enrolments={enrolments}
+        onSaved={vi.fn()}
+      />
+    );
+    const { rerender } = render(card(STORED));
+    await user.type(screen.getByLabelText("Bot"), "helpdesk");
+    await user.type(screen.getByLabelText("Team (group:<id>)"), "ops");
+    await user.click(screen.getByLabelText(/host keeps its answers/));
+    await user.click(screen.getByRole("button", { name: ADD_BINDING }));
+    answers = [PREVIEW];
+    await user.click(screen.getByRole("button", { name: CHECK_AUDIENCE }));
+    await settle();
+    rerender(card(structuredClone(STORED)));
+    expect(screen.getAllByRole("button", { name: /^Remove / })).toHaveLength(2);
+    expect(screen.getByText(/4 members; 7 of 12 items admitted/)).toBeInTheDocument();
+    rerender(card([]));
+    expect(screen.getByText(AUDIENCE_NONE)).toBeInTheDocument();
+    expect(screen.queryByText(/items admitted/)).not.toBeInTheDocument();
   });
 
   // Fails when an observed source's check hides how many members present, or that the

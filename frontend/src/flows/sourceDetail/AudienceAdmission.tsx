@@ -63,11 +63,13 @@ export function AudienceAdmission({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
-  // A reloaded list replaces the draft.
+  // A reloaded list replaces the draft only when what is stored changed: a reload after
+  // another setting's save answers an equal list, which keeps the draft and its check.
+  const stored = JSON.stringify(enrolments);
   useEffect(() => {
-    setRows(rowsOf(enrolments));
+    setRows(rowsOf(JSON.parse(stored) as AudienceEnrolment[]));
     setChecked(null);
-  }, [enrolments]);
+  }, [stored]);
 
   const edit = (next: AudienceRow[]) => {
     setRows(next);
