@@ -627,11 +627,13 @@ prefix label, a missing URL, and a URL set while the provider is empty. The outb
 check reads the URL whenever it is set; the gateway check, the model endpoint posture and
 the residency places count it as a model endpoint only with the provider `compatible` under
 the Postgres authority, where content embeds there. `content_embedding_max_input_tokens`
-states the model's context, as `embedding_max_input_tokens` does for the embedding
-endpoint: a query is cut to it, windows are bounded by it and a longer chunk is refused.
-Empty, content embeds with the embedding provider's prefix, the default until the
-answer-quality and cost gates pass. The chart's regional embedder serves such a model
-([content embedder](../operations/kubernetes.md#content-embedder)).
+states the model's context, as `embedding_max_input_tokens` does for the embedding endpoint.
+Loom counts with cl100k and keeps 80% of it: a query is cut, windows are bounded and a
+longer chunk is refused by that count. A text the model's own tokenizer splits into more
+than 1.25 times as many tokens still passes, and an endpoint that truncates, as the chart's
+does, embeds its head. Empty, content embeds with the embedding provider's prefix, the
+default until the answer-quality and cost gates pass. The chart's regional embedder serves
+such a model ([content embedder](../operations/kubernetes.md#content-embedder)).
 
 - The service batches the calls of every process and org at once, keeps no state and logs no
   input; Loom's query cache is keyed by org (`server/embedding/_cache.py`), so no org is
@@ -655,13 +657,29 @@ answer-quality and cost gates pass. The chart's regional embedder serves such a 
 A change of `content_embedding_model` is a new embedding space beside the old one, one
 namespace at a time (`server/knowledge/app/model_switch.py`). A process embeds the prefixes
 of its one served model and, when content embeds with one, the endpoint's model
-([the content embedder](#the-content-embedder)). A namespace serving any other model, after
-a change of `embedding_model` or of the endpoint's model, or a move from the endpoint back
-to the prefix, is one the process cannot embed with. The boot logs it and switches it as it
-does any other namespace, and the process treats its model as an endpoint that is down:
-until its switch flips, its searches get no documents vector (`query_vectors`) and lose
-only their vector leg, and its chunks queued under the old model wait until the flip deletes
-them. Memories and the other namespaces are not affected.
+([the content embedder](#the-content-embedder)). Switches run a few at a time, and each
+re-embeds its namespace's chunks, so the last namespace waits about as long as a re-embed
+of the whole cell.
+
+`content_embedding_previous_model` keeps the old model's queries meanwhile, after a change
+of the endpoint's model or revision or a move from the endpoint back to the prefix. It names
+the endpoint model the namespaces served, embedded by the endpoint at
+`content_embedding_previous_base_url` with the same key, and only a query of a namespace
+still serving it embeds there (`query_vectors`). The namespace's chunks queued under the old
+model wait until its flip deletes them, so the old endpoint takes no backfill. The setting
+is refused without its URL, as a prefix label, or naming the content model. Once no
+namespace serves the old model, the setting can go:
+
+```sql
+SELECT count(*) FROM loom.content_namespaces WHERE models[1] = '<the previous model>';
+```
+
+A namespace serving any other model, such as the old prefix after a change of
+`embedding_model` (a full re-embed of memories as well), is one the process cannot embed
+with. The boot logs it and switches it as it does any other namespace, and the process
+treats its model as an endpoint that is down: until its switch flips, its searches get no
+documents vector and lose only their vector leg, and its chunks queued under the old model
+wait until the flip deletes them. Memories and the other namespaces are not affected.
 
 The directory row says where each namespace is
 ([content directory](content-directory.md#the-tables)), and a step acts on the row alone,

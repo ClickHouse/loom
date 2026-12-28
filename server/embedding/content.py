@@ -8,11 +8,13 @@ cache (docs/architecture/content-shards.md#the-content-embedder).
 The model is the namespace's, never the configured one: a query embeds with its serving
 model (`model_switch.serving_model`), a chunk with each model it is queued under, so a
 namespace switching models keeps its searches during the switch. This process embeds a
-prefix of the served model and the endpoint's model (`settings.content_model_refusal`); any
-other model is unavailable to it, as an endpoint that is down is, until the namespace's
-switch to the configured model flips. A search over memories and documents embeds its query
-for both (`query_vectors`): with a prefix, one embed whose full vector reads memories and
-whose prefix reads documents; with the endpoint, one embed for each, sent at once.
+prefix of the served model and the endpoint's model (`settings.content_model_refusal`), and
+a query also with the previous endpoint model, at its own endpoint
+(`settings.content_previous_model`); any other model is unavailable to it, as an endpoint
+that is down is, until the namespace's switch to the configured model flips. A search over
+memories and documents embeds its query for both (`query_vectors`): with a prefix, one
+embed whose full vector reads memories and whose prefix reads documents; with an endpoint,
+one embed for each, sent at once.
 """
 
 from __future__ import annotations
@@ -51,6 +53,22 @@ def content_embedder(model: str) -> PrefixEmbedder | CompatibleEmbedder:
     return PrefixEmbedder(base=get_embedder(), spec=model)
 
 
+def _query_embedder(model: str) -> PrefixEmbedder | CompatibleEmbedder:
+    """The embedder of a query of a namespace serving `model`: for the previous model, its
+    endpoint, which embeds queries alone and cuts a long one itself; else
+    `content_embedder`'s. ValueError for previous settings `settings.content_previous_model`
+    refuses."""
+    if model == settings.content_previous_model():
+        return CompatibleEmbedder(
+            model=model,
+            dim=CONTENT_DIMS,
+            base_url=settings.content_embedding_previous_base_url,
+            api_key=content_embedding_key(),
+            check_model=True,
+        )
+    return content_embedder(model)
+
+
 async def _documents_vector(embedder: CompatibleEmbedder, text: str) -> list[float] | None:
     """The endpoint's vector of `text`, or None while the endpoint is unavailable."""
     try:
@@ -62,14 +80,14 @@ async def _documents_vector(embedder: CompatibleEmbedder, text: str) -> list[flo
 async def query_vectors(text: str, model: str) -> tuple[list[float], list[float] | None]:
     """A query's vector for memories and its vector for documents whose namespace serves
     `model`. With a prefix, one embed by the served embedder and its prefix at `model`'s
-    width, renormalised. With the endpoint, the served embedder's and the endpoint's embeds
+    width, renormalised. With an endpoint, the served embedder's and the endpoint's embeds
     at once: each provider client counts its wait as provider time
     (`request_work.provider_wait`), overlapping waits once. The documents vector is None
     while the endpoint is unavailable, or `model` is one this process cannot embed with, so
     only the documents' vector leg is lost; a failed memories embed raises and stops the
     endpoint's call."""
     try:
-        embedder = content_embedder(model)
+        embedder = _query_embedder(model)
     except ProviderUnavailableError:
         return await get_embedder().embed(text), None
     if isinstance(embedder, PrefixEmbedder):

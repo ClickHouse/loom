@@ -6,20 +6,20 @@ LOG_LEVEL=warn drops the server's per-request info log line and its spans are of
 input reaches its log; it exports no trace. Its pods hold the release Secret's key alone, no
 service-account token, and run non-root on a read-only root filesystem. Their
 NetworkPolicy admits the release's web and workers pods; it allows no egress, or with
-download.to only those peers on download.port, plus DNS unless allowDns is false. */}}
-{{- if include "loom.contentEmbedderEnabled" . }}
+download.to only those peers on download.port, plus DNS unless allowDns is false.
+contentEmbedder.previous runs a second server, one replica of the model content namespaces
+served before, under its own name, which embeds only their queries until each has switched;
+it renders with or without contentEmbedder.enabled, so a rollback keeps it too. */}}
+{{- if include "loom.contentEmbedderRuns" . }}
 {{- if not (dig "host" "" ($.Values.postgres | default dict)) }}
-{{- fail "contentEmbedder.enabled needs postgres.host: content namespaces embed only under the Postgres authority, so without it nothing calls the embedder" }}
+{{- fail "contentEmbedder needs postgres.host: content namespaces embed only under the Postgres authority, so without it nothing calls the embedder" }}
 {{- end }}
 {{- with .Values.contentEmbedder }}
+{{- $e := . }}
 {{- $digest := toString (dig "digest" "" (.image | default dict)) }}
 {{- if not (hasPrefix "sha256:" $digest) }}
 {{- fail "contentEmbedder.image.digest is required (sha256:...): the server's image is pinned by digest" }}
 {{- end }}
-{{- if lt (int .replicaCount) 1 }}
-{{- fail "contentEmbedder.replicaCount must be at least 1" }}
-{{- end }}
-{{- $model := include "loom.contentEmbedderModel" $ }}
 {{- $download := .download | default dict }}
 {{- $peers := $download.to | default list }}
 {{- if not (kindIs "slice" $peers) }}
@@ -43,9 +43,6 @@ download.to only those peers on download.port, plus DNS unless allowDns is false
 {{- end }}
 {{- end }}
 {{- end }}
-{{- if and (not $peers) (not (hasPrefix "/" (toString .model))) }}
-{{- fail "contentEmbedder.model is a hub id, read at start: set contentEmbedder.download.to, or name a directory under /models" }}
-{{- end }}
 {{- $port := int ($download.port | default 443) }}
 {{- if or (lt $port 1) (gt $port 65535) }}
 {{- fail "contentEmbedder.download.port must be 1 to 65535" }}
@@ -58,24 +55,47 @@ trace export. */}}
 {{- end }}
 {{- end }}
 {{- $models := dig "volume" dict (.models | default dict) }}
-{{- $name := include "loom.contentEmbedderName" $ }}
+{{- /* The servers: the configured model's, and the previous model's, one replica. */}}
+{{- $servers := list }}
+{{- if include "loom.contentEmbedderEnabled" $ }}
+{{- if lt (int .replicaCount) 1 }}
+{{- fail "contentEmbedder.replicaCount must be at least 1" }}
+{{- end }}
+{{- $servers = append $servers (dict "suffix" "content-embedder" "server" . "at" "contentEmbedder" "replicas" (int .replicaCount)) }}
+{{- end }}
+{{- if include "loom.contentEmbedderPrevious" $ }}
+{{- $servers = append $servers (dict "suffix" "content-embedder-previous" "server" .previous "at" "contentEmbedder.previous" "replicas" 1) }}
+{{- end }}
+{{- if eq (len $servers) 2 }}
+{{- if eq (include "loom.contentEmbedderModel" (dict "root" $ "server" . "at" "contentEmbedder")) (include "loom.contentEmbedderModel" (dict "root" $ "server" .previous "at" "contentEmbedder.previous")) }}
+{{- fail "contentEmbedder.previous names the model contentEmbedder serves: it is the model content namespaces served before" }}
+{{- end }}
+{{- end }}
+{{- range $one := $servers }}
+{{- $model := include "loom.contentEmbedderModel" (dict "root" $ "server" $one.server "at" $one.at) }}
+{{- if and (not $peers) (not (hasPrefix "/" (toString $one.server.model))) }}
+{{- fail (printf "%s.model is a hub id, read at start: set contentEmbedder.download.to, or name a directory under /models" $one.at) }}
+{{- end }}
+{{- $name := include "loom.contentEmbedderName" (dict "root" $ "suffix" $one.suffix) }}
+{{- $labels := include "loom.contentEmbedderSelectorLabels" (dict "root" $ "suffix" $one.suffix) }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ $name }}
   labels:
     {{- include "loom.labels" $ | nindent 4 }}
-    app.kubernetes.io/component: content-embedder
+    app.kubernetes.io/component: {{ $one.suffix }}
 spec:
-  replicas: {{ .replicaCount }}
+  replicas: {{ $one.replicas }}
   selector:
     matchLabels:
-      {{- include "loom.contentEmbedderSelectorLabels" $ | nindent 6 }}
+      {{- $labels | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "loom.contentEmbedderSelectorLabels" $ | nindent 8 }}
-        app.kubernetes.io/component: content-embedder
+        {{- $labels | nindent 8 }}
+        app.kubernetes.io/component: {{ $one.suffix }}
       annotations:
         # A new key restarts these pods with the Loom pods (loom.secretChecksum).
         checksum/secret: {{ include "loom.secretChecksum" $ }}
@@ -96,23 +116,23 @@ spec:
           type: RuntimeDefault
       containers:
         - name: content-embedder
-          image: {{ printf "%s@%s" .image.repository $digest | quote }}
-          imagePullPolicy: {{ .image.pullPolicy }}
+          image: {{ printf "%s@%s" $e.image.repository $digest | quote }}
+          imagePullPolicy: {{ $e.image.pullPolicy }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
           args:
-            - --model-id={{ .model }}
-            {{- if not (hasPrefix "/" (toString .model)) }}
-            - --revision={{ .revision }}
+            - --model-id={{ $one.server.model }}
+            {{- if not (hasPrefix "/" (toString $one.server.model)) }}
+            - --revision={{ $one.server.revision }}
             {{- end }}
             - --served-model-name={{ $model }}
             - --hostname=0.0.0.0
             - --port=8080
             - --huggingface-hub-cache=/data
-            - --max-batch-tokens={{ .maxBatchTokens | int }}
+            - --max-batch-tokens={{ $e.maxBatchTokens | int }}
             # No span fields on a log line, and JSON lines. LOG_LEVEL=warn below drops the
             # per-request line.
             - --disable-spans
@@ -127,7 +147,7 @@ spec:
                 secretKeyRef:
                   name: {{ include "loom.secretName" $ | quote }}
                   key: LOOM_CONTENT_EMBEDDING_API_KEY
-            {{- range $k, $v := .env }}
+            {{- range $k, $v := $e.env }}
             - name: {{ $k }}
               value: {{ $v | toString | quote }}
             {{- end }}
@@ -147,7 +167,7 @@ spec:
             periodSeconds: 10
             failureThreshold: 6
           resources:
-            {{- toYaml .resources | nindent 12 }}
+            {{- toYaml $e.resources | nindent 12 }}
           volumeMounts:
             - name: cache
               mountPath: /data
@@ -161,7 +181,7 @@ spec:
       volumes:
         - name: cache
           emptyDir:
-            sizeLimit: {{ dig "sizeLimit" "8Gi" (.cache | default dict) | quote }}
+            sizeLimit: {{ dig "sizeLimit" "8Gi" ($e.cache | default dict) | quote }}
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
@@ -169,11 +189,11 @@ spec:
         - name: models
           {{- toYaml $models | nindent 10 }}
         {{- end }}
-      {{- with .nodeSelector }}
+      {{- with $e.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .tolerations }}
+      {{- with $e.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -184,11 +204,11 @@ metadata:
   name: {{ $name }}
   labels:
     {{- include "loom.labels" $ | nindent 4 }}
-    app.kubernetes.io/component: content-embedder
+    app.kubernetes.io/component: {{ $one.suffix }}
 spec:
   type: ClusterIP
   selector:
-    {{- include "loom.contentEmbedderSelectorLabels" $ | nindent 4 }}
+    {{- $labels | nindent 4 }}
   ports:
     - name: embedder
       port: 8080
@@ -200,11 +220,11 @@ metadata:
   name: {{ $name }}
   labels:
     {{- include "loom.labels" $ | nindent 4 }}
-    app.kubernetes.io/component: content-embedder
+    app.kubernetes.io/component: {{ $one.suffix }}
 spec:
   podSelector:
     matchLabels:
-      {{- include "loom.contentEmbedderSelectorLabels" $ | nindent 6 }}
+      {{- $labels | nindent 6 }}
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
@@ -230,5 +250,6 @@ spec:
     {{- include "loom.dnsEgress" $ | nindent 4 }}
     {{- end }}
   {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

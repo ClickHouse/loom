@@ -7,8 +7,10 @@ is usually unpriced, so its tokens are reported at a cost of 0.
 
 The endpoint states no tokenizer: its input limit is the deployment's
 `embedding_max_input_tokens`, or `content_embedding_max_input_tokens` for the content
-endpoint, of which Loom keeps `COUNT_SHARE`, since it counts with cl100k. With none stated
-no input is checked or cut, and the endpoint's own answer is the limit.
+endpoint, of which Loom keeps `COUNT_SHARE`, since it counts with cl100k. A text the model's
+tokenizer splits into more than 1/COUNT_SHARE times as many tokens still passes, and an
+endpoint that truncates embeds its head. With none stated no input is checked or cut, and
+the endpoint's own answer is the limit.
 
 With `check_model`, an answer must name the model sent, or the call fails
 PROVIDER_UNAVAILABLE and nothing is cached: a server of other weights answers any name it

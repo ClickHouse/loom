@@ -3,10 +3,10 @@
 endpoint of the test's own that batches its callers (tests/integration/_batching_embedder.py).
 With the endpoint answering 503, or answering as another model than the one sent, a query
 embed and a batch embed answer PROVIDER_UNAVAILABLE and nothing is cached: once it is back,
-the same text reaches it. How
-a content search and the writer behave during such an outage is the content pipeline's to
-test. Content namespaces embed under the Postgres authority only, so a ClickHouse-only run
-skips."""
+the same text reaches it. A query of a namespace still serving the previous model goes to
+the previous model's endpoint alone. How a content search and the writer behave during
+such an outage is the content pipeline's to test. Content namespaces embed under the
+Postgres authority only, so a ClickHouse-only run skips."""
 
 from __future__ import annotations
 
@@ -85,3 +85,36 @@ async def test_an_endpoint_serving_another_model_is_provider_unavailable_and_cac
         stub.model = _batching_embedder.MODEL
         assert await embedder.embed(text) == _batching_embedder.vector(text)
         assert _cache.last_tier() == "miss" and stub.passes[-1] == [text]
+
+
+async def test_a_query_of_the_previous_model_reaches_its_endpoint_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After the endpoint moved to a new model, a namespace still serving the old one
+    searches with it at the previous model's endpoint, with the key, while a namespace on
+    the new model reaches the new endpoint."""
+    from server.core import pg
+    from server.embedding import content as content_embedding
+    from server.observability import genai
+    from server.settings import settings
+
+    pg.enabled() or pytest.skip("content namespaces embed under the Postgres authority")
+    old = "test/embed-1024@old"
+    text = f"who owns billing {uuid.uuid4().hex}"
+    genai.set_identity(org=unique_org("content-embedder"), namespace="docs", operation="search")
+    async with (
+        _batching_embedder.serving() as current,
+        _batching_embedder.serving() as previous,
+        _in_process.stores(),
+    ):
+        _batching_embedder.configure(monkeypatch, current)
+        previous.model = old
+        monkeypatch.setattr(settings, "content_embedding_previous_model", old)
+        monkeypatch.setattr(settings, "content_embedding_previous_base_url", previous.url)
+        _, documents = await content_embedding.query_vectors(text, old)
+        assert documents == _batching_embedder.vector(text)
+        assert (previous.passes, current.passes) == ([[text]], [])
+        assert previous.keys == [f"Bearer {_batching_embedder.KEY}"]
+        _, documents = await content_embedding.query_vectors(text, _batching_embedder.MODEL)
+        assert documents == _batching_embedder.vector(text)
+        assert (previous.passes, current.passes) == ([[text]], [[text]])

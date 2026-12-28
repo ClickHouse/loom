@@ -427,6 +427,13 @@ settings:
   # each content namespace to it from the next boot. [restart]
   # content_embedding_model: ""
 
+  # An endpoint model content namespaces may still serve after a change of content
+  # model: their queries, and only theirs, embed with it at
+  # content_embedding_previous_base_url until each has switched
+  # (docs/architecture/content-shards.md#a-change-of-model). "": none, and such a
+  # namespace searches without its vector leg until then. [restart]
+  # content_embedding_previous_model: ""
+
   # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
   # (relative: under the working directory), one directory per alias and revision; a
   # missing file is fetched there. The image sets it by env. [restart]
@@ -597,9 +604,14 @@ settings:
   # needed by provider compatible, refused by "". [restart]
   # content_embedding_base_url: ""
 
+  # API root of the endpoint serving content_embedding_previous_model, needed with it:
+  # it takes queries alone, with LOOM_CONTENT_EMBEDDING_API_KEY, and cuts a long one
+  # itself. [restart]
+  # content_embedding_previous_base_url: ""
+
   # Tokens one input to the content embedding endpoint may hold, as its model states its
-  # context; content windows and queries are fitted within it. 0 = unknown, and no input
-  # is checked or cut; otherwise at least 64. [restart]
+  # context; content windows and queries are fitted within 80% of it by Loom's cl100k
+  # count. 0 = unknown, and no input is checked or cut; otherwise at least 64. [restart]
   # content_embedding_max_input_tokens: 0
 
   # Seconds an embedding call and its retries may take before it fails

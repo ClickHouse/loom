@@ -566,6 +566,8 @@
  "content_embedding_base_url": "",
  "content_embedding_max_input_tokens": 0,
  "content_embedding_model": "",
+ "content_embedding_previous_base_url": "",
+ "content_embedding_previous_model": "",
  "content_embedding_provider": "",
  "content_model_switches": 4,
  "context_offload_max_bytes": 8000000,

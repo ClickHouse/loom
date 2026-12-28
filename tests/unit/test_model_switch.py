@@ -750,3 +750,28 @@ async def test_a_boot_switches_a_namespace_serving_a_model_it_cannot_embed_with(
     assert team.models == (old, NEW) and directory.models("team") == (old, NEW)
     (record,) = caplog.records
     assert old in record.getMessage() and "no vector leg" in record.getMessage()
+
+
+async def test_a_namespace_serving_the_previous_model_switches_and_logs_nothing(
+    directory: _Directory, configured: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A move off an endpoint model that `content_embedding_previous_model` keeps: the
+    namespace's queries still embed with it, so the boot only starts its switch."""
+    old = "org/embed-1024@rev1"
+    configured.setattr(settings, "content_embedding_previous_model", old)
+    configured.setattr(settings, "content_embedding_previous_base_url", "http://previous:8080/v1")
+    directory.place("team", 1, old)
+    with caplog.at_level("WARNING", logger=model_switch.__name__):
+        (team,) = await model_switch.start_at_boot()
+    assert team.models == (old, NEW) and not caplog.records
+
+
+async def test_a_previous_model_without_its_endpoint_stops_the_boot(
+    directory: _Directory, configured: pytest.MonkeyPatch
+) -> None:
+    directory.place("team", 1, OLD)
+    configured.setattr(settings, "content_embedding_previous_model", "org/embed-1024@rev1")
+    configured.setattr(settings, "content_embedding_previous_base_url", "")
+    with pytest.raises(ValueError, match="set together"):
+        await model_switch.start_at_boot()
+    assert directory.models("team") == (OLD,)

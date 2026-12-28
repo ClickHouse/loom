@@ -703,10 +703,12 @@ transcriber:
 # at once and keeps no state; the chart sets LOG_LEVEL=warn, which drops the server's
 # per-request info log line, and turns its spans off, so it logs no request. Only the
 # release's web and workers pods reach it, with secrets.contentEmbedderKey, and they get
-# LOOM_CONTENT_EMBEDDING_PROVIDER, _BASE_URL and _MODEL. Its Service is plain HTTP: content
-# of a restricted namespace reaches it only once model_endpoint_insecure_allowed lists its
-# host, <release>-content-embedder, with a reason. Off by default, so content embeds with
-# the embedding provider's prefix, until a model answers as well as the provider's for less.
+# LOOM_CONTENT_EMBEDDING_PROVIDER, _BASE_URL, _MODEL and _MAX_INPUT_TOKENS, and with previous
+# _PREVIOUS_MODEL and _PREVIOUS_BASE_URL. Its Service is plain HTTP: content of a restricted
+# namespace reaches it only once model_endpoint_insecure_allowed lists its host,
+# <release>-content-embedder (and -previous), with a reason. Off by default, so content
+# embeds with the embedding provider's prefix, until a model answers as well as the
+# provider's for less.
 contentEmbedder:
   enabled: false
   image:
@@ -724,14 +726,24 @@ contentEmbedder:
   # The hub commit id its weights are read at, 40 hex characters, required with a hub id; a
   # branch or tag is refused, since it can move. A new revision is a new embedding space:
   # content namespaces switch to it one at a time, and one still serving the old revision
-  # searches without its vector leg until its switch ends.
+  # searches without its vector leg until its switch ends, unless previous names it.
   revision: ""
   replicaCount: 1
+  # The model and revision content namespaces served before a change of model or revision,
+  # or before enabled was turned off: one more replica, <release>-content-embedder-previous,
+  # embeds only their queries, so they keep their vector leg until each has switched. Set it
+  # in the upgrade that changes the model, and clear it once no namespace serves it
+  # (docs/operations/kubernetes.md#content-embedder). Model "": none.
+  previous:
+    model: ""
+    revision: ""
   # Tokens one batch holds across calls (the server's --max-batch-tokens).
   maxBatchTokens: 16384
   # The model's context in tokens, required, at most maxBatchTokens: the Loom pods get it
-  # as LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS, cut each query and bound each window within
-  # it, and refuse a longer chunk that the server would cut to its head.
+  # as LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS and fit each input within 80% of it by their
+  # cl100k count, cutting a query and refusing a longer chunk. A text the model's tokenizer
+  # splits into more than 1.25 times as many tokens still passes, and the server embeds its
+  # head: state less than the context for such a model.
   maxInputTokens: 0
   models:
     # A volume source mounted read-only at /models, e.g.

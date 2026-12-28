@@ -1,5 +1,6 @@
 """The chart's content embedder: pinned by digest, its request logging off, reached only by
-the release's web and workers pods, and its refusals."""
+the release's web and workers pods, the previous model's server beside it or alone, and its
+refusals."""
 
 from __future__ import annotations
 
@@ -17,6 +18,13 @@ def test_the_server_logs_no_request_and_is_pinned_and_locked_down() -> None:
 
     for overlay in ("values-kind.yaml", "values-eks.yaml"):
         gate.check_on(overlay)
+
+
+def test_the_previous_models_server_renders_beside_it_and_alone() -> None:
+    from scripts.gates import helm_content_embedder as gate
+
+    for overlay in ("values-kind.yaml", "values-eks.yaml"):
+        gate.check_previous(overlay)
 
 
 def test_off_nothing_of_it_renders() -> None:

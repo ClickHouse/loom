@@ -58,15 +58,16 @@ async def start_at_boot() -> list[Entry]:
     """Under the Postgres authority, in a cell with content namespaces: point every
     switching namespace at the configured content model, and start the switch of the
     active ones that serve another, while at most `content_model_switches` switch. A
-    content model the settings refuse stops the boot. A namespace serving a model this
-    process cannot embed with is logged and switches like any other: until its switch
-    flips, its searches have no vector leg (`embedding.content.query_vectors`). The rows
-    written."""
+    content model or previous model the settings refuse stops the boot. A namespace serving
+    a model this process cannot embed with, other than the previous model, is logged and
+    switches like any other: until its switch flips, its searches have no vector leg
+    (`embedding.content.query_vectors`). The rows written."""
     if not pg.enabled() or not await content_directory.any_placed():
         return []
     model = settings.content_model()
+    previous = settings.content_previous_model()
     for served in await content_directory.serving_models():
-        if why := settings.content_model_refusal(served):
+        if served != previous and (why := settings.content_model_refusal(served)):
             log.warning(
                 "content model switch: namespaces serve %r, which this process cannot embed "
                 "with (%s): their searches have no vector leg until each switches to %r",

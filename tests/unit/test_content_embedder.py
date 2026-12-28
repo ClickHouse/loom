@@ -4,7 +4,8 @@ validate as the embedding ones do and, empty, leave content on the embedding pro
 prefix; the content root counts as a model endpoint only where content embeds there; a
 self-hosted model named in `content_embedding_model` goes to `content_embedding_base_url`,
 within its stated input limit, an answer naming another model is refused, and a namespace
-still serving a prefix keeps the prefix; a memory-and-document query with one sends both
+still serving a prefix keeps the prefix, and one still serving the previous endpoint
+model searches with it at its own endpoint; a memory-and-document query with one sends both
 embeds at once and counts their waits as provider time once, loses only the documents
 vector while the endpoint is down or its model is one this process cannot embed with, and
 stops the endpoint's call when the memories embed fails; and the compatible client logs no
@@ -132,10 +133,26 @@ def test_the_content_endpoint_parts_namespaces_only_where_content_embeds_there(
     assert endpoint_posture.keeps_namespaces_apart() is True
 
 
-def test_the_outbound_host_check_lists_the_content_endpoint() -> None:
+def test_the_outbound_host_check_lists_the_content_endpoints() -> None:
     from server.settings import ENDPOINT_SETTINGS
 
     assert "content_embedding_base_url" in ENDPOINT_SETTINGS
+    assert "content_embedding_previous_base_url" in ENDPOINT_SETTINGS
+
+
+def test_the_previous_models_root_is_a_model_endpoint_only_under_the_postgres_authority() -> None:
+    """The previous model's endpoint is sent queries under the Postgres authority whatever
+    the content provider, as after a rollback to the prefix, and never under ClickHouse."""
+    plain = "http://loom-content-embedder-previous:8080/v1"
+    previous = {"content_embedding_previous_base_url": plain}
+    loose = Settings(_env_file=None, **previous)  # type: ignore[call-arg, arg-type]
+    assert "content_embedding_previous_base_url" not in dict(loose.model_endpoints())
+    gated = Settings(_env_file=None, content_embedding_previous_base_url=ROOT, **GATED)  # type: ignore[call-arg, arg-type]
+    assert gated.gateway_refusal() == ""
+    sends = Settings(_env_file=None, **previous, **POSTGRES)  # type: ignore[call-arg, arg-type]
+    assert dict(sends.model_endpoints())["content_embedding_previous_base_url"] == plain
+    with pytest.raises(ValidationError, match="LOOM_CONTENT_EMBEDDING_PREVIOUS_BASE_URL at a host"):
+        Settings(_env_file=None, content_embedding_previous_base_url=ROOT, **POSTGRES, **GATED)  # type: ignore[call-arg, arg-type]
 
 
 def test_empty_content_settings_embed_with_the_embedding_provider_at_the_prefix(
@@ -194,6 +211,34 @@ def test_a_namespace_still_serving_a_prefix_embeds_with_it_beside_the_endpoint(
     )
     with pytest.raises(ProviderUnavailableError, match="cannot embed"):
         content_embedding.content_embedder(older)
+
+
+PREVIOUS = "open-weights/embed-older"
+PREVIOUS_ROOT = "https://content-embedder-previous.example/v1"
+
+
+@pytest.mark.parametrize(
+    ("model", "url", "refusal"),
+    [
+        (PREVIOUS, "", "set together"),
+        ("", PREVIOUS_ROOT, "set together"),
+        ("prefix:1024:text-embedding-3-large", PREVIOUS_ROOT, "an endpoint model other than"),
+        (MODEL, PREVIOUS_ROOT, "an endpoint model other than"),
+    ],
+)
+def test_a_previous_model_that_names_no_other_endpoint_model_is_refused(
+    self_hosted: pytest.MonkeyPatch, model: str, url: str, refusal: str
+) -> None:
+    self_hosted.setattr(settings, "content_embedding_previous_model", model)
+    self_hosted.setattr(settings, "content_embedding_previous_base_url", url)
+    with pytest.raises(ValueError, match=refusal):
+        settings.content_previous_model()
+
+
+def test_no_previous_model_is_none(self_hosted: pytest.MonkeyPatch) -> None:
+    self_hosted.setattr(settings, "content_embedding_previous_model", "")
+    self_hosted.setattr(settings, "content_embedding_previous_base_url", "")
+    assert settings.content_previous_model() == ""
 
 
 def test_the_content_input_limit_validates_as_the_embedding_one_does() -> None:
@@ -323,6 +368,44 @@ async def test_a_query_of_a_model_this_process_cannot_embed_loses_only_its_docum
         )
     assert memories == await served.embed("who owns billing")
     assert documents is None
+
+
+@pytest.mark.parametrize("provider", ["compatible", ""])
+async def test_a_query_of_the_previous_model_embeds_at_its_endpoint_and_a_chunk_nowhere(
+    self_hosted: pytest.MonkeyPatch, provider: str
+) -> None:
+    """After a change of the endpoint's model, or a rollback to the prefix, a namespace still
+    serving the old model searches with it at the previous endpoint, with the content key
+    and the model checked; a chunk queued under it is not embedded, so the old endpoint
+    takes no backfill."""
+    served = FakeNGramEmbedder(dim=3072)
+    self_hosted.setattr(content_embedding, "get_embedder", lambda: served)
+    self_hosted.setattr(settings, "embedding_model", served.model_name)
+    self_hosted.setattr(settings, "content_embedding_provider", provider)
+    if not provider:
+        self_hosted.setattr(settings, "content_embedding_base_url", "")
+        self_hosted.setattr(settings, "content_embedding_model", "")
+    self_hosted.setattr(settings, "content_embedding_previous_model", PREVIOUS)
+    self_hosted.setattr(settings, "content_embedding_previous_base_url", PREVIOUS_ROOT)
+    answered = [PREVIOUS, MODEL]
+    sent: list[tuple[str, str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append((str(request.url), request.headers["authorization"], body["model"]))
+        return _answer(body["input"], model=answered[0])
+
+    async with _client(self_hosted, handler):
+        memories, documents = await content_embedding.query_vectors("who owns billing", PREVIOUS)
+        with pytest.raises(ProviderUnavailableError, match="cannot embed"):
+            content_embedding.content_embedder(PREVIOUS)
+        answered.pop(0)
+        _, wrong = await content_embedding.query_vectors("who else", PREVIOUS)
+    assert memories == await served.embed("who owns billing")
+    assert documents is not None and len(documents) == 1024
+    assert wrong is None
+    want = (f"{PREVIOUS_ROOT}/embeddings", "Bearer content-test-key", PREVIOUS)
+    assert sent == [want, want]
 
 
 async def test_a_memory_and_document_query_sends_both_embeds_at_once_and_counts_one_wait(
