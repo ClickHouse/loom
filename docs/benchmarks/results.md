@@ -2933,16 +2933,28 @@ presenters, 100 sign in: 50 read, and 50 present late, inside the window. Every 
 presenter has an account, a `viewer` grant on `obs`, a connection and a presenter row,
 and no session.
 
+**The deployment's rate model.** Before the base schedule the arms' shared checks read
+the deployment's own model of the workload in the bench process, as it admits presenters:
+each listing sends the longest listing's pages and one more, or the pages the stored
+items take, whichever is more, at the kind's published rate on each presenter's account,
+four presenters at once, in the part of each cadence that listings start in. When the
+smallest cadence it gives is above the source's, the source cannot list every presenter:
+a pass would outlast its cadence, or a late presenter would wait and never be listed. Both
+arms are then withheld at once, naming the figures, before anything is written. At the
+presenter cap, the default items and a deployment's default sync settings the model needs
+a cadence far past the longest a source may set, so such a run is withheld; `--dry-run`
+prints the figures.
+
 **The observed arm**, over four cadences (`--observed-cadence-s`, 3,600 s by default, as
 the deployment clamps it):
 
 | Check                  | Bar                                                                                                                                                               |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pass duration          | from the first listing request after setup until no presenter's last complete listing is older than it: at most the cadence                                       |
+| Pass duration          | from the first listing request once no presenter is due a listing until no presenter's last complete listing is older than it: at most the cadence                |
 | Latest listing only    | after two passes, 200 presenters' stored listings hold exactly their listing's items, and nothing of an earlier listing                                           |
 | Distinct access sets   | the presenter set ids of the mirror's live copies equal the sets of two presenters or more that the presenting people make                                        |
 | List rewrites          | over the pass after 100 presenters each lose 50 items and gain 50, the copy versions the mirror writes into `loom.documents`: at most the items whose set changed |
-| Mirror reads           | the reading presenters' searches at the mix's permission-filtered rate: p95 at most 2,000 ms, and no hit outside the presenter's listing                          |
+| Mirror reads           | the reading presenters' searches at the mix's permission-filtered rate: p95 at most 2,000 ms, errors as the mix's, and no hit outside the presenter's listing     |
 | Presenting to readable | from a late presenter's present to their first search that returns an item of their listing: p95 at most 3,600 s, and every one returned                          |
 
 The pass reports the listing requests the upstream served, its pages a second, the
@@ -2951,18 +2963,29 @@ once. The bench upstream shares the bench process with the mix, so a pass the up
 spent more than half of rendering is unresolved: the upstream, not the server, may have
 set its time. The spend is the source's listing turns in the mirror's private ledger.
 
+T0 is the first listing request once no presenter is due a listing, so a pass under way
+when the arm starts, which listed some presenters before it, is never timed: a pass that
+fits its cadence leaves a moment with nobody due, and a presenter due throughout a
+cadence and a sync interval from the arm's start is a miss.
+
 The rewrites are the mirror's `loom.documents` versions from the changes until the end
-of the turn that ran the pass's last listing, as the source's pass records name it. The
-late presenters present over the same pass, and a turn that lists one of them changes
-the sets of their items, so those items' versions are reported apart and not judged.
+of the turn that ran the pass's last listing, as the source's pass records name it. A
+merge keeps each copy's newest version alone, so the count is a lower bound: every copy
+written in the window counts once at least, and a second write of one only while its
+versions are unmerged. A list rewrite keeps the copy's chunks, so the chunk rows are no
+record of it. The late presenters present over the same
+pass, and a turn that lists one of them changes the sets of their items, so those items'
+versions are reported apart and not judged.
 Under the Postgres authority a copy's ClickHouse row can be published after the turn
 that wrote it, so the rewrite count is reported and not judged. The rows written into
 `loom.chunks` and `loom.chunk_ivf` are reported, and so are the mirror's vector rows
-outside any access set, with no bar. The arm is withheld when fewer presenters present
-than were seeded, naming those the listing pass stopped and those missing, and when the
-deployment's listing requests do not reach the bench upstream within a cadence of the
-arm's start. The report names each build the deployment's live servers run, with its
-schema version, from the instance registry.
+outside any access set, with no bar. A mirror read is an error as a mix call is: one that
+fails other than by a 429. The arm is withheld when fewer presenters present than were
+seeded, naming those the listing pass stopped and those missing, when a reading
+presenter waits to be listed, and when the bench upstream counts no listing request
+under a presenter's credential by a sync interval and 300 s past the first presenter's
+due time. The report names each build the deployment's live servers run, with its schema
+version, from the instance registry.
 
 **The recheck arm** sends 500 pairs of searches over `obs` from the reading presenters,
 one with `recheck_permissions: 10` and one with 0, the same query in each pair, at one
@@ -2970,10 +2993,11 @@ call a second. A pair is judged when the build rechecked the rechecked call's to
 a hit it could not recheck is named in `coverage.recheck_unavailable`, and such pairs
 are counted and not judged. Over the judged pairs, what the recheck adds to the p95 is
 at most 1,000 ms. A recheck the server serves below 10 hits, and an item the upstream
-admits that the recheck drops, each fail it. The page reads the upstream served under
-the readers' credentials over the window are reported. It is withheld when the
-deployment's `knowledge_search_recheck_max_items` is below 10, and when no pair was
-judged, naming why.
+admits that the recheck drops, each fail it, and so does either side with no call
+answered or with more than 1% of its calls failing other than by a 429. The page reads
+the upstream served under the readers' credentials over the window are reported. It is
+withheld when the deployment's `knowledge_search_recheck_max_items` is below 10, and,
+with no other miss, when no pair was judged, naming why.
 
 | Run           | Presenters | Items | Access sets | Pass | Rewrites a change | Mirror p95 | Readable p95 | Recheck adds |
 | ------------- | ---------: | ----: | ----------: | ---: | ----------------: | ---------: | -----------: | -----------: |

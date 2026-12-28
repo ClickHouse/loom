@@ -87,6 +87,7 @@ from bench._gate import Verdict, worst
 from bench.scale_load import (
     EMBED_DIM,
     EMBED_MODEL,
+    ERROR_SHARE,
     LoopResult,
     _pct,
     _save,
@@ -96,6 +97,7 @@ from bench.scale_load import (
     ch_client,
     flush_logs,
     harness_env,
+    is_error,
     op_reads,
     open_loop_at,
     rate_shortfall,
@@ -134,7 +136,6 @@ BURST_RATE: Final = 10.0
 PEAK_RATE: Final = 3.0
 BACKFILL_DOCS_PER_HOUR: Final = 100_000
 MAX_IN_FLIGHT: Final = 512
-ERROR_SHARE: Final = 0.01  # a row whose non-429 errors pass this share of its calls fails
 SPEND_POLL_S: Final = 30.0
 REQUEST_TIMEOUT_S: Final = 130.0
 BOUND_REFUSALS: Final = ("token_budget", "context_bound")
@@ -202,10 +203,6 @@ class LoadRun:
     @property
     def base_url(self) -> str:
         return self.docs.base_url
-
-    @property
-    def env(self) -> dict[str, str]:
-        return self.docs.env
 
     @property
     def ch(self) -> Any:
@@ -689,17 +686,6 @@ class Consumers:
         return call_outcome(r), r
 
 
-def _answer(held: Any) -> dict[str, Any]:
-    """The JSON object an answer holds, or {}."""
-    if isinstance(held, dict):
-        return held
-    try:
-        body = held.json()
-    except ValueError:
-        return {}
-    return body if isinstance(body, dict) else {}
-
-
 def _at(answer: dict[str, Any], path: str) -> Any:
     """What an answer holds at the dotted `path`, or None."""
     held: Any = answer
@@ -718,21 +704,8 @@ def token_refused(outcome: str) -> bool:
 def not_built(entry: MixEntry, outcome: str, answer: dict[str, Any]) -> str:
     """Why the build that gave `outcome` and `answer` to the entry's probe has not built
     the entry, or ''."""
-    if outcome.endswith(":UNKNOWN_OP"):
-        return f"the build has no {entry.op}"
-    detail = answer.get("detail")
-    detail = detail if isinstance(detail, dict) else {}
-    refused = {
-        str(part)
-        for e in detail.get("errors") or []
-        if isinstance(e, dict)
-        for part in e.get("loc") or []
-    } & set(entry.needs)
-    if outcome.startswith("422:") and refused:
-        return f"the build refuses {', '.join(sorted(refused))}"
-    ignored = sorted(set(answer.get("ignored_args") or []) & set(entry.needs))
-    if ignored:
-        return f"the build ignores {', '.join(ignored)}"
+    if why := arms.unbuilt(entry.op, outcome, answer, entry.needs):
+        return why
     if outcome != "ok":
         return f"the probe answered {outcome}"
     empty = [f for f in entry.reads if not _at(answer, f)]
@@ -757,7 +730,7 @@ async def probe(run: LoadRun, consumers: Consumers, entries: Sequence[MixEntry])
             continue
         if token_refused(outcome):
             raise SetupRefused(f"the {entry.consumer} token is refused {entry.name}: {outcome}")
-        answer = _answer(held)
+        answer = arms.answer_of(held)
         if entry.home and outcome == "ok":
             landed = answer.get("namespace_defaulted") or "its own namespace"
             if landed != entry.home:
@@ -795,7 +768,7 @@ def named_cold(held: Any) -> bool:
     """Whether a search's answer names a namespace in `vector_index_skipped` with reason
     `cold`: its graph was not read since a replica has not loaded it, and its fallback
     answered. `search.query` nests the search's answer under `knowledge`."""
-    answer = _answer(held)
+    answer = arms.answer_of(held)
     skipped = _at(answer, "knowledge.vector_index_skipped") or []
     return any(isinstance(s, dict) and s.get("reason") == "cold" for s in skipped)
 
@@ -803,7 +776,7 @@ def named_cold(held: Any) -> bool:
 def bound_refusal(held: Any) -> bool:
     """Whether a refused answer names a token budget or a context bound as its reason or
     code."""
-    detail = _answer(held).get("detail")
+    detail = arms.answer_of(held).get("detail")
     if not isinstance(detail, dict):
         return False
     said = {str(detail.get(k, "")).lower() for k in ("reason", "code")}
@@ -964,7 +937,7 @@ async def drive(
         ms = (time.perf_counter() - t) * 1000
         run_id, bound = "", False
         if entry.op == "assistant.ask" and held is not None:
-            run_id = str(_answer(held).get("run_id") or "") if outcome == "ok" else ""
+            run_id = str(arms.answer_of(held).get("run_id") or "") if outcome == "ok" else ""
             bound = outcome != "ok" and bound_refusal(held)
         # An answer is parsed for its skipped namespaces only in the restart's window.
         restart = plan.restart
@@ -1043,17 +1016,13 @@ class EntryReport:
     reason: str
 
 
-def _is_error(outcome: str) -> bool:
-    return outcome != "ok" and not outcome.startswith("429:")
-
-
 def judge_entry(entry: MixEntry, calls: Sequence[Call], withheld: str = "") -> EntryReport:
     """The entry's row. Each bar is judged by `bar_verdict` on the answered calls of the
     sustained segments, and the worst is the row's; more than `ERROR_SHARE` of its calls
     failing other than by a 429 fails it. `withheld` (the entry is not built) withholds
     it."""
     ok = [c.ms for c in calls if c.outcome == "ok" and c.segment == SUSTAINED]
-    errors = sum(_is_error(c.outcome) for c in calls)
+    errors = sum(is_error(c.outcome) for c in calls)
     judged = [bar_verdict(ok, q, bar) for q, bar in entry.bars]
     if calls and errors > ERROR_SHARE * len(calls):
         judged.append(("fail", f"errors {errors / len(calls):.1%}"))
@@ -1182,7 +1151,7 @@ def restart_row(restart: Restart, driven: Driven) -> dict[str, Any]:
     ok = [c.ms for c in searches if c.outcome == "ok"]
     judged = bar_verdict(ok, 0.95, RESTART_P95_MS)
     verdict, reason = worst([judged[0]]), judged[1]
-    errors = sum(_is_error(c.outcome) for c in searches)
+    errors = sum(is_error(c.outcome) for c in searches)
     if searches and errors > ERROR_SHARE * len(searches):
         verdict, reason = "fail", f"errors {errors / len(searches):.1%}"
     cold = sum(c.cold for c in searches)
@@ -1583,10 +1552,7 @@ def dry_run(args: argparse.Namespace, requested: Sequence[str]) -> int:
             f"{args.idp_port}; people sign in through it"
         )
         for shared in shared_of(requested):
-            print(
-                f"   {shared.name}: the upstream on {args.upstream_bind}, this host's route "
-                "to it, the kind's client, the build serves it"
-            )
+            print(f"   {shared.name}: {shared.describe(args)}")
         for name in requested:
             print(f"   {name}: its own checks")
     else:
@@ -1641,7 +1607,8 @@ async def measure_arms(
     """Each requested arm's row, in order, kept at `arms.<name>`: a withheld one's
     reason, else its measure, after its shared setup has run once. A setup that raises
     withholds its arms and a measure that raises leaves its arm unresolved, each naming
-    the error, so the run still reports every arm and tears down."""
+    the error, so the run still reports every arm. Then each setup that ran is torn down
+    when the run asks for it (`Shared.teardown_wanted`)."""
     rows: dict[str, dict[str, Any]] = {}
     set_up: dict[str, str | None] = {}
     assert run.plan is not None
@@ -1659,14 +1626,13 @@ async def measure_arms(
             row = arms.withheld_row(why) if why else await _measure_of(arm, run, args)
         rows[name] = row
         keep(f"arms.{name}", row)
-    if args.observed_teardown:
-        for shared in shared_of(requested):
-            if shared.name in set_up:
-                try:
-                    torn = await shared.teardown(run, args)
-                except Exception as e:  # noqa: BLE001 — a failed teardown must not lose the report
-                    torn = {"error": f"{type(e).__name__}: {e}"}
-                keep(f"teardown.{shared.name}", torn)
+    for shared in shared_of(requested):
+        if shared.name in set_up and shared.teardown_wanted(args):
+            try:
+                torn = await shared.teardown(run, args)
+            except Exception as e:  # noqa: BLE001 — a failed teardown must not lose the report
+                torn = {"error": f"{type(e).__name__}: {e}"}
+            keep(f"teardown.{shared.name}", torn)
     return rows
 
 

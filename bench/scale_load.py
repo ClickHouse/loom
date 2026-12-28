@@ -88,6 +88,7 @@ EMBED_DIM = 3072
 BASE_TS = 1_790_000_000
 MONTH_S = 30 * 86400
 _MEMORY_TABLES = ("memory", "memory_embeddings", "memory_versions")
+ERROR_SHARE = 0.01  # a stream whose errors (`is_error`) pass this share of its calls fails
 
 
 def harness_env(path: str) -> dict[str, str]:
@@ -563,6 +564,12 @@ def call_outcome(r: httpx.Response) -> str:
         detail = _detail(r)
         return refused_429(detail.get("tier"), detail.get("code"))
     return f"{r.status_code}:{_error_code(r)}"
+
+
+def is_error(outcome: str) -> bool:
+    """Whether a `call_outcome` counts as an error: anything but `ok` and a 429, which is a
+    bucket's refusal, not a failure."""
+    return outcome != "ok" and not outcome.startswith("429:")
 
 
 def _outcomes(path: str, body: dict[str, Any]) -> list[str]:

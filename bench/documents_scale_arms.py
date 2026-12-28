@@ -27,7 +27,7 @@ import argparse
 import asyncio
 import time
 import urllib.parse
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 import httpx
 import jwt
 
-from bench.scale_load import _pct, call_outcome, open_loop_at
+from bench.scale_load import ERROR_SHARE, _pct, call_outcome, is_error, open_loop_at
 
 if TYPE_CHECKING:
     from tests.integration._fake_idp import FakeIdP
@@ -71,9 +71,6 @@ class ArmRun(Protocol):
     def ch(self) -> Any:
         """A ClickHouse client of the arms' own: no load mix statement shares its session."""
         ...
-
-    @property
-    def env(self) -> Mapping[str, str]: ...
 
     @property
     def admin(self) -> dict[str, str]: ...
@@ -150,13 +147,17 @@ class Shared:
     """What several arms share, run once per run: `serve` holds what they serve for the
     run's length and yields why it cannot ('' when it can), `preflight` checks it before
     the base schedule, writing nothing, `setup` seeds what they read before the first of
-    them measures, and `teardown` runs after the last when asked."""
+    them measures, and `teardown` runs after the last when `teardown_wanted` says the
+    run's arguments ask for it. `describe` is what its checks are, as the dry run prints
+    them."""
 
     name: str
     serve: Callable[[ArmRun, argparse.Namespace], AbstractContextManager[str]]
     preflight: Check
     setup: Check
     teardown: Callable[[ArmRun, argparse.Namespace], Awaitable[Row]]
+    teardown_wanted: Callable[[argparse.Namespace], bool]
+    describe: Callable[[argparse.Namespace], str]
 
 
 @dataclass(frozen=True)
@@ -172,8 +173,9 @@ class Arm:
 
 async def run_arm(arm: Arm, run: ArmRun, args: argparse.Namespace) -> Row:
     """`people_preflight`, then the arm's preflight, then its measure: a reason gives the
-    withheld row before anything is written. An entry point that measures one arm in a
-    run of its own calls it; the load test calls the parts apart (`documents_scale_load`)."""
+    withheld row before anything is written. An entry point that measures one arm with no
+    shared setup in a run of its own calls it; the load test calls the parts apart, and
+    runs the shared setups between them (`documents_scale_load`)."""
     why = await people_preflight(run) or await arm.preflight(run, args)
     return withheld_row(why) if why else await arm.measure(run, args)
 
@@ -221,35 +223,52 @@ def client(run: ArmRun, headers: Mapping[str, str] | None = None) -> httpx.Async
     )
 
 
-def _refused_fields(answer: Mapping[str, Any]) -> set[str]:
-    """The request fields a 422 answer's validation errors name."""
+def answer_of(held: Any) -> dict[str, Any]:
+    """The JSON object an answer holds, or {}: `held` is the object already read, a
+    response, or None when no answer came."""
+    if isinstance(held, dict):
+        return held
+    try:
+        body = held.json() if held is not None else None
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def unbuilt(op: str, outcome: str, answer: Mapping[str, Any], needs: Iterable[str]) -> str:
+    """Why the build that gave `outcome` (`call_outcome`) and `answer` to a call of `op`
+    has not built what the call needs, else '': it has no such op, its 422 refuses a field
+    of `needs` as unknown, or it names one in `ignored_args`."""
+    if outcome.endswith(":UNKNOWN_OP"):
+        return f"the build has no {op}"
+    wanted = set(needs)
     detail = answer.get("detail")
     errors = detail.get("errors") if isinstance(detail, dict) else None
-    return {str(part) for e in errors or [] if isinstance(e, dict) for part in e.get("loc") or []}
+    named = {str(part) for e in errors or [] if isinstance(e, dict) for part in e.get("loc") or []}
+    if outcome.startswith("422:") and (refused := sorted(named & wanted)):
+        return f"the build refuses {', '.join(refused)}"
+    if ignored := sorted(set(answer.get("ignored_args") or []) & wanted):
+        return f"the build ignores {', '.join(ignored)}"
+    return ""
 
 
 async def probe_built(
     http: httpx.AsyncClient, op: str, body: dict[str, Any], needs: tuple[str, ...]
 ) -> str | None:
-    """Why the build has not built what one call of `op` needs, else None: the build has
-    no such op, refuses a field of `needs` as unknown, or names one in `ignored_args`. Any
+    """Why the build has not built what one call of `op` needs (`unbuilt`), else None: any
     other answer, a refusal of the caller included, shows the build serves it."""
     r = await http.post(f"/v1/{op}", json=body)
-    outcome = call_outcome(r)
-    if outcome.endswith(":UNKNOWN_OP"):
-        return f"the build has no {op}"
-    try:
-        answer = r.json()
-    except ValueError:
-        return None
-    answer = answer if isinstance(answer, dict) else {}
-    refused = sorted(_refused_fields(answer) & set(needs))
-    if r.status_code == 422 and refused:
-        return f"the build refuses {', '.join(refused)} on {op}"
-    ignored = sorted(set(answer.get("ignored_args") or []) & set(needs))
-    if ignored:
-        return f"the build ignores {', '.join(ignored)} on {op}"
-    return None
+    return unbuilt(op, call_outcome(r), answer_of(r), needs) or None
+
+
+def call_misses(what: str, calls: int, answered: int, errors: int) -> list[str]:
+    """A stream's misses, as the load mix judges an entry: no call of `calls` answered, or
+    more than `ERROR_SHARE` of them failing other than by a 429 (`errors`, `is_error`)."""
+    if not answered:
+        return [f"{what}: none of {calls} calls was answered"]
+    if errors > ERROR_SHARE * calls:
+        return [f"{what}: errors {errors / calls:.1%}"]
+    return []
 
 
 # --- paired calls -------------------------------------------------------------------------
@@ -266,12 +285,17 @@ class Sent:
     def ok(self) -> bool:
         return self.response is not None and self.response.is_success
 
+    @property
+    def error(self) -> bool:
+        """Whether it failed other than by a 429 (`is_error`); a call with no answer did."""
+        return self.response is None or is_error(call_outcome(self.response))
+
 
 @dataclass(frozen=True)
 class Paired:
     """The p95 of each side over the answered calls of the judged pairs, their difference,
-    the calls sent of each side, the errors of each, and every pair as sent, with the pair
-    number its calls were sent with."""
+    the calls sent of each side, the errors of each (`Sent.error`), and every pair as
+    sent, with the pair number its calls were sent with."""
 
     p95_a_ms: float
     p95_b_ms: float
@@ -296,9 +320,9 @@ async def paired_delta(
 ) -> Paired:
     """`pairs` calls of each side, interleaved a, b, a, b, open loop at `rate` calls a
     second; the p95 of each side over the answered calls of the pairs `judged` keeps,
-    which it reads by their pair number. Failed calls, a session that could not be
-    renewed among them, are counted apart and judge nothing; a pair one of whose calls
-    the loop did not start is left out."""
+    which it reads by their pair number. A failed call judges no p95, and one that failed
+    other than by a 429, a session that could not be renewed among them, counts as an
+    error (`Sent.error`); a pair one of whose calls the loop did not start is left out."""
     got: list[list[Sent | None]] = [[None, None] for _ in range(pairs)]
 
     async def one(n: int) -> None:
@@ -321,8 +345,8 @@ async def paired_delta(
         p95_b_ms=round(p95_b, 1),
         delta_ms=round(p95_a - p95_b, 1),
         calls=len(sent),
-        errors_a=sum(not a.ok for _i, a, _b in sent),
-        errors_b=sum(not b.ok for _i, _a, b in sent),
+        errors_a=sum(a.error for _i, a, _b in sent),
+        errors_b=sum(b.error for _i, _a, b in sent),
         judged=len(kept),
         sent=sent,
     )
@@ -532,7 +556,9 @@ __all__ = [
     "Sent",
     "Shared",
     "add_idp_args",
+    "answer_of",
     "bench_people",
+    "call_misses",
     "client",
     "paired_delta",
     "people_preflight",
@@ -540,6 +566,7 @@ __all__ = [
     "run_arm",
     "serving_idp",
     "session_for",
+    "unbuilt",
     "wall",
     "withheld_row",
 ]

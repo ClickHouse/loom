@@ -2062,6 +2062,17 @@ A later run without it keeps the source an earlier run added: the add answers
 after the arms, and keeps the collection admin's grant, which the collection's last
 admin cannot lose.
 
+**The deployment's rate model.** The source lists four presenters at once, each at the
+kind's published rate on their own account, in the part of each cadence that listings
+start in, so the checks before the base schedule withhold both arms when the
+deployment's own model of the workload needs a longer cadence than the source's, naming
+both ([results](./results.md#observed-access-and-live-recheck)). The checks read the
+model in the bench process, and `--dry-run` prints its figures for the run's flags. At
+the presenter cap and the default items the model needs a cadence far past the longest a
+source may set. To measure, give fewer `--observed-presenters` or `--observed-items`, or
+run on a deployment whose `knowledge_source_sync_interval_seconds` and
+`knowledge_source_sync_max_pass_seconds` give listings more of each cadence.
+
 | Flag                     | Default                             | What it sets                                                  |
 | ------------------------ | ----------------------------------- | ------------------------------------------------------------- |
 | `--observed-items`       | 1,000,000                           | the source's items: the deployment's item count of the kind   |
@@ -2123,7 +2134,8 @@ environment (its stores, its secrets-at-rest key, its sign-in settings and its
 since it makes the unsampled presenters' accounts and seals their connections in its own
 process. The route is checked from the bench host before anything is written, from the
 replica that serves the source's add, or the check of a kept source, before any
-credential is written, and from the listing worker at the arm's start.
+credential is written, and from the listing worker at the start of the pass the arm
+times.
 
 ### Documents scale ladder
 

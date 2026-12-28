@@ -840,9 +840,15 @@ def test_the_dry_run_prints_the_order_the_checks_and_each_arms_wall_time(
     cert.write_text("c")
     key.write_text("k")
     files = ["--upstream-cert", str(cert), "--upstream-key", str(key)]
-    assert dsl.main(_argv("--arms", "recheck,observed", *files, "--dry-run")) == 0
+    cap = ["--observed-presenters", "10000"]
+    assert dsl.main(_argv("--arms", "recheck,observed", *files, *cap, "--dry-run")) == 0
     out = capsys.readouterr().out
     assert "the identity provider on 127.0.0.1:7787" in out
+    # The deployment's rate model of the default workload, read in this process.
+    [shared] = [line for line in out.splitlines() if "the upstream on" in line]
+    assert shared.startswith("   observed: the upstream on 0.0.0.0:443")
+    assert shared.endswith(": withheld")
+    assert "the deployment lists 10,000 presenters of 442 requests each" in shared
     assert "4. arm recheck: 17 min under the mix, after the observed setup" in out
     assert "5. arm observed: 4.0 h under the mix\n" in out
 
@@ -864,7 +870,15 @@ def _arm_world(order: list[str], *, shared_why: str | None = None) -> dict[str, 
     def serve(run: Any, args: Any) -> Any:
         yield ""
 
-    shared = arms.Shared("observed", serve, shared_preflight, setup, teardown)
+    shared = arms.Shared(
+        "observed",
+        serve,
+        shared_preflight,
+        setup,
+        teardown,
+        teardown_wanted=lambda args: bool(args.observed_teardown),
+        describe=lambda args: "its checks",
+    )
 
     def arm(name: str, verdict: str, why: str | None = None) -> arms.Arm:
         async def preflight(run: Any, args: Any) -> str | None:

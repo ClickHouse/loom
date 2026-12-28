@@ -73,7 +73,6 @@ class _Run:
     ch: Any = None
     idp: Any = None
     held: dict[str, Any] = field(default_factory=dict)
-    env: dict[str, str] = field(default_factory=dict)
     org: str = ds.ORG
     base_url: str = BASE
     admin: dict[str, str] = field(default_factory=lambda: {"Authorization": "Bearer admin"})
@@ -278,6 +277,110 @@ async def test_a_pass_the_upstream_was_busy_through_is_unresolved(
     assert obs.result.unresolved == [
         "the bench upstream spent 60% of the pass rendering listing pages: it, not the "
         "server, may set the pass time"
+    ]
+
+
+def test_a_presenter_is_due_a_cadence_after_their_last_complete_or_failed_listing() -> None:
+    rows = [
+        {"person": "a", "state": "presenting", "listed_ms": 5_000, "failed_ms": 0},
+        {"person": "b", "state": "presenting", "listed_ms": 2_000, "failed_ms": 7_000},
+        {"person": "c", "state": "waiting", "listed_ms": 1_000, "failed_ms": 0},
+        {"person": "late", "state": "presenting", "listed_ms": 1_000, "failed_ms": 0},
+    ]
+    assert dso.first_due_ms(rows, {"late"}, 10, 9_000) == 15_000
+    never = {"person": "d", "state": "presenting", "listed_ms": 0, "failed_ms": 0}
+    assert dso.first_due_ms([*rows, never], {"late"}, 10, 9_000) == 9_000  # due at once
+    assert dso.first_due_ms([], set(), 10, 9_000) == 19_000
+
+
+def _listed(w: dso.ObservedWorkload, held: dso.Held, listed_ms: int) -> list[dict[str, Any]]:
+    """A presenter row for every presenter but the late, presenting and last listed at
+    `listed_ms`."""
+    late = {f"sub-{p}" for p in held.late}
+    return [
+        {"person": f"sub-{p}", "state": "presenting", "listed_ms": listed_ms, "failed_ms": 0}
+        for p in range(w.presenters)
+        if f"sub-{p}" not in late
+    ]
+
+
+async def test_t0_is_the_first_listing_request_once_nobody_is_due(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass under way when the arm starts listed some presenters before it: its
+    requests start no T0, and the first request once nobody is due does."""
+    monkeypatch.setattr(dso, "POLL_S", 0.0)
+    monkeypatch.setattr(dso, "ROUTE_POLL_S", 0.0)
+    w = _w()
+    held = _held(w, signed_in=True)
+    held.cadence_s = 60
+    now_ms = int(time.time() * 1000)
+    under_way, listed = _listed(w, held, now_ms - 61_000), _listed(w, held, now_ms)
+    reads = 0
+
+    def rows() -> list[dict[str, Any]]:
+        nonlocal reads
+        reads += 1
+        held.upstream._seen("search", w.credential(1))  # a listing of the pass under way
+        return listed if reads == 3 else under_way
+
+    run = _Run(ch=_CH(("knowledge_source_presenters", rows)))
+    obs = dso.Observed(run, held, arms.ArmResult(), time.monotonic() + 60)
+    before = time.time()
+    t0 = await obs.wait_t0()
+    assert t0 is not None and t0 >= before and reads == 3
+    assert obs.result.withheld == "" and obs.result.misses == []
+
+
+async def test_with_no_presenter_listing_request_the_arm_is_withheld_and_no_pass_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import observed_cadence
+
+    async def versions() -> list[dict[str, Any]]:
+        return []
+
+    judged: list[float] = []
+
+    async def first_pass(self: dso.Observed, t0: float) -> None:
+        judged.append(t0)
+
+    monkeypatch.setattr(observed_cadence, "cadence_floor_s", lambda: 0)
+    monkeypatch.setattr(dso, "ROUTE_S", 0.05)
+    monkeypatch.setattr(dso, "ROUTE_POLL_S", 0.0)
+    monkeypatch.setattr(dso, "server_versions", versions)
+    monkeypatch.setattr(dso.Observed, "first_pass", first_pass)
+    w = _w()
+    held = _held(w, signed_in=True)
+    held.set_up, held.cadence_s = True, 60
+    rows = _listed(w, held, int(time.time() * 1000) - 59_900)  # each due in 100 ms
+    run = _Run(ch=_CH(("knowledge_source_presenters", rows)), held={dso.NAME: held})
+    row = await dso.measure_observed(run, None)  # type: ignore[arg-type]
+    assert row["verdict"] == "withheld" and run.windows == ["observed"]
+    assert row["reason"] == "the deployment's listing requests do not reach the bench upstream"
+    assert judged == [] and "pass_s" not in row["measured"] and row["misses"] == []
+
+
+async def test_a_presenter_due_throughout_the_wait_is_a_miss_while_listings_reach_the_upstream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import observed_cadence
+
+    monkeypatch.setattr(observed_cadence, "cadence_floor_s", lambda: 900)
+    monkeypatch.setattr(dso, "POLL_S", 0.0)
+    w = _w()
+    held = _held(w, signed_in=True)
+
+    def rows() -> list[dict[str, Any]]:
+        held.upstream._seen("search", w.credential(1))
+        return _listed(w, held, 1_000)  # listed long ago: due throughout
+
+    run = _Run(ch=_CH(("knowledge_source_presenters", rows)))
+    obs = dso.Observed(run, held, arms.ArmResult(), time.monotonic() + 0.05)
+    assert await obs.wait_t0() is None
+    assert obs.result.withheld == ""
+    assert obs.result.misses == [
+        "a presenter was due a listing throughout 4,500 s: no pass ended within the cadence"
     ]
 
 
@@ -533,6 +636,37 @@ def test_a_hit_outside_the_searching_presenters_listing_is_a_leak() -> None:
     assert dso.leaked(w, p, answer) == 1
 
 
+def test_mirror_reads_fail_unanswered_past_the_mixs_error_share_slow_or_leaking() -> None:
+    unanswered = "mirror reads: none of 4 calls was answered"
+    assert dso.Reads(calls=4, errors=4).misses() == [unanswered]
+    assert dso.Reads(calls=4).misses() == [unanswered]  # every one refused with a 429
+    assert dso.Reads(ms=[100.0] * 99, calls=100, errors=1).misses() == []
+    assert dso.Reads(ms=[100.0] * 98, calls=100, errors=2).misses() == ["mirror reads: errors 2.0%"]
+    assert dso.Reads(ms=[2_500.0] * 10, calls=10).misses() == ["mirror read p95 2500 ms > 2000 ms"]
+    assert dso.Reads(ms=[10.0], calls=1, leaks=2).misses() == [
+        "observed item served to a presenter whose listing lacks it: 2"
+    ]
+
+
+async def test_a_mirror_read_refused_with_a_429_is_no_error_and_one_shed_with_a_503_is() -> None:
+    w = _w()
+    held = _held(w, signed_in=True)
+    sent = 0
+
+    def answer(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        code = "RATE_LIMITED" if sent % 2 else "OVERLOADED"
+        return httpx.Response(429 if sent % 2 else 503, json={"detail": {"code": code}})
+
+    run = _Run(transport=_transport(answer, []))
+    run.entry_rate = lambda entry: 1_000.0  # type: ignore[method-assign]
+    obs = dso.Observed(run, held, arms.ArmResult(), time.monotonic() + 0.02)
+    await obs.mirror_reads()
+    assert obs.reads.calls == sent >= 2 and obs.reads.errors == sent // 2
+    assert obs.reads.misses() == [f"mirror reads: none of {sent} calls was answered"]
+
+
 # --- the recheck arm ----------------------------------------------------------------------
 
 
@@ -612,6 +746,39 @@ async def test_with_no_rechecked_pair_the_recheck_is_withheld_naming_why(
     assert row["measured"]["reader_page_reads"] == 0
 
 
+def test_a_recheck_side_failing_past_the_mixs_error_share_fails_it() -> None:
+    w = _w()
+    readers = list(w.sampled()[0])
+    mine = list(w.listing(readers[0]))[:3]
+    shed = arms.Sent(10.0, httpx.Response(503, json={"detail": {"code": "OVERLOADED"}}))
+    sent = [_pair(i, mine, mine) for i in range(98)]
+    sent += [(i, shed, _pair(i, mine, mine)[2]) for i in (98, 99)]
+    paired = arms.Paired(10.0, 10.0, 0.0, 100, 2, 0, 98, tuple(sent))
+    assert dso.judge_recheck(paired, w.lists, readers)[1] == ["rechecked searches: errors 2.0%"]
+
+
+async def test_a_recheck_whose_rechecked_calls_all_failed_fails_and_is_not_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _w()
+    item = w.listing(w.sampled()[0][0])[0]
+
+    def answer(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        if body.get("recheck_permissions"):
+            return httpx.Response(503, json={"detail": {"code": "OVERLOADED"}})
+        return httpx.Response(200, json=_answer([item]))
+
+    monkeypatch.setattr(dso, "PAIRS", 4)
+    monkeypatch.setattr(dso, "PAIR_RATE", 1_000.0)
+    held = _held(w, signed_in=True)
+    held.set_up = True
+    run = _Run(transport=_transport(answer, []), held={dso.NAME: held})
+    row = await dso.measure_recheck(run, None)  # type: ignore[arg-type]
+    assert row["verdict"] == "fail"
+    assert row["misses"] == ["rechecked searches: none of 4 calls was answered"]
+    assert row["measured"]["errors_rechecked"] == 4 and row["measured"]["judged"] == 0
+
+
 async def test_paired_calls_keep_each_pairs_number_past_an_unsent_pair(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -664,10 +831,10 @@ async def test_a_build_without_what_an_arm_sends_withholds_it_naming_the_feature
             "the build has no knowledge.source.presenter_set"
         )
         assert await arms.probe_built(http, "knowledge.source.add", {}, ("access",)) == (
-            "the build refuses access on knowledge.source.add"
+            "the build refuses access"
         )
         assert await arms.probe_built(http, "search.query", {}, ("recheck_permissions",)) == (
-            "the build ignores recheck_permissions on search.query"
+            "the build ignores recheck_permissions"
         )
 
     def served(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
@@ -676,6 +843,39 @@ async def test_a_build_without_what_an_arm_sends_withholds_it_naming_the_feature
 
     async with httpx.AsyncClient(base_url=BASE, transport=_transport(served, [])) as http:
         assert await arms.probe_built(http, "knowledge.source.add", {}, ("access",)) is None
+
+
+async def test_run_arm_checks_the_people_then_the_arm_and_measures_only_past_both(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    said: dict[str, str | None] = {"people": None, "arm": None}
+
+    async def people(run: Any) -> str | None:
+        order.append("people")
+        return said["people"]
+
+    async def preflight(run: Any, args: Any) -> str | None:
+        order.append("preflight")
+        return said["arm"]
+
+    async def measure(run: Any, args: Any) -> dict[str, Any]:
+        order.append("measure")
+        return arms.ArmResult().row()
+
+    monkeypatch.setattr(arms, "people_preflight", people)
+    arm = arms.Arm(preflight, measure, lambda args: 60.0)
+    assert (await arms.run_arm(arm, _Run(), None))["verdict"] == "pass"  # type: ignore[arg-type]
+    assert order == ["people", "preflight", "measure"]
+    for failing, why, checked in (
+        ("people", "the bench identity provider is not served", ["people"]),
+        ("arm", "the build has no knowledge.source.presenter_set", ["people", "preflight"]),
+    ):
+        order.clear()
+        said.update(people=None, arm=None)
+        said[failing] = why
+        row = await arms.run_arm(arm, _Run(), None)  # type: ignore[arg-type]
+        assert (row["verdict"], row["reason"]) == ("withheld", why) and order == checked
 
 
 # --- the bench upstream -------------------------------------------------------------------
@@ -1512,6 +1712,67 @@ async def test_a_short_presenter_count_before_t0_withholds_naming_both_counts() 
     assert await obs.precondition() == (
         "presenters stopped by the listing pass: 2; presenters seeded short: 3"
     )
+
+
+async def test_a_reader_waiting_to_be_listed_before_t0_withholds_naming_the_count() -> None:
+    w = _w()
+    held = _held(w, signed_in=True)
+    rows = _listed(w, held, 1_000)
+    waiting = {f"sub-{p}" for p in held.readers[:2]}
+    for r in rows:
+        if r["person"] in waiting:
+            r["state"] = "waiting"
+    obs = dso.Observed(
+        _Run(ch=_CH(("knowledge_source_presenters", rows))), held, arms.ArmResult(), 0.0
+    )
+    assert await obs.precondition() == "reading presenters waiting to be listed: 2"
+    for r in rows:
+        r["state"] = "presenting"
+    assert await obs.precondition() is None
+
+
+async def test_a_workload_the_deployments_rate_model_cannot_list_is_withheld_in_preflight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deployment's own model of the workload: each listing sends what the stored
+    items take, or the longest listing's pages and one more, at the kind's published rate,
+    four presenters at once, in the part of each cadence listings start in."""
+    from server.knowledge.app import observed_cadence
+
+    monkeypatch.setattr(observed_cadence, "listing_share", lambda: 0.5)
+    monkeypatch.setattr(observed_cadence, "cadence_floor_s", lambda: 900)
+    monkeypatch.setattr(observed_cadence, "cadence_ceiling_s", lambda: 1_800)
+    tiny = dso.ObservedWorkload(100, 300, 3)
+    assert tiny.longest_listing() == max(len(tiny.listing(p)) for p in range(100))
+    assert dso.listing_fit(tiny, 3_600) == (
+        True,
+        "the deployment lists 100 presenters of 4 requests each, at 2.86 a second on each "
+        "presenter's account, at a cadence of 900 s or more; the source's is 1,800 s",
+    )
+    w = _w()
+    stored = w.stored_items(dso.presenting(w))
+    assert stored // 100 > w.longest_listing() // 100 + 1  # the stored items set the requests
+    fits, figures = dso.listing_fit(w, 3_600)
+    assert not fits and f"of {-(-stored // 100):,} requests each" in figures
+
+    async def reached() -> None:
+        return None
+
+    def built(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        errors = [{"loc": ["body", "name"]}]
+        return httpx.Response(422, json={"detail": {"code": "VALIDATION_FAILED", "errors": errors}})
+
+    monkeypatch.setattr(dso, "upstream_probe", reached)
+    monkeypatch.setattr(settings, "connect_notion_client_id", "bench-client")
+    monkeypatch.setattr(settings, "connect_notion_client_secret", "bench-secret")
+    monkeypatch.setattr(settings, "connect_notion_read_content_only", True)
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
+    seen: list[_Sent] = []
+    run = _Run(transport=_transport(built, seen), held={dso.NAME: _held(w)})
+    assert await dso._preflight(run, _args(observed_presenters=w.presenters)) == (
+        f"{figures}: the source cannot list every presenter at its cadence"
+    )
+    assert all(s.body.get("dry_run") or s.path.endswith("presenter_set") for s in seen)
 
 
 async def test_a_short_presenter_count_spends_no_mix_window() -> None:
