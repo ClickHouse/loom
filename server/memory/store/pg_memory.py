@@ -1704,6 +1704,14 @@ async def _commit_followers(conn: Any, caused: Sequence[jobs.Spec]) -> None:
     await jobs.enqueue_all(caused, conn=conn)
 
 
+def _encoded_commit_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    stored = [encode_row(r) for r in rows]
+    if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
+        # A namespace's generation shares its key with the policy generations.
+        raise ValidationError("'*' and '' are not namespace names")
+    return stored
+
+
 async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
@@ -1742,10 +1750,7 @@ async def commit_versions(
     refused-value check answers is raised after the admission (`_held_refusal`), and a
     copy's deleted memory before both (`_refuse_deleted_copies`)."""
     started = time.monotonic()
-    stored = [encode_row(r) for r in rows]
-    if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
-        # A namespace's generation shares its key with the policy generations.
-        raise ValidationError("'*' and '' are not namespace names")
+    stored = _encoded_commit_rows(rows)
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored, admission)
     check_keys = _checked_keys(keys, admission)
