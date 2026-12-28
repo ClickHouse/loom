@@ -1210,9 +1210,9 @@ describe("AddSourceDialog's kinds", () => {
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
     fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
     await choose("Reads", "Whole account");
-    await choose("Who reads the copies", "Everyone in the namespace");
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
     await choose(MINING, "On");
-    await choose("Who reads the copies", "Only attendees");
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
     expect(screen.queryByLabelText(MINING)).toBeNull();
     expect(screen.getByText(`${MINING}: ${MIRRORED_NOT_MINED}`)).toBeInTheDocument();
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));

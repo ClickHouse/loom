@@ -24,7 +24,7 @@ from server.core.errors import BadConfigError
 from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 from server.knowledge.app import conformance, mirrors, source_covering, source_probes
 from server.knowledge.app import sources as app
-from server.knowledge.app.collection_wide_ack import caps_of
+from server.knowledge.app.collection_wide_ack import caps_of, card_state
 from server.knowledge.domain import exposure, modes, recording_scope
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import recording as recording_kind
@@ -305,14 +305,14 @@ def test_a_second_add_of_one_account_is_warned_of_naming_what_the_caller_reads(
     held = _source(IDS, namespace="sales", name="sales-calls", source_id="s-sales")
     held = dataclasses.replace(held, tenant_key=f"recording:{recording.tenant_key(OTHER_APP)}")
 
-    async def _active(org: str, **_: Any) -> list[KnowledgeSource]:
-        return [held, *meeting_store.rows.values()]
+    async def _shared(org: str, kinds: Any, **_: Any) -> list[KnowledgeSource]:
+        return [s for s in (held, *meeting_store.rows.values()) if s.kind in kinds]
 
     async def _readable(org: str, namespaces: list[str], *, unverified: str) -> list[str]:
         return list(namespaces) if reads_it else []
 
     monkeypatch.setattr(source_covering, "tenant_id", TENANT_ID)
-    monkeypatch.setattr(source_store, "active_sources_of", _active)
+    monkeypatch.setattr(source_store, "shared_sources_of", _shared)
     monkeypatch.setattr(authz, "readable_among", _readable)
     dry = asyncio.run(app.handle_knowledge_source_add(_add_calls(PARTICIPANTS, dry_run=True)))
     [warning] = dry.warnings
@@ -334,7 +334,7 @@ def test_a_second_add_of_one_account_is_warned_of_naming_what_the_caller_reads(
 def test_no_recording_source_needs_an_acknowledgement(config: dict[str, Any]) -> None:
     src = _source(config)
     assert not exposure.needs_ack(src, caps_of("recording"))
-    assert exposure.state(src, caps_of("recording")) == "ok"
+    assert card_state(src) is None
 
 
 def test_a_namespace_audience_add_is_stored_serving_with_no_acknowledgement(
@@ -346,5 +346,5 @@ def test_a_namespace_audience_add_is_stored_serving_with_no_acknowledgement(
     src = meeting_store.rows[(ORG, NS, "calls")]
     assert src.access == domain.NAMESPACE_ACCESS and domain.served(src)
     assert not src.collection_wide_ack and not src.ack_due_at
-    assert exposure.state(src, caps_of("recording")) == "ok"
-    assert "collection_wide_ack" not in json.dumps(out.applied or [])
+    assert card_state(src) is None
+    assert "collection_wide_ack" not in {a.field for a in out.applied or []}
