@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal, TypedDict, get_args
 
 from server.core.datetimes import parse_iso_aware
 from server.knowledge.domain.source_contract import (
@@ -67,6 +67,14 @@ REQUIRES: Mapping[RungName, tuple[frozenset[Word], ...]] = MappingProxyType(
 )
 
 
+class ModeFlags(TypedDict):
+    """What a rung of a source relies on beyond its words, as `required` reads it: whether
+    a team credential reads the source, and the source's `access`."""
+
+    team_namespace: bool
+    access: str
+
+
 def required(rung: RungName, *, team_namespace: bool, access: str) -> tuple[frozenset[Word], ...]:
     """REQUIRES[rung], each alternative with `service_auth` for index and rolling on a
     team credential and, for a copy rung, the word that proves who may read the source's
@@ -108,7 +116,9 @@ def provable(
     return frozenset(
         rung
         for rung in ORDER
-        if any(alt <= proven for alt in required(rung, team_namespace=team_namespace, access=access))
+        if any(
+            alt <= proven for alt in required(rung, team_namespace=team_namespace, access=access)
+        )
     )
 
 
@@ -228,7 +238,9 @@ def check_choice(
     the capability ceiling alone bounds the choice."""
     if choice.name not in _RANK:  # a reserved rung on no step of the ladder
         raise ModeNotBuilt(f"{choice.name} is not built")
-    missing = _missing(choice.name, held(caps, data_set), team_namespace=team_namespace, access=access)
+    missing = _missing(
+        choice.name, held(caps, data_set), team_namespace=team_namespace, access=access
+    )
     if missing:
         raise RungUnproven(choice.name, missing)
     capability = capability_ceiling(caps, data_set, team_namespace=team_namespace, access=access)

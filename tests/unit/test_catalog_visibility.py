@@ -21,8 +21,8 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     encode_assigned_source,
 )
-from server.knowledge.domain.contract_choice import card_contract
 from server.knowledge.domain.catalog_card import Viewer, access_digest, visible_item
+from server.knowledge.domain.contract_choice import card_contract
 from server.knowledge.domain.source_contract import PERSON_LISTING, WORDS, Word
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store.catalog import stat_row
@@ -182,7 +182,9 @@ def _detail(proven: tuple[Word, ...]) -> dict[str, Any]:
     report = KnowledgeSourceWorkerQualification.model_validate(
         {"spec_digest": DIGEST, "stage": "live", "results": results, "ran_at": NOW.isoformat()}
     )
-    detail, status = conformance.recorded({}, report, profile_digest=DIGEST, done=True, now=NOW)
+    detail, status = conformance.recorded(
+        {}, report, profile_digest=DIGEST, done=True, now=NOW, claimed_at=NOW
+    )
     assert status == "stored"
     return detail
 

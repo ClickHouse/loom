@@ -493,7 +493,7 @@ def test_a_failed_live_verdict_names_its_probe_for_the_kind_and_its_sources(
     kind = conformance.kind_person_listing("notion")
     assert kind == PersonListingProof(False, "revocation", "failed:revocation:revoked_opened", None)
     assert conformance.person_listing_proof(_native("notion"), {}) == kind
-    words = conformance.capabilities_for(_native("notion"), {}, admin=True).words
+    words = conformance.qualified(_native("notion"), {})[0].words
     assert not words[PERSON_LISTING].declared
 
 
@@ -507,8 +507,9 @@ def test_a_proven_live_verdict_proves_the_word_with_its_flag(
     monkeypatch.setattr(conformance, "NATIVE_PERSON_LISTING", MappingProxyType({"notion": proven}))
     declared = {**NATIVE_WORDS, "notion": NATIVE_WORDS["notion"] | {PERSON_LISTING}}
     monkeypatch.setattr(conformance, "NATIVE_WORDS", MappingProxyType(declared))
-    for admin in (True, False):
-        state = conformance.capabilities_for(_native("notion"), {}, admin=admin).words
+    caps, _ = conformance.qualified(_native("notion"), {})
+    for shown in (caps, conformance.shown(caps)):
+        state = shown.words
         assert state[PERSON_LISTING] == WordState(
             declared=True, proven=True, proven_at=None, enumeration_complete=complete
         )

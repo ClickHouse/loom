@@ -82,9 +82,9 @@ from server.knowledge.domain.source_contract import (
     WordState,
     capabilities_from,
     parse_report,
-    tighter_bounds,
     person_listing_from,
     person_listing_of,
+    tighter_bounds,
 )
 from server.knowledge.domain.source_worker_schedule import QUALIFY_REQUESTED_KEY, parsed_time
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
