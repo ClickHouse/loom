@@ -1586,7 +1586,11 @@ def several_changes(left: str, right: str) -> bool:
     gap = _SERVICE_GAP if _names_service(left) or _names_service(right) else _CLAUSE_GAP
     if not (gap.search(left) or gap.search(right)):
         return False
-    return _separate_readings(*current_claims(left, right))
+    # Compare the stated measurement first. Expanding historical wording
+    # such as “changed from 20 to 40” can create a shared baseline.
+    return _separate_readings(
+        *current_claims(left, right), schedule_changed=_schedule_changed(left, right)
+    )
 
 
 def _service_claims(text: str) -> Iterator[str]:
@@ -1631,28 +1635,7 @@ def _service_differences(left: str, right: str) -> Iterator[tuple[str, str]]:
             yield first, other
 
 
-_LATER_TIME = re.compile(rf"(?<=[.!?])(?:{_SERVICE_TIME.pattern}|{_SERVICE_DAY.pattern})", re.I)
-
-
-def _schedule_changed(left: str, right: str) -> bool:
-    """An earlier reading can agree while the same event starts at a different time."""
-    for a, b in zip(_LATER_TIME.finditer(left), _LATER_TIME.finditer(right), strict=False):
-        if a[0].casefold() == b[0].casefold():
-            continue
-        if a["hour"] and b["hour"] and _review_clock(a) == _review_clock(b):
-            continue
-        tail = left[a.end() :]
-        return (
-            bool(_MEASURE_START.search(left, 0, a.start()))
-            and left[: a.start()] == right[: b.start()]
-            and tail == right[b.end() :]
-            and bool(_UNIT_WORD.search(tail))
-            and not _TRAILING_SITE.fullmatch(tail.rstrip(".!?"))
-        )
-    return False
-
-
-def _separate_readings(left: str, right: str) -> bool:
+def _separate_readings(left: str, right: str, *, schedule_changed: bool) -> bool:
     """A shared reading does not account for a second, independent claim."""
     if _names_service(left) and _names_service(right):
         distinct = False
@@ -1665,11 +1648,11 @@ def _separate_readings(left: str, right: str) -> bool:
         # Separate services explain only their own differences.
         if distinct:
             return bool(disputed)
-        if _schedule_changed(left, right):
-            return True
         # A schedule can name the service without giving a measurement.
         if disputed > 1 and _SERVICE_TIME.search(left) and _SERVICE_TIME.search(right):
             return True
+    if schedule_changed:
+        return True
     a, b = _joined_readings(left), _joined_readings(right)
     if a is None or b is None:
         return True
@@ -1948,6 +1931,43 @@ _REVIEW_TIME = re.compile(_service_time(r"(?<=m)\.") + r"(?:(?<=m)\.)?", re.I)
 def _review_times(text: str) -> str:
     # Only protect a dispute. A clock spelling cannot authorize a replacement.
     return _REVIEW_TIME.sub(_review_clock, text) if _names_service(text) else text
+
+
+_EVENT_TIME = re.compile(rf"{_REVIEW_TIME.pattern}|{_SERVICE_DAY.pattern}|\s+{_WEEKDAY}\b", re.I)
+
+
+def _scheduled_event(text: str) -> str | None:
+    """A clock and a date can go before or after the event they describe."""
+    body, count = _EVENT_TIME.subn("", text)
+    if not count or not _UNIT_WORD.search(body) or _TRAILING_SITE.fullmatch(body.rstrip(".!?")):
+        return None
+    return _REVIEW_TIME.sub(_review_clock, text).casefold().rstrip(".!?")
+
+
+def _scheduled_claim(text: str) -> tuple[str, str] | None:
+    """Separate the first measurement from a later event without splitting a clock."""
+    reading = _READING.search(text)
+    if not reading or not (gap := _SENTENCE_GAP.search(text, reading.end())):
+        return None
+    # The last stop in “8 a.m. On Tuesday” ends the sentence. Neither
+    # stop in “8 a. m. UTC” does.
+    for clock in _SERVICE_TIME.finditer(text):
+        if clock.start() >= gap.start():
+            break
+        if clock.end() > gap.start():
+            gap = _SENTENCE_GAP.search(text, clock.end() - 1)
+            if not gap:
+                return None
+    event = _scheduled_event(text[gap.start() :])
+    if not event:
+        return None
+    return _REVIEW_TIME.sub(_review_clock, text[: gap.start()]).rstrip(".!?"), event
+
+
+def _schedule_changed(left: str, right: str) -> bool:
+    """A shared measurement cannot decide when a later event happens."""
+    a, b = _scheduled_claim(left), _scheduled_claim(right)
+    return a is not None and b is not None and a[0] == b[0] and a[1] != b[1]
 
 
 # A sentence boundary wins over “On Tuesday” or “At 08:00” at the
@@ -2320,9 +2340,13 @@ def same_content_words(a: str, b: str) -> bool:
         )
     ):
         return False
-    a, b = left, right
-    if a != b and (_CLAUSE_GAP.search(a) or _CLAUSE_GAP.search(b)) and _separate_readings(a, b):
+    if (
+        left != right
+        and (_CLAUSE_GAP.search(left) or _CLAUSE_GAP.search(right))
+        and _separate_readings(left, right, schedule_changed=_schedule_changed(a, b))
+    ):
         return False
+    a, b = left, right
     # Counts and durations can share a number without repeating a fact.
     if separate_facts_reason(a, b) or compatible_bounds(a, b) is True:
         return False

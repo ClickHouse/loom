@@ -3746,21 +3746,58 @@ async def test_a_clock_can_end_the_sentence_before_a_separate_dispute(
     ("before", "after"),
     [
         ("On Tuesday all transactions stop.", "On Thursday all transactions stop."),
+        ("On Tuesday at 8 AM all transactions stop.", "On Friday at 8 AM all transactions stop."),
+        ("On Tuesday at 08:00, we stop.", "On Tuesday at 17:00, we stop."),
+        ("On Tuesday at 8 AM we stop.", "On Friday at 5 PM we stop."),
+        ("All transactions stop on Tuesday.", "All transactions stop on Friday."),
+        ("All transactions stop at 08:00.", "All transactions stop at 10:00."),
+        ("Maintenance starts on Mar. 12 at 8 AM.", "Maintenance starts on Mar. 15 at 8 AM."),
+        ("At 8 AM on Tuesday we stop.", "At 8 AM on Friday we stop."),
+        ("We stop at 8 a.m. on Tuesday.", "We stop at 8 a.m. on Thursday."),
+        ("On Tuesday at 8 a.m. the service stops.", "On Friday at 8 a.m. the service stops."),
+        ("Maintenance starts at 08:00 on Tuesday.", "Maintenance starts at 08:00 on Friday."),
+        ("We stop on Tuesday at 8 AM.", "We stop on Friday at 08:00."),
+        ("We stop on Tuesday. Tickets stay open.", "We stop on Friday. Tickets stay open."),
+        ("We stop on Tuesday at 8 AM.", "We stop on Tuesday at 9 AM."),
+        ("On Mar. 12, we stop at 8 AM.", "On Mar. 12, we stop at 9 AM."),
         ("On Mar. 12, the policy changes.", "On Mar. 15, the policy changes."),
         ("At 8 AM we start maintenance.", "At 10 AM we start maintenance."),
     ],
 )
+@pytest.mark.parametrize(
+    ("first_clock", "second_clock"),
+    [("", ""), (" at 8 a.m", " at 08:00"), (" at 8 a.m. UTC", " at 08:00Z")],
+)
 async def test_a_shared_reading_cannot_decide_when_the_next_event_starts(
-    row_env: NS, reverse: bool, verdict: str, before: str, after: str
+    row_env: NS,
+    reverse: bool,
+    verdict: str,
+    before: str,
+    after: str,
+    first_clock: str,
+    second_clock: str,
 ) -> None:
-    a = f"The retry delay is 2ms for billing. {before}"
-    b = f"The retry delay is 2ms for billing. {after}"
+    a = f"The retry delay is 2ms for billing{first_clock}. {before}"
+    b = f"The retry delay is 2ms for billing{second_clock}. {after}"
     _pair_values(row_env, *((a, b) if reverse else (b, a)))
     if verdict == "unrelated":
         row_env.mem.conflict_with = ["m2"]
     row_env.answer = _answer(_entry("p1", verdict, 1.0))
     await _resolve("newest_wins")
     assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+
+
+@pytest.mark.parametrize("intro", ["The policy is active.", "The account limit is 5."])
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_a_shared_intro_does_not_merge_different_service_schedules(
+    row_env: NS, intro: str, reverse: bool
+) -> None:
+    a = f"{intro} The retry delay is 1ms for billing on Monday at 8am."
+    b = f"{intro} The retry delay is 2ms for shipping on Monday at 8 am."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    assert not row_env.acted
 
 
 @pytest.mark.parametrize(
@@ -3780,6 +3817,39 @@ def test_an_equivalent_clock_on_the_next_event_preserves_the_shared_reading(
     a = f"The retry delay is 2ms for billing. At {before}, the batch starts."
     b = f"The retry delay is 2ms for billing. At {after}, the batch starts."
     assert not several_changes(a, b)
+    a = f"The retry delay is 2ms for billing at 8 a.m. At {before} the batch starts."
+    b = f"The retry delay is 2ms for billing at 08:00. At {after} the batch starts."
+    assert not several_changes(a, b)
+    assert not several_changes(b, a)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("service", ["", " for billing"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("On Tuesday at 8 AM all transactions stop.", "On Friday at 8 AM all transactions stop."),
+        ("On Tuesday at 08:00, we stop.", "On Tuesday at 17:00, we stop."),
+        ("All transactions stop on Tuesday.", "All transactions stop on Friday."),
+        ("At 8 AM on Tuesday we stop.", "At 8 AM on Friday we stop."),
+        ("We stop at 8 a.m. on Tuesday.", "We stop at 8 a.m. on Thursday."),
+        ("We stop on Tuesday at 8 AM.", "We stop on Tuesday at 9 AM."),
+        ("On Tuesday we stop.", "We stop on Thursday."),
+        ("We stop at 08:00 Tuesday.", "We stop at 08:00 Friday."),
+        ("All transactions stop on Tuesday.", "All transactions continue on Tuesday."),
+        ("On Tuesday at 8 AM we stop.", "On Friday at 8 AM, we stop."),
+        ("We stop Tuesday at 8 am.", "We stop Friday at 8 am."),
+        ("We stop on 2026-01-02.", "We stop on 2026-01-03."),
+    ],
+)
+def test_an_import_keeps_the_disputed_event_after_a_shared_reading(
+    reverse: bool, service: str, before: str, after: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    events = [after, before] if reverse else [before, after]
+    values = [json.dumps(f"The retry delay is 2ms{service}. {part}") for part in events]
+    assert not intra_batch_supersessions(values, ["reports/a", "reports/b"])
 
 
 @pytest.mark.parametrize("day", ["Friday", "Saturday"])
