@@ -733,8 +733,8 @@ class Workload:
                 break
             answered = not a.unknown and (400 <= a.status < 500 or a.status == 503)
             again = time.monotonic() + (0.0 if a.unsent or answered else LOST_S)
-            # A last request whose answer was lost past `end` may have its row all the same.
-            until = max(end, again)
+            # The list answers for the last request too, whatever that one was told.
+            until = max(end, time.monotonic() + RESEND_S)
             row: dict[str, Any] | None = None
             # None is a list that did not answer, which says nothing of the row.
             while (row is None or time.monotonic() < again) and time.monotonic() <= until:
@@ -1294,21 +1294,22 @@ class Workload:
             bound = 60
             if w.verdict == "pending":
                 bound += schedule.ORPHAN_GRACE_S + schedule.ORPHAN_SCAN_S
-            end = math.inf
-            while time.monotonic() < end:
+            # The bound runs from the first answered search: one refused, or waiting for its
+            # turn, says nothing of the row. The refusals have a bound of their own.
+            end = refused_until = math.inf
+            while time.monotonic() < min(end, refused_until):
                 async with gate:  # for the call alone: a row not found yet holds no turn
-                    a = await self._retry(
-                        lambda: self.client.call(self.url("A"), "memory.search", body, org=w.org)
-                    )
-                # From its first answer: a write waiting for its turn, or whose search was
-                # refused, is not one a search missed.
-                end = min(end, time.monotonic() + bound)
+                    refused_until = min(refused_until, time.monotonic() + RESEND_S + bound)
+                    a = await self.client.call(self.url("A"), "memory.search", body, org=w.org)
+                if 200 <= a.status < 300:
+                    end = min(end, time.monotonic() + bound)
                 if any(w.sentinel in _sentinels(r) for r in _results(a.body)):
                     return
                 await asyncio.sleep(5.0)
-            missed.append(
-                f"request {w.id} ({w.org}/{w.namespace}/{w.key}) not found by search in {bound} s"
-            )
+            what = f"not found by search in {bound} s"
+            if end == math.inf:
+                what = f"no search answered in {RESEND_S + bound:.0f} s: {a}"
+            missed.append(f"request {w.id} ({w.org}/{w.namespace}/{w.key}) {what}")
 
         await asyncio.gather(*(find(w) for w in sample + near))
         return missed
