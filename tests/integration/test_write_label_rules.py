@@ -69,6 +69,7 @@ EXPERIMENTAL = SimpleNamespace(
     maturity="experimental",
     input_model=KnowledgeUpsertInput,
     stores_content=False,
+    per_item_only=False,
 )
 
 

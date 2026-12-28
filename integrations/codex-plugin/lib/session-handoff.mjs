@@ -26,7 +26,9 @@
 // over (a save asked for now is sent, and its report says why it was
 // refused). A post whose outcome is unknown (a timeout, a reset, a 5xx that
 // may have kept it) keeps the moved cursor and is not resent: resending could
-// extract the window twice.
+// extract the window twice. SessionEnd's window has no cursor to put back, so
+// its flusher sends it again when the server refused it for now (a 503 naming
+// `retry_after_s`, runFlushJob).
 //
 // Every memory window dispatched before the session ends is recorded in the
 // session's notices file (lib/save-report.mjs), where its flusher adds the
@@ -40,7 +42,7 @@ import { captureFields, entryKey, readEntry } from "./capture-review.mjs";
 import { LEASE_SLACK_MS, releaseLease, waitLease } from "./cursor-lease.mjs";
 import { dispatchFlush, reportFor } from "./flush-job.mjs";
 import { readRecording } from "./recording.mjs";
-import { derivationOf, derivationRefusedIn, runCitation } from "./run-citation.mjs";
+import { derivationOf, derivationRefusedIn, runCitation, runHeader } from "./run-citation.mjs";
 import { readRecalledStash, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { REPORT_REQUEST_MS, appendNotice, noticesPath, reportExitMs } from "./save-report.mjs";
 import {
@@ -85,7 +87,11 @@ const IDLE_MINUTES = envNumber("LOOM_SESSION_MEMORY_IDLE_MINUTES", 30, { min: 0 
 // Transcript bytes one brief save reads at most: the start of its window and the end.
 const WINDOW_HEAD = 2 * 1024 * 1024;
 const WINDOW_TAIL = 6 * 1024 * 1024;
-const MEMORY_TIMEOUT_MS = 15_000;
+/** The bound of a window's post, a save's included: an inline extraction, under the
+ *  proxy's and the model's timeouts. The server extracts a window in the request,
+ *  ignoring `defer`, once the session's reads of per-item content attribute it, so its
+ *  answer still settles the cursor. */
+export const MEMORY_TIMEOUT_MS = 120_000;
 // A revision is up to four model calls server-side; the flusher waits for it.
 const BRIEF_TIMEOUT_MS = envNumber("LOOM_SESSION_BRIEF_TIMEOUT_MS", 90000, { min: 1000 });
 // A save asked for now revises the brief as a Stop does.
@@ -388,7 +394,11 @@ export async function memoryHandOff(trigger, payload, opts) {
     }
     body.extra_tags.push(...(opts.extraTags ?? []));
     if (opts.defer === false) body.defer = false;
-    const post = { op: MEMORY_OP, body, ...(opts.headers && { headers: opts.headers }) };
+    // memory.set_from_messages reads no derived_from_run: the server takes the per-item
+    // reads that attribute the window's facts from the request's run, so the window names
+    // the run the hooks' reads went under (its run_id, readRunId) as X-Loom-Run-Id.
+    const headers = { ...opts.headers, ...runHeader(body.run_id) };
+    const post = { op: MEMORY_OP, body, headers };
     const sent = { turns: body.messages.length, offLeftOut: window.offLeftOut(noted), id: opts.id ?? newWindowId() };
     // The flusher notes a refusal for want of a run, and passes the window.
     const derivation = derivationOf(sid, citation);

@@ -32,7 +32,6 @@ from tests.integration._eventually import wait_until
 from tests.integration._extraction_claims import claim_org
 from tests.integration.test_proposals_own import _Space, needs_own, needs_sign_in
 
-NOTE = re.compile(r"Note (\w+) reads ([^.]+)\.")
 KEPT, DROPPED = "deploy_day", "standup_time"
 SAID = (
     "Note deploy_day reads deploys run on Tuesdays. Note standup_time reads standup moves to ten."
@@ -45,24 +44,6 @@ WRITER = actor_for("sa:agent", is_service_account=True)
 @pytest.fixture()
 def space(control_plane_url: str, mint_test_token: Callable[..., str]) -> _Space:
     return _Space(control_plane_url, mint_test_token)
-
-
-@pytest.fixture
-def notes(require_fake_llm: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fake model of this process answers one fact for each `Note <key> reads
-    <text>.` of the messages, under that key, so a test can name the keys it captures."""
-    from server.llm import fake
-
-    def _facts(user: str, *, agent_rules: bool = False) -> dict[str, Any]:
-        current = user.rpartition("current_messages (extract from these):")[2]
-        return {
-            "facts": [
-                {"key": m[1], "value": m[2], "source_message_indices": [0]}
-                for m in NOTE.finditer(current)
-            ]
-        }
-
-    monkeypatch.setattr(fake, "_extract_facts_from_user_prompt", _facts)
 
 
 @pytest.fixture

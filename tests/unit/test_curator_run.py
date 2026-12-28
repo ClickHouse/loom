@@ -700,7 +700,7 @@ def _merge_head(member: dict[str, Any]) -> dict[str, Any]:
         ({"protected": True}, "is protected"),
         *[
             ({"memory_type": kind}, f"has type {kind}")
-            for kind in ("requirement", "hypothesis", "experiment", "definition")
+            for kind in ("requirement", "hypothesis", "experiment", "definition", "proven_query")
         ],
         ({"memory_type": "decision", "tags": ["set-aside:priority"]}, "was set aside"),
         ({"tags": ["ordinary", "clean-up:taken"]}, "was already reviewed for cleanup"),

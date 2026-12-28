@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from server.core import audit_label, label_scope, org_quota, pg, pg_lease
 from server.core.background import gather_or_cancel
@@ -1785,6 +1785,18 @@ async def _bulk_follow_row_supersessions(
     clock.mark("triples_follow_rows")
 
 
+# The refusal of an append that per-item reads attribute (`per_item_append`): it would
+# store their content for every reader of the namespace, and its one commit stores every
+# entry in the target, none apart.
+APPEND_ATTRIBUTED: Final = "per_item_append"
+APPEND_ATTRIBUTED_TEXT: Final = (
+    "This batch draws on restricted items read for it, and memory.append_batch stores every "
+    "entry for every reader of the namespace, so nothing was appended. Send the entries "
+    "with memory.bulk_set, which keeps them in your own scope or labels them for the "
+    "readers the items admit."
+)
+
+
 def _require_append_authority() -> None:
     if not pg.enabled():
         raise ValidationError("memory.append_batch requires the Postgres memory authority")
@@ -1815,10 +1827,23 @@ def _fresh_append_head(_key: Any, head: dict[str, Any] | None) -> None:
 
 
 async def handle_memory_append_batch(input: MemoryAppendBatchInput) -> MemoryBulkSetOutput:
+    """Append the entries whole, or refuse the batch: one an entry's check refuses, and one
+    per-item reads attribute, which an append stores for every reader of the namespace and
+    so may not store at all (422 `per_item_append`). The request's per-item reads are
+    read first, for every authenticated call, and refuse it as they would each entry's
+    write (`labels.item_reads_for_write`): 422 `label_too_wide` (cause `reads`) for more
+    than one read holds, 503 `derivation_pending` while they are not all recorded or
+    cannot be read, and 503 `rollout_incomplete` for a mirror read its run labels before
+    every live replica records item entries."""
     _require_append_authority()
     keys = [entry.memory_key for entry in input.entries]
     if len(set(keys)) != len(keys):
         raise ValidationError("memory.append_batch requires distinct keys")
+    ctx = labels.WriteContext.current(
+        input.org, input.namespace, "memory.append_batch", user_id=input.user_id
+    )
+    if (await labels.item_reads_for_write(ctx)).entries:
+        raise ValidationError(APPEND_ATTRIBUTED_TEXT, reason=APPEND_ATTRIBUTED)
     batch = MemoryBulkSetInput(
         **input.model_dump(exclude={"entries"}),
         entries=[_BulkSetEntry(**e.model_dump(), memory_type="episodic") for e in input.entries],

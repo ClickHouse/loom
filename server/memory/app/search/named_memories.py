@@ -12,6 +12,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.sql import _read_scope_where
 from server.memory.domain.search_sql import agent_filter
 from server.memory.domain.search_types import hit_row_key, names_row
+from server.memory.store.sql import probationary_sql
 
 
 class MemoryTerm(NamedTuple):
@@ -103,27 +104,33 @@ def memory_terms(
     return by_key, by_id, cited
 
 
-def memories_sql(terms: Sequence[MemoryTerm], in_scope: str, *, named: bool = False) -> str:
+def memories_sql(
+    terms: Sequence[MemoryTerm], in_scope: str, *, named: bool = False, held: bool = False
+) -> str:
     """The key and newest id (`mid`) of each memory `terms` read, whose newest version the
     request's label condition admits, inside a narrowed read's predicates (`in_scope`);
-    `named` adds the memory's `name`."""
+    `named` adds the memory's `name`, and `held` whether that version is an `external` row
+    no attestation covers (`probationary_sql`)."""
+    probation = f", argMax({probationary_sql()}, version) AS held" if held else ""
     return " UNION ALL ".join(
         f"""
-                    SELECT memory_key, argMax(memory_id, version) AS mid{name}/*newest_label*/
+                    SELECT memory_key, argMax(memory_id, version) AS mid{more}/*newest_label*/
                     FROM loom.memory
                     WHERE org = {{org:String}} AND /*key*/ AND {term.where}{in_scope}
                     GROUP BY {term.one_memory}
                     HAVING /*label*/"""
         for term in terms
-        for name in [f", {term.name} AS name" if named else ""]
+        for more in [(f", {term.name} AS name" if named else "") + probation]
     )
 
 
-def links_of(terms: Sequence[MemoryTerm], in_scope: str) -> str:
-    """The condition that a link belongs to a memory `terms` read, under that memory's key."""
+def links_of(terms: Sequence[MemoryTerm], in_scope: str, *, held: bool = False) -> str:
+    """The condition that a link belongs to a memory `terms` read, under that memory's key;
+    with `held`, to one of them that memory.ask's probation holds (`memories_sql`)."""
     if not terms:
         return "false"
+    only = " WHERE held" if held else ""
     return f"""(memory_key, memory_id) IN (
-                SELECT memory_key, mid FROM ({memories_sql(terms, in_scope)}
-                )
+                SELECT memory_key, mid FROM ({memories_sql(terms, in_scope, held=held)}
+                ){only}
               )"""

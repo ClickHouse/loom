@@ -86,6 +86,7 @@ def test_parse_carries_grade_only_with_an_anchor() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_pipeline_entry_carries_the_grade(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app import bulk_set as bulk_set_mod
     from server.memory.app.pipeline import _step_bulk_write
@@ -308,6 +309,7 @@ def test_consolidation_keeps_the_grade_of_the_earliest_anchor() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_an_extracted_fact_with_a_huge_entity_reaches_the_bulk_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

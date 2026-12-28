@@ -992,12 +992,13 @@ First steps:
   source's entry.
 - Health's **Decision mining spend** section (Is it working) shows what each source spent
   today and over the last 7 days, in UTC.
-- `loom knowledge source inspect` and the source card print the source's budget, what it
-  spent today and the documents queued.
+- `loom knowledge source inspect` and the **Decision mining** section of the source's
+  details on the dashboard show the source's budget, what it spent today and the documents
+  queued.
 
 Remedies: raise the source's daily budget, or narrow what it mines, with
-`loom knowledge source update` (or the source card's budget, for a namespace
-administrator). Only the flags given change:
+`loom knowledge source update` (or the budget in the **Decision mining** section, for a
+namespace administrator). Only the flags given change:
 
 ```bash
 loom knowledge source update --namespace team --name support --mining-budget 50

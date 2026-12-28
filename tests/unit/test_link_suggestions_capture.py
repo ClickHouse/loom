@@ -167,6 +167,7 @@ def _capture_run(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> dict[str, Any]
     }
 
 
+@pytest.mark.usefixtures("no_key_versions")
 def test_fact_and_verifier_calls_are_byte_identical_on_and_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -179,6 +180,7 @@ def test_fact_and_verifier_calls_are_byte_identical_on_and_off(
     assert on["calls"] == json.loads(GOLDEN.read_text())["calls"]
 
 
+@pytest.mark.usefixtures("no_key_versions")
 def test_written_refused_proposed_equal_on_and_off(monkeypatch: pytest.MonkeyPatch) -> None:
     on = _capture_run(monkeypatch, on=True)
     off = _capture_run(monkeypatch, on=False)
@@ -186,6 +188,7 @@ def test_written_refused_proposed_equal_on_and_off(monkeypatch: pytest.MonkeyPat
     assert [r["memory_key"] for r in on["outcome"]["refused"]] == ["pinned_key"]
 
 
+@pytest.mark.usefixtures("no_key_versions")
 def test_one_job_when_on_none_when_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a capture with the pass on writes other than one job naming its written
     rows, or one with it off writes any."""

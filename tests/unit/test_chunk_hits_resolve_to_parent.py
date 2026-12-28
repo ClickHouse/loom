@@ -15,8 +15,9 @@ from typing import Any
 
 import pytest
 
-from server.memory.app.handlers import chunk_parent_key, split_chunk_key
+from server.memory.app.handlers import chunk_parent_key
 from server.memory.app.retrieval.pool import effective_chunk_floor
+from server.memory.domain.search_types import split_chunk_key
 from server.memory.store.rows import MemoryRow
 from tests.unit.memory_store import one_holder
 

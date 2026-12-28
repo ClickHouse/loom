@@ -1302,11 +1302,11 @@ declaration: each entry sends its own.
   `question_topic`, `temporal_anchor`, `temporal_confidence`), and runs neither of the
   call's `contextualize` and value-update detection (`detect_updates`, or
   `LOOM_MEMORY_EXTRACT_VALUE_UPDATES` when the call leaves it unset): its result's `next`
-  names each field it sent and each option the batch would have run. It is answered as
-  the batch answers an entry: a merge with `version: 0` and no `memory_id`, a dry run
-  with a version above 0, a dry run over a pinned key or a pinned peer as the refusal of
-  the write (below), and a merge on a call that reinforces nothing (`memory.import`)
-  reinforces no row.
+  names each such field it set off its default and each option the batch would have run.
+  It is answered as the batch answers an entry: a merge with `version: 0` and no
+  `memory_id`, a dry run with a version above 0, a dry run over a pinned key or a pinned
+  peer as the refusal of the write (below), and a merge on a call that reinforces nothing
+  (`memory.import`) reinforces no row.
 - **Its write refused.** A 4xx of an entry's write alone is answered on the entry: a code
   the batch answers per entry as the batch answers it, listed where the batch lists it
   (`skipped_pinned`, `rejected_pinned`, `skipped_protected`, `skipped_locked`,
@@ -1415,14 +1415,15 @@ account of its label:
   a label per write or per entry, takes `labels` and answers `label_checked`) or `ingest`
   (it takes `labels`), or is listed with why: it stores no row of such a table, it
   rewrites or tombstones rows it read with their label columns, or it stores content
-  without a computed label yet. An op may take content when its input has a field a tag
-  or name rule calls content (`content_fields`), a string field no rule classifies
-  (`unclassified`: input models need not classify their fields, so a text field under any
-  other name counts), or when a hook sends it session text (`session_content`). An op
-  that takes no content and stores rows built from rows it read (a copy, a merge, a
-  promotion) is listed in `DERIVES` with whether its rows carry their sources' labels or
-  are stored unlabelled; no check finds such an op, so the list is kept by review. An op
-  sets at most one mark, and every marked op has an integration case
+  without a computed label yet (one of these marked `per_item_only` still takes the
+  outcome its item reads settle, [outcomes](#outcomes)). An op may take content when its
+  input has a field a tag or name rule calls content (`content_fields`), a string field no
+  rule classifies (`unclassified`: input models need not classify their fields, so a text
+  field under any other name counts), or when a hook sends it session text
+  (`session_content`). An op that takes no content and stores rows built from rows it read
+  (a copy, a merge, a promotion) is listed in `DERIVES` with whether its rows carry their
+  sources' labels or are stored unlabelled; no check finds such an op, so the list is kept
+  by review. An op sets at most one mark, and every marked op has an integration case
   (`tests/integration/label_store_cases.py`). An ingest op that names a source declares
   each item through `labels.source_entry_declaration`. The copies (`memory.copy_to`,
   `memory.cross_promote`, `memory.copy_rule.run`) take no content and write a row read
@@ -2552,6 +2553,74 @@ answers the same outcome, stores no item set, label set or row, and runs its con
 check under the per-item mode `none`, so its verdict and peers leave out every row whose
 label carries items.
 
+A capture from messages (`memory.set_from_messages`, marked `per_item_only`) takes no
+label from its writer's reads, as the [derivation census](#derivation-census) lists it,
+but its item reads settle each fact it extracts as above, each answered on its `written[]`
+row and the call's `applied`. They are those of the request's run, of the MCP session's
+run and writer identity key, and of a bot's token run (`labels._item_reads`). It reads no
+`derived_from_run`, so a client names the run its turns draw on as `X-Loom-Run-Id`, as the
+coding plugins' memory windows do: a read under the writer identity key alone attributes
+it only within `labels_token_run_window_s`. The handler computes the label its facts take
+once, before the queue, the model call and any row (`labels.attribution_of`, inside one
+`labels.one_call` that the facts' labels share), and refuses there, with nothing stored,
+where every fact's write would: 503 `derivation_pending` for reads not yet all recorded,
+503 `rollout_incomplete` for an item entry before every live build stores rows that carry
+items, 422 `label_too_wide` (cause `reads`) for more reads than one read holds, 422
+`per_item_label_over_limit` past `kept_label_max_items`, and 422 `person_entry_user` for
+facts kept for a person whom the request's `user_id` does not name (`labels.person_user`).
+A capture held for its writer's review (`proposed`) that they attribute is refused there
+too, 403 `review_required`, as `memory.set` refuses a proposal stored apart. So is one
+whose facts the target's review rule would hold for its writer, stored under no user and
+no session (a fact kept under its person is outside the rule), as `memory.set` refuses a
+write stored apart that the rule would hold (`extract.handler._refuse_held_apart`). The
+whole capture is refused before the model call, so a restatement of the fact a key holds,
+which `memory.set` lets through under the rule, is refused with the rest. A call they
+attribute is extracted in the request whatever `defer` and `extraction_defer_agents` say,
+since the queue's replay holds no token to attribute its facts to.
+
+Every fact of such a call carries the same items, so every one is stored apart or
+refused: each goes through the per-item step of a bulk write
+(`bulk_labels.write_extracted`, [each entry of a bulk write](#each-entry-of-a-bulk-write))
+and is written alone, a single `memory.set` with its own embedding, conflict check and
+inserts, four keys at once. It keeps the extraction's own marks, so its text is vouched
+for by nobody, and none adopts a stored memory. As for any entry written alone, it
+stores no `concepts`, `topics`, `derived`, `question_topic`, `temporal_anchor` or
+`temporal_confidence`, runs no value-update detection, and states no entity types or
+ontology notes; its `next` names each such field the fact set off its default, and
+`detect_updates` when value-update detection is on. The projections that key a fact by the
+call's identity, or serve it to every reader, leave it out: it is linked to its evidence
+by the memory id its result names, under the derived shadow it is stored in, where a user
+erasure (`user_key_pairs`), its census and search's evidence count key its links, and it
+is no raw-turn chunk's parent, no source of the session digest and, for a typed record, no
+`memory_records` row. A failed link is recorded for the projection repair under that
+shadow and under the user the fact is stored under, naming its memory id, so the retry
+links that row alone and the user's erasure finds the record
+(`extract.evidence._link_apart`). What the call stores from its turns themselves takes no
+outcome: their evidence rows and raw-turn chunks, the user corrections they hold and the
+assistant rules filed from them as learning candidates are stored as for a call no item
+read attributes.
+
+With auth on, a capture no item read attributes reads its keys' live versions
+(`labels.key_pairs`, one read). When one of them holds a version in the derived shadow, or
+one hidden from its writer, the capture goes through the same per-item step: that fact is
+written alone over the version, as `memory.bulk_set` writes such an entry, so the key keeps
+one current version, and the other facts go to the batch path. A queued capture's replay
+binds no token, so it is served no shadow version and its facts carry no label: such a
+fact is written alone into the target, compared against no hidden version, and its write
+supersedes the shadow version as every keyed write does ([one current version per
+key](#one-current-version-per-key)). A capture held for review (`proposed`) reads no key
+and takes the batch path whole, since its facts wait beside their keys' versions and
+supersede none, and so does every capture with auth off, when no read is served a shadow.
+The handler reads the namespace's review rule and the session's queued windows for an
+attributed call before anything is stored, so a 503 from either read is `retryable`, as
+the item reads' are.
+
+`memory.append_batch` stores its batch whole and no entry apart. It reads the request's
+item reads first, answering 503 `derivation_pending` as above and 422 `label_too_wide`
+(`reads`) for more than one read holds, and refuses a batch they attribute with 422
+`per_item_append`, naming no namespace and storing none of it: `memory.bulk_set` keeps
+such entries.
+
 A settled write names its item set by the id that set is stored under: the first
 generation no whole purge retired (`labels.item_set_for`; a dry run, which reads nothing
 more, names the first). The set is stored once the write is settled over the version it
@@ -3651,9 +3720,11 @@ requests by holder are one value of the grant cache (`grant_cache.PUBLICATION_RE
 which opening or closing a request drops in its process and moves the watermark of for every
 other, with no grant map dropped and no policy moved. `memory.get_by_id` and the disclosure
 read of `memory.update_by_id` find the row by its id through the request
-(`namespace_for_id(..., via_request=True)`), then serve it only when a grant of the caller
-reaches its namespace or it is the requested version (`id_namespace.requested_only`); every
-other op addressed by id, an as-of read among them, answers the row as missing.
+(`namespace_for_id(..., via_request=True)`, which leaves out a soft-deleted namespace as
+every op by id does, though `namespace.delete` leaves the requests on its shadow open), then
+serve it only when a grant of the caller reaches its namespace or it is the requested
+version (`id_namespace.requested_only`); every other op addressed by id, an as-of read among
+them, answers the row as missing.
 
 `/v1/whoami` answers `publication_requests`, the open requests naming the caller (at most
 100), and leaves `declassifies` as it is, so a holder who is only a writer of the target
@@ -3693,17 +3764,17 @@ another version and `gone` when it has none, once a read with sequential consist
 confirms it, so its holders stop counting it: one close for every such request of a list,
 a write these read ops make. A request that read finds on its version, which a lagging
 replica showed moved on, is listed with the head it read. When that read fails, the list
-leaves out every request the plain read showed moved on and names it in `degraded`
+leaves out every request the plain read showed moved on and says so in `degraded`
 (`publication_requests: moved_on_unconfirmed`); a close that fails is logged and left for a
 later list. The worklist leaves out a declined request whose row has no live head in its
 shadow, which no new request can settle. Under the Postgres authority a close updates only a
-request still open; in ClickHouse it stores a new
-version of each request it reads open just before. The person's drawer shows the request's
-state from one dry run of the row's own target, with beside it one naming no target, whose
-request it shows too when that names another target; a row kept in a personal collection,
-which has no target of its own, reads the second alone. The worklist lists
-`publication_requested` to its holders and `publication_declined` to its person; its cap is
-the cap of the read of every request naming the caller.
+request still open; in ClickHouse it stores a new version of each request it reads open just
+before. The person's drawer shows the request's state from one dry run of the row's own
+target, with beside it one naming no target, whose request it shows too when that names
+another target; a row kept in a personal collection, which has no target of its own, reads
+the second alone. The worklist lists `publication_requested` to its holders and
+`publication_declined` to its person; its cap is the cap of the read of every request naming
+the caller.
 
 ## Erasure
 

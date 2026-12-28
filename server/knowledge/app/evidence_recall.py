@@ -36,10 +36,12 @@ async def recall_page(
     limit: int,
     offset: int,
     cursor: tuple[datetime, str] | None,
+    exclude_class: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """(the page's rows, how many turns match in all). A turn holds every token
     (`match="all"`) or any; no token reads by the other filters alone. `matched` on a row
-    is how many of `tokens` it holds. A filter left None reads every value."""
+    is how many of `tokens` it holds. A filter left None reads every value. A turn that
+    stores `exclude_class` is neither a row of the page nor counted."""
     filters = TurnFilter(
         org=org,
         namespaces=[namespace],
@@ -52,6 +54,7 @@ async def recall_page(
         thread_id=session_id,
         role=role,
         user_id=user_id,
+        exclude_class=exclude_class,
     )
     # Only a relevance page is ordered by score.
     scoring = await _scoring(org, namespace, reach, tokens) if order == "relevance" else None
