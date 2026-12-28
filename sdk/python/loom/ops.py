@@ -694,6 +694,7 @@ OpName = Literal[
     "webhook.register",
     "webhook.remove",
     "working_memory.append",
+    "working_memory.compact",
     "working_memory.delete",
     "working_memory.get",
     "working_memory.render",
@@ -1335,6 +1336,7 @@ OP_NAMES: tuple[str, ...] = (
     "webhook.register",
     "webhook.remove",
     "working_memory.append",
+    "working_memory.compact",
     "working_memory.delete",
     "working_memory.get",
     "working_memory.render",
@@ -9031,11 +9033,23 @@ OPS: dict[str, OpSpec] = {
         "working_memory.append",
         "WorkingMemoryAppendInput",
         "WorkingMemoryAppendBody",
-        "WorkingMemoryMutationOutput",
+        "WorkingMemoryAppendOutput",
         False,
         "writer",
         "experimental",
         160,
+        False,
+        False,
+    ),
+    "working_memory.compact": OpSpec(
+        "working_memory.compact",
+        "WorkingMemoryCompactInput",
+        "WorkingMemoryCompactBody",
+        "WorkingMemoryCompactOutput",
+        False,
+        "writer",
+        "experimental",
+        300,
         False,
         False,
     ),
@@ -10643,6 +10657,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_webhook_register": "webhook.register",
     "loom_webhook_remove": "webhook.remove",
     "loom_working_memory_append": "working_memory.append",
+    "loom_working_memory_compact": "working_memory.compact",
     "loom_working_memory_delete": "working_memory.delete",
     "loom_working_memory_get": "working_memory.get",
     "loom_working_memory_render": "working_memory.render",
@@ -18219,6 +18234,7 @@ class ContextPackInput(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    snippet_chars: NotRequired[Optional[int]]
     exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
@@ -18282,6 +18298,7 @@ class ContextPackBody(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    snippet_chars: NotRequired[Optional[int]]
     exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
@@ -41735,6 +41752,7 @@ class MemorySearchInput(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
+    snippet_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -41848,6 +41866,7 @@ class MemorySearchBody(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
+    snippet_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -53476,6 +53495,9 @@ class WorkingMemoryAppendInput(TypedDict, total=False):
     block_key: NotRequired[str]
     addition: Required[str]
     separator: NotRequired[str]
+    on_overflow: NotRequired[Literal["error", "compact"]]
+    compact_summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
 
 
 class WorkingMemoryAppendBody(TypedDict, total=False):
@@ -53494,9 +53516,12 @@ class WorkingMemoryAppendBody(TypedDict, total=False):
     block_key: NotRequired[str]
     addition: Required[str]
     separator: NotRequired[str]
+    on_overflow: NotRequired[Literal["error", "compact"]]
+    compact_summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
 
 
-class WorkingMemoryMutationOutput(TypedDict, total=False):
+class WorkingMemoryAppendOutput(TypedDict, total=False):
     applied: NotRequired[Optional[list["Applied"]]]
     withheld: NotRequired[Optional["Withheld"]]
     withheld_from_readers: NotRequired[Optional[int]]
@@ -53507,6 +53532,60 @@ class WorkingMemoryMutationOutput(TypedDict, total=False):
     char_limit: Required[int]
     value_length: Required[int]
     fill_ratio: NotRequired[float]
+    archived_blob_key: NotRequired[Optional[str]]
+    archived_chars: NotRequired[int]
+    pointer: NotRequired[Optional[str]]
+
+
+class WorkingMemoryCompactInput(TypedDict, total=False):
+    "Archive a slice of a working-memory block to `context.offload` and replace it"
+
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    block_key: NotRequired[str]
+    replace_prefix_chars: NotRequired[Optional[int]]
+    target_text: NotRequired[Optional[str]]
+    keep_tail_chars: NotRequired[Optional[int]]
+    summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
+
+
+class WorkingMemoryCompactBody(TypedDict, total=False):
+    "Archive a slice of a working-memory block to `context.offload` and replace it"
+
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    block_key: NotRequired[str]
+    replace_prefix_chars: NotRequired[Optional[int]]
+    target_text: NotRequired[Optional[str]]
+    keep_tail_chars: NotRequired[Optional[int]]
+    summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
+
+
+class WorkingMemoryCompactOutput(TypedDict, total=False):
+    block_key: Required[str]
+    version: Required[int]
+    char_limit: Required[int]
+    value_length: Required[int]
+    fill_ratio: NotRequired[float]
+    archived_blob_key: NotRequired[str]
+    archived_chars: NotRequired[int]
+    pointer: NotRequired[str]
 
 
 class WorkingMemoryDeleteInput(TypedDict, total=False):
@@ -53659,6 +53738,19 @@ class WorkingMemoryReplaceBody(TypedDict, total=False):
     block_key: NotRequired[str]
     old: Required[str]
     new: NotRequired[str]
+
+
+class WorkingMemoryMutationOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
+    label_checked: NotRequired[Optional[bool]]
+    input_namespaces: NotRequired[list[str]]
+    block_key: Required[str]
+    version: Required[int]
+    char_limit: Required[int]
+    value_length: Required[int]
+    fill_ratio: NotRequired[float]
 
 
 class WorkingMemorySetInput(TypedDict, total=False):

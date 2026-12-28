@@ -2145,6 +2145,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_user_corrections:UserCorrectionsAcceptOutput.says": "server_text",
     "server.memory.api.models_webhook:WebhookDelivery.last_error": "error",
     "server.memory.api.models_webhook:WebhookInfo.require_tag": "config",
+    "server.memory.api.models_working_memory:WorkingMemoryAppendOutput.pointer": "not_content:server-generated offload bookmark carrying only key and byte/line counts (no user text)",
+    "server.memory.api.models_working_memory:WorkingMemoryCompactOutput.pointer": "not_content:server-generated offload bookmark carrying only key and byte/line counts (no user text)",
     "server.memory.domain.code_change:DependencyChange.changed_since": "hash",
     "server.memory.domain.entity_kinds:EntitySpec.context": "config",
     "server.memory.domain.entity_kinds:EntitySpec.identity_attributes": "config",

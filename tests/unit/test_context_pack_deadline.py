@@ -692,3 +692,53 @@ async def test_a_section_without_the_words_it_searches_by_is_skipped_for_no_quer
         ("procedures", "skipped", "no_query"),
         ("knowledge", "skipped", "no_query"),
     ]
+
+
+async def test_stalled_snippet_read_leaves_decisions_unpublished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    fact = stamp_row_tags(
+        _MemorySearchHit(
+            namespace="ns",
+            memory_key="fact",
+            memory_type="semantic",
+            content_excerpt="serializer " * 120,
+            distance=0.1,
+            similarity=0.9,
+            rank_score=0.9,
+        ),
+        (),
+    )
+    decision = fact.model_copy(
+        update={
+            "memory_key": "decision",
+            "memory_type": "decision",
+            "content_excerpt": "Use a serializer.",
+        }
+    )
+    answer = MemorySearchOutput(results=[decision, fact], embedding_model="fake")
+    started = asyncio.Event()
+
+    async def wait_on_body(hits: list[Any], *args: Any, **kw: Any) -> None:
+        if hits:
+            started.set()
+            await asyncio.Event().wait()
+
+    async def decide(st: Any, *args: Any) -> None:
+        st.put("decisions", "Use a serializer.", citations=[], source_count=1)
+
+    monkeypatch.setattr(
+        "server.memory.app.search.handle_memory_search", AsyncMock(return_value=answer)
+    )
+    monkeypatch.setattr(context_pack, "_hit_actors", AsyncMock(return_value={}))
+    monkeypatch.setattr(context_pack, "_pack_snippets", wait_on_body)
+    monkeypatch.setattr(context_pack, "_pack_decisions_from_hits", decide)
+    monkeypatch.setattr(context_pack, "_pack_procedures", AsyncMock())
+    out = await handle_context_pack(
+        _request(deadline_ms=300, snippet_chars=100, include_decisions=True)
+    )
+    assert started.is_set()
+    assert "memories, decisions not finished" in out.partial_reason
+    assert "decisions" not in out.sections

@@ -2102,6 +2102,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["agent", "run_id", "session_id", "user_id"],
     ),
     (
+        "working_memory.compact",
+        false,
+        false,
+        &["namespace", "org"],
+        &["agent", "run_id", "session_id", "user_id"],
+    ),
+    (
         "working_memory.delete",
         true,
         false,
@@ -6537,6 +6544,12 @@ pub struct ContextPackInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub snippet_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub exclude_keys: Option<Vec<String>>,
@@ -6712,6 +6725,7 @@ impl ContextPackInput {
             procedure_explore_rate: None,
             token_budget: None,
             top_k: None,
+            snippet_chars: None,
             exclude_keys: None,
             read_scope: None,
             namespace_scope: None,
@@ -6802,6 +6816,14 @@ impl ContextPackInput {
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
         self.top_k = Some(top_k.into());
+        self
+    }
+    pub fn snippet_chars(mut self, snippet_chars: impl Into<Integer>) -> Self {
+        self.snippet_chars = Some(Some(snippet_chars.into()));
+        self
+    }
+    pub fn snippet_chars_null(mut self) -> Self {
+        self.snippet_chars = Some(None);
         self
     }
     pub fn exclude_keys(
@@ -14702,6 +14724,12 @@ pub struct MemorySearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub snippet_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemorySearchInput {
@@ -14795,6 +14823,7 @@ impl MemorySearchInput {
             until: None,
             entity_type: None,
             coverage: None,
+            snippet_chars: None,
             include_per_item: None,
         }
     }
@@ -15296,6 +15325,14 @@ impl MemorySearchInput {
     }
     pub fn coverage(mut self, coverage: MemorySearchInputCoverage) -> Self {
         self.coverage = Some(coverage);
+        self
+    }
+    pub fn snippet_chars(mut self, snippet_chars: impl Into<Integer>) -> Self {
+        self.snippet_chars = Some(Some(snippet_chars.into()));
+        self
+    }
+    pub fn snippet_chars_null(mut self) -> Self {
+        self.snippet_chars = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -170306,23 +170343,29 @@ impl WebhookRemoveInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct WorkingMemoryMutationOutput {
-    #[serde(default = "default_working_memory_mutation_output_applied")]
+pub struct WorkingMemoryAppendOutput {
+    #[serde(default = "default_working_memory_append_output_applied")]
     pub applied: Option<Vec<Applied>>,
-    #[serde(default = "default_working_memory_mutation_output_withheld")]
+    #[serde(default = "default_working_memory_append_output_withheld")]
     pub withheld: Option<Withheld>,
-    #[serde(default = "default_working_memory_mutation_output_withheld_from_readers")]
+    #[serde(default = "default_working_memory_append_output_withheld_from_readers")]
     pub withheld_from_readers: Option<Integer>,
-    #[serde(default = "default_working_memory_mutation_output_label_checked")]
+    #[serde(default = "default_working_memory_append_output_label_checked")]
     pub label_checked: Option<bool>,
-    #[serde(default = "default_working_memory_mutation_output_input_namespaces")]
+    #[serde(default = "default_working_memory_append_output_input_namespaces")]
     pub input_namespaces: Vec<String>,
     pub block_key: String,
     pub version: Integer,
     pub char_limit: Integer,
     pub value_length: Integer,
-    #[serde(default = "default_working_memory_mutation_output_fill_ratio")]
+    #[serde(default = "default_working_memory_append_output_fill_ratio")]
     pub fill_ratio: f64,
+    #[serde(default = "default_working_memory_append_output_archived_blob_key")]
+    pub archived_blob_key: Option<String>,
+    #[serde(default = "default_working_memory_append_output_archived_chars")]
+    pub archived_chars: Integer,
+    #[serde(default = "default_working_memory_append_output_pointer")]
+    pub pointer: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170334,6 +170377,15 @@ pub enum WorkingMemoryAppendInputPerItemOutcome {
     Labelled,
     #[serde(rename = "kept")]
     Kept,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkingMemoryAppendInputOnOverflow {
+    #[serde(rename = "error")]
+    Error,
+    #[serde(rename = "compact")]
+    Compact,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170412,6 +170464,24 @@ pub struct WorkingMemoryAppendInput {
         deserialize_with = "present_value"
     )]
     pub separator: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub on_overflow: Option<WorkingMemoryAppendInputOnOverflow>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub compact_summary: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub ttl_seconds: Option<Integer>,
 }
 impl WorkingMemoryAppendInput {
     pub fn new(addition: impl Into<String>) -> Self {
@@ -170429,6 +170499,9 @@ impl WorkingMemoryAppendInput {
             block_key: None,
             addition: addition.into(),
             separator: None,
+            on_overflow: None,
+            compact_summary: None,
+            ttl_seconds: None,
         }
     }
     pub fn per_item_outcome(
@@ -170486,12 +170559,245 @@ impl WorkingMemoryAppendInput {
         self.separator = Some(separator.into());
         self
     }
+    pub fn on_overflow(mut self, on_overflow: WorkingMemoryAppendInputOnOverflow) -> Self {
+        self.on_overflow = Some(on_overflow);
+        self
+    }
+    pub fn compact_summary(mut self, compact_summary: impl Into<String>) -> Self {
+        self.compact_summary = Some(compact_summary.into());
+        self
+    }
+    pub fn ttl_seconds(mut self, ttl_seconds: impl Into<Integer>) -> Self {
+        self.ttl_seconds = Some(ttl_seconds.into());
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<WorkingMemoryMutationOutput>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<WorkingMemoryAppendOutput>, crate::CallFailure> {
         client.call("working_memory.append", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkingMemoryCompactOutput {
+    pub block_key: String,
+    pub version: Integer,
+    pub char_limit: Integer,
+    pub value_length: Integer,
+    #[serde(default = "default_working_memory_compact_output_fill_ratio")]
+    pub fill_ratio: f64,
+    #[serde(default = "default_working_memory_compact_output_archived_blob_key")]
+    pub archived_blob_key: String,
+    #[serde(default = "default_working_memory_compact_output_archived_chars")]
+    pub archived_chars: Integer,
+    #[serde(default = "default_working_memory_compact_output_pointer")]
+    pub pointer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkingMemoryCompactInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_complete: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub block_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub replace_prefix_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub target_text: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub keep_tail_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub summary: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub ttl_seconds: Option<Integer>,
+}
+impl Default for WorkingMemoryCompactInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl WorkingMemoryCompactInput {
+    pub fn new() -> Self {
+        Self {
+            derived_from_run: None,
+            labels: None,
+            derived_from_complete: None,
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            session_id: None,
+            run_id: None,
+            block_key: None,
+            replace_prefix_chars: None,
+            target_text: None,
+            keep_tail_chars: None,
+            summary: None,
+            ttl_seconds: None,
+        }
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
+        self.derived_from_complete = Some(derived_from_complete);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn block_key(mut self, block_key: impl Into<String>) -> Self {
+        self.block_key = Some(block_key.into());
+        self
+    }
+    pub fn replace_prefix_chars(mut self, replace_prefix_chars: impl Into<Integer>) -> Self {
+        self.replace_prefix_chars = Some(Some(replace_prefix_chars.into()));
+        self
+    }
+    pub fn replace_prefix_chars_null(mut self) -> Self {
+        self.replace_prefix_chars = Some(None);
+        self
+    }
+    pub fn target_text(mut self, target_text: impl Into<String>) -> Self {
+        self.target_text = Some(Some(target_text.into()));
+        self
+    }
+    pub fn target_text_null(mut self) -> Self {
+        self.target_text = Some(None);
+        self
+    }
+    pub fn keep_tail_chars(mut self, keep_tail_chars: impl Into<Integer>) -> Self {
+        self.keep_tail_chars = Some(Some(keep_tail_chars.into()));
+        self
+    }
+    pub fn keep_tail_chars_null(mut self) -> Self {
+        self.keep_tail_chars = Some(None);
+        self
+    }
+    pub fn summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+    pub fn ttl_seconds(mut self, ttl_seconds: impl Into<Integer>) -> Self {
+        self.ttl_seconds = Some(ttl_seconds.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkingMemoryCompactOutput>, crate::CallFailure> {
+        client.call("working_memory.compact", &self, options).await
     }
 }
 
@@ -171053,6 +171359,27 @@ impl WorkingMemoryRenderInput {
     ) -> Result<crate::CallResult<WorkingMemoryRenderOutput>, crate::CallFailure> {
         client.call("working_memory.render", &self, options).await
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkingMemoryMutationOutput {
+    #[serde(default = "default_working_memory_mutation_output_applied")]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(default = "default_working_memory_mutation_output_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_working_memory_mutation_output_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
+    #[serde(default = "default_working_memory_mutation_output_label_checked")]
+    pub label_checked: Option<bool>,
+    #[serde(default = "default_working_memory_mutation_output_input_namespaces")]
+    pub input_namespaces: Vec<String>,
+    pub block_key: String,
+    pub version: Integer,
+    pub char_limit: Integer,
+    pub value_length: Integer,
+    #[serde(default = "default_working_memory_mutation_output_fill_ratio")]
+    pub fill_ratio: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -197844,23 +198171,44 @@ fn default_webhook_info_secret_present() -> bool {
 fn default_webhook_list_output_webhooks() -> Vec<WebhookInfo> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_working_memory_mutation_output_applied() -> Option<Vec<Applied>> {
+fn default_working_memory_append_output_applied() -> Option<Vec<Applied>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_working_memory_mutation_output_withheld() -> Option<Withheld> {
+fn default_working_memory_append_output_withheld() -> Option<Withheld> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_working_memory_mutation_output_withheld_from_readers() -> Option<Integer> {
+fn default_working_memory_append_output_withheld_from_readers() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_working_memory_mutation_output_label_checked() -> Option<bool> {
+fn default_working_memory_append_output_label_checked() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_working_memory_mutation_output_input_namespaces() -> Vec<String> {
+fn default_working_memory_append_output_input_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_working_memory_mutation_output_fill_ratio() -> f64 {
+fn default_working_memory_append_output_fill_ratio() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
+}
+fn default_working_memory_append_output_archived_blob_key() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_working_memory_append_output_archived_chars() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_working_memory_append_output_pointer() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_working_memory_compact_output_fill_ratio() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_working_memory_compact_output_archived_blob_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_working_memory_compact_output_archived_chars() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_working_memory_compact_output_pointer() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_working_memory_get_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -197888,4 +198236,22 @@ fn default_working_memory_block_updated_at() -> Option<String> {
 }
 fn default_working_memory_render_output_blocks() -> Vec<WorkingMemoryBlock> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_working_memory_mutation_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_working_memory_mutation_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_working_memory_mutation_output_withheld_from_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_working_memory_mutation_output_label_checked() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_working_memory_mutation_output_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_working_memory_mutation_output_fill_ratio() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
 }

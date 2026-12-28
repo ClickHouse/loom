@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom import file_conflicts
+from loom import file_conflicts, file_result_uses
 from loom.file_intent import paired_locations
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, _ordered_anchors
 from loom.file_tail import TailIndex, tail_request
@@ -112,6 +112,8 @@ def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
             and link.target.path != link.caller.path
             for link in catalog._links
         )
+    if catalog._links and (flow := file_result_uses.request(query, terms)):
+        return any(file_result_uses.candidate(link, flow, terms) for link in catalog._links)
     if not catalog._links or not (req := _request(query, terms)):
         return False
     words = req.report | req.first | req.second
@@ -139,6 +141,7 @@ class Handoff(NamedTuple):
     target: _Span
     retained: bytes = b""
     conflicts: tuple[bytes, ...] = ()
+    use: file_result_uses.Use | None = None
 
 
 def _body(
@@ -216,6 +219,7 @@ def handoffs(
     spans = {}
     tails = TailIndex(catalog)
     conflicts = file_conflicts.ConflictIndex(catalog)
+    returns = file_result_uses.ResultIndex(catalog, sources, terms)
     budget = 384 * 1024
     for path in sorted(paths):
         try:
@@ -240,9 +244,11 @@ def handoffs(
             if budget < 0:
                 return ()
             code, calls = _inspect(body, terms)
-            if calls and isinstance(node, ast.FunctionDef):
-                tails.record(endpoints[key], node, tree, owner)
-                conflicts.record(endpoints[key], node, tree, owner)
+            if isinstance(node, ast.FunctionDef):
+                returns.record(endpoints[key], node, tree, owner)
+                if calls:
+                    tails.record(endpoints[key], node, tree, owner)
+                    conflicts.record(endpoints[key], node, tree, owner)
             spans[key] = (
                 _Span(
                     path,
@@ -254,13 +260,18 @@ def handoffs(
                 calls,
             )
     result = []
-    for a, b in ((link.caller, link.target) for link in links):
+    for link in links:
+        a, b = link.caller, link.target
         src = (a.path, a.start, a.end, a.name)
         dest = (b.path, b.start, b.end, b.name)
         origin = spans.get(src)
         target = spans.get(dest)
         if origin and target and b.name in origin[1]:
-            result.append(Handoff(origin[0], target[0], tails.field(a, b), conflicts.keys(a, b)))
+            result.append(
+                Handoff(
+                    origin[0], target[0], tails.field(a, b), conflicts.keys(a, b), returns.use(link)
+                )
+            )
     return tuple(result)
 
 
@@ -308,6 +319,13 @@ def pair_paths(query: str, links: tuple[Handoff, ...], terms: _Terms) -> tuple[s
             if e.retained == trail[1] and e.caller.declaration == trail[0]
         }
         return _locations(query, choices.pop()) if len(choices) == 1 else ()
+    if links and (flow := file_result_uses.request(query, terms)):
+        matches = {
+            (e.target.path, e.caller.path)
+            for e in links
+            if e.use and flow.names(e.target.declaration, terms) and flow.matches(e.use)
+        }
+        return _locations(query, matches.pop()) if len(matches) == 1 else ()
     if not links or not (req := _request(query, terms)):
         return ()
     choices = {
