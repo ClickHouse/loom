@@ -133,7 +133,7 @@ async def settle_term_changes(shard_ids: Sequence[int]) -> None:
 
     settled = "toDateTime('2000-01-01 00:00:00', 'UTC')"
     for shard in shard_ids:
-        c = await content_directory.client(shard)
+        c = await content_directory.writer_client(shard)
         await c.execute(
             "INSERT INTO term_changes (org_id, ns_id, term, hour) "
             f"SELECT org_id, ns_id, term, {settled} FROM term_changes WHERE hour > {settled}"

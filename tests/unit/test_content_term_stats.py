@@ -535,7 +535,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     async def registry() -> Any:
         return SimpleNamespace(shards={1: None})
 
-    monkeypatch.setattr(content_directory, "client", client)
+    monkeypatch.setattr(content_directory, "writer_client", client)
     monkeypatch.setattr(content_directory, "registry", registry)
     monkeypatch.setattr(org_registry, "work_refused", work_refused)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, r: org not in (r or ()))
@@ -677,7 +677,7 @@ async def test_each_shard_takes_a_share_of_the_pass_so_none_waits_out_anothers_b
     async def client(shard_id: int) -> Shard:
         return shards[shard_id]
 
-    monkeypatch.setattr(content_directory, "client", client)
+    monkeypatch.setattr(content_directory, "writer_client", client)
     spec = worker_spec("content_term_stats")
     result, ctx = await _pass(clock, 100.0, [1, 2])
     # Shard 1's turn ends with half of the 100 s left less a page's room, after 3 pages;

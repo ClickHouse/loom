@@ -513,25 +513,27 @@ Each shard's materialized view on `term_df` writes every term an insert counts i
 `term_changes`, by the hour the insert landed in, so the recount and a move's rebuild feed
 it as a writer does. The `content_term_stats` worker runs under the Postgres authority every
 `knowledge_content_term_stats_interval_seconds`
-(`server/knowledge/app/content_term_stats.py`). A pass takes the shards in rounds, each
-shard's turn its oldest hour that ended `knowledge_content_term_stats_settle_s` ago, and
-each turn an even share of the `knowledge_content_term_stats_pass_seconds` the pass has
-left. A turn walks the hour's changed (namespace, term) keys in key order, a page at a time.
-One shard statement picks the page and returns each key's counts from `term_df`, with the
-namespace's names while its `placement` row is `active`, and one insert writes the page's
-rows of `active` namespaces, each namespace's corpus row among them. A term `term_df` no
-longer counts is written as deleted, which `FINAL` leaves out. A corpus row never is, even
-for a slice that counts no chunk (a mirror, or a namespace whose documents all carry access
-lists), so the slice's stamp still moves. Right after the insert the refresh reads the
-page's `placement` rows again and deletes the rows it wrote of a slice whose namespace left
-`active` meanwhile. Then the turn drops the hour's partition, once it has carried on what
-the hour still owes: the keys after its last page, when its share ran out, to a partition
-one second on, which the next turn reads first, and the keys of an org that takes no work,
-to the current hour, so they are read again an hour on and no other namespace of the hour is
-written again. A pass that runs out of time with hours left is followed by the next one
-after `knowledge_content_term_stats_behind_interval_seconds`, even when a shard's turn
-failed in it: that shard sits out the rest of the pass and holds back no other. A rewrite
-reads the current counts, so a page read again writes the same rows.
+(`server/knowledge/app/content_term_stats.py`), on each shard's writer service ([warehouse
+services](content-directory.md#warehouse-services)), since it carries and drops the hours
+its reads decide. A pass takes the shards in rounds, each shard's turn its oldest hour that
+ended `knowledge_content_term_stats_settle_s` ago, and each turn an even share of the
+`knowledge_content_term_stats_pass_seconds` the pass has left. A turn walks the hour's
+changed (namespace, term) keys in key order, a page at a time. One shard statement picks the
+page and returns each key's counts from `term_df`, with the namespace's names while its
+`placement` row is `active`, and one insert writes the page's rows of `active` namespaces,
+each namespace's corpus row among them. A term `term_df` no longer counts is written as
+deleted, which `FINAL` leaves out. A corpus row never is, even for a slice that counts no
+chunk (a mirror, or a namespace whose documents all carry access lists), so the slice's
+stamp still moves. Right after the insert the refresh reads the page's `placement` rows
+again and deletes the rows it wrote of a slice whose namespace left `active` meanwhile. Then
+the turn drops the hour's partition, once it has carried on what the hour still owes: the
+keys after its last page, when its share ran out, to a partition one second on, which the
+next turn reads first, and the keys of an org that takes no work, to the current hour, so
+they are read again an hour on and no other namespace of the hour is written again. A pass
+that runs out of time with hours left is followed by the next one after
+`knowledge_content_term_stats_behind_interval_seconds`, even when a shard's turn failed in
+it: that shard sits out the rest of the pass and holds back no other. A rewrite reads the
+current counts, so a page read again writes the same rows.
 
 A slice's stamp is the write time of its corpus row, which every insert that writes the
 slice's terms writes too, so a reader sees the stamp move with them. A process keeps each

@@ -136,7 +136,7 @@ async def _turn(
     """Walk the shard's oldest settled hour, a page at least, until it is copied or `until`
     (monotonic) leaves no room for another page, carry on what it still owes and drop it.
     True when the shard has a settled hour left."""
-    c = await content_directory.client(shard)
+    c = await content_directory.writer_client(shard)
     hours = await store.settled_hours(c, settings.knowledge_content_term_stats_settle_s)
     if not hours:
         return False

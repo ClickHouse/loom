@@ -56,7 +56,7 @@ async def _namespace(
 ) -> tuple[ch.ContentShardClient, documents.Ns, Entry]:
     """`namespace` of `org` placed on `shard`, with group 0 namespace-wide."""
     entry = await directory_cases.place(org, namespace, shard)
-    c = await content_directory.client(shard)
+    c = await content_directory.writer_client(shard)
     ns = documents.Ns(org, namespace, entry.org_id, entry.ns_id)
     await documents.group(c, ns, "", 0, wide=True)
     return c, ns, entry

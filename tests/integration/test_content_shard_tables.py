@@ -348,7 +348,7 @@ async def test_a_shard_with_postings_refuses_granularity_2048_until_they_are_set
     database = f"cs_{uuid.uuid4().hex[:12]}"
     try:
         before = [f for f in files if f.name < step]
-        await content_migrate.apply(settings.ch_host, int(settings.ch_port), database, before)
+        await content_migrate.apply_at(settings.ch_host, int(settings.ch_port), database, before)
         assert "index_granularity = 1024," in _create_query(ch_client, database, "postings")
         ch_client.command(_POSTINGS.format(db=database))
         rows = _postings(ch_client, database)
