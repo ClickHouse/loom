@@ -68,15 +68,18 @@ function withShared(shared: Scope = {}): Record<string, unknown> {
 }
 
 // The shared memories' clusters build, as the status answers it once the change is set:
-// queued, then clustering, then serving, with no figure the server does not send of a
-// memory scope; and the line the row shows of each.
+// queued, then clustering with the share of the copy's rows moved, then serving with the
+// clusters of the serving generation; and the line the row shows of each.
 const SHARED_BUILD: [Record<string, unknown>, string][] = [
   [
     withShared({ configured: "ivf", source: "override", phase: "queued", reason: "not_built" }),
     "Waiting for a build slot",
   ],
-  [withShared({ configured: "ivf", source: "override", phase: "clustering", reason: "building" }), "Clustering"],
-  [withShared({ configured: "ivf", serving: "ivf", source: "override" }), "Serving IVF"],
+  [
+    withShared({ configured: "ivf", source: "override", phase: "clustering", reason: "building", progress: 42 }),
+    "Clustering 42%",
+  ],
+  [withShared({ configured: "ivf", serving: "ivf", source: "override", clusters: 812 }), "Serving IVF, 812 clusters"],
 ];
 
 // What a change to clusters takes.

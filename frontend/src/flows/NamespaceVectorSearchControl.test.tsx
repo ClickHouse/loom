@@ -917,6 +917,29 @@ describe("NamespaceVectorSearchControl", () => {
     expect(sent("knowledge.vector_search_status")).toHaveLength(reads);
   });
 
+  // Fails when the live region says a scope waits for a build slot that its row leaves
+  // unsaid, because every index was switched off while it was being built.
+  it("says the server's sentence when a build in progress is switched off", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const off =
+      "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0); compressed scan serves.";
+    const graph = { configured: "hnsw", source: "override" } as const;
+    await show([
+      answer({ memory: [scope({ ...graph, phase: "building", progress: 42 })] }),
+      answer({ memory: [scope({ ...graph, phase: "queued", reason: "disabled", detail: off })] }),
+    ]);
+    expect(within(row("Memory", "Whole namespace")).getByText("Building 42%")).toBeInTheDocument();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
+    await settle();
+    expect(within(row("Memory", "Whole namespace")).getByText(off)).toBeInTheDocument();
+    expect(live().textContent).toBe(`Memory, Whole namespace: ${off.slice(0, -1)}`);
+    expect(screen.queryByText(/Waiting for a build slot/)).toBeNull();
+    // No build comes: the status is not read again.
+    const reads = sent("knowledge.vector_search_status").length;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+    expect(sent("knowledge.vector_search_status")).toHaveLength(reads);
+  });
+
   // Fails when an admin's budget line is left out, or a switched-off budget reads as a share.
   it("shows an admin the org's budget use", async () => {
     await show(answer({ documents: [scope()] }, { org_budget: { memory_share: null, parts_share: 0.18 } }));

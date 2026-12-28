@@ -304,13 +304,17 @@ function phases(status: VectorSearchStatus): Map<string, string> {
 }
 
 /** The rows of `status` whose phase differs from `before`, as the live region says them:
- *  "Memory, Whole namespace: Ready". */
+ *  "Memory, Whole namespace: Ready". A scope no build moves on says the server's sentence
+ *  in place of its phase, without its full stop, as its row leaves the phase out. */
 function phaseChanges(before: Map<string, string>, status: VectorSearchStatus): string {
   return status.classes
     .flatMap((c) =>
-      c.scopes
-        .filter((s) => before.has(rowKey(c, s)) && before.get(rowKey(c, s)) !== s.phase)
-        .map((s) => `${classLabel(c.vector_class)}, ${scopeLabel(s)}: ${phaseWord(s.phase)}`),
+      c.scopes.flatMap((s) => {
+        const was = before.get(rowKey(c, s));
+        if (was === undefined || was === s.phase) return [];
+        const word = noBuildComing(s) ? (s.detail ?? "").replace(/\.$/, "") : phaseWord(s.phase);
+        return word ? [`${classLabel(c.vector_class)}, ${scopeLabel(s)}: ${word}`] : [];
+      }),
     )
     .join(". ");
 }
