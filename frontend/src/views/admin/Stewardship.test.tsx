@@ -15,7 +15,7 @@ import {
 import { MemoryInspector } from "../../components/MemoryInspector";
 import { StewardshipDialog } from "../../flows/StewardshipDialog";
 import { ApiError } from "../../lib/errors";
-import { utcDate, utcTime } from "../../lib/format";
+import { listTime, utcDate, utcTime } from "../../lib/format";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { assignRefusal, PROBLEM_LABEL, STATE_LABEL, stateTone } from "../../lib/stewardship";
@@ -2173,9 +2173,9 @@ describe("the review", () => {
     expect(headers.slice(0, 6)).toEqual(["Item", "Review owner", "State", "Last review", "Next review", "Problems"]);
     const row = within(table).getByRole("row", { name: /refund-window/ });
     expect(row).toHaveTextContent("Due soon");
-    expect(row).toHaveTextContent(`Confirmed, ${utcDate("2030-12-05T09:00:00Z")}`);
+    expect(row).toHaveTextContent(`Confirmed, ${listTime("2030-12-05T09:00:00Z")}`);
     expect(row).toHaveTextContent("by ana@example.com");
-    expect(row).toHaveTextContent(utcDate("2031-03-05T09:00:00Z"));
+    expect(row).toHaveTextContent(listTime("2031-03-05T09:00:00Z"));
     const group = screen.getByRole("group", { name: "State" });
     expect(
       within(group)
