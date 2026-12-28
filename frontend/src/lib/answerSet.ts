@@ -1,7 +1,7 @@
 // The namespaces an Ask AI answer reads besides its home one, as Ask AI's picker and a
 // namespace's Answers tab offer them: only what the caller reads (`namespace.list_mine` and
 // `collection.list`), collections apart from the other kinds, each named as the Library
-// names it. Pure, but for the bus a settings save tells (`settingsSaved`).
+// names it. Pure.
 import type { CollectionEntry, MyNamespaceEntry } from "../api";
 import { ANSWER_SET_READS, ANSWER_SET_READS_DEFAULT } from "./answerSetWords";
 import { collectionTitle, looksRepeated, rowTitle } from "./collections";
@@ -125,23 +125,14 @@ export function filtered(
   return groups.map((g) => ({ ...g, names: g.names.filter(holds) })).filter((g) => g.names.length > 0);
 }
 
-// The bus that tells a view a namespace's or a collection's settings were written in this
-// tab, so one that keeps them read (Ask AI's answer set) reads them again. A settings save
-// (`saveFields`) calls it once the server answered the write.
-
-type Listener = (org: string, namespace: string) => void;
-
-const listeners = new Set<Listener>();
-
-/** Tell every listener that the settings of `namespace` in `org` were written. */
-export function settingsSaved(org: string, namespace: string): void {
-  for (const listener of listeners) listener(org, namespace);
-}
-
-/** Call `listener` after each settings write in this tab; returns the unsubscribe. */
-export function onSettingsSaved(listener: Listener): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+/** The names of a group a checklist mounts: every one in `picked`, so a chosen name can
+ *  always be cleared, and the first `most` of the others; `more` counts the others left out. */
+export function shownNames(
+  names: readonly string[],
+  picked: ReadonlySet<string>,
+  most: number,
+): { names: string[]; more: number } {
+  let room = most;
+  const shown = names.filter((n) => picked.has(n) || room-- > 0);
+  return { names: shown, more: names.length - shown.length };
 }

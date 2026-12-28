@@ -296,6 +296,164 @@ postings. `discussion_turns.speaker_keys` holds HMAC-SHA-256 values under the or
 key, so a speaker erasure finds its turns with `hasAny`, and the same person in another org
 matches nothing.
 
+## Postings and term counts
+
+A version's `postings` rows and its `term_df` delta are built in
+`server/knowledge/domain/content_postings.py`, by a writer's batch before it inserts the
+head, and by a restore or a move's rebuild alike.
+
+A posting is one distinct term of one chunk version. A chunk is split into words as the
+cell's postings split text (`loom.chunk_terms`): lower-cased, between ASCII whitespace and
+punctuation other than `~`, and a term is a word of 3 to 128 bytes. The chunk's length
+counts every word of its context and text. A term's id is the first 8 bytes of BLAKE2b over
+its UTF-8, read big-endian, and never 0, which names the corpus row. A posting carries the
+term's count in the chunk, the chunk's length, the version's access-group index, and the
+chunk's `hidden` flag and passage as the chunk's marks give them with no passage shown; a
+passage a person shows later is a head change and rewrites no posting. Each chunk with a
+term also has one corpus posting: term 0, bucket 0, a count of 0 and the chunk's length. A
+chunk that holds a held value's placeholder has no postings, as the cell indexes none, and
+neither does a chunk with no text.
+
+A posting's `bucket` is its BM25 term-frequency weight at a reference length of 200 words:
+which of 16 even steps of the weight's range holds it, 0 the heaviest. It depends on its own
+chunk alone, so a posting never changes bucket as the namespace grows. The reference length
+and the bucket count are part of the stored format, not settings.
+
+`term_df` sums signed counts per (term, bucket):
+
+- `chunks`: the counted chunks that hold the term. A chunk counts when its document is
+  namespace-wide (its access group's index is in the bitmap of the namespace's principal of
+  all zero bytes), carries no label restriction, and the chunk has `hidden = 0`. A term's
+  document frequency is the sum over its buckets.
+- `postings`: every posting, counted or not. It sizes the lexical leg's read and never
+  enters a score.
+- Term 0, bucket 0 is the corpus row, the count of the corpus postings: `chunks` counts the
+  counted chunks that hold a term and `postings` holds their summed length, so N and the
+  average length come from the same rows as the document frequencies.
+
+A new version adds its postings and, when it counts, its chunks; an ended version subtracts
+them; a head change that moves a version into or out of the counted set adds or subtracts
+its chunks alone. A head row that shows a hidden passage changes no count. A mirror
+namespace's documents all carry access lists, so it keeps posting counts alone, with no
+chunk count and no corpus row: the lexical leg's read of it stays bounded and no score
+depends on it, and a mirror leg scores with fixed corpus constants, as the cell's does. Each
+delta is inserted with a deduplication token that names the namespace, the document, the
+version and the change with its head version, so a retry within the table's deduplication
+window adds nothing.
+
+The statistics count fewer chunks than the cell's BM25 (`server/knowledge/app/bm25.py`),
+which counts every chunk of a namespace that is not mirrored, hidden and labelled ones
+included: where hidden or labelled documents are many, rankings differ slightly.
+
+## The lexical leg
+
+Each process caches each namespace's corpus row and each query term's counts on each shard
+for `knowledge_bm25_corpus_ttl_s`, keyed by the shard and the org and namespace ids
+(`server/knowledge/app/content_bm25.py`). A miss reads `term_df` with one statement per
+shard for every namespace of the search the shard holds. A search sums N, the summed length
+and each term's document frequency over the namespaces it reads and the shards that hold
+them, as the cell's BM25 sums each namespace's, and scores the postings of every shard with
+those sums.
+
+For each (namespace, term) the leg reads one range of the `postings` key: from bucket 0 down
+to the first bucket where the term's posting counts reach
+`knowledge_content_lexical_postings_per_term`, and in that bucket the document keys up to a
+cut-off. Document keys are uniform hashes, so a cut-off at the share of the key space the
+remaining postings need, a quarter more as margin, reads about that many. A term with fewer
+postings reads them all. A stale count changes only how many postings a range reads, never a
+score. A caller who can read a share of the namespace below
+`knowledge_content_lexical_widen_below_share` reads that setting over its share times as
+many, at most `knowledge_content_lexical_widen_max` times; a share not estimated reads the
+most.
+
+The statement keeps each posting whose access-group index is among the caller's readable
+groups of its namespace, sums its BM25 terms per chunk version and group index, and keeps
+the best `knowledge_content_lexical_candidates`. After a permission change a chunk can sit
+under two group indexes until the old group's postings are deleted: a caller who reads both
+gets it twice with one score, and the coordinator keeps one
+(`content_postings.one_per_chunk`). Postings are not masked: the page's head check refuses a
+row whose version ended or whose group is not its head's.
+
+## The daily recount
+
+A delta retried past the deduplication window, or never sent, leaves `term_df` off. A path
+that can leave one so (a writer that recovers from a crash or an `outcome_unknown` batch, an
+erasure step that retries, an erasure that writes heads with no count correction) marks the
+namespace with a `pass_marks` row of pass `recount`
+(`server/knowledge/store/content_postings.py`, `mark_recount`).
+
+The `content_recount` worker runs under the Postgres authority, at start and then every
+`knowledge_content_recount_interval_seconds`, a pass running up to
+`knowledge_content_recount_pass_seconds` (`server/knowledge/app/content_recount.py`). It
+reads the marks of `active` namespaces whose org takes work and recounts each in steps. What
+`term_df` should hold of a term is counted from the postings of the namespace's live
+versions by the writers' rule: a posting counts when its version's newest head is `live`
+and it carries that head's group index, so a version's postings under its old group, until
+the masking pass deletes them, count once.
+
+A step is a term range. The term space is cut into even ranges, as many as
+`knowledge_content_recount_range_postings` goes into the namespace's postings by `term_df`'s
+count; term ids are uniform hashes, so a range holds about that many. One statement reads a
+range: its counts from the postings, less what `term_df` holds. Its join is built from every
+live head of the namespace, since a range's terms are spread over the namespace's documents,
+so a range's statement reads its postings and the namespace's live heads, and fewer, larger
+ranges read the heads fewer times. A heavy term, one with more postings than a range holds
+(the corpus term of a namespace with more chunks than that, a word most chunks hold), is
+left out of its range's statement and read in document-key slices, as many as a range goes
+into its postings. A slice's postings and live heads are both key ranges, so it reads its
+share of each. The slices' counts are summed and what `term_df` holds of the term
+subtracted. The statements' joins and grouping spill to disk past a fixed size.
+
+A step's corrections are written `knowledge_content_recount_settle_s` after its last read,
+longer than a batch takes from its first row insert until its head insert is acknowledged. A
+batch between its `term_df` insert and its head insert at a read makes the keys its document
+holds read wrong, and its head row lands within the settle time. So the check first asks
+whether any head row of the namespace was inserted since the settle time before the step's
+first read, by the shard's clock, the one a head row's `ins_time` is set by; the heads'
+`ins_time` skip index answers it. If one was, the pass holds back the corrections of the
+keys such a document holds, and holds the step: a batch in flight can also cancel a key's
+drift so that the key reads as no correction, so only a later read can find the step exact.
+It inserts the other corrections after re-reading the namespace's `placement` row and its
+org's state: it writes nothing to a namespace no longer `active` at the generation it read
+or whose org stopped taking work. The check reads the postings of the documents written, so
+it relies on the compaction pass leaving an ended version's postings for at least the
+settle time after its end.
+
+A namespace's sweep walks its steps in term order and may span passes. A walk that held
+steps is followed by one through the term ranges of the steps it held, adjacent ones joined;
+past a few separate ranges they are joined into one from the first held term to the last.
+The sweep ends with a walk that holds nothing: the pass clears the mark with a row of the
+same key and `ins_time`, which hides the mark it read and leaves a later mark standing. The
+pass's cursor keeps each unfinished sweep's mark, its ranges still to read and the ranges
+its walk held, or only the mark for a walk through held steps over the whole term space; a
+mark written since starts the sweep over. A full cursor drops the walks through held steps
+first and the namespace the pass ended on last, and a dropped sweep starts over as a first
+walk. A pass killed between its last insert and the clear leaves the mark, and the next
+sweep finds nothing to correct. While writes land in every step's window, the namespace
+keeps its mark, each walk reads the steps again, and a key a written document holds stays
+uncorrected until the writes stop; the other keys' corrections are written at every walk.
+
+Each pass starts after the namespace the previous pass ended on, so a namespace too large
+for one pass does not keep the others waiting. A step starts only while the time left after
+the settle wait covers twice the longest step so far, and its statements end within half of
+that time; a heavy term is read within its step, so the pass's length bounds the largest
+one. A statement that fails stops that namespace's sweep for the pass, and the pass goes on
+with the next namespace. A pass that runs out of time in a first walk is followed by the
+next no later than `knowledge_content_recount_behind_interval_seconds` after it, even when a
+statement in it failed, as long as it moved a walk past a step. A walk through held steps
+does not bring the next pass sooner, and a pass reads such walks only after every first
+walk, since under steady writes a sooner read would hold their steps again. Any other pass
+with a failed statement, such as one whose every read or insert failed, is retried after
+`worker_partial_retry_s`, doubled for each further failing pass in a row, up to the
+interval. Each pass reports the corrections it held back (`held`), the steps it held
+(`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
+
+The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
+first read and the corrections, so a retried insert adds them once and no later read's
+corrections are taken for a duplicate. A path marks after the last attempt of the write it
+covers, so no recount that read before that attempt landed clears its mark. The pass holds
+no lease and runs no mutation.
+
 ## Registries
 
 The shard tables are named `content.<table>` in the registries:
@@ -326,4 +484,5 @@ The shard tables are named `content.<table>` in the registries:
   among them through `content_tables()`; a path that deletes on a shard names the tables it
   deletes from in its rule.
 - The fault gate's census (`scripts/gates/testsupport/fault_gate/census.py`) names each
-  table with the change whose fault cases will cover it.
+  table no fault case covers yet with the change whose cases will; the recount's case covers
+  `postings` and `term_df`.

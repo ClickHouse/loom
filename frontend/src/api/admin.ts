@@ -350,12 +350,14 @@ export interface NamespaceInfo {
   preferred_namespaces?: string[] | null;
   /** The factor a down-ranked search multiplies its archived hits by; null for the server's. */
   archived_down_rank_factor?: number | null;
-  /** The namespaces an answer here reads when its request names none: whole to an admin,
-   *  else only those the caller reaches; absent from a server a release behind. */
+  /** The namespaces an answer here reads when its request names none: whole to an admin
+   *  outside an audience that narrows the request, else only those the caller reaches;
+   *  absent from a server a release behind. */
   assistant_default_namespaces?: string[] | null;
   /** The most namespaces one answer reads, this one included (the server's setting). */
   assistant_max_namespaces?: number | null;
-  /** The attribution opt-out list, oldest first; null unless the caller administers it. */
+  /** The attribution opt-out list, oldest first; null unless the caller administers it, and
+   *  under an audience that narrows the request, so it comes only with the whole default set. */
   attribution_opt_out?: OptOutEntry[] | null;
   /** "deny" when facet counts and group-by on person facets are refused here; absent from a
    *  server that does not keep the setting. */
