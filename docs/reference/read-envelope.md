@@ -808,11 +808,12 @@ can count what the first answer counted; the sources that were not current in
 `sources_more`; and the listed ones in `source_notes_more`. A page names no source of the
 answer it continues: who is shown a source is not read again on a page. A page of a search
 ordered by date lists the sources of its own search past its hits, and its two counts are
-its list's less those it lists as not current or in the two lists. So a count is never a
-sum over the pages of a list: one rises only when a page's own search counts more than its
-list holds. The hits a page counts in `changed_since_page` are its own and are not held
-for the page after it. The summary states the withheld counts as a search's does; the two
-source counts are in the block alone.
+its list's less those it lists as not current or in `connect_to_read` and
+`source_withheld`. So a count is never a sum over the pages of a list: one rises only when
+a page's own search counts more than its list holds. The hits a page counts in
+`changed_since_page` are its own and are not held for the page after it. The summary
+states the withheld counts as a search's does; the two source counts are in the block
+alone.
 
 Under a reply budget a page reads its list in two windows at most. The first holds as many
 hits as the first answer kept, scaled by the page's budget against the first answer's, and
