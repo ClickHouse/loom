@@ -857,11 +857,14 @@ from the content clock's bound.
 | `github`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `service_auth`, `live_ops`                                       | `subscriptions` | 30 minutes       |
 | `notion`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `service_auth`, `live_ops`                                                               | `listing`       | 1 hour           |
 | `gdrive`     | `listing`, `revisions`, `removal_evidence`, `subscriptions`, `list_changes`, `complete_enumeration`, `document_permissions`, `identities`, `service_auth`, `live_ops` | —               | 30 minutes       |
-| `recording`  | none                                                                                                                                                                  | —               | —                |
+| `recording`  | `document_permissions`                                                                                                                                                | —               | —                |
 | `repository` | `listing`, `revisions`, `removal_evidence`, `list_changes`, `complete_enumeration`, `service_auth`                                                                    | —               | 1 day            |
 
 The `slack` row is a private channel's. A public channel's items are namespace-wide, so
-it needs no `document_permissions`.
+it needs no `document_permissions`. The `recording` row is a participants audience's: each
+meeting's copy is read by its host, its participants with an email and the source's
+groups. A namespace audience's copies are namespace-wide, so it needs no word, and the
+kind declares no other, so its card shows no word CI does not prove.
 
 ### Release proof
 
@@ -872,8 +875,12 @@ adapter replays the documents leg's git reads (`head_sha`, `ls_tree_blobs`,
 `show_file`) as calls by those names. The `github` adapter walks each epoch as a turn
 does, by `updated_at` from the stamp the epoch before left, proves a deletion by the
 issue's own lookup, records the installation's read-only permissions as its granted
-scopes, and replays the fresh read of a cited issue as its live operation. A word no
-adapter proves stays unproven on every card:
+scopes, and replays the fresh read of a cited issue as its live operation. The
+`recording` adapter lists one person's meetings over the first window a turn of a
+source that reads people lists, then reads each meeting's participants as the turn
+does. It records one epoch, which `document_permissions` alone reads, with a meeting
+whose participants the store does not report, which only its host and the groups read.
+A word no adapter proves stays unproven on every card:
 
 - `identities`: no adapter records an identity reader.
 - `live_ops`: only the `github` adapter records a live operation.
@@ -887,6 +894,7 @@ adapter proves stays unproven on every card:
 | `github`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `complete_enumeration`, `service_auth`, `live_ops` | —                                                                           |
 | `linear`     | `listing`, `revisions`, `removal_evidence`                                                                     | `list_changes`, `complete_enumeration`, `document_permissions`              |
 | `notion`     | `listing`, `list_changes`, `revisions`, `removal_evidence`                                                     | —                                                                           |
+| `recording`  | `document_permissions`                                                                                         | —                                                                           |
 | `repository` | `listing`, `revisions`, `complete_enumeration`                                                                 | `list_changes`, `removal_evidence`                                          |
 | `slack`      | `listing`, `removal_evidence`                                                                                  | `revisions`, `list_changes`, `complete_enumeration`, `document_permissions` |
 

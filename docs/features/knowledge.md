@@ -4004,6 +4004,14 @@ states it in `access_rule`, as codes:
   `selected_groups_only` (a share to a group admits its members only when the crawl
   selects that group) and `link_shares_not_read` (a share to anyone with the link admits
   nobody).
+- A `recording` source's `config.audience` decides who reads its copies, and an add's
+  `access` only echoes it: none or `namespace` for a `namespace` audience, none or
+  `mirrored` for `participants`. Another is refused 422 `BAD_CONFIG`,
+  `reason: access_audience_mismatch`, before the meeting store is asked. A `namespace`
+  audience answers `collection_wide` and needs no
+  [acknowledgement](#acknowledging-a-collection-wide-source): its readers are the add's
+  own choice, the meetings it names by id or the namespace the participants' notice names
+  as reader, and a meeting has no sharing list for the namespace to read past.
 - A `recording` source whose `config.audience` is `participants` answers
   `source_permission_checked`, with the limit `groups_not_expanded` when it names
   `audience_groups`: each copy's list names the meeting's host, its participants with an
@@ -4014,6 +4022,15 @@ states it in `access_rule`, as codes:
   `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` turned off after its add leaves it
   `source_permission_checked`: its copies are still read through their lists and its
   turns run, as a shared chat or tracker source's are.
+- A `recording` source never changes path: its audience is fixed at add, and an update
+  whose `config.audience` differs answers 422 `BAD_CONFIG`
+  `reason: audience_change`, and an update's `access` is named in `ignored_args`. To
+  change it, remove the source and add it again with the other audience. The new source
+  writes again only the meetings within its `backfill_days` that the meeting store still
+  holds, and the removed source's copies retire with it. Decisions a person confirmed,
+  pinned or edited from those copies stay where they are
+  ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)), so after a
+  narrowing a writer deletes any the namespace should no longer read.
 - `stores_copy`: whether the source stores copies of what it reads; `null` when the
   policy is `not_stated`. It stays `true` on an `unavailable` connected, crawl or
   shared mirrored source, whose copies are kept and not served. A connected source's
@@ -4125,7 +4142,8 @@ counts, the count of the rest, and whether the read was complete; the acknowledg
 stores a summary of the first 20), `reader_count` (the people the collection's live grants
 admit, groups expanded and a grant to `everyone` counted as every person granted in the
 org) and `ack_hash`. The hash binds both and no path, so one Check serves a later pick of
-any offer. A connected or crawl add answers no `paths`, since its account sets its access.
+any offer. A connected or crawl add answers no `paths`, since its account sets its access,
+and neither does a `recording` add, whose `config.audience` is its pick.
 
 A person's add that stores such a source collection-wide sends `collection_wide_ack`, the
 dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_required`, or
@@ -4203,7 +4221,9 @@ worker-subject form, and Edit the assignment on a switch to everyone in the name
 for the upstream's rights, and after the review for the acknowledgement when the
 declaration or the source's mail needs one. A member add, a grant or an approval that
 needs a renewal asks for it in its own confirm (**Renew and add**, **Renew and grant**,
-**Renew and approve**).
+**Renew and approve**). A recording source's Who reads is in its form and sets its
+audience: Per item reads "Only attendees" and sets `participants`, Collection-wide sets
+`namespace`.
 
 ### A shared source read per item
 
@@ -4212,15 +4232,17 @@ its add asks otherwise. `access: "mirrored"` on `knowledge.source.add` (`loom kn
 source add --access mirrored`) keeps each copy in the namespace's mirror, read through the
 permission list the provider gives that item, and the source answers
 `source_permission_checked`. Only a kind whose release proves it keeps each item's
-permission list takes it, which is `gdrive`; another kind answers 422 `BAD_CONFIG`,
+permission list takes it, which is `gdrive`, and `recording` through its
+`config.audience`; another kind answers 422 `BAD_CONFIG`,
 `reason: capability_missing`, and a tracker source reads its private teams per member
 through its `private_teams` option instead. It needs sign-in and mirrored sources on
 (`mirrored_sources_off` otherwise), and until every Loom process runs the build that takes
 it the add answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30);
 a dry run is answered. A connected or crawl source is always mirrored, and so is a
-source whose options read a private container's members or whose recording audience is
-`participants`: `access: "namespace"` on any of them is refused (422 `BAD_CONFIG`,
-`reason: access`).
+source whose options read a private container's members: `access: "namespace"` on any of
+them is refused (422 `BAD_CONFIG`, `reason: access`). A `recording` source's access is
+its audience's, and another is refused `reason: access_audience_mismatch`
+([who reads a source's copies](#who-reads-a-sources-copies)).
 
 Drive tells only an account that may share a file who it is shared with, so the service
 account of a source read per item needs a role that may share the files it reads, such as
@@ -6568,10 +6590,13 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   page after page, which for a large account can pass the probe's bound and answer "the
   source did not answer within" it. Each turn reads every page of the account's users
   (300 a page), then one listing per user and window, as a users scope does.
-- **The audience.** `namespace` lets every reader of the namespace read every copy.
-  `participants` keeps each meeting's copy for its attendees alone: its host and each
-  participant the store gives an email for. Any scope takes an audience, `namespace` by
-  default; only an account scope must name one. A participants audience needs the
+- **The audience.** `namespace` lets every reader of the namespace read every copy, the
+  Collection-wide path, with no acknowledgement. `participants` keeps each meeting's copy
+  for its attendees alone, the Per item path: its host and each participant the store
+  gives an email for. Any scope takes an audience, `namespace` by default; only an
+  account scope must name one. The audience is the one choice of who reads: an add's
+  `access` may only repeat it (`access_audience_mismatch` otherwise), and the dashboard's
+  Who reads sets it. A participants audience needs the
   `meeting:read:list_past_participants:admin` scope (`participants_scope_required`
   otherwise, at add, at an update of its config and at a rotation of its credential) and
   mirrored sources on and ready with sign-in required (`mirrored_sources_off`
@@ -6593,10 +6618,16 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   emails, which go on each copy's list; a change to them reaches every stored copy at
   the next turn that opens the meeting store. Loom cannot tell a group's email from a
   person's, so the groups are shown and audited as the people are. The meeting store
-  reports no group membership and Loom reads none for the source, so a group admits
-  nobody: `access_rule` answers the limit `groups_not_expanded` for a source that names
-  groups, and the notice says the groups' members read a copy only once Loom holds their
+  reports no group membership, so a group admits its members only once the source takes
+  its group evidence from the [org identity source](#org-identity-source)
+  (`group_evidence: org`), which holds the group; until then it admits nobody.
+  `access_rule` answers the limit `groups_not_expanded` for a source that names groups,
+  and the notice says the groups' members read a copy only once Loom holds their
   membership.
+- **One account, one source.** A second recording source on a store account another
+  active one reads, whatever app its credential belongs to, is added with the
+  `already_registered` warning, and `duplicate_reason` records why both are kept
+  ([items a shared source already gives you](#items-a-shared-source-already-gives-you)).
 - **The listing.** A copy's emails are its meeting's attendees, read when the copy is
   written, and its groups are the source's: every turn that opens the meeting store on
   the source's credential first brings each stored copy's groups to the source's, so a
@@ -6615,7 +6646,9 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   included), are refused `not_governable` with the sentence the add form shows.
   Its copies are never mined for decisions. The audience cannot change once the source
   is added (`audience_change`): remove the source and add it again with the other
-  audience, and the new source writes every meeting again.
+  audience. The new source writes again only the meetings within its `backfill_days`
+  that the meeting store still holds, and decisions a person stood behind stay
+  ([who reads a source's copies](#who-reads-a-sources-copies)).
 - `knowledge.source.list` and `inspect` show every reader of the namespace a
   participants-audience source's progress (`window_phase`, `days_listed`, the users
   walked and when a window last advanced), never its counts of copies or its errors.

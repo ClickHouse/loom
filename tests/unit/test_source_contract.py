@@ -90,7 +90,8 @@ def test_native_words_name_known_kinds_and_partial_words_are_declared() -> None:
     for kind, words in sc.PARTIAL_WORDS.items():
         assert words <= sc.NATIVE_WORDS[kind], kind
     assert set(sc.FRESHNESS_TARGET_S) <= set(sc.NATIVE_WORDS)
-    assert sc.NATIVE_WORDS["recording"] == frozenset()
+    # A recording source declares only what its participants audience reads by.
+    assert sc.NATIVE_WORDS["recording"] == frozenset({"document_permissions"})
 
 
 def test_the_native_tables_are_read_only() -> None:

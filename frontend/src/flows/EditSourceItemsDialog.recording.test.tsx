@@ -75,9 +75,9 @@ describe("EditSourceItemsDialog of a recording source", () => {
     const callbacks = open();
     const people = screen.getByLabelText(/^People/);
     expect(people).toHaveValue("ada@example.com\ngrace@example.com");
-    expect(screen.getByText("Who reads the copies: Only attendees")).toBeInTheDocument();
+    expect(screen.getByText("Who reads: Per item")).toBeInTheDocument();
     expect(screen.getByText(AUDIENCE_FIXED_TEXT)).toBeInTheDocument();
-    expect(screen.queryByRole("combobox", { name: "Who reads the copies" })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Who reads" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "Recording links" })).toBeNull();
     const save = screen.getByRole("button", { name: "Save changes" });
     expect(save).toBeDisabled();
@@ -141,7 +141,7 @@ describe("EditSourceItemsDialog of a recording source", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Only attendees needs mirrored sources, which are off or not ready yet on this deployment",
+      "Per item (only attendees) needs mirrored sources, which are off or not ready yet on this deployment",
     );
   });
 });
