@@ -2396,7 +2396,8 @@ async def _pack_snippets(
     if chars is None or not hits:
         return
     request = search.model_copy(update={"snippet_chars": chars, "short_summaries": True})
-    await _apply_snippets(hits, request, read_clipped=read_clipped)
+    # Home excerpts have already had their dates resolved by the search.
+    await _apply_snippets(hits, request, read_clipped=read_clipped, dates_resolved=read_clipped)
     _apply_bodies(hits, request)
 
 
@@ -2527,15 +2528,18 @@ async def _pack_memories(st: _PackState) -> None:
                 for h in hits
                 if not (getattr(h, "governed", None) and _governed_names(h) & plan.shadow)
             ]
+    decision_hits = []
     if input.include_decisions and st.wanted("decisions"):
         decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]
         if decision_hits:
             dec_ids = {id(h) for h in decision_hits}
             hits = [h for h in hits if id(h) not in dec_ids]
-            await _pack_decisions_from_hits(st, decision_hits, actors, out)
     # Read past the clip only for the rows the section kept. Decisions need their
     # stored statement intact until the pack has matched it to its record.
     await _pack_snippets(hits, search_input, input.snippet_chars, read_clipped=True)
+    # A deadline during the body read must leave both sections unpublished.
+    if decision_hits:
+        await _pack_decisions_from_hits(st, decision_hits, actors, out)
     # Put whatever the home search found: a taken-up row is the answer exactly when
     # the pack's own namespace has none. No await from here to the `memories` put, so
     # a deadline that stops this section leaves the taken-up one out with it.

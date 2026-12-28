@@ -1938,3 +1938,23 @@ async def test_discarded_empty_retry_records_one_search_and_one_gap(
     await _run(search_env)
     assert finished == [1, 0]
     assert logged == gaps == [_input().query]
+
+
+async def test_pack_does_not_resolve_a_second_relative_phrase(search_env, current_snippet_hit):
+    from server.memory.app.context_pack import _pack_snippets
+
+    search_env.hits = [
+        current_snippet_hit(
+            "network",
+            sim=0.95,
+            content_excerpt="Yesterday we deployed. Tomorrow we roll back.",
+            temporal_anchor="2024-05-13",
+        )
+    ]
+    out = await _run(search_env, query="deployed", bodies="excerpt")
+    before = out.results[0].content_excerpt
+    assert "2024-05-13" in before and "Tomorrow" in before
+    await _pack_snippets(
+        out.results, _input(query="deployed", bodies="excerpt"), 100, read_clipped=True
+    )
+    assert out.results[0].content_excerpt == before

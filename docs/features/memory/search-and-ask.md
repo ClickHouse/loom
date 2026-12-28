@@ -577,7 +577,9 @@ query. For example, `{"query": "src/net.py retry_delay", "snippet_chars": 320}` 
 for the lines with the most distinct query terms. Each `…` at a cut counts toward the
 limit. A short excerpt stays whole and a hit with no matching words keeps the prefix
 within the limit. Decisions and constraints keep their stored excerpts, even if they
-exceed the requested length. A context pack omits one that cannot fit in its budget.
+exceed the requested length. When fitting snippets to the memories section, a context pack
+omits a decision or constraint that exceeds its share. Earlier sections can still
+leave the final pack too little space to show the whole memories section.
 
 Loom selects snippets after ranking, without a model call. For a clipped fact it can
 read past the first 1,200 characters when the stored revision still matches. The search

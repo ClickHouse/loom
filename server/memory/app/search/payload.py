@@ -372,6 +372,9 @@ def _get_call(h: Any, input: Any) -> str:
         fields += [
             (n, v) for n, v in (("user_id", user_id), ("session_id", session_id)) if v != SENTINEL
         ]
+    if getattr(input, "as_of", None) is not None or getattr(input, "known_as_of", None) is not None:
+        # A historical excerpt must lead back to the revision it quotes.
+        fields.append(("version", str(h.version)))
     args = (f"{name}={_call_value(value)}" for name, value in fields)
     return f"memory.get({', '.join(args)})"
 
@@ -595,7 +598,11 @@ def _resolve_dates(hits: list[_MemorySearchHit], input: MemorySearchInput) -> in
 
 
 async def _apply_snippets(
-    hits: list[_MemorySearchHit], input: MemorySearchInput, *, read_clipped: bool = True
+    hits: list[_MemorySearchHit],
+    input: MemorySearchInput,
+    *,
+    read_clipped: bool = True,
+    dates_resolved: bool = False,
 ) -> int | None:
     """Fit the served revision, returning the grounded count or None for ordinary bodies."""
     chars = input.snippet_chars
@@ -637,13 +644,16 @@ async def _apply_snippets(
             left -= len(text)
             if not await _copy_reads_high(h, text):
                 values[id(h)] = text
+    fresh = []
     for hit in eligible:
         value = values.get(id(hit))
         snippet = query_snippet(hit.content_excerpt, terms, chars, value=value, key=hit.memory_key)
+        if value is not None and snippet.strip("…") not in hit.content_excerpt:
+            fresh.append(hit)
         _set_excerpt(hit, snippet, input, value=value)
     # A whole value can put a relative date back into an already resolved excerpt.
     # If resolving it takes more room, score again to keep the matching words.
-    grounded = _resolve_dates(hits, input)
+    grounded = _resolve_dates(fresh if dates_resolved else hits, input)
     for hit in eligible:
         if len(hit.content_excerpt) > chars:
             snippet = query_snippet(hit.content_excerpt, terms, chars, key=hit.memory_key)

@@ -63,7 +63,7 @@ def sentence_window(text: str, *, chars: int, terms: Collection[str]) -> Window 
         (m.start() + a, m.start() + b, word)
         for m in _ALNUM.finditer(text)
         for a, b in word_spans(m.group())
-        if (word := m.group()[a:b].lower()) in wanted
+        if (word := text[m.start() + a : m.start() + b].lower()) in wanted
     ]
     keep = _best_span(hits, chars, compact=True)
     if keep is None:
