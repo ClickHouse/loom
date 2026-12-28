@@ -267,6 +267,11 @@ def private(name: str) -> bool:
     return name.startswith("__") and not name.endswith("__")
 
 
+def private_member(owner: str, name: str) -> bool:
+    """Either spelling of a private method can replace the other in a class."""
+    return private(name) or name.startswith("_" + owner.lstrip("_") + "__")
+
+
 def records(
     fn: ast.FunctionDef, cls: ast.ClassDef, name: str, checked: Callable[[], tuple[str, str] | None]
 ) -> Records | None:

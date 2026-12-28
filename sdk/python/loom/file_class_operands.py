@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom import file_paired_columns
 from loom.file_hooks import _dataclasses
 from loom.file_intent import paired_locations
-from loom.file_keyed_records import replacements
+from loom.file_keyed_records import private_member, replacements
 from loom.file_lookups import _body
 from loom.file_scoped_pairs import (
     directories_agree,
@@ -520,6 +520,7 @@ def sites(
                     paired
                     and cls.name not in redirected
                     and fn.name not in redirected
+                    and not private_member(cls.name, fn.name)
                     and (cls.name, fn.name) not in changed
                     and not getattr(cls, "type_params", ())
                     and not getattr(fn, "type_params", ())

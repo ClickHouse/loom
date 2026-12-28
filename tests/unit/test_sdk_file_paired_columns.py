@@ -251,3 +251,17 @@ def test_a_named_context_cannot_answer_an_extended_request(extra: str) -> None:
     assert local and not local.shortlist(question, expected_commit=_COMMIT)
     assert deferred and not deferred.shortlist(question, expected_commit=_COMMIT)
     reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "name, override",
+    [
+        ("__contents", "RowSet._RowSet__contents"),
+        ("__contents", "    _RowSet__contents"),
+        ("_RowSet__contents", "    __contents"),
+    ],
+)
+def test_an_alternate_spelling_can_replace_a_private_method(name: str, override: str) -> None:
+    source = _DATA.replace("def contents", f"def {name}")
+    source += f"{override} = lambda self: zip(self.items, self.names)\n"
+    _check(_QUERY, source, ())
