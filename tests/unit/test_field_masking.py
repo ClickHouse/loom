@@ -1299,6 +1299,9 @@ KNOWLEDGE_READS_ELSEWHERE = {
     "memory.backlinks",
     "decision.review_queue",
     "search.query",
+    "memory.history",
+    "memory.get",
+    "memory.get_by_id",
 }
 MASKING_OPS = {
     "memory.for_file",
@@ -1312,6 +1315,9 @@ MASKING_OPS = {
     "memory.backlinks",
     "decision.review_queue",
     "search.query",
+    "memory.history",
+    "memory.get",
+    "memory.get_by_id",
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",

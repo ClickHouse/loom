@@ -631,8 +631,9 @@ each quote a correction's citations are served with (cut on both sides), the tit
 description and tags `knowledge.update_metadata` answers with, a draft decision's answer,
 the documents a decision's answers name: those that rest on it (`decision.record`,
 `decision.outcome`, `memory.backlinks`) and the one it was mined from (a search's quote,
-the review queue's item with no turn around a quote of a text that spells a hidden value),
-the title of each document `governance.labelled_list` names (a listed row, a cited item, a
+the source of a decision history and of a proposed revision, the review queue's item with
+no turn around a quote of a revision whose text or turn lines spell a hidden value), the
+title of each document `governance.labelled_list` names (a listed row, a cited item, a
 declared write) and a dry run of `governance.declassify` lists, the knowledge entries of a
 stack (`memory.stack`, and a context pack's), the passages a run's reliance record serves
 (`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own

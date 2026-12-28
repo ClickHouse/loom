@@ -239,7 +239,9 @@ async def test_resting_documents_whose_classes_cannot_be_read_raise_for_the_call
     async def record(_input: Any) -> Any:
         with pytest.raises(field_masking.FieldClassesUnavailable):
             await rd.resting_documents(ORG, NS, [_D])
-        return SimpleNamespace(resting_documents=[])
+        # The answer names both documents: a receipt is written for each one that was noted.
+        named = [SimpleNamespace(namespace=NS, source_uri=uri) for uri in (ONE, TWO)]
+        return SimpleNamespace(resting_documents=named)
 
     await record(receipt_fakes.INPUT)
     await after_write.drain()
