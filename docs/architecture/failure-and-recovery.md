@@ -1801,10 +1801,10 @@ The gate passes on zero violations of these checks:
 - **No resurrected erased row.** Each erasure has a cut: when its request was sent and when
   its completion was observed. No row of its scope holds a write acknowledged before the
   cut, no read that began after completion returns one, and the census of a scope whose
-  writers stopped at the request counts zero once the deliveries drain. In the tables that
-  readers go on writing, the census counts only rows recorded up to the second of the request.
-  An erasure that failed at a step is followed until recovery completes it, and one it
-  abandons is a violation.
+  writers stopped at the request counts zero once the deliveries drain. In the tables whose
+  predicate has a time bound, since readers go on writing them, the census counts only rows
+  recorded up to the second of the request. An erasure that failed at a step is followed
+  until recovery completes it, and one it abandons is a violation.
 - **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
   file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
   replicated deployments, where a skip fails the gate.
