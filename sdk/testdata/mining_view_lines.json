@@ -1,0 +1,371 @@
+[
+  {
+    "case": "on by default for its origin",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "origin_listed",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 3.1,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true
+    },
+    "lines": [
+      "Decision mining: on. On by default: chat sources pass the decision quality check.",
+      "Mines everything",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $3.10",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
+    "case": "off by default for its origin",
+    "view": {
+      "mine_decisions": false,
+      "origin": "document",
+      "default_reason": "origin_not_listed",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 0.0,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true
+    },
+    "lines": [
+      "Decision mining: off. Off by default: document sources are not mined until their decision quality check passes.",
+      "Mines everything",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $0",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
+    "case": "set by an admin while its documents are found",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "set_by_admin",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 3.1,
+      "queued": 0,
+      "pending": 40,
+      "discovering": true,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true
+    },
+    "lines": [
+      "Decision mining: on. Set by an admin.",
+      "Starting: finding the source's documents. Mining starts once all are found, newest first.",
+      "Mines everything",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $3.10",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
+    "case": "a reason an older source never stored",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 3.1,
+      "queued": 0,
+      "pending": 1,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true
+    },
+    "lines": [
+      "Decision mining: on.",
+      "1 document waits to be mined; a thread waits for the quiet period after its last message.",
+      "Mines everything",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $3.10",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
+    "case": "documents waiting and some queued for the next day",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "origin_listed",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 25.0,
+      "queued": 3,
+      "pending": 12,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true
+    },
+    "lines": [
+      "Decision mining: on. On by default: chat sources pass the decision quality check.",
+      "12 documents wait to be mined; a thread waits for the quiet period after its last message.",
+      "Mines everything",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $25",
+      "Queued: 3 documents wait for the next day's budget",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
+    "case": "channels waiting for the mining notice",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "set_by_admin",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 1.5,
+      "queued": 0,
+      "pending": 4,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true,
+      "pending_notice": {
+        "count": 2,
+        "channels": ["C024BE91L", "C0B2E7Q1R"],
+        "notice_sha256": "5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e"
+      }
+    },
+    "lines": [
+      "Decision mining: on. Set by an admin.",
+      "4 documents wait to be mined; a thread waits for the quiet period after its last message.",
+      "Waiting for the mining notice: 2 channels",
+      "Mines everything",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $1.50",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
+    "case": "one channel waiting for the mining notice and nothing else to mine",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "origin_listed",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 0.0,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true,
+      "pending_notice": {
+        "count": 1,
+        "channels": ["C024BE91L"],
+        "notice_sha256": "5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e"
+      }
+    },
+    "lines": [
+      "Decision mining: on. On by default: chat sources pass the decision quality check.",
+      "Waiting for the mining notice: 1 channel",
+      "Mines everything",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $0",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
+    "case": "a selection by name and id with an exclusion",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "origin_listed",
+      "select": [
+        {
+          "field": "channels",
+          "values": [
+            {
+              "id": "C024BE91L",
+              "name": "#design"
+            },
+            {
+              "id": "C0B2E7Q1R",
+              "name": ""
+            }
+          ]
+        },
+        {
+          "field": "projects",
+          "values": [
+            {
+              "id": "Alpha",
+              "name": "Alpha"
+            }
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "facet": "label",
+          "values": ["draft", "wip"]
+        }
+      ],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 3.1,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true
+    },
+    "lines": [
+      "Decision mining: on. On by default: chat sources pass the decision quality check.",
+      "Mines: channels: #design (C024BE91L), C0B2E7Q1R; projects: Alpha; excludes label: draft, wip",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $3.10",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
+    "case": "every container mined with an exclusion",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "origin_listed",
+      "select": [],
+      "exclude": [
+        {
+          "facet": "label",
+          "values": ["draft"]
+        }
+      ],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 3.1,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true
+    },
+    "lines": [
+      "Decision mining: on. On by default: chat sources pass the decision quality check.",
+      "Mines everything; excludes label: draft",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $3.10",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
+    "case": "a set budget and quiet period",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "origin_listed",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 7.5,
+      "daily_budget_default": false,
+      "spent_today_usd": 3.1,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 5400,
+      "quiet_period_default": false
+    },
+    "lines": [
+      "Decision mining: on. On by default: chat sources pass the decision quality check.",
+      "Mines everything",
+      "Daily budget: $7.50",
+      "Spent today (UTC): $3.10",
+      "Quiet period: 1 h 30 min"
+    ]
+  },
+  {
+    "case": "paused by a zero budget with one document queued",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "origin_listed",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 0.0,
+      "daily_budget_default": false,
+      "spent_today_usd": 0.0,
+      "queued": 1,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 0,
+      "quiet_period_default": false
+    },
+    "lines": [
+      "Decision mining: on. On by default: chat sources pass the decision quality check.",
+      "Mines everything",
+      "Paused: the daily budget is $0.",
+      "Queued: 1 document waits for the next day's budget",
+      "Quiet period: none"
+    ]
+  },
+  {
+    "case": "never mined",
+    "view": {
+      "mine_decisions": false,
+      "origin": "chat",
+      "default_reason": "",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 3.1,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true,
+      "not_mined": "Decisions are mined only from a source shown to every reader of its namespace."
+    },
+    "lines": [
+      "Decision mining: not mined. Decisions are mined only from a source shown to every reader of its namespace."
+    ]
+  },
+  {
+    "case": "never mined, a rolling source",
+    "view": {
+      "mine_decisions": false,
+      "origin": "",
+      "default_reason": "",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 0.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 0.0,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 0,
+      "quiet_period_default": true,
+      "not_mined": "A rolling Drive source's copies are derived again within its rolling_days window and a decision would outlive them, so its documents are not mined."
+    },
+    "lines": [
+      "Decision mining: not mined. A rolling Drive source's copies are derived again within its rolling_days window and a decision would outlive them, so its documents are not mined."
+    ]
+  }
+]

@@ -3461,14 +3461,29 @@ type KnowledgeSourceMailboxAttestation = wire.KnowledgeSourceMailboxAttestation
 // KnowledgeSourceMailboxEvidence is a model used by Loom operations.
 type KnowledgeSourceMailboxEvidence = wire.KnowledgeSourceMailboxEvidence
 
+// KnowledgeSourceMiningExcluded is a model used by Loom operations.
+type KnowledgeSourceMiningExcluded = wire.KnowledgeSourceMiningExcluded
+
 // KnowledgeSourceMiningExclusion is a model used by Loom operations.
 type KnowledgeSourceMiningExclusion = wire.KnowledgeSourceMiningExclusion
+
+// KnowledgeSourceMiningNotice is a model used by Loom operations.
+type KnowledgeSourceMiningNotice = wire.KnowledgeSourceMiningNotice
 
 // KnowledgeSourceMiningOptions is a model used by Loom operations.
 type KnowledgeSourceMiningOptions = wire.KnowledgeSourceMiningOptions
 
 // KnowledgeSourceMiningSelect is a model used by Loom operations.
 type KnowledgeSourceMiningSelect = wire.KnowledgeSourceMiningSelect
+
+// KnowledgeSourceMiningSelected is a model used by Loom operations.
+type KnowledgeSourceMiningSelected = wire.KnowledgeSourceMiningSelected
+
+// KnowledgeSourceMiningValue is a model used by Loom operations.
+type KnowledgeSourceMiningValue = wire.KnowledgeSourceMiningValue
+
+// KnowledgeSourceMiningView is a model used by Loom operations.
+type KnowledgeSourceMiningView = wire.KnowledgeSourceMiningView
 
 // KnowledgeSourceMissingScope is a model used by Loom operations.
 type KnowledgeSourceMissingScope = wire.KnowledgeSourceMissingScope
@@ -4663,6 +4678,18 @@ type MemoryProvenanceLink = wire.MemoryProvenanceLink
 
 // MemoryProvenanceOutput is the response from memory.provenance.
 type MemoryProvenanceOutput = wire.MemoryProvenanceOutput
+
+// MemoryPublishDeclineInput is the request to memory.publish_decline.
+type MemoryPublishDeclineInput = wire.MemoryPublishDeclineInput
+
+// MemoryPublishDeclineOutput is the response from memory.publish_decline.
+type MemoryPublishDeclineOutput = wire.MemoryPublishDeclineOutput
+
+// MemoryPublishRequestInput is the request to memory.publish_request.
+type MemoryPublishRequestInput = wire.MemoryPublishRequestInput
+
+// MemoryPublishRequestOutput is the response from memory.publish_request.
+type MemoryPublishRequestOutput = wire.MemoryPublishRequestOutput
 
 // MemoryRead is a model used by Loom operations.
 type MemoryRead = wire.MemoryRead
@@ -6070,6 +6097,12 @@ type PublicGrantOpened = wire.PublicGrantOpened
 
 // PublicGrantPreview is a model used by Loom operations.
 type PublicGrantPreview = wire.PublicGrantPreview
+
+// PublicationRequestRow is a model used by Loom operations.
+type PublicationRequestRow = wire.PublicationRequestRow
+
+// PublicationRequestView is a model used by Loom operations.
+type PublicationRequestView = wire.PublicationRequestView
 
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput
@@ -13529,6 +13562,28 @@ func (s MemoryService) Provenance(ctx context.Context, memoryKey string, opts ..
 	return callOperation[MemoryProvenanceOutput](s.client, ctx, "memory.provenance", in)
 }
 
+// PublishDecline calls memory.publish_decline.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) PublishDecline(ctx context.Context, requestID string, opts ...Option[MemoryPublishDeclineInput]) (*MemoryPublishDeclineOutput, error) {
+	in := applyOptions(opts)
+	in.RequestID = requestID
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryPublishDeclineOutput](s.client, ctx, "memory.publish_decline", in)
+}
+
+// PublishRequest calls memory.publish_request.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) PublishRequest(ctx context.Context, memoryID string, opts ...Option[MemoryPublishRequestInput]) (*MemoryPublishRequestOutput, error) {
+	in := applyOptions(opts)
+	in.MemoryID = memoryID
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryPublishRequestOutput](s.client, ctx, "memory.publish_request", in)
+}
+
 // Recall calls memory.recall.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Recall(ctx context.Context, opts ...Option[MemoryRecallInput]) (*MemoryRecallOutput, error) {
@@ -17034,6 +17089,8 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.proposal_decide":                 {idempotent: true, readOnly: false, replays: true},
 	"memory.proposals":                       {idempotent: true, readOnly: true, replays: true},
 	"memory.provenance":                      {idempotent: true, readOnly: true, replays: true},
+	"memory.publish_decline":                 {idempotent: true, readOnly: false, replays: true},
+	"memory.publish_request":                 {idempotent: true, readOnly: false, replays: true},
 	"memory.recall":                          {idempotent: true, readOnly: true, replays: true},
 	"memory.record.conflicts":                {idempotent: true, readOnly: true, replays: true},
 	"memory.record.history":                  {idempotent: true, readOnly: true, replays: true},
@@ -17370,7 +17427,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.review_brief":                      {{"order", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
-	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"bulk_per_item", "bulk_per_item"}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"recall_per_item", "recall_per_item"}, {"working_for", ""}},
+	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"bulk_per_item", "bulk_per_item"}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"mine_uploads", ""}, {"recall_per_item", "recall_per_item"}, {"working_for", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
@@ -17383,7 +17440,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"grants.create":                          {{"field_classes", ""}},
 	"grants.revoke":                          {{"dry_run", "dry_run"}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}, {"include_per_item", ""}, {"limit", ""}, {"reply_chars", ""}, {"sql", ""}},
-	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"mine_uploads", ""}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_inherited_sha256", ""}, {"if_match_sha256", ""}, {"parent_type", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
 	"namespace.set_inherited_ontology":       {{"if_match_inherited_sha256", ""}, {"audience", "audience"}},
@@ -17431,7 +17488,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.update":                          {{"entity_types", ""}},
 	"memory.update_by_id":                    {{"entity_types", ""}, {"per_item_outcome", ""}, {"disclosure", ""}, {"preview_sha256", ""}, {"dry_run", "dry_run"}},
 	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"per_item_outcome", ""}, {"entries[].entity_types", "types_resolved"}, {"audience", "audience"}, {"contextualize", ""}, {"detect_updates", ""}, {"entries", ""}, {"include_per_item", ""}},
-	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
+	"memory.set_from_messages":               {{"source_class", ""}, {"per_item_outcome", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"ops.capabilities":                       {{"cursor", ""}},
 	"procedure.match":                        {{"page", ""}, {"audience", "audience"}},
@@ -17756,10 +17813,12 @@ var appliedFieldOperations = map[string][]appliedField{
 // Each refusal reason with an error class of its own, by the class's name: an
 // answer whose code is the class's code and whose reason is listed sets Error.Class.
 var reasonClasses = map[string]string{
+	"audience_person_entry":     "LabelRefused",
 	"delegation_required":       "DelegationRequired",
 	"derivation_required":       "LabelRefused",
 	"derivation_unknown":        "LabelRefused",
 	"derived_from_mirror":       "LabelRefused",
+	"disclosure_incomplete":     "LabelRefused",
 	"label_too_wide":            "LabelRefused",
 	"per_item_label_over_limit": "LabelRefused",
 }

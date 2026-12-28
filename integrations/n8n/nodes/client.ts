@@ -18,6 +18,9 @@ export const identityProperties: INodeProperties[] = [
 
 /** The request header that marks a read the client made on its own. */
 const READ_HEADER = "X-Loom-Read";
+/** The nodes' build, `package.json`'s version, which replaces the SDK's own in its header:
+ *  the server serves each request the defaults of the release the nodes were built for. */
+const BUILD_HEADERS = { "X-Loom-SDK": "loom-n8n/0.1.0" };
 
 function trimUserId(value: string): string {
   // Server reads also strip NEL and the four information separators.
@@ -45,6 +48,7 @@ async function identity(context: IExecuteFunctions | ISupplyDataFunctions, item:
     baseUrl: String(credentials.baseUrl),
     apiKey: String(credentials.apiKey),
     logLevel: "off" as const,
+    headers: BUILD_HEADERS,
   };
   return { org, namespace, name, options, userId: userId || undefined };
 }
@@ -60,7 +64,10 @@ export async function memoryClient(context: ISupplyDataFunctions, item: number) 
   return {
     agent: new Agent(org, namespace, name, options),
     // Each request marked as a read the client makes on its own.
-    reader: new Agent(org, namespace, name, { ...options, headers: { [READ_HEADER]: "automatic" } }),
+    reader: new Agent(org, namespace, name, {
+      ...options,
+      headers: { ...options.headers, [READ_HEADER]: "automatic" },
+    }),
     userId,
   };
 }

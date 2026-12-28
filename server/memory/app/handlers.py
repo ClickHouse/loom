@@ -129,7 +129,7 @@ from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.review_policy import holds_fact
-from server.memory.domain.search_types import NotesRead
+from server.memory.domain.search_types import NotesRead, split_chunk_key
 from server.memory.domain.sensitive_retention import lapsed
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -328,21 +328,6 @@ async def nearest_existing_rows(
         for r in found
         if r is not None and (not tags or set(tags) & set(r.tags)) and not value_reads_high(r.value)
     ]
-
-
-def split_chunk_key(memory_key: str) -> tuple[str, int | None]:
-    """`chunk:<session_id>:<chunk_index>` → (session_id, chunk_index); ("", None)
-    when the key is not a chunk id. The session id keeps its own colons."""
-    if not memory_key.startswith("chunk:"):
-        return "", None
-    body = memory_key[len("chunk:") :]
-    session_id, sep, idx_s = body.rpartition(":")
-    if not sep or not session_id:
-        return "", None
-    try:
-        return session_id, int(idx_s)
-    except ValueError:
-        return "", None
 
 
 def chunk_parent_key(memory_key: str) -> str:
@@ -578,11 +563,11 @@ async def _point_lookup(
     (`_fallback_slots`) and the pool each have a slot free, and the lookup stops waiting for
     it once the own row answers; otherwise it is read after a miss.
 
-    `own_kept` (an automatic read's `PerItemScope.own_kept`): when neither read finds a row
-    of the user the get names, the caller's own row of the key under the same agent and
-    session that a write kept for its person, filed under the person's user
-    (`_own_kept_row`). Under the wildcard agent the one read takes it after every row of
-    that user."""
+    `own_kept` (an automatic read's, or an earlier store read's, `PerItemScope.own_kept`;
+    `per_item_scope._reads_back_own_saves`): when neither read finds a row of the user the
+    get names, the caller's own row of the key under the same agent and session that a
+    write kept for its person, filed under the person's user (`_own_kept_row`). Under the
+    wildcard agent the one read takes it after every row of that user."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -1417,8 +1402,9 @@ async def handle_memory_delete(
     # The key's versions under the target and its derived shadow: the caller deletes the
     # one it is served, its own writes included, and the rest but a kept version go with it
     # unannounced. Over the wire, a caller that reads as a person deletes its own kept row
-    # of the key too, which only an automatic read at `true` serves (`_own_kept_row`): the
-    # row is that caller's own write.
+    # of the key too, which only a read that carries `own_kept` serves
+    # (`per_item_scope._reads_back_own_saves`, `_own_kept_row`): the row is that caller's
+    # own write.
     own = writer_actor() or ""
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
         # A strong read: a delete right after a set must not no-op on a replica lag miss.
@@ -2461,8 +2447,10 @@ async def _write_tombstone_row(
     """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace;
     `moved_to` names the row memory.move wrote in its place (`duplicate_of`). `owed`, given
     under Postgres only: the memory.delete_version check whose job the tombstone's commit
-    inserts (`pg_delete_checks.job`)."""
+    inserts (`pg_delete_checks.job`). A kept row's open publication requests close as gone
+    once its tombstone is in (`publish_requests.close_on_removal`)."""
     import server.memory.store as memory_repo
+    from server.memory.app import publish_requests
     from server.observability.otel import traced
 
     now = datetime.now(UTC)
@@ -2487,6 +2475,7 @@ async def _write_tombstone_row(
             refuse_values=refuse_value,
             caused=[] if owed is None else [pg_delete_checks.job(owed)],
         )
+    await publish_requests.close_on_removal(existing)
 
 
 async def _retire_derived(
@@ -3128,7 +3117,7 @@ async def handle_memory_get_by_id(
     time field resolves by the id alone and takes none. Returns found=False if no row
     matches."""
     import server.memory.store as memory_repo
-    from server.memory.app.id_namespace import namespace_for_id, namespace_named
+    from server.memory.app.id_namespace import namespace_for_id, namespace_named, requested_only
 
     instants = past_time.instants_of(
         "memory.get_by_id",
@@ -3144,7 +3133,11 @@ async def handle_memory_get_by_id(
     # Addressed by an org-wide id: the transport had no namespace to bind, so a
     # namespace the caller cannot read is hidden, not refused.
     if in_namespace is None:
-        namespace = await namespace_for_id(input.org, input.memory_id, strong=False)
+        # A row an open publication request lets the caller read is resolved too: the label
+        # scope of the read below serves that version alone.
+        namespace = await namespace_for_id(
+            input.org, input.memory_id, strong=False, via_request=True
+        )
     else:
         namespace = await namespace_named(input.org, in_namespace)
     if namespace is None:
@@ -3156,7 +3149,7 @@ async def handle_memory_get_by_id(
         fresh=True,
         scope=request_scope(),
     )
-    if row is None:
+    if row is None or (in_namespace is None and await requested_only(input.org, namespace, row)):
         return _not_served()
     # A 'high' row past its retention window is never served, as memory.bulk_get leaves it out.
     if lapsed(row.sensitivity, row.expires_at, naive_utc_now()):

@@ -1,11 +1,12 @@
 """Each entry of a bulk memory write labelled on its own (docs/architecture/labels.md).
 
-`memory.bulk_set` and `memory.import` read every key's live versions under the target and
-its derived shadow (`labels.key_pairs`, version and label columns only), then compute
-every entry's label before anything is written, from one read of the request's run
-evidence (`labels.one_call`), the entry's own declarations (`derived_from`,
-`derived_from_run`, `labels`, `derived_from_complete`) and the label of the version it
-replaces when that version is served to the writer. An entry whose label is refused
+`memory.bulk_set`, `memory.import` and a `memory.set_from_messages` write that per-item
+reads attribute read every key's live versions under the target and its derived shadow
+(`labels.key_pairs`, version and label columns only), then compute every entry's label
+before anything is written, from one read of the request's run evidence
+(`labels.one_call`), the entry's own declarations (`derived_from`, `derived_from_run`,
+`labels`, `derived_from_complete`) and the label of the version it replaces when that
+version is served to the writer. An entry whose label is refused
 answers that refusal's reason as its verdict and is not written; the others are. An entry
 whose label names and drops no namespace, over a key with no version in the shadow and
 none hidden from the writer, is written with the rest by the batch path. Every other
@@ -18,7 +19,10 @@ the call's op. The entries of one key are written one after another in request o
 each one past them answers `labelled_entries_over_limit`, and so does every later entry
 of its key. A read that fails refuses the whole call before any write; a 5xx of an entry
 written alone fails the call once the batch and every other key's writes have ended, the
-later entries of its key unwritten, which a retry restates.
+later entries of its key unwritten, which a retry restates. An extraction's entry written
+alone keeps the batch's scope and extracted marks; an extraction no per-item read
+attributes goes whole to the batch path unless a key of it holds a version in the shadow
+or one hidden from the writer.
 """
 
 from __future__ import annotations
@@ -53,17 +57,17 @@ from server.memory.api.models_bulk import (
 )
 from server.memory.api.models_common import ChecksHeld
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
-from server.memory.app import labels, suite_holds
-from server.memory.app.bulk_set import handle_memory_bulk_set, value_updates_enabled
+from server.memory.app import bulk_set, labels, suite_holds
 from server.memory.app.bulk_verdicts import NOT_LANDING
 from server.memory.domain import labels as label_rules
 from server.memory.domain import protection
 from server.memory.domain.labels import LabelSet, Pair, RowLabel
-from server.memory.store import Identity
-from server.memory.store.rows import next_version
+from server.memory.store.rows import identity_of, next_version
 from server.observability.event_args import validation_error_text
+from server.settings import settings
 
 MEMORY_BULK_SET: Final = "memory.bulk_set"
+MEMORY_SET_FROM_MESSAGES: Final = "memory.set_from_messages"
 
 # The verdict of an entry written alone that its write refused, by the refusal's code; any
 # other 4xx answers `WRITE_REFUSED`.
@@ -74,15 +78,19 @@ _VERDICT_OF_CODE: Final[dict[str, str]] = {
     "CHECKS_REQUIRED": CHECKS_REQUIRED,
     "KEY_HOLDS_FACT": REVIEW_REQUIRED,
 }
-# The fields of an entry a write alone stores no column or row for.
-_BATCH_ONLY: Final = (
-    "concepts",
-    "derived",
-    "question_topic",
-    "temporal_anchor",
-    "temporal_confidence",
-    "topics",
-)
+# The fields of an entry a write alone stores no column or row for, each with its default:
+# an entry that leaves one at it loses nothing.
+_BATCH_ONLY: Final[dict[str, Any]] = {
+    name: _BulkSetEntry.model_fields[name].get_default(call_default_factory=True)
+    for name in (
+        "concepts",
+        "derived",
+        "question_topic",
+        "temporal_anchor",
+        "temporal_confidence",
+        "topics",
+    )
+}
 # The fields of the call a labelled entry's write takes as its own.
 _CALL_FIELDS: Final[set[str]] = set(MemorySetInput.model_fields) & (
     set(MemoryBulkSetInput.model_fields) - {"entries"}
@@ -96,17 +104,55 @@ async def handle_memory_bulk_set_op(input: MemoryBulkSetInput) -> MemoryBulkSetO
     return out
 
 
+async def write_extracted(
+    input: MemoryBulkSetInput, *, attributed: bool
+) -> tuple[MemoryBulkSetOutput, frozenset[str]]:
+    """The bulk write of an extraction (`memory.set_from_messages`), and the keys of the
+    rows it stores apart from the target, in its derived shadow. One that per-item reads
+    attribute (`attributed`) has each entry settled by them (`write_labelled`): labelled
+    with their items, kept in their person's own scope or withheld for their writer. So
+    does one with a key whose live version only a write alone handles (`_written_alone`),
+    which the batch path would leave live beside a second version. Any other takes the
+    batch path, which stores none apart."""
+    if attributed:
+        out, found = await write_labelled(input, op=MEMORY_SET_FROM_MESSAGES)
+    else:
+        pairs = await _key_versions(input)
+        if not any(map(_written_alone, pairs.values())):
+            return await bulk_set.handle_memory_bulk_set(input), frozenset()
+        out, found = await write_labelled(input, op=MEMORY_SET_FROM_MESSAGES, pairs=pairs)
+    apart = frozenset(
+        e.memory_key
+        for e, label in zip(input.entries, found, strict=True)
+        if label is not None and label.stored_apart
+    )
+    return out, apart
+
+
+async def _key_versions(input: MemoryBulkSetInput) -> dict[str, Pair[dict[str, Any]]]:
+    """The live versions of an unattributed extraction's keys (`labels.key_pairs`); none
+    for a capture held for review, whose facts wait beside them, and none with auth off,
+    when no read is served the shadow. A queued capture's replay binds no token, so it is
+    served no shadow version: a fact over one is written alone into the target, unlabelled
+    and compared against no hidden version, and its write supersedes that version."""
+    if input._propose or not settings.auth_actually_required():
+        return {}
+    return await labels.key_pairs(identity_of(input), [e.memory_key for e in input.entries])
+
+
 async def write_labelled(
     input: MemoryBulkSetInput,
     *,
     op: str,
     dry_run: bool = False,
     reinforce: bool = True,
+    pairs: Mapping[str, Pair[dict[str, Any]]] | None = None,
     **batch: Any,
 ) -> tuple[MemoryBulkSetOutput, list[LabelSet | None]]:
     """The bulk write of `input` for `op`, each entry labelled first, and each entry's
     label (None for one its label refused). `reinforce`: whether the batch reinforces the
     row that holds a restated or merged fact, and a write alone the row it merges into.
+    `pairs`: the keys' live versions when the caller read them (`labels.key_pairs`).
     `batch`: the other options of the batch path (`handle_memory_bulk_set`) for the
     entries it writes. Every result carries `label_checked` and `input_namespaces`. The
     entries' labels and the settle of each entry written alone over the version it revises
@@ -121,14 +167,8 @@ async def write_labelled(
             dry_run=dry_run,
         )
         keys = [e.memory_key for e in input.entries]
-        identity = Identity(
-            org=input.org,
-            namespace=input.namespace,
-            agent=input.agent,
-            user_id=input.user_id,
-            session_id=input.session_id,
-        )
-        pairs = await labels.key_pairs(identity, keys)
+        if pairs is None:
+            pairs = await labels.key_pairs(identity_of(input), keys)
         found = [
             await labels.entry_label(ctx, _declared(e), replaced=_served(pairs.get(e.memory_key)))
             for e in input.entries
@@ -168,7 +208,7 @@ async def write_labelled(
         for i in plain:  # recorded by the batch's audit row
             input.entries[i]._label = _label(found[i])
         if plain:
-            out = await handle_memory_bulk_set(
+            out = await bulk_set.handle_memory_bulk_set(
                 input.model_copy(update={"entries": [input.entries[i] for i in plain]}),
                 dry_run=dry_run,
                 reinforce=reinforce,
@@ -222,7 +262,7 @@ def _call_options_skipped(input: MemoryBulkSetInput) -> tuple[str, ...]:
     model-written context line, and value-update detection when it is on for the call."""
     on = {
         "contextualize": input.contextualize,
-        "detect_updates": value_updates_enabled(input.detect_updates),
+        "detect_updates": bulk_set.value_updates_enabled(input.detect_updates),
     }
     return tuple(name for name, enabled in on.items() if enabled)
 
@@ -284,6 +324,7 @@ def _alone_body(
     )
     body._grounding, body._evidence = entry.grounding, entry.evidence
     body._label, body._reinforce, body._audited_as = label, reinforce, op
+    body._states_scope, body._extracted = input._states_scope, input._extracted
     return body
 
 
@@ -353,8 +394,8 @@ def _answer_alone(
     as the batch answers an entry: with the version and id the batch would answer
     (`_stored`), listed in `out` where the batch lists its verdict; a 4xx refusal of the
     write, and the one a dry run's pinned rejection stands for, as the batch answers it.
-    Its `next` names the call options (`skipped`) and the entry fields the write alone
-    did not apply."""
+    Its `next` names the call options (`skipped`) and the entry fields, set off their
+    defaults, that the write alone did not apply."""
     if isinstance(done, _BulkSetResult):
         return done
     if isinstance(done, HTTPException | LoomServerError):
@@ -362,7 +403,7 @@ def _answer_alone(
     if done._refusal is not None:
         return _answer_refusal(entry.memory_key, done._refusal, out, label)
     _list(out, entry.memory_key, done)
-    dropped = [*skipped, *(f for f in _BATCH_ONLY if f in entry.model_fields_set)]
+    dropped = [*skipped, *(f for f, unset in _BATCH_ONLY.items() if getattr(entry, f) != unset)]
     note = f"stored alone for its label, without {', '.join(dropped)}" if dropped else ""
     version, memory_id = _stored(done)
     return _BulkSetResult(

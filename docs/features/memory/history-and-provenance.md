@@ -1771,6 +1771,16 @@ operation.
   ([reference](../../reference/operations/governance.md#governancelabelled_list)): in the
   dashboard, Review queue → Labelled outputs; `loom call governance.labelled_list`. Not
   served over MCP: the titles it lists go to a person.
+- `memory.publish_decline`
+  ([reference](../../reference/operations/memory.md#memorypublish_decline)): in the
+  dashboard, Review queue → Labelled outputs → Requests, Decline;
+  `loom call memory.publish_decline`. Not served over MCP: declining is a person's
+  decision.
+- `memory.publish_request`
+  ([reference](../../reference/operations/memory.md#memorypublish_request)): in the
+  dashboard, the memory drawer → Request publication…, which shows who could publish the
+  memory first; `loom call memory.publish_request`. Not served over MCP: who is asked is a
+  person's decision.
 
 ## Limits
 

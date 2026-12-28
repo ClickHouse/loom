@@ -250,7 +250,7 @@ class NextCall(BaseModel):
 
 
 class Applied(BaseModel):
-    """A request option the read served differently from how it was asked."""
+    """A request option served otherwise than asked, or whose default a write took."""
 
     # The input field, or the read parameter derived from the request, that was limited.
     field: str
@@ -260,7 +260,8 @@ class Applied(BaseModel):
     served: Any
     # The setting that bounded it, when one did, by its settings field name.
     setting: str | None = None
-    # Why it was served differently, as a code (`no_query`).
+    # Why it was served differently, as a code (`no_query`); `default` for a default a
+    # write took, whose `requested` equals `served` when the request sent its value.
     reason: str | None = None
     # The `include_per_item` entry's count of what the read left out that the caller may
     # read: 0 when none, None when the count failed; None on every other entry.

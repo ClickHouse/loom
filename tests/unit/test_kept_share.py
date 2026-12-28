@@ -152,6 +152,72 @@ async def test_a_share_stores_the_row_without_its_kept_entry_and_replaces_the_sh
     assert parts == {"withheld": None, "withheld_from_readers": 2}
 
 
+# Fails when a share's dry run stores the label set, replaces the shared version or writes
+# the row's next version, or answers other parts than the share it previews.
+@pytest.mark.parametrize("outside", [2, None], ids=["counted", "uncounted"])
+async def test_a_shares_dry_run_answers_as_the_share_and_stores_nothing(
+    world: World,
+    unwritten: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    outside: int | None,
+) -> None:
+    from server.memory.app import disclose_row, update
+
+    async def revise(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("a share's dry run stored a revision")
+
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    monkeypatch.setattr(update, "_update_live_row", revise)
+    world.outside = outside
+    body = MemoryUpdateByIdInput(
+        org=ORG, memory_id="m-kept", per_item_outcome="labelled", dry_run=True
+    )
+    disclose_row.refuse_without_disclosure(body)
+    out = await update.handle_memory_update_by_id(body)
+    assert (out.updated, out.dry_run, out.new_version) == (False, True, 0)
+    assert out.withheld_from_readers == outside
+    assert (out.withheld is None) == (outside is not None)
+    if out.withheld is not None:
+        assert out.withheld.kept_in is None
+    assert world.judged == [((world.shared_head,), "text")]
+    assert world.recorded == [] and world.superseded == []
+
+
+async def test_a_shares_dry_run_is_refused_as_the_share_is(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dry run runs the share's checks: past `write_label_max_items` it is refused
+    `share_width`, with nothing stored."""
+    monkeypatch.setattr(settings, "write_label_max_items", 1)
+    world.revised = RevisedRow(items=(ITEM, OTHER), kept=True, person=X, home=T)
+    body = MemoryUpdateByIdInput(
+        org=ORG, memory_id="m-kept", per_item_outcome="labelled", dry_run=True
+    )
+    with pytest.raises(PerItemLabelOverLimitError):
+        await share.prepare(body, _row())
+    assert world.recorded == []
+
+
+# Fails when the dry run of a share over a read-only row answers a count the share's write
+# would then refuse.
+async def test_a_shares_dry_run_over_a_locked_row_is_refused_as_its_write_is(
+    world: World, unwritten: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import HTTPException
+
+    from server.memory.app import update
+
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    unwritten["row"] = SimpleNamespace(**vars(_row()), lock_mode="read_only", lock_until=None)
+    body = MemoryUpdateByIdInput(
+        org=ORG, memory_id="m-kept", per_item_outcome="labelled", dry_run=True
+    )
+    with pytest.raises(HTTPException) as raised:
+        await update.handle_memory_update_by_id(body)
+    assert raised.value.status_code == 423
+    assert world.recorded == [] and world.superseded == []
+
+
 @pytest.mark.parametrize("sent", [None, 9000])
 async def test_a_share_keeps_the_rows_cap_unless_it_sends_one(
     world: World, sent: int | None
@@ -388,6 +454,34 @@ async def test_a_person_not_served_their_kept_row_is_answered_as_for_a_missing_r
     person reads no such row by its id now, so no 403 confirms it."""
     world.reads = False
     await share.refuse_unwritten(ORG, "m-kept")
+
+
+async def test_a_share_its_person_cannot_write_and_is_not_served_notes_no_namespace(
+    world: World, unwritten: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a share by id that looked the row's namespace up as a viewer, to refuse
+    the call there, and refused nothing leaves that namespace noted: the call answers as
+    for an id no namespace holds, and its stored answer records no namespace as the
+    row's."""
+    from server.core import request_work
+    from server.memory.app import id_namespace, update
+    from server.operations.base import Role
+
+    async def namespace_for_id(
+        org: str, memory_id: str, role: Role = Role.VIEWER, **kw: Any
+    ) -> str | None:
+        if role is not Role.VIEWER:
+            return None  # the caller writes no namespace that holds the id
+        request_work.note_row_namespace(org, T)
+        return T
+
+    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    world.reads = False
+    request_work.begin()
+    out = await update.handle_memory_update_by_id(_input())
+    assert out.updated is False
+    assert request_work.row_namespace() is None
 
 
 async def test_a_row_kept_in_a_personal_collection_is_refused_without_write_access_too(

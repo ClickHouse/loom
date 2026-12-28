@@ -12,7 +12,10 @@ export interface LoomMemoryServiceOptions {
   topK?: number;
   /** Exclude abstaining and below-floor memory hits. Default true. */
   honourAbstain?: boolean;
-  /** Queue fact extraction rather than wait for it. Default true. */
+  /**
+   * Queue fact extraction rather than wait for it. Default true. A session drawn from
+   * restricted items is extracted in the request whatever this says, so its save waits.
+   */
   defer?: boolean;
 }
 

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 363 tables + 8 views + 29 materialized views.
+-- Counts: 365 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (363)
+-- Tables (365)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -971,7 +971,7 @@ CREATE TABLE IF NOT EXISTS loom.citation_credits
     `session_id` String DEFAULT '-',
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX ts_minmax_idx ts TYPE minmax GRANULARITY 1,
-    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')
+    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -7353,7 +7353,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `assistant_default_namespaces` Array(String) DEFAULT [],
     `decision_categories` Array(String) DEFAULT [],
     `recall_per_item` LowCardinality(String) DEFAULT '',
-    `bulk_per_item` LowCardinality(String) DEFAULT ''
+    `bulk_per_item` LowCardinality(String) DEFAULT '',
+    `mine_uploads` Bool DEFAULT false
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -7817,6 +7818,29 @@ CREATE TABLE IF NOT EXISTS loom.provider_configuration
 ENGINE = ReplacingMergeTree(version)
 ORDER BY config_id
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.publication_requests
+CREATE TABLE IF NOT EXISTS loom.publication_requests
+(
+    `org` LowCardinality(String),
+    `request_id` String,
+    `namespace` String,
+    `memory_id` UUID,
+    `label_set_id` UInt64,
+    `content_sha256` String,
+    `target` String,
+    `requester` String,
+    `holders` Array(String),
+    `state` LowCardinality(String),
+    `opened_at` DateTime64(3),
+    `closed_at` DateTime64(3) DEFAULT toDateTime64(0, 3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX holders_bloom holders TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX memory_bloom memory_id TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, request_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.qa_fail_hours
 CREATE TABLE IF NOT EXISTS loom.qa_fail_hours
@@ -9216,6 +9240,22 @@ ENGINE = ReplacingMergeTree(version)
 PARTITION BY org
 ORDER BY (org, subject)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.vector_access_sets
+CREATE TABLE IF NOT EXISTS loom.vector_access_sets
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `set_id` UInt64,
+    `key_hashes` Array(UInt64),
+    `rows` UInt64 DEFAULT 0,
+    `total` UInt64 DEFAULT 0,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX key_bloom key_hashes TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, set_id)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.vector_centroids
 CREATE TABLE IF NOT EXISTS loom.vector_centroids

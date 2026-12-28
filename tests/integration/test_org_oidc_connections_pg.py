@@ -199,15 +199,15 @@ async def test_reseal_seals_the_secret_again_under_the_new_root(
     monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
     monkeypatch.setattr(settings, "sealing_secret", "replacement-sealing-root-long-enough-0123")
     key = "loom.org_oidc_connections.client_secret_sealed"
-    # `reseal_postgres` answers a count for each `STORED_PG` column: none of the others
-    # holds a value in this database.
-    others = {f"{c.table}.{c.column}": 0 for c in STORED_PG}
-    assert key in others
-    assert await secrets.reseal_postgres(dry_run=False) == ({**others, key: 1}, {})
+    # `reseal_postgres` answers a count for each `STORED_PG` column: no column but this
+    # one holds a value in this database.
+    none_resealed = {f"{c.table}.{c.column}": 0 for c in STORED_PG}
+    assert key in none_resealed
+    assert await secrets.reseal_postgres(dry_run=False) == ({**none_resealed, key: 1}, {})
     monkeypatch.setattr(settings, "sealing_secret_previous", "")
     sealed = await pg.fetchval(
         "SELECT client_secret_sealed FROM loom.org_oidc_connections WHERE org = $1", "acme"
     )
     assert sealed != written.client_secret_sealed
     assert unseal(org_connections.SECRET_PURPOSE, sealed, warn=False) == "s3cret"
-    assert await secrets.reseal_postgres(dry_run=False) == ({**others, key: 0}, {})
+    assert await secrets.reseal_postgres(dry_run=False) == ({**none_resealed, key: 0}, {})

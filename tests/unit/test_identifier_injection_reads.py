@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.memory import store as memory_repo
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl_less_vector_codec
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl, ddl_less_vector_codec
 
 QV = [1.0, 0.0, 0.0]
 
@@ -475,6 +475,148 @@ def test_under_the_postgres_authority_the_parent_read_is_of_the_heads(monkeypatc
         ("chunk:s:2", [], False),
         ("chunk:s:3", [], False),
     ]
+
+
+def _turn(n: int, stored: str, *, written: int = 1, ns: str = "n") -> str:
+    """One version of evidence turn `n`, written at second `written` under the class
+    `stored`."""
+    return (
+        "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, session_id,"
+        " role, content, content_sha256, observed_at, created_at, source_class) VALUES"
+        f" ('00000000-0000-0000-0000-{n:012x}', 'o', '{ns}', 'a', 's', 'user', 'said', '',"
+        f" '2026-01-01 08:00:00', '2026-01-01 00:00:{written:02d}', '{stored}')"
+    )
+
+
+def _copies(
+    index: int, n: int | None, *, key: str = "", ns: str = "n", retired: bool = False
+) -> str:
+    """The link that says chunk `chunk:s:<index>` copies evidence turn `n`, under the
+    parent key `key`; None is the link of a chunk whose turns stored no evidence row, which
+    names no turn. `retired` writes its tombstone, a later version of the same link."""
+    written, tomb = ("00:00:09", "'2026-01-02 00:00:00'") if retired else ("00:00:01", "NULL")
+    turn = "NULL" if n is None else f"'00000000-0000-0000-0000-{n:012x}'"
+    return (
+        "INSERT INTO loom.memory_chunk_sources (org, namespace, session_id, chunk_index,"
+        " content_sha256, memory_key, evidence_id, created_at, tombstoned_at) VALUES"
+        f" ('o', '{ns}', 's', {index}, repeat('a', 64), '{key}',"
+        f" {turn}, '2026-01-01 {written}', {tomb})"
+    )
+
+
+# Chunks `chunk:s:<index>` by the parent key each names: `own` has a live row, `missing`
+# none. Then the turns each copies, and the chunks whose `parent_unattested_external` is
+# true while memory.ask's pool holds `external` rows out.
+_PARENT_OF = ["", "missing", "missing", "own", "", "", "", "", "", ""]
+_COPIED = [
+    _turn(1, "external"),
+    _turn(2, "extracted"),
+    _turn(3, "imported"),
+    # Written twice: the class of the later version is the turn's.
+    _turn(4, "external", written=1),
+    _turn(4, "extracted", written=2),
+    _turn(5, "extracted", written=1),
+    _turn(5, "external", written=2),
+    _turn(6, "external", ns="other"),
+    _copies(0, 1),
+    _copies(1, 2, key="missing"),
+    _copies(1, 3, key="missing"),
+    _copies(2, 2, key="missing"),
+    _copies(2, 1, key="missing"),
+    _copies(3, 1, key="own"),
+    _copies(4, 4),
+    _copies(5, 5),
+    _copies(6, 1),
+    _copies(6, 1, retired=True),
+    _copies(7, 6, ns="other"),
+    _copies(9, None),
+]
+_HELD_BY_TURNS = [0, 2, 5]
+
+
+@pytest.fixture(params=["clickhouse", "postgres"])
+def parents_of_own(request: Any, monkeypatch: Any) -> list[str]:
+    """The live row of the parent key `own`, of Loom's own text, under each authority: the
+    setup statements that store it in ClickHouse, or the head Postgres answers."""
+    if request.param == "clickhouse":
+        return [
+            ddl_less_vector_codec("memory_embeddings"),
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+            "memory_key, memory_type, scope, content_excerpt, embedding, embedding_model, "
+            "embedding_dim, source_class) VALUES ('o', 'n', 'a', 'u', 's', 'own', 'semantic', "
+            "'private', 'v', [0.1, 0.2], 'm', 2, 'extracted')",
+        ]
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    async def parent_heads(*_: Any) -> pg_memory.ParentRead:
+        return pg_memory.ParentRead(
+            {}, {"own": pg_memory.KeyHeads(None, None, ("extracted",), False)}
+        )
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "parent_heads", parent_heads)
+    return []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("held", [True, False], ids=["hold_on", "hold_off"])
+def test_a_chunk_with_no_live_parent_is_held_by_the_turns_it_copies(
+    parents_of_own: list[str], held: bool
+) -> None:
+    """The statements run on the tables, under each authority. While memory.ask's pool
+    holds `external` rows out, a chunk the parent read finds no live row for is held when
+    the evidence row of a turn it copies stores `external` in its latest version: one
+    that names no parent key, and one whose parent key has no row. A chunk whose turns
+    store other classes, whose link to the turn is retired, whose link lies in another
+    namespace, whose link names no turn or that has no link is not: the hold reads a
+    chunk's turns through its links alone. A chunk with a live parent is read by that
+    parent alone, whatever its turns store. With the hold off no chunk is held and the
+    links are not read. Fails when a chunk that copies an `external` turn and has no live
+    parent is not held under the hold."""
+    from server.memory.domain import probation
+
+    ch = RecordedCH(*parents_of_own, ddl("memory_chunk_sources"), ddl("memory_evidence"), *_COPIED)
+    chunks = [
+        {"memory_key": f"chunk:s:{i}", "parent_memory_key": key} for i, key in enumerate(_PARENT_OF)
+    ]
+    with probation.holding_out(held):
+        rows = asyncio.run(memory_repo.with_parent_classes(chunks, org="o", namespace="n", ch=ch))
+    assert [r["parent_classes"] for r in rows] == [
+        ["extracted"] if key == "own" else [] for key in _PARENT_OF
+    ]
+    assert [i for i, r in enumerate(rows) if r["parent_unattested_external"]] == (
+        _HELD_BY_TURNS if held else []
+    )
+    link_reads = [sql for sql, _params, _rows in ch.answers if "memory_chunk_sources" in sql]
+    assert len(link_reads) == int(held)
+    # Every parentless chunk of the set in the one keyed read, and no chunk with a parent.
+    if held:
+        ((_sql, params, _rows),) = [a for a in ch.answers if "memory_chunk_sources" in a[0]]
+        assert sorted(tuple(c) for c in params["chunks"]) == [
+            ("s", i) for i, key in enumerate(_PARENT_OF) if key != "own"
+        ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_key_that_ends_in_no_chunk_index_is_left_out_of_the_copied_turn_read() -> None:
+    """The statement run on the tables. A row an injection read took from `loom.memory`
+    can carry a key that starts with `chunk:` and ends in a number no chunk index holds
+    (the column is a `UInt32`). Such a key names no chunk, so the read of the copied turns
+    binds only the keys that do and classes those. Fails when such a key reaches the
+    statement: it cannot be bound, the read fails and every chunk of the ask is held."""
+    from server.memory.domain import probation
+
+    ch = RecordedCH(
+        ddl("memory_chunk_sources"), ddl("memory_evidence"), _turn(1, "external"), _copies(0, 1)
+    )
+    keys = ["chunk:s:0", "chunk:s:4294967296", "chunk:s:-1"]
+    chunks = [{"memory_key": key, "parent_memory_key": ""} for key in keys]
+    with probation.holding_out(True):
+        rows = asyncio.run(memory_repo.with_parent_classes(chunks, org="o", namespace="n", ch=ch))
+    assert [r["parent_unattested_external"] for r in rows] == [True, False, False]
+    ((_sql, params, _rows),) = ch.answers
+    assert [tuple(c) for c in params["chunks"]] == [("s", 0)]
 
 
 def test_memory_ask_reads_the_parents_of_every_injected_chunk_once(monkeypatch: Any) -> None:

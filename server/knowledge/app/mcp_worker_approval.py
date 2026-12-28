@@ -17,7 +17,7 @@ from server.core.errors import (
     SessionProtectionRequiredError,
     ValidationError,
 )
-from server.knowledge.app import connected_accounts, session_admission
+from server.knowledge.app import connected_accounts, mirror_readiness, session_admission
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 from server.knowledge.store.pg_mcp_worker_enrollment import WriteOrigin
 from server.memory.app.provenance import writer_actor
@@ -100,7 +100,7 @@ async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) 
         or auth.impersonated_by
         or is_answer_token(auth)
         or not settings.auth_actually_required()
-        or not settings.knowledge_mirrored_sources_enabled
+        or not await mirror_readiness.serving()
         or not protected_for(auth)
     ):
         raise WorkerSetupRefused()

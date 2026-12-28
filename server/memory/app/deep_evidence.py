@@ -13,7 +13,8 @@ Shape:
 1. `select_candidates` — one structured LLM call over the numbered, compact
    candidate list returns the indices worth opening (at most
    `max_memories`). An empty or unparseable reply falls back to the top
-   ranked candidates, so the pass always has something to open.
+   ranked candidates, so the pass always has something to open. The excerpt of a
+   candidate copied from outside Loom is fenced as a memory's text is.
 2. `fetch_raw_evidence` — the evidence rows linked to those memory rows, not to every
    row of their keys: scoped rows first (`extracted_from`, `lexical_support`), window
    rows only if nothing scoped exists, bounded per memory and in total by characters so
@@ -23,6 +24,9 @@ Shape:
    tagged with a role of a closed set and labelled with each key the prompt shows its
    memory under so citations keep working, a turn copied from outside Loom fenced as a
    memory's text is.
+
+A key is text its writer chose, and both prompts print it outside every fence, by the
+fence's label rule (`prompt_fence.fence_label`).
 
 Ordinary CH or LLM failures remain best effort. Lost access propagates so the
 caller discards the generated answer. Nothing here writes.
@@ -50,8 +54,14 @@ from server.memory.app.search.named_memories import (
     names_memory,
 )
 from server.memory.domain.probation import turn_is_probationary
-from server.memory.domain.prompt_fence import fence, new_nonce, turn_role
-from server.memory.domain.provenance import copied_of
+from server.memory.domain.prompt_fence import (
+    FENCE_NOTE,
+    fence,
+    new_nonce,
+    printed_key,
+    turn_role,
+)
+from server.memory.domain.provenance import copied_of, hits_copied_class
 from server.memory.domain.search_types import RowKey, hit_row_key
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
@@ -109,14 +119,27 @@ class DeepEvidence:
 
 
 def candidate_lines(memories: list[Any], *, excerpt_chars: int = 200) -> str:
-    """The numbered compact list the selector reads (≈ 60 tokens a line)."""
+    """The numbered compact list the selector reads (≈ 60 tokens a line), each key
+    printed by the fence's label rule (`prompt_fence.printed_key`). The excerpt of a
+    candidate copied from outside Loom
+    (`provenance.hits_copied_class`, which reads a hit that names no class as copied
+    unless its `''` names Loom's own text) is fenced on its line as a memory's text is
+    in the window (`prompt_fence.fence`), the nonce drawn from the list's own excerpts
+    so the same candidates render the same list. A candidate of Loom's own text prints
+    its excerpt as it is."""
 
+    excerpts = [
+        " ".join(str(getattr(m, "content_excerpt", "") or "").split())[:excerpt_chars]
+        for m in memories
+    ]
+    nonce = new_nonce(*excerpts)
     lines: list[str] = []
-    for i, m in enumerate(memories):
+    for i, (m, excerpt) in enumerate(zip(memories, excerpts, strict=True)):
         date = str(getattr(m, "temporal_anchor", "") or getattr(m, "valid_at", "") or "")[:10]
-        key = str(getattr(m, "memory_key", "") or "")
-        excerpt = " ".join(str(getattr(m, "content_excerpt", "") or "").split())
-        lines.append(f"[{i}] {date} {key}: {excerpt[:excerpt_chars]}")
+        key = printed_key(str(getattr(m, "memory_key", "") or ""))
+        if hits_copied_class([m]):
+            excerpt = fence(key, excerpt, nonce).replace("\n", " ")
+        lines.append(f"[{i}] {date} {key}: {excerpt}")
     return "\n".join(lines)
 
 
@@ -156,7 +179,10 @@ async def select_candidates(
     max_memories: int,
     stage: str = "ask_deep_select",
 ) -> tuple[list[Any], bool]:
-    """One LLM call picks the memories to open; falls back to the top ranked.
+    """One LLM call picks the memories to open; falls back to the top ranked. Its
+    instructions say what the fence markers mean (`prompt_fence.FENCE_NOTE`) when a
+    candidate's excerpt is fenced (`candidate_lines`), and are `_SELECT_SYSTEM` alone
+    over candidates of Loom's own text.
 
     Returns ``(picked_memories, fallback_used)``.
     """
@@ -169,9 +195,10 @@ async def select_candidates(
     try:
         from server.observability.genai import llm_stage
 
+        note = f" {FENCE_NOTE}" if hits_copied_class(memories) else ""
         with llm_stage(stage):
             res = await llm.complete(
-                _SELECT_SYSTEM,
+                f"{_SELECT_SYSTEM}{note}",
                 f"Question: {question}\n\nCandidates:\n{candidate_lines(memories)}",
                 max_tokens=llm_max_tokens("ask_deep_select"),
             )
@@ -200,14 +227,23 @@ async def select_candidates(
 # whose newest version the request's label condition admits, since a record can cite a memory
 # its reader may not read, and inside a narrowed read's predicates (`in_scope`). A record that
 # cites a memory need not share its key: `own_key` says whether a hit names the memory by it.
-def _links_sql(by_key: Sequence[MemoryTerm], by_id: Sequence[MemoryTerm], in_scope: str) -> str:
+# `memory_held` says whether the newest version of the link's memory is an `external` row
+# no attestation covers, read from the rows the terms already name: a record's class is its
+# own, not that of the memory it cites or of the writer's row it stands for.
+def _links_sql(
+    by_key: Sequence[MemoryTerm], by_id: Sequence[MemoryTerm], in_scope: str, *, held_out: bool
+) -> str:
+    # Whether a link's memory is held reads every term a second time, so only an ask
+    # whose pool holds rows out reads it.
+    memory_held = links_of([*by_key, *by_id], in_scope, held=True) if held_out else "false"
     return f"""
-        SELECT memory_key, toString(memory_id) AS memory_id, own_key, support_type,
+        SELECT memory_key, toString(memory_id) AS memory_id, own_key, memory_held, support_type,
                char_start, char_end, toString(evidence_id) AS evidence_id
         FROM (
             SELECT memory_key, memory_id, support_type, char_start, char_end, evidence_id,
                    tombstoned_at,
-                   {links_of(by_key, in_scope)} AS own_key
+                   {links_of(by_key, in_scope)} AS own_key,
+                   {memory_held} AS memory_held
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
@@ -267,6 +303,7 @@ def join_links_to_evidence(
                 "memory_key": str(link.get("memory_key") or ""),
                 "memory_id": str(link.get("memory_id") or ""),
                 "own_key": bool(link.get("own_key")),
+                "memory_held": bool(link.get("memory_held")),
                 "support_type": str(link.get("support_type") or ""),
                 "scoped_span": char_end > char_start + 1,
                 "role": str(ev.get("role") or ""),
@@ -300,9 +337,10 @@ def _unheld_rows(
 ) -> list[dict[str, Any]]:
     """The joined `rows` less those whose turn probation holds
     (`probation.turn_is_probationary`): one whose evidence row stores `external`, and one
-    whose row stores no class Loom knows when a hit the turn is shown under names
-    `external`. A key repeats across writers, so such a turn of any row of that key is
-    left out."""
+    whose row stores no class Loom knows when the memory it is linked to is an `external`
+    row no attestation covers (`memory_held`) or a hit the turn is shown under names
+    `external`. A key repeats across writers, so such a turn of any row of a key a hit
+    names `external` is left out."""
     external = {
         str(getattr(h, "memory_key", "") or "")
         for h in hits
@@ -313,7 +351,8 @@ def _unheld_rows(
         for row in rows
         if not turn_is_probationary(
             row["source_class"],
-            behind_external=any(key in external for key in _shown_keys(row, cited)),
+            behind_external=row["memory_held"]
+            or any(key in external for key in _shown_keys(row, cited)),
         )
     ]
 
@@ -363,7 +402,9 @@ async def fetch_raw_evidence(
     by_key, by_id, cited = memory_terms(hits, search_input, linked)
     try:
         held = await label_scope.scope(org, [namespace])
-        links_sql = label_scope.fill(_links_sql(by_key, by_id, in_scope), held, linked)
+        links_sql = label_scope.fill(
+            _links_sql(by_key, by_id, in_scope, held_out=held_out), held, linked
+        )
         links = await client.query_all(links_sql, params=linked)
         ids = sorted({str(r.get("evidence_id") or "") for r in links} - {""})
         evidence = (
@@ -443,7 +484,10 @@ def render_raw_evidence(turns: list[EvidenceTurn]) -> str:
     from outside Loom (`source_class`) is fenced as a memory's text is in the window
     (`prompt_fence.fence`), labelled with the first key it is shown under, the nonce
     drawn from the block's own turns so the same turns render the same block. The role
-    stands outside the fence and is named from a closed set (`prompt_fence.turn_role`)."""
+    and the keys stand outside the fence: the role is named from a closed set
+    (`prompt_fence.turn_role`) and each key prints by the fence's label rule
+    (`prompt_fence.printed_key`), an empty key empty, as the window prints it, so a
+    citation of it names the same row (`result._keys_cited`)."""
 
     if not turns:
         return ""
@@ -455,7 +499,8 @@ def render_raw_evidence(turns: list[EvidenceTurn]) -> str:
         return fence(t.memory_keys[0] if t.memory_keys else "", t.content, nonce)
 
     parts = [
-        f"[{t.observed_at[:10] or 'undated'}] [{'] ['.join(t.memory_keys)}]"
+        f"[{t.observed_at[:10] or 'undated'}]"
+        f" [{'] ['.join(printed_key(k) for k in t.memory_keys)}]"
         f" ({turn_role(t.role)}) {text(t)}"
         for t in turns
     ]

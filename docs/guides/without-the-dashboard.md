@@ -1293,8 +1293,8 @@ decision maker (`--decision-maker`) you give as the decision's new version and c
 it as written; `--clear owner`, `--clear due` or `--clear decision-maker` clears one (a
 field both set and cleared exits 2), and the category and scenario stay. Loom then stops
 changing the decision from its sources: a later change waits as a proposed revision. An
-owner or decision maker given as an email of someone with a Loom account, or as a
-person's address, links the person; other text is kept as a name. The command prints
+owner or decision maker given as an email a Loom account holds verified, or as a person
+address you can read, links the person; other text is kept as a name. The command prints
 each people field it sent as stored, with the address of a linked person you can read.
 `loom review reject`
 marks the decision wrong: it leaves search and is not mined again from its quote; `--reason` is kept on the

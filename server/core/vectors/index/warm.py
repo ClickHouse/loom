@@ -2,9 +2,10 @@
 
 A search reads a namespace's graph only while every replica of LOOM_CH_CLUSTER has loaded
 it since that replica started, and no ops read on that replica has missed the vector
-index cache since; until then the namespace is ranked by its scan and named `cold`
-(`vector_index_read.plan`). Loom's client cannot choose the replica a statement runs on,
-so the gate is every replica or none.
+index cache since; until then a document namespace reads its fallback
+(`methods.fallback_of`), a namespace of any other class its scan, and the search names it
+`cold` (`vector_index_read.plan`). Loom's client cannot choose the replica a statement
+runs on, so the gate is every replica or none.
 
 The build pass warms each graph a search may read on every replica: one candidate read
 sent to each replica (`clusterAllReplicas`), which loads the namespace's graphs into that

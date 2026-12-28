@@ -1793,6 +1793,83 @@ PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/b
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact --namespace beir-scifact --phase search --param search_mode=hybrid --param lexical_weight=0.5 --out scifact_0.5.json
 ```
 
+### Document search at a 1,024-dimension prefix
+
+`bench/beir_knowledge.py --prefix-dims` asks whether document vectors cut to the first
+1,024 of `text-embedding-3-large`'s 3,072 dimensions, and renormalised, rank documents as
+well as the full vectors. It runs on five public BEIR sets with all their judged test
+queries: SciFact, NFCorpus, ArguAna, FiQA and SCIDOCS. Each passage is one document, cut
+into the windows a write cuts plain text into, with its title heading each window's
+embedded text. Each window and each query is embedded once at 3,072 dimensions. Each
+query then ranks every window by an exact cosine scan at three widths: the full vectors,
+and their first 1,536 and 1,024 coordinates renormalised. A document scores once, at its
+first window's rank among the first 100. The arms share the windows, the vectors and the
+scan, and nothing else ranks: no lexical leg, reranker or approximate index. There is no
+reader or judge: nDCG@10 is computed against each set's graded judgements.
+
+Each delta is the prefix minus the full width in points of nDCG@10, with its 95% paired
+bootstrap interval (each query its own cluster, 10,000 resamples, seed 7):
+
+| Set      | Queries | Windows | nDCG@10 at 3,072 | At 1,536 | 1,536 minus 3,072      | At 1,024 | 1,024 minus 3,072      |
+| -------- | ------: | ------: | ---------------: | -------: | ---------------------- | -------: | ---------------------- |
+| SciFact  |     300 |   7,335 |            0.776 |    0.771 | -0.50 (-1.20 to +0.16) |    0.768 | -0.89 (-1.80 to +0.00) |
+| NFCorpus |     323 |   5,578 |            0.422 |    0.418 | -0.36 (-0.77 to +0.05) |    0.412 | -1.04 (-1.60 to -0.52) |
+| ArguAna  |   1,406 |   9,875 |            0.597 |    0.593 | -0.39 (-0.77 to -0.03) |    0.590 | -0.75 (-1.26 to -0.26) |
+| FiQA     |     648 |  64,929 |            0.541 |    0.536 | -0.51 (-1.12 to +0.06) |    0.529 | -1.25 (-1.93 to -0.59) |
+| SCIDOCS  |   1,000 |  30,737 |            0.234 |    0.231 | -0.23 (-0.45 to -0.00) |    0.230 | -0.39 (-0.70 to -0.09) |
+
+Both prefixes pass on every set by the rule a ranking default ships on
+([the verdict](./methodology.md#the-verdict)): with at least 300 queries, the lower bound
+is above -3 points. The prefix still costs something. At 1,024 dimensions every set scores
+below the full width, by 0.39 to 1.25 points, and on four of the five the interval
+excludes zero. At 1,536 the loss is 0.23 to 0.51 points.
+
+Recall of the relevant documents in the first 10 and the first 100 moves less:
+
+| Set      | Recall@10 at 3,072 | At 1,536 | At 1,024 | Recall@100 at 3,072 | At 1,536 | At 1,024 |
+| -------- | -----------------: | -------: | -------: | ------------------: | -------: | -------: |
+| SciFact  |              0.891 |    0.894 |    0.890 |               0.973 |    0.977 |    0.970 |
+| NFCorpus |              0.210 |    0.206 |    0.203 |               0.361 |    0.358 |    0.354 |
+| ArguAna  |              0.889 |    0.887 |    0.884 |               0.996 |    0.994 |    0.994 |
+| FiQA     |              0.624 |    0.617 |    0.609 |               0.837 |    0.833 |    0.837 |
+| SCIDOCS  |              0.247 |    0.245 |    0.244 |               0.497 |    0.492 |    0.488 |
+
+**The treatment ran.** Each report names its width in `params` (`dims`), and the reports
+of one set hold one `instrument`: the model, its full width, the corpus, query and
+judgement digests and the window count. `bench/retrieval_gate.py` refuses a pair that
+differs in anything else. The prefix is cut by the same rule as the server's
+`prefix:<dims>:<model>` embedder, which `tests/unit/test_bench_prefix_dims.py` checks.
+The 3,072 report is the same file for both prefixes: the 1,536 run read the vectors the
+first run kept and embedded nothing.
+
+**What the result does not show.**
+
+- Loom's search ranks with more than this scan: hybrid search fuses a lexical leg, and an
+  approximate index adds a recall loss of its own. The run measures the width alone.
+- It measures one model, trained so that a prefix of its vector is itself an embedding.
+  Another model needs its own run.
+- The vectors are float32 at every width. A quantized vector is a separate measurement.
+- Retrieval is scored, not answers: no reader reads the windows.
+- The sets are public, and the model may have seen their text. Both arms share that.
+
+**Cost.** The run embedded 21,854,392 tokens, by the provider's count in its answers:
+$2.84 at Loom's price for this model ($0.13 a million tokens). The 1,536 arms embedded
+nothing.
+
+**Artifacts and reproduction.** `bench/results/prefix_dims_<set>.3072.json`,
+`prefix_dims_<set>.1536.json` and `prefix_dims_<set>.1024.json` for each of the five
+sets are the reports the harness writes with `--out`, unchanged. The gate reads two of
+them and asks no server or provider:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py bench/results/prefix_dims_scifact.3072.json bench/results/prefix_dims_scifact.1024.json --arm-field dims
+```
+
+`tests/unit/test_bench_prefix_dims.py` fails when a count, mean or delta in these tables
+is not what the reports give, or when the gate's verdict or interval at 1,024 dimensions
+on SciFact or NFCorpus is not the one shown. The [run commands](./running.md#vector-width)
+are in the running page.
+
 ### Memory at scale
 
 `bench/scale_load.py` loads synthetic memories straight into the stores and then runs the

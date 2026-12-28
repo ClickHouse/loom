@@ -1107,6 +1107,21 @@ _WORKERS: tuple[_Worker, ...] = (
         600,
         behind_interval="knowledge_document_purge_behind_interval_seconds",
     ),
+    # Recounts the term counts of each content namespace marked after a retried or lost
+    # count write, from the postings of its live versions (Postgres authority: content
+    # shards). Its first pass runs at start; a pass runs up to its own setting, which leaves
+    # room for the settle wait after the reads (at most 600 s). A pass that runs out of
+    # time in a namespace's first walk is followed by the next after the behind interval.
+    _Worker(
+        "content_recount",
+        "server.knowledge.workers.content_recount",
+        None,
+        "knowledge_content_recount_interval_seconds",
+        runs_under="postgres",
+        first_pass_due="first_pass_due",
+        behind_interval="knowledge_content_recount_behind_interval_seconds",
+        max_pass_setting="knowledge_content_recount_pass_seconds",
+    ),
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
     # released legal hold let go: per namespace a page of the deferred deletions no hold
@@ -1147,9 +1162,9 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`, then clusters and checks the coded copy of each whose method is
-    # `ivf`, then counts every namespace's copy once a day, then splits the oversized
-    # clusters of each clustered copy and assigns its rows of no cluster, counting each
-    # hourly.
+    # `ivf`, then splits the oversized clusters of each clustered copy and assigns its
+    # rows of no cluster, counting each hourly, then counts every namespace's copy once a
+    # day.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
@@ -1184,9 +1199,10 @@ _WORKERS: tuple[_Worker, ...] = (
         # the read of every namespace, the budget, and the last batch's count and fill
         max_pass_attr="MAX_PASS_SECONDS",
     ),
-    # Builds, verifies and drops the memory vector index and the memory chunk index of
-    # each namespace whose method is `hnsw`; two reads of the state table, one for each
-    # index, when there is none.
+    # Builds, verifies and drops the memory vector index of each memory scope whose own
+    # method, or with none the namespace's, is `hnsw`, and the memory chunk index of each
+    # namespace with such a scope; two reads of the state table, one for each index, when
+    # there is none.
     _Worker(
         "memory_vector_index",
         "server.memory.workers.vector_index",
@@ -1672,6 +1688,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "knowledge_transcribe": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
         "server.knowledge.app.ingest_jobs.offered",
+    ),
+    "content_recount": _picks(
+        "server.knowledge.app.content_recount.recount",
+        "server.knowledge.app.content_recount._marked",
     ),
     "projection_repair": _picks(
         (

@@ -21,7 +21,7 @@ Each read channel records whether the notice its members were last told named de
 mining (`mining_notice`). Turning a source's mining on leaves every read channel whose
 notice did not name it read and unmined until an admin confirms, the same way, a notice
 that names it (`mining_pending_notice`); its documents wait in the decision mining
-worker (`slack.mining_hold`).
+worker (`mining.notice_hold`).
 
 A source of private channels (`private_channels`, behind
 `knowledge_slack_private_channels_enabled`) goes only to a restricted namespace, never
@@ -209,32 +209,27 @@ async def require_attested(
     backfill_days: int,
     items: list[dict[str, Any]],
     *,
+    mining: bool,
     retention_days: int = 0,
 ) -> None:
     """A slack add that writes a channel item needs `members_notified`: BAD_CONFIG
-    `members_not_notified` with the notice to post, before any Slack request. A dry run
-    passes: it answers the notice itself. A follow item reads nothing before each
-    channel's notice is confirmed, so it asks none. Another kind takes no attestation."""
+    `members_not_notified` with the notice to post, naming decision mining when the new
+    source mines (`mining`), before any Slack request. A dry run passes: it answers the
+    notice itself. A follow item reads nothing before each channel's notice is confirmed,
+    so it asks none. Another kind takes no attestation."""
     if kind != "slack" or input.dry_run or input.members_notified or not channel_items(items):
         return
     notice = await notice_for(
         input.org,
         input.namespace,
         backfill_days=backfill_days,
-        mining=add_mining(input),
+        mining=mining,
         retention_days=retention_days,
         audience=audience_of(source_ops.sent_options(input.kind_options)),
     )
     raise source_notices.notice_required(
         notice, message=MEMBERS_NOT_NOTIFIED, reason="members_not_notified"
     )
-
-
-def add_mining(input: KnowledgeSourceAddInput) -> bool:
-    """Whether a slack add's notice names decision mining: the switch as sent, and never
-    for member access, which keeps the copies in the mirror, where nothing is mined."""
-    audience = audience_of(source_ops.sent_options(input.kind_options))
-    return input.mine_decisions and audience != "members"
 
 
 def audience_of(options: Mapping[str, Any]) -> str:
@@ -842,26 +837,6 @@ def mining_waiting(src: KnowledgeSource, detail: dict[str, Any]) -> dict[str, Mi
         if own and slack_domain.waits_for_mining_notice(entry, confirmed_at=at):
             waiting[cid] = MiningWait(slack_domain.mining_since(entry, on_at), entry["name"])
     return waiting
-
-
-async def copy_mining_hold(
-    org: str, namespace: str, source_uri: str, metadata: Mapping[str, Any]
-) -> slack_domain.MiningHold:
-    """Why a Slack copy in `namespace` is not mined now (`slack_domain.mining_hold_of`),
-    from the follow members of the sync state of the source its `source_name` names there
-    (`follow_states`), an entry an older build wrote read by that source's own mining:
-    `notice` while its channel's members were not told that a model reads it, `no_entry`
-    when no such Slack source records an entry for its channel. '' for a document of
-    another address. A failed read raises."""
-    channel = slack_domain.channel_of(source_uri)
-    if not channel:
-        return ""
-    name = str(metadata.get("source_name") or "")
-    src = await store.get_source(org, namespace, name) if name else None
-    if src is None or src.kind != "slack":
-        return "no_entry"
-    detail = (await follow_states(org, namespace, [src])).get(src.source_id, {})
-    return slack_domain.mining_hold_of(detail, source_mines=served_mines(src))(channel)
 
 
 def _awaiting_step(entry: dict[str, Any], add_the_app: str) -> str:
@@ -1897,13 +1872,11 @@ __all__ = [
     "WAITS_FOR_A_PLACE",
     "MiningWait",
     "add_answer",
-    "add_mining",
     "audience_of",
     "channels_answer",
     "check_summary",
     "config_copy",
     "config_of",
-    "copy_mining_hold",
     "follow_answer",
     "follow_notice",
     "follow_notice_sha256",

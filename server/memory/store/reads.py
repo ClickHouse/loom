@@ -190,7 +190,8 @@ async def get_by_key(
     write path that reads the row it replaces passes `WHOLE_NAMESPACE`.
 
     `own_kept`: the caller's own kept rows of the namespace's derived shadow, read under
-    any user beside the identity's (`user_sql`), for an automatic read of the key. With
+    any user beside the identity's (`user_sql`), for an automatic read of the key, or an
+    earlier store read of it (`per_item_scope._reads_back_own_saves`). With
     `own_kept_only` the read takes those rows alone (`own_kept_sql`), under the agent and
     session it reads: the caller's own kept row of the key, whatever row the identity's
     user holds; None where the request reads no kept row (`own_kept_read`).
@@ -614,14 +615,16 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
     the names are every target's shadow too, and each head carries its label columns and
     its writer, which the own-writer clause tests (`label_scope.admits`); a scope with
     sets read on the reader's own rows (`LabelScope.own_only`) has each head carry its
-    writer too, which that term tests.
+    writer too, which that term tests, and one with requested rows (`LabelScope.requested`)
+    its content hash, which with its id and label set names the version a request admits.
 
     Judged per key: a namespace restored into itself under another agent holds an id
     under two keys, one deleted leaves the other live, and a restore over a key replaces
     its id without a delete. An alias named as its column would shadow the column the
     expression reads, and argMax skips a null argument, so the nullable time is read
-    through a tuple; the label columns keep their names, since no other expression reads
-    them. The answer is bounded by the ids asked and the keys that hold them."""
+    through a tuple; the label columns, the writer and the content hash keep their names,
+    since no other expression reads them. The answer is bounded by the ids asked and the
+    keys that hold them."""
     names = (
         ""
         if label.targets is None
@@ -634,6 +637,8 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
         columns = f", {label_scope.newest_label()}, {entries}"
     if own_actor or label.own_only:
         columns += ", argMax(actor, version) AS actor"
+    if label.requested:
+        columns += ", argMax(content_sha256, version) AS content_sha256"
     return f"""
         SELECT namespace,
                toString(argMax(memory_id, version)) AS id,
@@ -711,6 +716,7 @@ async def live_heads(
             label_set_id=int(r.get("label_set_id") or 0),
             actor=str(r.get("actor") or ""),
             input_namespaces=tuple(r.get("input_namespaces") or ()),
+            content_sha256=hash_text(r.get("content_sha256")),
         )
         for r in rows
     ]

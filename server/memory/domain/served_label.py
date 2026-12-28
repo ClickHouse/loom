@@ -25,6 +25,7 @@ from server.memory.domain import decision_statement, memory_stage, record_kinds
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.event_refs import EventFlag, phrase
 from server.memory.domain.excerpt import readable_excerpt
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
 from server.settings import settings
 
 UNDECIDED_PART: Final = "undecided: put forward, never decided"
@@ -172,7 +173,9 @@ def label(
 def unconfirmed_of(hit: Mapping[str, Any] | Any) -> str:
     """The origin of a served decision (a model or its dump) mined from a discussion that
     no person confirmed (`review_state.unconfirmed_kind` of its `origin` and
-    `confirmation`), else ""."""
+    `confirmation`), else "". An unconfirmed decision mined from a document prints no such
+    word, since the legend's sentence is about a discussion: its `use_guidance` reason
+    alone says it is a lead."""
     # Imported here: review_state imports the erasure scopes, which import this module.
     from server.memory.domain.review_state import unconfirmed_kind
 
@@ -181,7 +184,8 @@ def unconfirmed_of(hit: Mapping[str, Any] | Any) -> str:
 
     confirmation = get(hit, "confirmation")
     state = get(confirmation, "state") if confirmation is not None else ""
-    return unconfirmed_kind(str(get(hit, "origin") or ""), str(state or ""))
+    kind = unconfirmed_kind(str(get(hit, "origin") or ""), str(state or ""))
+    return kind if kind in DISCUSSION_ORIGINS else ""
 
 
 def line_label(

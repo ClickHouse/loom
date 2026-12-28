@@ -346,6 +346,29 @@ async def test_an_indexed_read_stops_while_mirrored_sources_are_off(
     assert crawl_world.provider_calls == []
 
 
+async def test_an_indexed_read_waits_while_mirror_readiness_is_not_green(
+    crawl_world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the switch on and readiness not green the crawl's authority still holds: its
+    shape raises the wait (`crawl_authority.NotServing`) that a sync turn and a media job
+    wait on, which a reader answers as the refused authority it also is; with the switch
+    off it is the refusal alone."""
+    from server.knowledge.app import mirror_readiness
+
+    source = crawl_world.source
+    assert source is not None
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), False))
+    with pytest.raises(CredentialRefused, match="^crawl source unavailable$") as waited:
+        await crawl_authority.validate_indexed(source)
+    assert isinstance(waited.value, mirror_readiness.NotServing)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    with pytest.raises(CredentialRefused) as refused:
+        await crawl_authority.validate_indexed(source)
+    assert not isinstance(refused.value, mirror_readiness.NotServing)
+    assert crawl_world.provider_calls == []
+
+
 async def test_an_org_the_registry_refuses_makes_zero_provider_calls(
     crawl_world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

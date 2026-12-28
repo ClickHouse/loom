@@ -3,7 +3,8 @@ the rows it keeps (LangGraph's store, the OpenAI Agents session, Strands' memory
 database, Haystack's document store and `loom.Session`) is a read the client makes on its own
 (`Agent.automatic_read`), but for Haystack's get of a document by its URI. It sends the client's `automatic_per_item` as `include_per_item` and
 `X-Loom-Read: automatic`, and a save the answer kept where the store does not read it back
-warns with `LoomKeptWriteWarning`.
+warns with `LoomKeptWriteWarning`. The OpenAI Agents session saves with
+`memory.append_batch`, which keeps no entry, so it warns of none.
 
 The scan reads every function of every integration module and of `loom.session`, the
 module-level helpers a store calls included: a read of its own scope through a typed client
@@ -63,6 +64,8 @@ STORES: list[tuple[str, str, frozenset[str]]] = [
     ),
     ("sdk/python/loom/session.py", "Session", frozenset({"context.pack", "conversation.get"})),
 ]
+# The stores that save with `memory.append_batch`, which keeps no entry: nothing to warn of.
+APPENDS = frozenset({"LoomSession"})
 
 # The functions that read their own scope unmarked, and why: the reads a model or a person
 # chooses, which read as deliberate reads do, and Haystack's get of a document by its URI.
@@ -144,7 +147,10 @@ def test_every_store_warns_of_a_save_it_does_not_read_back(
         for node in ast.walk(fn)
         if isinstance(node, ast.Call)
     }
-    assert "warn_kept" in calls, f"{cls} does not warn of a save it does not read back"
+    if cls in APPENDS:
+        assert "warn_kept" not in calls, f"{cls} warns of a save Loom never keeps"
+    else:
+        assert "warn_kept" in calls, f"{cls} does not warn of a save it does not read back"
 
 
 def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
@@ -500,7 +506,25 @@ def _withheld(namespace: str = "personal", user_id: str = "alice", **more: Any) 
 def test_kept_elsewhere_names_each_row_kept_where_the_store_does_not_read(
     answer: dict[str, Any], user_id: str | None, count: int
 ) -> None:
-    assert len(per_item.kept_elsewhere(answer, "support", user_id)) == count
+    assert len(per_item.kept_elsewhere(answer, "support", "own", user_id)) == count
+    assert len(per_item.kept_elsewhere(answer, "support", True, user_id)) == count
+
+
+@pytest.mark.parametrize(
+    ("answer", "count"),
+    [
+        ({"withheld": _withheld()}, 1),
+        ({"withheld": _withheld("support", "alice")}, 1),
+        ({"written": [{"withheld": _withheld("support")}, {}, {"withheld": _withheld()}]}, 2),
+        ({}, 0),
+        ({"withheld": {"reason": "x"}}, 0),
+    ],
+)
+def test_at_false_kept_elsewhere_names_every_kept_row(answer: dict[str, Any], count: int) -> None:
+    """A kept row carries the items it was drawn from, and no read at `False` serves one,
+    under any user."""
+    assert len(per_item.kept_elsewhere(answer, "support", False, "alice")) == count
+    assert len(per_item.kept_elsewhere(answer, "support", False)) == count
 
 
 def test_the_message_names_the_rows_where_they_are_kept_and_the_ways_forward() -> None:
@@ -539,7 +563,8 @@ def _kept_saves(
     one: dict[str, Any],
     many: dict[str, Any],
     user_id: str | None = None,
-    setting: per_item.AutomaticPerItem = "own",
+    *,
+    setting: per_item.AutomaticPerItem,
 ) -> list[str]:
     """The stores that warn of a kept save when each write of one row (a LangGraph put, a
     Strands add) answers `one` and a session's flush answers `many`, the session scoped to
@@ -564,40 +589,35 @@ def _kept_saves(
     return [message.split(":")[0] for message in found]
 
 
-def test_a_save_kept_where_the_store_does_not_read_warns() -> None:
+@pytest.mark.parametrize("setting", ["own", True])
+def test_a_save_kept_where_the_store_does_not_read_warns(
+    setting: per_item.AutomaticPerItem,
+) -> None:
     one = {"withheld": _withheld()}
     many = {"written": [{"memory_key": "k"}, {"memory_key": "k2", "withheld": _withheld()}]}
-    assert _kept_saves(one, {}) == ["LoomStore", "LoomMemoryStore"]
-    assert _kept_saves({}, many) == ["Session"]
-    # Kept in the namespace under a person's user: below `True` the LangGraph store, which
-    # reads its rows under no user, does not read it back; a search and a session that names
-    # no user do.
+    assert _kept_saves(one, {}, setting=setting) == ["LoomStore", "LoomMemoryStore"]
+    assert _kept_saves({}, many, setting=setting) == ["Session"]
+    # Kept in the namespace under a person's user: the LangGraph store's reads, made on the
+    # client's own, serve the token's own kept rows whatever user they name, and a search
+    # and a session that name no user read every user's.
     person = {"withheld": _withheld("support", "alice@example.com")}
-    assert _kept_saves(person, {"written": [person]}) == ["LoomStore"]
-    # Kept where the store reads back, no store warns.
-    here = {"withheld": _withheld("support", "-")}
-    assert _kept_saves(here, {"written": [here]}) == []
+    assert _kept_saves(person, {"written": [person]}, setting=setting) == []
     # A session that names a user: `resume()`'s pack reads its flush's memories under that
     # user alone. `-` names none.
-    assert _kept_saves(person, {"written": [person]}, "alice") == ["LoomStore", "Session"]
+    assert _kept_saves(person, {"written": [person]}, "alice", setting=setting) == ["Session"]
     alice = {"withheld": _withheld("support", "alice")}
-    assert _kept_saves(alice, {"written": [alice]}, "alice") == ["LoomStore"]
-    assert _kept_saves(person, {"written": [person]}, "-") == ["LoomStore"]
+    assert _kept_saves(alice, {"written": [alice]}, "alice", setting=setting) == []
+    assert _kept_saves(person, {"written": [person]}, "-", setting=setting) == []
 
 
-def test_at_true_the_langgraph_store_reads_back_a_save_kept_under_any_user() -> None:
-    """Its reads, made on the client's own, serve the token's own kept rows of the namespace
-    whatever user they name; a save kept in another namespace still warns."""
-    one = {"withheld": _withheld()}
-    assert _kept_saves(one, {}, setting=True) == ["LoomStore", "LoomMemoryStore"]
-    person = {"withheld": _withheld("support", "alice@example.com")}
-    assert _kept_saves(person, {"written": [person]}, setting=True) == []
-    assert _kept_saves(person, {"written": [person]}, "alice", setting=True) == ["Session"]
-
-
-def test_a_store_that_reads_back_by_key_or_list_names_its_user_below_true_alone() -> None:
-    settings: list[per_item.AutomaticPerItem] = ["own", False, True]
-    assert [per_item.read_back_user(s, "alice") for s in settings] == ["alice", "alice", None]
+def test_at_false_every_store_warns_of_each_kept_save() -> None:
+    """A kept row carries the items it was drawn from, and no read at `False` serves one,
+    whatever namespace and user it is kept under and the store reads."""
+    every = ["LoomStore", "LoomMemoryStore", "Session"]
+    for namespace, user in [("personal", "alice"), ("support", "alice"), ("support", "-")]:
+        kept = {"withheld": _withheld(namespace, user)}
+        assert _kept_saves(kept, {"written": [kept]}, setting=False) == every
+        assert _kept_saves(kept, {"written": [kept]}, user, setting=False) == every
 
 
 def test_a_kept_warning_names_the_first_line_outside_the_sdk() -> None:

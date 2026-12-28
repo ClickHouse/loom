@@ -181,6 +181,7 @@ async def test_pipeline_records_a_time_per_step(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_bulk_write_step_carries_bulk_phases_onto_the_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -297,6 +298,7 @@ async def test_the_map_leg_maps_only_the_names_of_entries_that_landed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_refused_entry_is_not_written_but_its_keys_written_twin_is(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -324,6 +326,7 @@ async def test_a_refused_entry_is_not_written_but_its_keys_written_twin_is(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_pinned_or_locked_refusal_is_not_written_but_a_restatement_is(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

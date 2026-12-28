@@ -12,8 +12,13 @@ from typing import Any
 
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
+from server.core.naming import shadow_of
 from server.memory.app.chunk_projection import message_index_to_evidence_id
-from server.memory.app.projection_errors import messages_source_resource_id
+from server.memory.app.projection_errors import (
+    messages_source_resource_id,
+    record_input_projection_failure,
+)
+from server.memory.app.projection_failures import BELIEF_SOURCES_APART
 from server.memory.domain.provenance import repo_from_tags, source_class_for
 
 log = logging.getLogger(__name__)
@@ -151,6 +156,7 @@ async def _link_written_memories_to_evidence(
     evidence_refs_by_memory_key: dict[str, list[tuple[str, int, int]]] | None = None,
     evidence_scope_by_memory_key: dict[str, str] | None = None,
     known_links: Sequence[tuple[str, str]] = (),
+    apart_links: Sequence[tuple[str, str, str]] = (),
 ) -> int:
     """Best-effort source links from written memories to evidence rows.
 
@@ -162,14 +168,78 @@ async def _link_written_memories_to_evidence(
 
     ``known_links`` are ``(memory_key, memory_id)`` pairs linked as they are: the
     memories this request adopted, which belong to another session, so the
-    identity-scoped read below cannot find them.
+    identity-scoped read below cannot find them. ``apart_links`` are the
+    ``(memory_key, memory_id, user_id)`` of the rows stored apart for their label
+    (`_link_apart`).
     """
 
-    if not (memory_keys or known_links) or not evidence_ids:
+    if not (memory_keys or known_links or apart_links) or not evidence_ids:
         return 0
     ch = get_client()
+    scoped: dict[str, Any] = {
+        "evidence_ids_by_memory_key": evidence_ids_by_memory_key,
+        "evidence_refs_by_memory_key": evidence_refs_by_memory_key,
+        "evidence_scope_by_memory_key": evidence_scope_by_memory_key,
+    }
+    # First: a failed link of a row stored apart is recorded here, and the call goes on.
+    linked = await _link_apart(ch, input, apart_links, evidence_ids, scoped)
     links = await _written_links(ch, input, memory_keys) if memory_keys else []
-    links += known_links
+    if pairs := [*links, *known_links]:
+        linked += await _link_pairs(ch, input.org, input.namespace, pairs, evidence_ids, **scoped)
+    return linked
+
+
+async def _link_apart(
+    ch: Any,
+    input: Any,
+    apart_links: Sequence[tuple[str, str, str]],
+    evidence_ids: list[str],
+    scoped: dict[str, Any],
+) -> int:
+    """The links of the rows stored apart for their label, `(memory_key, memory_id,
+    user_id)`, keyed under the target's derived shadow (`labels.store_namespace`), as a user
+    erasure, its census and search key a row's links by the namespace the row is in. A
+    failed write is recorded for the repair loop (`BELIEF_SOURCES_APART`) under that shadow
+    and under each user the rows are stored under, naming their ids: a retry links those
+    rows alone, not another user's row of the same key, and that user's erasure finds the
+    record."""
+    if not apart_links:
+        return 0
+    shadow = shadow_of(input.namespace)
+    try:
+        pairs = [(key, memory_id) for key, memory_id, _ in apart_links]
+        return await _link_pairs(ch, input.org, shadow, pairs, evidence_ids, **scoped)
+    except Exception as e:  # noqa: BLE001 — a projection; the write stands
+        log.warning("memory_belief_sources link of rows stored apart failed (non-fatal): %s", e)
+        by_user: dict[str, list[tuple[str, str]]] = {}
+        for key, memory_id, user_id in apart_links:
+            by_user.setdefault(user_id, []).append((key, memory_id))
+        for user_id, rows in by_user.items():
+            await record_input_projection_failure(
+                input,
+                projection=BELIEF_SOURCES_APART,
+                error=e,
+                memory_keys=[key for key, _ in rows],
+                payload={"evidence_ids": evidence_ids, "memory_ids": [mid for _, mid in rows]},
+                namespace=shadow,
+                user_id=user_id,
+            )
+        return 0
+
+
+async def _link_pairs(
+    ch: Any,
+    org: str,
+    namespace: str,
+    links: list[tuple[str, str]],
+    evidence_ids: list[str],
+    *,
+    evidence_ids_by_memory_key: dict[str, list[str]] | None,
+    evidence_refs_by_memory_key: dict[str, list[tuple[str, int, int]]] | None,
+    evidence_scope_by_memory_key: dict[str, str] | None,
+) -> int:
+    """`_link_written_memories_to_evidence`'s links of the `(memory_key, memory_id)` pairs
+    `links`, keyed under `namespace`; the number of links written."""
     from server.memory.app.evidence import link_belief_sources
 
     if evidence_refs_by_memory_key:
@@ -192,8 +262,8 @@ async def _link_written_memories_to_evidence(
         linked = 0
         for support, scoped_links in by_support.items():
             await link_belief_sources(
-                org=input.org,
-                namespace=input.namespace,
+                org=org,
+                namespace=namespace,
                 memory_links=scoped_links,
                 evidence_ids=evidence_ids,
                 evidence_spans_by_memory_key=(
@@ -217,14 +287,14 @@ async def _link_written_memories_to_evidence(
         grouped_links.setdefault(tuple(scoped_evidence_ids), []).append((memory_key, memory_id))
     for group_evidence_ids, scoped_links in grouped_links.items():
         await link_belief_sources(
-            org=input.org,
-            namespace=input.namespace,
+            org=org,
+            namespace=namespace,
             memory_links=scoped_links,
             evidence_ids=list(group_evidence_ids),
             support_type="extracted_from",
             ch=ch,
         )
-        linked += len(scoped_links) * len(scoped_evidence_ids)
+        linked += len(scoped_links) * len(group_evidence_ids)
     return linked
 
 

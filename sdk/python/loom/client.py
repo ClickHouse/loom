@@ -3789,6 +3789,24 @@ class MemoryOps:
             await self._agent.call("memory.provenance", body, **options),
         )
 
+    async def publish_decline(
+        self, body: _ops.MemoryPublishDeclineBody | None = None, /, **options: Any
+    ) -> _ops.MemoryPublishDeclineOutput:
+        """`memory.publish_decline`."""
+        return cast(
+            "_ops.MemoryPublishDeclineOutput",
+            await self._agent.call("memory.publish_decline", body, **options),
+        )
+
+    async def publish_request(
+        self, body: _ops.MemoryPublishRequestBody | None = None, /, **options: Any
+    ) -> _ops.MemoryPublishRequestOutput:
+        """`memory.publish_request`."""
+        return cast(
+            "_ops.MemoryPublishRequestOutput",
+            await self._agent.call("memory.publish_request", body, **options),
+        )
+
     async def recall(
         self, body: _ops.MemoryRecallBody | None = None, /, **options: Any
     ) -> _ops.MemoryRecallOutput:

@@ -16,11 +16,13 @@ import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS, type EventKind } from "./discussion
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { MailboxVerdict } from "../api/knowledgeSources";
+import type { AppliedOption } from "../api/knowledge";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
 import type { KnowledgeSourceUnread } from "./sourceUnread";
+import type { MiningChoice, MiningView } from "./decisionMining";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -932,6 +934,9 @@ export interface KnowledgeSource {
    *  rolling Drive source, which is never mined. An assigned source reads its controls'
    *  switch. Absent from an older server. */
   mine_decisions?: boolean;
+  /** The source's decision mining, to a caller shown its sync block: the one view the
+   *  card's Decision mining block prints. Absent from an older server. */
+  mining?: MiningView | null;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -1035,7 +1040,8 @@ export function extractorListing(
   return { extractors: entry?.extractors ?? null, defaults: list.extractor_defaults ?? null };
 }
 
-/** The mining switch's label, on the add form and the item editor. */
+/** The mining switch's label: on the card's Decision mining block, the add form's mining
+ *  control, and a not-applied line that names `mine_decisions`. */
 export const MINE_DECISIONS_LABEL = "Mine decisions from these documents";
 /** What the switch does, under it. */
 export const MINE_DECISIONS_HELP =
@@ -1136,15 +1142,6 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
   return typeof stored === "boolean" ? stored : null;
 }
 
-/** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored or rolling source is never mined; an assigned
- *  source's switch is set by `mine_decisions` sent alone. */
-export function hasMiningSwitch(
-  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
-): boolean {
-  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined && !isRolling(s);
-}
-
 /** The least and most days of a rolling Drive source's window, and the window of one that
  *  sets none. */
 export const ROLLING_DAYS_MIN = 2;
@@ -1158,6 +1155,8 @@ export const ROLLING_REDERIVE_HELP =
   "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
 /** Why a rolling source has no mining switch. */
 export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
+/** Why a source kept in the namespace's mirror has no mining switch. */
+export const MIRRORED_NOT_MINED = "Off: sources kept for their members or attendees are not mined";
 /** A connected or crawl Drive source's window: the defaults, which it cannot change. */
 export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
 
@@ -1590,12 +1589,12 @@ export interface KnowledgeSourceList {
    *  older server. */
   slack_private_channels?: boolean;
   /** Whether a slack source of private channels may keep them for each channel's members
-   *  here: the deployment also runs sign-in and mirrored sources. Absent from an older
-   *  server. */
+   *  here: the deployment also runs sign-in and mirrored sources, on and ready. Absent from
+   *  an older server. */
   slack_private_channel_members?: boolean;
   /** Whether a tracker source may keep its private teams for each team's members here,
-   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources.
-   *  Absent from an older server. */
+   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources, on
+   *  and ready. Absent from an older server. */
   linear_private_team_members?: boolean;
   /** How many of the namespace's assigned sources lost their copies to the age bound
    *  within seven days, how many are silent and how many have withheld copies; absent
@@ -1890,6 +1889,10 @@ export interface KnowledgeSourceAddResult {
   recording_links?: boolean;
   /** The added source's tier check (a dry run's, as the add would store it). */
   tier_check?: TierCheck | null;
+  /** What the server chose for a field the add left out: the mining switch's default for
+   *  the source's origin (`mining_origin`). Absent from an older server. */
+  applied?: AppliedOption[];
+  mining_origin?: string;
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -2090,7 +2093,7 @@ const UNAVAILABLE_WORDS = new Map([
   ["auth_off", "Nobody can read the copies while sign-in is off on this deployment."],
   [
     "mirrored_sources_off",
-    "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+    "Nobody can read the copies: permission-checked sources are turned off on this deployment, or not ready on every server yet.",
   ],
   [
     "worker_copies_off",
@@ -2135,7 +2138,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       : code === "unavailable"
         ? worker && rule.reason === "mirrored_sources_off"
           ? // The registration this reason stops is a live one, which keeps no copy.
-            "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs."
+            "Nobody can read this source: permission-checked sources, which a live read also needs, are turned off on this deployment or not ready on every server yet."
           : (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
         : "This server states a rule this dashboard does not know.";
   return {
@@ -3624,8 +3627,8 @@ export const SLACK_PRIVATE_WORDS = {
   namespace: (title: string) => `Everyone with access to ${title}`,
   namespaceHint: "Includes people who are not members of the channel.",
   /** Under the choice where the list does not offer member access: sign-in is on, so the
-   *  deployment has mirrored sources off. */
-  membersOff: "Members of each channel needs mirrored sources, which this deployment has off.",
+   *  deployment has mirrored sources off or not ready on every server yet. */
+  membersOff: "Members of each channel needs mirrored sources, which are off or not ready yet on this deployment.",
   /** The same, on a deployment that runs without sign-in. */
   membersSignInOff: "Members of each channel needs sign-in, which this deployment has off.",
   attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
@@ -3973,8 +3976,9 @@ export interface SourceForm {
   linearCredential: LinearCredential;
   clientId: string;
   clientSecret: string;
-  /** Shared credential only: whether decisions are mined from the documents. */
-  mineDecisions: boolean;
+  /** Shared credential only: whether decisions are mined from the documents; the default
+   *  for the source's origin sends nothing. */
+  mineDecisions: MiningChoice;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
   repo: string;
   /** Shared credential only: whether its documents are to be tagged `author:<name>`. */
@@ -4000,6 +4004,22 @@ export interface SourceForm {
 /** Whether the form adds a tracker source of team or workspace items: a shared one. */
 export function linearTeams(f: SourceForm): boolean {
   return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
+}
+
+/** Why the new shared source the form adds is never mined, shown in place of its mining
+ *  control, whose choice the add then leaves out: a rolling source, or one kept in the
+ *  namespace's mirror (private channels or teams for their members, meetings for their
+ *  attendees); "" when it may be mined. */
+export function addedNotMined(f: SourceForm): string {
+  if (isRolling({ kind: f.kind })) return ROLLING_NOT_MINED;
+  const members = f.kind === "slack" ? f.privateChannels === "members" : linearTeams(f) && f.privateTeams === "members";
+  return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
+}
+
+/** The `mine_decisions` an add sends: the switch for On and Off, none for the default for
+ *  the source's origin or for a source never mined. */
+function addMiningBody(f: SourceForm): { mine_decisions?: boolean } {
+  return f.mineDecisions === "default" || addedNotMined(f) ? {} : { mine_decisions: f.mineDecisions === "on" };
 }
 
 /** Whether the form sends an app's client credentials: a shared tracker source whose
@@ -4161,7 +4181,7 @@ export function emptySourceForm(): SourceForm {
     linearCredential: "key",
     clientId: "",
     clientSecret: "",
-    mineDecisions: true,
+    mineDecisions: "default",
     repo: "",
     authorTags: "default",
     comments: false,
@@ -4660,7 +4680,7 @@ export function recordingRefusalText(
     return line ? `People, line ${line}: not a user of this account` : null;
   }
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
-    return "Only attendees needs mirrored sources, which this deployment has off";
+    return "Only attendees needs mirrored sources, which are off or not ready yet on this deployment";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
   if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;
@@ -5322,7 +5342,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       credential: f.credential.trim(),
       backfill_days: Number(f.backfillDays.trim()),
       members_notified: f.membersNotified,
-      ...(f.mineDecisions ? {} : { mine_decisions: false }),
+      ...addMiningBody(f),
       ...(f.repo ? { repo: f.repo } : {}),
       ...slackKindOptions(f),
       ...tierFields(f),
@@ -5347,10 +5367,10 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
             : { config: sentConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
-      : // On is the server's default, so only off is sent; no repository is its default too.
+      : // A source never mined sends no switch; no repository is the default.
         {
           credential: sourceCredential(f),
-          ...(f.mineDecisions ? {} : { mine_decisions: false }),
+          ...addMiningBody(f),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
@@ -5870,6 +5890,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   add_links: "the links to add",
   remove_items: "the items to remove",
   mine_decisions: MINE_DECISIONS_LABEL,
+  mining: "the decision mining options",
   backfill_days: "the days of earlier threads to read",
   include: "the file types to pull",
   kind_options: "the source's options",
@@ -5920,12 +5941,6 @@ export function nonBlankLines(text: string): string[] {
     .map((line) => line.trim())
     .filter(Boolean);
 }
-
-/** An add's words: it sends the mining switch only to turn mining off. */
-export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
-  ...SOURCE_FIELD_LABELS,
-  mine_decisions: "decision mining off",
-};
 
 /** The next step after an add stored without the field: the source exists, so adding it
  *  again answers 409. A field no dashboard control sets on every source that exists (the
@@ -6907,7 +6922,7 @@ export const ASSIGN_WORDS = {
   everyone: "Everyone in this namespace",
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
-  mirroredOff: "Needs mirrored sources, which this deployment has off",
+  mirroredOff: "Needs mirrored sources, which are off or not ready yet on this deployment",
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

@@ -55,7 +55,14 @@ from server.core.errors import (
 )
 from server.core.leases import LeaseBusy, LeaseLost
 from server.core.naming import is_mirror_name
-from server.knowledge.app import ingest_jobs, mirrors, source_controls, source_draw, source_tiers
+from server.knowledge.app import (
+    ingest_jobs,
+    mirror_readiness,
+    mirrors,
+    source_controls,
+    source_draw,
+    source_tiers,
+)
 from server.knowledge.app import media as app_media
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
@@ -123,6 +130,7 @@ _NO_ORIGINAL = "0" * 64  # a source media job stores no original
 # acts, so the job ends and the next listing that names the item records the hold
 # (`queue_item`).
 _NOT_YET: tuple[type[Exception], ...] = (
+    mirror_readiness.NotServing,
     ControlsUnreadable,
     RulesUnreadable,
     ExclusionsUnreadable,
@@ -139,7 +147,9 @@ class SourceMediaGone(Exception):
 class SourceBusy(Exception):
     """The source cannot take the copy now: its environment tier holds it or it is paused,
     its turn lease is held, its gate is blocked, a governance read failed, its org has no
-    room or its credential's checkout did not answer. The job waits; nothing is written."""
+    room, its credential's checkout did not answer or this replica serves no mirrored
+    source until mirror readiness is green (`mirror_readiness.NotServing`). The job
+    waits; nothing is written."""
 
 
 class Deferred(Exception):
@@ -304,17 +314,18 @@ def _download_url(found: Mapping[str, Any] | None, file_id: str) -> str:
 async def _drive_token(src: KnowledgeSource) -> Credential:
     """The source's Drive credential, as a folder turn builds it (`drive_token`), whose
     checkout outlasts the longest call: CredentialRefused when it no longer opens or its
-    mode is unavailable; SourceBusy when the checkout did not answer in time, which may
-    pass, so a written transcript is kept and the job waits."""
+    mode is unavailable; SourceBusy when the checkout did not answer in time or this
+    replica waits for mirror readiness (`mirror_readiness.NotServing`): either passes, so
+    a written transcript is kept and the job waits."""
     longest = media.call_deadline_s(
         settings.knowledge_stt_max_media_seconds, settings.knowledge_stt_timeout_factor
     )
     try:
         token = await gdrive_items.drive_token(src, deadline=time.monotonic() + longest)
+    except (TimeoutError, mirror_readiness.NotServing) as e:
+        raise SourceBusy() from e
     except ValidationError as e:
         raise CredentialRefused("the source connection is unavailable", status=401) from e
-    except TimeoutError as e:
-        raise SourceBusy() from e
     if token is None:
         raise CredentialRefused("the stored credential no longer opens", status=401)
     return token
@@ -328,6 +339,11 @@ class DriveMedia:
     async def open(
         self, src: KnowledgeSource, ref: MediaSourceRef, *, job: Mapping[str, Any]
     ) -> AsyncIterator[SourceStream]:
+        """The file's stream at the listed revision. A connected checkout reads the source's
+        standing, and so mirror readiness, again before each request: readiness that
+        turned not green since `_drive_token` is the wait it is there (SourceBusy). The
+        check once the body ends raises it inside the extraction's `SourceReadFailed`,
+        on which the transcribe stage waits too (`ingest_run._source_stopped`)."""
         with _scope(src):
             try:
                 token = await _drive_token(src)
@@ -336,6 +352,8 @@ class DriveMedia:
                 raise deferred_of(e) from e
             except gdrive.NotFound:
                 raise SourceMediaGone() from None
+            except mirror_readiness.NotServing as e:
+                raise SourceBusy() from e
             if meta.get("trashed") or str(meta.get("modifiedTime") or "") != ref.revision:
                 raise SourceMediaGone()
             async with contextlib.AsyncExitStack() as stack:
@@ -347,6 +365,8 @@ class DriveMedia:
                     raise deferred_of(e) from e
                 except gdrive.NotFound:
                     raise SourceMediaGone() from None
+                except mirror_readiness.NotServing as e:
+                    raise SourceBusy() from e
                 yield body
 
     async def write(
@@ -732,7 +752,9 @@ async def _write_item(
     """`discussion_writes.write_item` inside `_write_turn`, under the gate it opened:
     `refused` when the write stored nothing (the address is another writer's, the
     exclusion list names it, a rule keeps the item out) or the store refuses the copy
-    whatever the run (a ValidationError: its secret policy, the source's chunk bound)."""
+    whatever the run (a ValidationError: its secret policy, the source's chunk bound).
+    Mirror readiness that turned not green before the commit, which the source's commit
+    guard reads again, is no refusal: `_write_turn` makes the job wait on it."""
     from server.knowledge.app import discussion_writes
 
     try:
@@ -743,6 +765,8 @@ async def _write_item(
             ingested_format="transcript",
             permissions=access_list.UNREAD if access is None else access,
         )
+    except mirror_readiness.NotServing:
+        raise
     except ValidationError:
         return "refused"
     return "written" if written else "refused"

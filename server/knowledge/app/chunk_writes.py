@@ -26,6 +26,11 @@ A row of a namespace with a serving centroid generation takes its cluster, assig
 the process's cached centroids; any other row the fresh tier (`cid` 0), which every read
 probes, so a row is found by the first read after its write either way.
 
+A row of an access mirror carries the access set of its document's list in `set_id`,
+the key range a reader's search of the mirror reads, once the sets are kept
+(`mirror_access_sets.kept`); a write that names no list, or one before then, leaves set
+0, which every such read includes, for a sync turn's audit to stamp.
+
 Every write takes its copy rows, with no gate: the runner applies the migration
 `VECTORS_IN_COPY_MIGRATION` only after it completed every copy no back-fill had
 (`vector_copy`), and the build before this one, which serves beside it during a rolling
@@ -57,7 +62,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -73,7 +78,7 @@ from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.identity.app import retention_stamp
-from server.knowledge.app import ivf_routers
+from server.knowledge.app import ivf_routers, mirror_access_sets
 from server.knowledge.domain import vector_copy, vector_index
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
@@ -150,20 +155,29 @@ async def _assigned(rows: list[ChunkInsertRow]) -> dict[tuple[str, str, str], iv
     return out
 
 
-async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
+async def insert_chunks(
+    rows: list[ChunkInsertRow], *, lists: Mapping[mirror_access_sets.Address, str] | None = None
+) -> int:
     """Insert a chunk batch: first its copy rows, none of a derived shadow's, each with its
-    cluster in a clustered namespace (`_assigned`), then the index rows of its namespaces
-    whose index takes rows, each into its graph table (`index_state.copy_tables`: the
-    rows of the serving document model, at the width the index is declared for), then
-    the chunks, each copied one without its vector once the fleet stores none
-    (`vectors_dropped`)."""
+    cluster in a clustered namespace (`_assigned`) and, in an access mirror, the access
+    set of the list `lists` gives its document by (org, namespace, source_uri), whose
+    set row goes in before it; then the index rows of its namespaces whose index takes
+    rows, each into its graph table (`index_state.copy_tables`: the rows of the serving
+    document model, at the width the index is declared for), then the chunks, each
+    copied one without its vector once the fleet stores none (`vectors_dropped`)."""
     if not rows:
         return 0
     copied = [r for r in rows if vector_copy.holds(r["namespace"])]
     if copied:
-        copies = vector_copy.copy_rows(copied, clusters=await _assigned(copied))
+        sets = await mirror_access_sets.copy_sets(copied, lists or {})
+        copies = vector_copy.copy_rows(
+            copied,
+            clusters=await _assigned(copied),
+            sets={at: set_id for at, (set_id, _keys) in sets.items()},
+        )
         if copies:
             async with _copy_write({c["namespace"] for c in copies}):
+                await mirror_access_sets.ensure(sets)
                 await vector_copy_repo.insert_copy_rows(copies)
     by_table: dict[str, list[dict[str, Any]]] = {}
     # The org and namespace of the batch's own rows, never a caller's value.
@@ -363,7 +377,7 @@ async def _state_without_index(org: str, namespace: str) -> list[dict[str, Any]]
     (`index_domain.indexed_namespaces`). None when they show one or cannot be read:
     only a state that was read says a namespace has no index."""
     rows = await index_state.state_rows(DOCUMENT_INDEX, org, fresh=True)
-    if rows is None or namespace in index_domain.indexed_namespaces(rows):
+    if rows is None or namespace in index_domain.indexed_namespaces(rows, DOCUMENT_INDEX):
         return None
     return rows
 

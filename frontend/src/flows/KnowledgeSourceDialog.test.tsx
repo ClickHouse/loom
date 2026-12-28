@@ -25,6 +25,7 @@ import { sharedCodeRepos } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import {
   ATTENDEES_ONLY_TEXT,
+  MIRRORED_NOT_MINED,
   notRemovedForGoodMessage,
   PRIVACY_WORDS,
   REMOVAL_WORDS,
@@ -214,7 +215,7 @@ describe("AddSourceDialog", () => {
     expect(add).toBeEnabled();
     fireEvent.click(add);
     // The stored source's answer says everyone who can see the place reads the copies.
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true, ""));
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[2]).toBe(false);
     expectKeyNowhere();
     expect(unlabeledControls(document.body)).toEqual([]);
@@ -489,7 +490,7 @@ describe("AddSourceDialog", () => {
       await screen.findByText("Nobody can read the copies while sign-in is off on this deployment."),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false, true));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false, true, ""));
   });
 
   it.each<[string, { access_rule?: AccessRule | null }]>([
@@ -630,29 +631,68 @@ describe("AddSourceDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, false));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, false, ""));
     expect(sentBody(1)).toMatchObject({ repo: "github.com/acme/api", dry_run: false });
     expect(await screen.findByRole("status", { name: "" })).toHaveTextContent("Added without the repository.");
     expectAddedWithout(onAdded);
   });
 
+  async function chooseMining(label: string) {
+    await userEvent.click(await screen.findByLabelText("Mine decisions from these documents"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(options).getByText(label));
+  }
+
   // Fails when a field the add sent outside a fixed list reads as stored, or its line
-  // offers a step no control takes or shows the switch's words as if mining were missing.
-  it("says the source was added without the mining switch it turned off", async () => {
+  // offers a step no control takes.
+  it("says the source was added without the mining switch it sent", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
       ...addResult(dryRun),
       ...(dryRun ? {} : { ignored_args: ["mine_decisions"] }),
     }));
     const onAdded = renderAdd();
     await fillPages();
-    fireEvent.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await chooseMining("Off");
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    const line = await screen.findByText("Added without decision mining off.");
+    const line = await screen.findByText("Added without Mine decisions from these documents.");
     expect(line.closest('[role="status"]')).not.toBeNull();
     expect(sentBody(1)).toMatchObject({ mine_decisions: false, dry_run: false });
     expectAddedWithout(onAdded);
+  });
+
+  // Fails when the add's confirmation leaves out the switch the server chose by default,
+  // or names one the form sent.
+  it("passes the default the server took for the mining switch to the confirmation", async () => {
+    const applied = [
+      {
+        field: "mine_decisions",
+        requested: null,
+        served: false,
+        setting: "knowledge_mine_decisions_default_origins",
+        reason: "default",
+      },
+    ];
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      ...(dryRun ? {} : { applied, mining_origin: "document" }),
+    }));
+    const onAdded = renderAdd();
+    await fillPages();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() =>
+      expect(onAdded).toHaveBeenCalledWith(
+        "design-docs",
+        undefined,
+        true,
+        true,
+        "Decision mining: off by default for document sources until their decision quality check passes",
+      ),
+    );
+    expect(sentBody(1)).not.toHaveProperty("mine_decisions");
   });
 
   it("keeps the form-changed line for a form that changed, not for a missing rule", async () => {
@@ -666,17 +706,15 @@ describe("AddSourceDialog", () => {
     expect(screen.queryByText(NO_RULE)).toBeNull();
   });
 
-  // A switch the request dropped would leave mining on; one shown for a source that is
-  // never mined would offer a choice the server refuses.
-  it("the switch is sent on add and on edit and is absent for an assigned source", async () => {
+  // The form cannot know the origin's default: a choice it did not make is never sent, one
+  // it made is sent as made, and a source that is never mined offers none.
+  it("sends no mining switch by default, true or false once chosen, and none for a source never mined", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
-    // A Drive source is rolling, which is never mined: its switch is off and fixed.
+    // A Drive source is rolling, which is never mined: the reason, and no control.
     await fill();
-    const drive = screen.getByRole("switch", { name: MINING });
-    expect(drive).not.toBeChecked();
-    expect(drive).toBeDisabled();
-    expect(screen.getByText("Off: rolling sources are not mined")).toBeInTheDocument();
+    expect(screen.queryByLabelText(MINING)).toBeNull();
+    expect(screen.getByText(`${MINING}: Off: rolling sources are not mined`)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     expect(sentBody(0)).not.toHaveProperty("mine_decisions");
@@ -685,61 +723,31 @@ describe("AddSourceDialog", () => {
 
     renderAdd();
     await fillPages();
-    const mining = screen.getByRole("switch", { name: MINING });
-    expect(mining).toBeChecked();
+    expect(screen.getByText("Default for this kind of source")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
-    // On is the server's default: the body names the switch only when it is off.
     expect(sentBody(0)).not.toHaveProperty("mine_decisions");
-    await userEvent.click(mining);
-    expect(mining).not.toBeChecked();
-    // The check answered for the form with mining on.
+    await chooseMining("On");
+    // The check answered for the form with the default.
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled());
+    expect(sentBody(1)).toMatchObject({ mine_decisions: true, dry_run: true });
+    await chooseMining("Off");
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(3));
-    expect(sentBody(2)).toMatchObject({ mine_decisions: false, dry_run: false });
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(4));
+    expect(sentBody(3)).toMatchObject({ mine_decisions: false, dry_run: false });
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
-    // A connected account's copies are mirrored and never mined: no switch.
-    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
-    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
     cleanup();
 
-    const shared = { ...EDITED, kind: "notion", credential_mode: "shared", access: "namespace", mine_decisions: true };
-    vi.mocked(updateKnowledgeSource).mockResolvedValue({
-      ...addResult(false),
-      items: [],
-      include: [],
-      added: [],
-      removed: [],
-    });
-    const edit = (source: KnowledgeSource) =>
-      render(<EditSourceItemsDialog {...NS} source={source} canManage onClose={() => {}} onUpdated={() => {}} />);
-    edit(shared);
-    await userEvent.click(screen.getByRole("switch", { name: MINING }));
-    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
-    expect(await screen.findByText(/decision mining turned off\./)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "decks", { mine_decisions: false });
-    cleanup();
-    // An assigned source, a mirrored one and an older server's answer have no switch.
-    edit({
-      ...shared,
-      kind: "mcp",
-      credential_mode: "worker",
-      worker_subject: "sa:w",
-      managed_by: "sa:h",
-      mine_decisions: false,
-    });
-    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
-    cleanup();
-    edit({ ...shared, access: "mirrored", mine_decisions: false });
-    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
-    cleanup();
-    edit({ ...shared, mine_decisions: undefined });
-    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    // A connected account's copies are mirrored and never mined: no control.
+    renderAdd();
+    await fillPages();
+    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    expect(screen.queryByLabelText(MINING)).toBeNull();
   });
 
   async function chooseAuthorTags(label: string) {
@@ -1044,6 +1052,26 @@ describe("AddSourceDialog's kinds", () => {
     expect(links()).not.toBeChecked();
     expect(retention()).toBeEnabled();
     expect(retention()).not.toBeChecked();
+  });
+
+  // Fails when a source kept for each meeting's attendees, which is never mined, offers
+  // the mining control or sends the choice made before its audience was.
+  it("shows why a source kept for its attendees is not mined, in place of the mining control", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    await choose("Reads", "Whole account");
+    await choose("Who reads the copies", "Everyone in the namespace");
+    await choose(MINING, "On");
+    await choose("Who reads the copies", "Only attendees");
+    expect(screen.queryByLabelText(MINING)).toBeNull();
+    expect(screen.getByText(`${MINING}: ${MIRRORED_NOT_MINED}`)).toBeInTheDocument();
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));
+    expect(sentBody(0)).toMatchObject({ config: { audience: "participants" } });
+    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
   });
 
   it("sends a Zoom source's recording links, on unless turned off, and fails when they were not added", async () => {

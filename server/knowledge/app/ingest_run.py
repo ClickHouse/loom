@@ -115,6 +115,7 @@ from server.knowledge.app import (
     ingest_jobs,
     legal_holds,
     media_sources,
+    mirror_readiness,
     private_sync,
     screening,
     source_claims,
@@ -2279,10 +2280,11 @@ def _call_outcome(e: Exception) -> str:
     `busy`, every slot taken; `no_extractor`, the route no longer declares the format;
     `unavailable`, any other outage; `source_read`, the store's read of the media;
     `rate_limited`, a source's budget or store asked it to wait; `source_busy`, its
-    source is paused or held by its environment tier, or its credential's checkout did not
-    answer; `source_changed`, the source item changed or went; `lease_lost`, another run
-    took the job; a failure's own code; else `error`. A call whose own run was cancelled
-    raises no Exception, and `_media_call` names it `stopped`."""
+    source is paused or held by its environment tier, its credential's checkout did not
+    answer, or this replica waits for mirror readiness (`_readiness_wait`);
+    `source_changed`, the source item changed or went; `lease_lost`, another run took the
+    job; a failure's own code; else `error`. A call whose own run was cancelled raises no
+    Exception, and `_media_call` names it `stopped`."""
     if isinstance(e, ExtractionFailed):
         return e.code
     if isinstance(e, JobGone) or (isinstance(e, JobFailed) and e.code == "cancelled"):
@@ -2293,12 +2295,12 @@ def _call_outcome(e: Exception) -> str:
         return "no_extractor"
     if isinstance(e, ExtractorUnavailable):
         return "unavailable"
+    if isinstance(e, media_sources.SourceBusy) or _readiness_wait(e):
+        return "source_busy"
     if isinstance(e, (SourceReadFailed, SourceSizeMismatch, VendorError)):
         return "source_read"
     if isinstance(e, media_sources.Deferred):
         return "rate_limited"
-    if isinstance(e, media_sources.SourceBusy):
-        return "source_busy"
     if isinstance(e, media_sources.SourceMediaGone):
         return "source_changed"
     if isinstance(e, LeaseLost):
@@ -2429,14 +2431,15 @@ async def _source_stopped(
 ) -> tuple[str, str]:
     """The state and end of a source media job whose read of its source or its store
     stopped on `e`: a budget refusal or a store 429 (`Deferred`) waits `rate_limited`, and
-    a source paused or held by its environment tier, or a credential checkout that did not
-    answer (`SourceBusy`), `source_busy` for `busy_for` (`_busy_for`), no failure; a source
+    a source paused or held by its environment tier, a credential checkout that did not
+    answer (`SourceBusy`) or a stream that met mirror readiness not green
+    (`_readiness_wait`), `source_busy` for `busy_for` (`_busy_for`), no failure; a source
     gone, or an item gone, trashed or at another revision, cancels it `source_changed`;
     any other read ends as `_source_failed` says."""
     if isinstance(e, media_sources.Deferred):
         until = _now() + timedelta(seconds=e.retry_after_s)
         return await _wait(job, app_media.Wait(media.Waits.RATE_LIMITED, until)), "waiting"
-    if isinstance(e, media_sources.SourceBusy):
+    if isinstance(e, media_sources.SourceBusy) or _readiness_wait(e):
         busy = app_media.Wait(media.Waits.SOURCE_BUSY, _now() + busy_for)
         return await _wait(job, busy), "waiting"
     if isinstance(e, media_sources.SourceMediaGone):
@@ -2446,6 +2449,23 @@ async def _source_stopped(
     return _failure_end(await _source_failed(job, e))
 
 
+def _cause[E: BaseException](e: BaseException, kind: type[E]) -> E | None:
+    """`e`, else the first exception of its cause chain, that is a `kind`; None for none."""
+    cause: BaseException | None = e
+    while cause is not None:
+        if isinstance(cause, kind):
+            return cause
+        cause = cause.__cause__
+    return None
+
+
+def _readiness_wait(e: BaseException) -> bool:
+    """Whether `e` holds a connected checkout's wait for mirror readiness
+    (`mirror_readiness.NotServing`), as the check once a stream's body ends raises it
+    inside the extraction's `SourceReadFailed`: a wait, never a failed read."""
+    return _cause(e, mirror_readiness.NotServing) is not None
+
+
 async def _source_failed(job: dict[str, Any], e: Exception) -> str:
     """The state a failed read of a job's media leaves it in, `e` as raised or as the
     extraction wraps its stream's failure (`SourceReadFailed`): a source item past
@@ -2453,9 +2473,7 @@ async def _source_failed(job: dict[str, Any], e: Exception) -> str:
     fails `too_large` with that bound, a credential the store refused fails
     `credential_invalid`, and any other read (no answer, an error answer, a body short of
     its length, an upload's store) is tried again (`_retry_or_fail`)."""
-    cause: BaseException | None = e
-    while cause is not None and not isinstance(cause, VendorError):
-        cause = cause.__cause__
+    cause = _cause(e, VendorError)
     if isinstance(cause, TooLarge):
         bound = settings.knowledge_stt_max_media_bytes
         text = media.too_large_text(None, bound, source=True)

@@ -103,7 +103,7 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # `modes` is a map of data sets, left unset.
     "modes": {list: ["live"]},
     # delegation.admin_consent.set: when the group consent ends, as a time its model
-    # accepts; the walk's token is no org admin, so the role check refuses the call first.
+    # accepts; the walk calls it as an org admin, so the read scope step answers the call.
     "expires_at": {datetime: "2099-01-01T00:00:00+00:00"},
     # knowledge.suites.publish: the gate refuses it before any rule on the document.
     "memory_key_prefixes": {list: []},
@@ -249,14 +249,14 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # knowledge.links.confirm names its finding by a record address, which its model holds
     # to at least 10 characters; the gate refuses it before the finding is read.
     KnowledgeLinksConfirmInput: {"finding": "record:canary/canary/canary"},
-    # compliance.export: a window its model accepts; the walk's token is no org admin, so
-    # the role check refuses it first.
+    # compliance.export: a window its model accepts; the walk calls it as an org admin, so
+    # the read scope step answers it.
     ComplianceExportInput: {
         "since": "2026-01-01T00:00:00+00:00",
         "until": "2099-01-01T00:00:00+00:00",
     },
     # org.register_ontology: its `entity` is an entity type's spec, left unset so its model
-    # accepts the body; the walk's token is no org admin, so the role check refuses it first.
+    # accepts the body; the walk calls it as an org admin, so the read scope step answers it.
     OrgRegisterOntologyInput: {"entity": None},
     # knowledge.source.worker.put: a text put carries its text, the text's hash as 64 hex
     # characters and one of its two types, so its model accepts the body and the gate answers.
@@ -279,8 +279,8 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
             }
         ]
     },
-    # org.set_identity_source names a source by its namespace and name; the walk's token
-    # is no org admin, so the role check refuses it first.
+    # org.set_identity_source names a source by its namespace and name; the walk calls it
+    # as an org admin, so the read scope step answers it.
     OrgSetIdentitySourceInput: {"name": "canary"},
     # assistant.feedback.submit names an answer by a run id of the shape the runtime issues
     # and takes one of its five labels, so its model accepts the body and the answer is the
@@ -328,15 +328,23 @@ def _post(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Resp
         return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=sent, headers=headers))
 
 
-def _mint(org: str, ns: str, *, subject: str = "", **claims: Any) -> str:
-    """A writer and admin token for `ns`, as `subject` (a fresh principal when empty)."""
+def _mint(
+    org: str,
+    ns: str,
+    *,
+    subject: str = "",
+    roles: tuple[str, ...] = ("admin", "writer"),
+    **claims: Any,
+) -> str:
+    """A token of `roles` (a writer and admin's unless named) for `ns`, as `subject` (a
+    fresh principal when empty)."""
     from server.auth.jwt import mint_token
 
     return mint_token(
         subject=subject or f"sa:read-scope-{uuid.uuid4().hex[:6]}",
         org=org,
         namespaces=[ns],
-        roles=["admin", "writer"],
+        roles=list(roles),
         ttl_seconds=900,
         is_service_account=True,
         **claims,
@@ -496,6 +504,13 @@ def tokens(seed: _Seed) -> dict[str, str]:
         "pinned_u": _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=U),
         "pinned_v": _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=V),
         "pinned_w": _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=W),
+        # U's pin on a token that holds an org-level role, for the ops that ask for one.
+        "pinned_org_admin": _mint(
+            seed.org, "*", roles=("org_admin",), read_scope="own_user", read_user_id=U
+        ),
+        "pinned_platform_admin": _mint(
+            seed.org, "*", roles=("platform_admin",), read_scope="own_user", read_user_id=U
+        ),
     }
 
 
@@ -586,8 +601,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         # need be assigned.
         "readers": ["pages"],
         "profile_digests": ["a" * 64],
-        # instance.export: orgs its model accepts; the walk's token is no platform admin, so
-        # the role check refuses it first.
+        # instance.export: orgs its model accepts; the walk calls it as a platform admin, so
+        # the read scope step answers it.
         "orgs": [seed.org],
         # live.query: a stored result's handle, and the delegation ops: a PKCE challenge
         # and a consent id, each of the shape the server issues, so each model accepts
@@ -865,22 +880,45 @@ def test_a_wildcard_or_foreign_user_is_refused(
     assert not answered, f"user_id={other_user!r} was served under a pinned token: {answered}"
 
 
+# What the read scope step answers an op that cannot keep its answer inside the scope.
+_READ_SCOPE_REFUSAL = "cannot keep its answer inside this token's read scope"
+
+
+def _pinned_at_the_ops_role(op: Any, tokens: dict[str, str]) -> str:
+    """U's pinned token for `op`: for an op that asks for an org-level role, one that
+    holds it, so the role check admits the call and the read scope step answers it."""
+    from server.operations.base import Role
+
+    if op.required_role >= Role.PLATFORM_ADMIN:
+        return tokens["pinned_platform_admin"]
+    if op.required_role >= Role.ORG_ADMIN:
+        return tokens["pinned_org_admin"]
+    return tokens["pinned_u"]
+
+
 def test_ops_that_cannot_bound_their_answer_are_refused(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str]
 ) -> None:
+    from server.operations.base import Role
+
     served: dict[str, int] = {}
+    by_another_check: dict[str, str] = {}
     unbuildable: list[str] = []
     for op in _refused_ops():
         body = _payload(op.input_model, seed, "-")
         if body is None:
             unbuildable.append(op.name)
             continue
-        r = _post(control_plane_url, tokens["pinned_u"], op.name, body)
+        r = _post(control_plane_url, _pinned_at_the_ops_role(op, tokens), op.name, body)
         assert seed.nonce_v not in r.text, op.name
         # Only the gate's 403 proves the refusal: a 422 is a body the walk got wrong.
         if r.status_code != 403:
             served[op.name] = r.status_code
+        elif op.required_role >= Role.ORG_ADMIN and _READ_SCOPE_REFUSAL not in r.text:
+            # The token holds the op's role, so no role check stands in for the step.
+            by_another_check[op.name] = r.text[:200]
     assert not served, f"not refused for a token bounded to one user: {served}"
+    assert not by_another_check, f"refused, but not for the read scope: {by_another_check}"
     assert unbuildable == [], unbuildable
 
 

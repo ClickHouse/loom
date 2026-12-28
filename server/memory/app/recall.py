@@ -36,7 +36,13 @@ def _session_read(thread: str, scoped: MemoryRecallInput) -> str | None:
     return sid
 
 
-async def handle_memory_recall(input: MemoryRecallInput) -> MemoryRecallOutput:
+async def handle_memory_recall(
+    input: MemoryRecallInput, *, exclude_class: str | None = None
+) -> MemoryRecallOutput:
+    """The memory.recall op: the turns `input` asks for. `exclude_class` is no field of
+    the request: a caller inside the server (memory.ask's dated turns) names the class of
+    the turns its read leaves out, so `top_k` and `total_matched` count the others alone.
+    The op names none and returns a turn of every class."""
     from server.auth.context import current_auth
     from server.identity.domain.read_scope import pin_read_filters
     from server.memory.store import read_your_writes_enabled
@@ -91,6 +97,7 @@ async def handle_memory_recall(input: MemoryRecallInput) -> MemoryRecallOutput:
             limit=input.top_k + 1,
             offset=input.offset,
             cursor=cursor,
+            exclude_class=exclude_class,
         )
     page, more = svc.page_rows(list(rows or []), input.top_k)
 

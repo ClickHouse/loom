@@ -67,10 +67,9 @@ class ValidationError(LoomError):
 
 class LabelRefused(ValidationError):
     """422 VALIDATION_FAILED whose `reason` refuses a write for the label the server would
-    store it under (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
-    `label_too_wide`, `per_item_label_over_limit`): nothing was stored. `namespaces` names
-    the namespaces the write read, as the body lists them; empty when it names none. A
-    `per_item_label_over_limit` body names its `cause` and `next_step` in `detail`."""
+    store it under: nothing was stored. `namespaces` names the namespaces the write read,
+    as the body lists them; empty for a refusal that names none, such as a per-item or
+    disclosure refusal."""
 
     namespaces: tuple[str, ...] = ()
 

@@ -1,6 +1,8 @@
 """The record relabel worker: under the Postgres authority, sends each record head again
 once whose projection carries another label than its writer's row or than the label the
-head stores (docs/architecture/labels.md).
+head stores (docs/architecture/labels.md). A head that stores no published label, which a
+build before that column wrote, takes the label its projection shows at its version when
+that is its writer's row's.
 
 A version published before the build that labels record versions carries the defaults, and
 one published before its writer's row took or lost a removal carries the label it had then;
@@ -15,16 +17,17 @@ deletes the walk's record, so the walk starts again from the first head once no 
 process can still publish; the pass that would mark the walk passed checks once more. Each
 pass reads pages of heads in (org, namespace, record id) order from the cursor of the
 walk's record in `loom.mode_step_passes` (`records_boot.RELABEL_STEP`), sends again each
-head whose active version differs (`records_boot.relabel_page`), and records the cursor
-after each page, until too little of the pass is left for another. The heads of an org that
-takes no work, or that holds a `record.publish` job enqueued before `since`, are skipped
-and the org kept in the cursor; once the round has read its last head, each such org is
-walked alone once it takes work and holds no such job, or dropped once it is deleting,
-deleted or holds no head (`records_boot.next_round`). The pass that finds no org left marks
-the record passed, and from then on a pass reads nothing. A restarted pass goes on from the
-recorded cursor, and a page read twice sends only a head whose row still differs, so a page
-that fails in a way a retry may pass is read once more while the pass has room. A shut cell
-gate holds the walk where it is.
+head whose active version differs and stores the label of each that stores none whose
+version does not (`records_boot.relabel_page`), and records the cursor after each page,
+until too little of the pass is left for another. The heads of an org that takes no work,
+or that holds a `record.publish` job enqueued before `since`, are skipped and the org kept
+in the cursor; once the round has read its last head, each such org is walked alone once it
+takes work and holds no such job, or dropped once it is deleting, deleted or holds no head
+(`records_boot.next_round`). The pass that finds no org left marks the record passed, and
+from then on a pass reads nothing. A restarted pass goes on from the recorded cursor, and a
+page read twice sends only a head whose row still differs and stores only on a head that
+still stores no label, so a page that fails in a way a retry may pass is read once more
+while the pass has room. A shut cell gate holds the walk where it is.
 """
 
 from __future__ import annotations
@@ -46,8 +49,8 @@ log = logging.getLogger(__name__)
 
 WORKER: Final = "record_relabel"
 # A page starts only with this much of the pass left: a Postgres read of its heads and one
-# of their orgs' older jobs, then two more, a ClickHouse read and a transaction for each
-# namespace of its `records_copy.RELABEL_PAGE` heads.
+# of their orgs' older jobs, then two more, a ClickHouse read and up to two transactions
+# for each namespace of its `records_copy.RELABEL_PAGE` heads.
 # not a setting: room for one page, which the page's size bounds
 _PAGE_ROOM_S: Final = 60.0
 
@@ -64,28 +67,28 @@ async def run_pass() -> dict[str, Any]:
         pass_context.mark_idle()
         return {}
     set_query_tag(f"worker.{WORKER}")
-    stored, passed_at = await mode_steps.recorded(records_boot.RELABEL_STEP)
+    recorded, passed_at = await mode_steps.recorded(records_boot.RELABEL_STEP)
     if passed_at is not None:
         _passed = True
         pass_context.mark_idle()
         return {}
     with record_pass(WORKER) as rec:
-        rec.outcome = await _walk(stored)
+        rec.outcome = await _walk(recorded)
     return rec.outcome
 
 
-async def _walk(stored: dict[str, Any] | None) -> dict[str, Any]:
-    """The walk from the cursor `stored`, None before the pass that starts it (`_started`),
+async def _walk(recorded: dict[str, Any] | None) -> dict[str, Any]:
+    """The walk from the cursor `recorded`, None before the pass that starts it (`_started`),
     while the cell gate is open (`_rounds`). It starts once no process below the record
     labels can still publish (`_older_build_margin_s` after its newest beat), and its
     record is deleted, so that it starts again, once such a process beat after it started."""
-    if stored is None:
+    if recorded is None:
         age_ms = await _below_age_ms()
         if age_ms / 1000 <= _older_build_margin_s():
             return {"waiting": "a process may publish record versions without their label"}
         cursor = await _started()
     else:
-        cursor = records_boot.RelabelCursor(**stored)
+        cursor = records_boot.RelabelCursor(**recorded)
         if await _restarted(cursor):
             return {"restarted": 1}
     refused = await org_registry.work_refused()
@@ -138,7 +141,7 @@ async def _rounds(cursor: records_boot.RelabelCursor, refused: list[str]) -> dic
     """The pages past `cursor` while the pass has room for one: the cursor recorded after
     each page that moved it, the next round taken once a round has read each of its heads
     (`records_boot.next_round`), and the walk marked passed once no org is left to walk.
-    Counts the heads read, sent again and skipped."""
+    Counts the heads read, sent again, given a published label and skipped."""
     global _passed
     done: Counter[str] = Counter()
     while pass_context.time_left() > _PAGE_ROOM_S:
@@ -152,7 +155,12 @@ async def _rounds(cursor: records_boot.RelabelCursor, refused: list[str]) -> dic
                     return {**done, "restarted": 1}
                 await mode_steps.mark_passed(records_boot.RELABEL_STEP)
                 _passed = True
-                log.info("record relabel: every head read; %d sent again this pass", done["sent"])
+                log.info(
+                    "record relabel: every head read; %d sent again and %d given a "
+                    "published label this pass",
+                    done["sent"],
+                    done["stored"],
+                )
                 return {**done, "passed": 1}
             cursor = await _moved(cursor, following)
             if cursor.after is None:
@@ -161,7 +169,7 @@ async def _rounds(cursor: records_boot.RelabelCursor, refused: list[str]) -> dic
                 return {**done, "pending_orgs": len(cursor.skipped)}
             continue
         page = await _page(cursor.after, refused, cursor)
-        done.update(heads=page.read, sent=page.sent, skipped=page.skipped)
+        done.update(heads=page.read, sent=page.sent, stored=page.stored, skipped=page.skipped)
         cursor = await _moved(cursor, cursor.past(page))
         if page.held:
             return {**done, "held": 1}

@@ -17,6 +17,14 @@ its tombstone. Orgs are scanned in turn while the pass's first half lasts, and a
 pages only then, resuming at the next pass where it stands; an org not scanned in it
 mines the sources its last scan left ready.
 
+Uploads. A namespace whose `mine_uploads` is on mines its uploads, the documents no
+source wrote, as one more source of the org (`mining.uploads_source`): the scan matches
+a document of that namespace with no `source:` tag to it, unless a writer of its own
+documents wrote it (`sources.SOURCE_ACTORS`) or a machine did (`mining.machine_authored`),
+its backfill pages the namespace's live uploads, and it mines with the deployment's quiet
+period and daily budget under its own lease, its spend and ledger rows booked to its id.
+Turning the switch off stops it before its next document, as a source's does.
+
 Mining. Each source's ripe rows are mined one at a time under the source's own lease,
 up to `MINING_CONCURRENCY` sources of an org at once and `PASS_CONCURRENCY` in all, every
 org's at the same time, while the pass has read time left.
@@ -81,12 +89,12 @@ from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import LLMDisabledError
+from server.identity.app import upload_mining
 from server.knowledge.app import mining_budget
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S
 from server.knowledge.app.mining_budget import TurnBudget
 from server.knowledge.app.source_sync import SourceTally, as_source
 from server.knowledge.domain import failures, mining
-from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.sources import (
     CHAT_KIND,
@@ -168,6 +176,11 @@ class Mining:
     @property
     def sid(self) -> str:
         return self.src.source_id
+
+    @property
+    def is_uploads(self) -> bool:
+        """Whether this is a namespace's uploads (`mining.uploads_source`)."""
+        return mining.is_uploads_source(self.src)
 
     @property
     def budget_usd(self) -> float:
@@ -284,6 +297,15 @@ def _counts_key(source_id: str) -> str:
     return f"{CURSOR_NS}/counts/{source_id}"
 
 
+async def backfilling(org: str, source_ids: Iterable[str]) -> set[str]:
+    """Those of `source_ids` whose stored documents the scan has not all found: in
+    backfill, or not mining at its last pass, which backfills a source that starts. One
+    read of the org's discovery state (`_state`)."""
+    state = await _state(org)
+    known, backfill = set(state.get("mining") or []), set(state.get("backfill") or [])
+    return {sid for sid in source_ids if sid in backfill or sid not in known}
+
+
 def _version(row: MiningRow | None) -> int:
     return max(row.version + 1 if row is not None else 0, time.time_ns())
 
@@ -300,7 +322,7 @@ async def run_pass(*, deadline_s: float) -> MiningPassResult:
     refused = await org_registry.work_refused()
     by_org: dict[str, list[KnowledgeSource]] = defaultdict(list)
     # The orgs whose discovery state stays: those with a source that mines, and those
-    # whose sources this pass does not read.
+    # whose sources or uploads this pass does not read.
     kept: set[str] = set()
     mining_of: dict[str, list[Mining]] = {}
     for s in await source_store.all_active_sources():
@@ -308,14 +330,20 @@ async def run_pass(*, deadline_s: float) -> MiningPassResult:
             kept.add(s.org)
         elif mining.eligible(s):
             by_org[s.org].append(s)
-    orgs = sorted(by_org)
+    uploads: dict[str, list[str]] = {}
+    for org, namespaces in (await upload_mining.homes()).items():
+        if org_registry.takes_work(org, refused):
+            uploads[org] = namespaces
+        else:
+            kept.add(org)
+    orgs = sorted(set(by_org) | set(uploads))
     start = next(_turns) % len(orgs) if orgs else 0
     work: list[tuple[str, list[Mining]]] = []
     for org in orgs[start:] + orgs[:start]:
         if pass_context.stop_requested():
             return result
         try:
-            if not (sources := await mining_sources(org, by_org[org])):
+            if not (sources := await mining_sources(org, by_org[org], uploads.get(org, ()))):
                 continue
             kept.add(org)
             mining_of[org] = sources
@@ -407,11 +435,15 @@ async def _count_queued_past(
         )
 
 
-async def mining_sources(org: str, eligible: Sequence[KnowledgeSource]) -> list[Mining]:
+async def mining_sources(
+    org: str, eligible: Sequence[KnowledgeSource], uploads: Sequence[str] = ()
+) -> list[Mining]:
     """The sources of `eligible` that mine, with their quiet periods and options: one
     controls read for all of them, since a native source's options are in its controls
     too. A controls row that does not decode reads as no mining option: an assigned source
-    does not mine, a native one mines with the deployment's quiet period and budget."""
+    does not mine, a native one mines with the deployment's quiet period and budget. Then
+    the uploads of each of the namespaces `uploads`, with the deployment's quiet period and
+    budget."""
     rows = await controls_store.read_controls_across(org, [(s.namespace, s.name) for s in eligible])
     found = []
     for s in eligible:
@@ -422,6 +454,8 @@ async def mining_sources(org: str, eligible: Sequence[KnowledgeSource]) -> list[
             options = controls_domain.MiningOptions.parse(raw)
             quiet = options.quiet_s(settings.knowledge_mining_quiet_period_seconds)
             found.append(Mining(s, quiet, options))
+    quiet_s = settings.knowledge_mining_quiet_period_seconds
+    found.extend(Mining(mining.uploads_source(org, ns), quiet_s) for ns in uploads)
     return found
 
 
@@ -445,10 +479,9 @@ async def discover(
 
 async def last_ready(org: str, sources: list[Mining]) -> list[Mining]:
     """The sources of `sources` the org's last scan left ready: mining then, and with
-    their backfill ended."""
-    state = await _state(org)
-    known, backfill = set(state.get("mining") or []), set(state.get("backfill") or [])
-    return [m for m in sources if m.sid in known and m.sid not in backfill]
+    their backfill ended (none `backfilling`)."""
+    starting = await backfilling(org, [m.sid for m in sources])
+    return [m for m in sources if m.sid not in starting]
 
 
 async def _state(org: str) -> dict[str, Any]:
@@ -536,18 +569,25 @@ async def _forget_stopped(kept: set[str], result: MiningPassResult) -> None:
 
 class _Homes:
     """Where an org's mining sources' documents live: each source by its namespace and
-    the tag that marks a document its own (`copy_tag`)."""
+    the tag that marks a document its own (`copy_tag`), and a namespace's uploads by the
+    namespace."""
 
     def __init__(self, sources: Iterable[Mining]) -> None:
-        self.by_tag = {(m.src.namespace, copy_tag(m.src)): m for m in sources}
+        sources = list(sources)
+        self.by_tag = {(m.src.namespace, copy_tag(m.src)): m for m in sources if not m.is_uploads}
+        self.uploads = {m.src.namespace: m for m in sources if m.is_uploads}
         self.by_namespace: dict[str, list[Mining]] = defaultdict(list)
-        for m in self.by_tag.values():
+        for m in [*self.by_tag.values(), *self.uploads.values()]:
             self.by_namespace[m.src.namespace].append(m)
         self.namespaces = sorted(self.by_namespace)
 
     def owner(self, namespace: str, head: MiningHead) -> Mining | None:
-        """The mining source a live document of `namespace` is the sync's copy of; None
-        for any other document."""
+        """The mining source a live document of `namespace` is the sync's copy of, or the
+        namespace's uploads for an upload (`mining.is_upload`); None for any other document.
+        A machine-authored upload is left out here, never mined, rather than given a row
+        that takes a place in its batch (`BATCH`) at each choice."""
+        if mining.is_upload(head["tags"], head["actor"]):
+            return None if mining.machine_authored(head) else self.uploads.get(namespace)
         if head["actor"] != SYNC_WORKER_ACTOR:
             return None
         return next(
@@ -556,9 +596,10 @@ class _Homes:
 
 
 async def _backfill(m: Mining, homes: _Homes, clock: PassClock, result: MiningPassResult) -> bool:
-    """Page `m`'s stored documents into pending rows from where its backfill stands, up to
-    BACKFILL_PAGES pages while `clock`'s discovery share lasts, keeping where it stands
-    after each full page; whether the source has no more."""
+    """Page `m`'s stored documents (a namespace's uploads: its live uploads) into pending
+    rows from where its backfill stands, up to BACKFILL_PAGES pages while `clock`'s
+    discovery share lasts, keeping where it stands after each full page; whether the source
+    has no more."""
     src = m.src
     key = _position_key(m.sid)
     # Its last writer, a reset at the start or a page, may be another process's pass a
@@ -566,9 +607,12 @@ async def _backfill(m: Mining, homes: _Homes, clock: PassClock, result: MiningPa
     with sequential_reads():
         after = await code_index().get_state(src.org, src.namespace, key)
     for _ in range(BACKFILL_PAGES):
-        uris = await source_store.page_addresses(
-            src.org, src.namespace, copy_tag(src), after, BACKFILL_PAGE
-        )
+        if m.is_uploads:
+            uris = await source_store.upload_addresses(src.org, src.namespace, after, BACKFILL_PAGE)
+        else:
+            uris = await source_store.page_addresses(
+                src.org, src.namespace, copy_tag(src), after, BACKFILL_PAGE
+            )
         await _pend(src.org, homes, [(src.namespace, u) for u in uris], result)
         if len(uris) < BACKFILL_PAGE:
             return True
@@ -734,7 +778,9 @@ async def keep_counts(org: str, sources: Sequence[Mining], result: MiningPassRes
     """Keep the counts of the rows of `sources` (`store.counts`) where
     `knowledge.source.list` and `inspect` read them (`kept_counts`): one statement over
     every row of the org's sources a pass, rather than one at every read, and a state row
-    written only where a count changed."""
+    written only where a count changed. A namespace's uploads are left out: no source row
+    lists them, so nothing reads their counts."""
+    sources = [m for m in sources if not m.is_uploads]
     try:
         counted = await store.counts(org, [m.sid for m in sources])
         by_ns: dict[str, dict[str, str]] = defaultdict(dict)
@@ -881,7 +927,7 @@ async def mine_batch(
         async with org_gate, gate:
             if not result.stop:
                 await _mine_source(
-                    m, notices.get(m.sid), facets, by_source[m.sid], heads, clock, result
+                    m, notices.get(m.sid, {}), facets, by_source[m.sid], heads, clock, result
                 )
 
     await gather_or_cancel(*(one(m) for m in sources))
@@ -889,12 +935,13 @@ async def mine_batch(
 
 @dataclass(slots=True)
 class _Turn:
-    """One source as a pass mines it under its lease: why a channel's documents are held
-    back, its budget for the turn, the facets of its chosen documents an exclusion rule
-    names, and how many rows its options left out."""
+    """One source as a pass mines it under its lease: its channel entries a chat
+    document's notice hold reads, its budget for the turn, the facets of its chosen
+    documents an exclusion rule names, and how many rows its options left out."""
 
     m: Mining
-    notice: Callable[[str], slack_domain.MiningHold] | None
+    # `mining.notice_entries`: {} for a source of another kind.
+    channels: Mapping[str, Any]
     budget: TurnBudget
     # (document namespace, address) -> facet -> values: only the excluded facets' values,
     # of the documents whose facets are derived at their revision.
@@ -962,25 +1009,22 @@ async def _heads(org: str, rows: Sequence[MiningRow]) -> dict[tuple[str, str], M
     return found
 
 
-async def _notices(
-    org: str, sources: Sequence[Mining]
-) -> dict[str, Callable[[str], slack_domain.MiningHold]]:
-    """source id -> why each of its channels' documents is held back (`slack.mining_hold_of`),
-    for the chat sources of `sources`, from their sync states' follow members."""
+async def _notices(org: str, sources: Sequence[Mining]) -> dict[str, Mapping[str, Any]]:
+    """source id -> the channel entries `mining.notice_hold` reads, for the chat sources of
+    `sources`, from their sync states' follow members: one read per namespace, which takes
+    no lease."""
     from server.knowledge.app import slack_sources  # it imports the sync
 
     chats: dict[str, list[KnowledgeSource]] = defaultdict(list)
     for m in sources:
         if m.src.kind == CHAT_KIND:
             chats[m.src.namespace].append(m.src)
-    holds: dict[str, Callable[[str], slack_domain.MiningHold]] = {}
+    entries: dict[str, Mapping[str, Any]] = {}
     for ns, srcs in sorted(chats.items()):
         states = await slack_sources.follow_states(org, ns, srcs)
         for s in srcs:
-            holds[s.source_id] = slack_domain.mining_hold_of(
-                states.get(s.source_id) or {}, source_mines=True
-            )
-    return holds
+            entries[s.source_id] = mining.notice_entries(s, states.get(s.source_id) or {})
+    return entries
 
 
 def _off(org: str, off: frozenset[str]) -> str:
@@ -989,7 +1033,7 @@ def _off(org: str, off: frozenset[str]) -> str:
 
 async def _mine_source(
     m: Mining,
-    notice: Callable[[str], slack_domain.MiningHold] | None,
+    channels: Mapping[str, Any],
     facets: Mapping[tuple[str, str], Mapping[str, Sequence[str]]],
     rows: list[MiningRow],
     heads: dict[tuple[str, str], MiningHead],
@@ -1028,7 +1072,7 @@ async def _mine_source(
                 budget = await TurnBudget.open(
                     src.org, src.namespace, src.source_id, m.budget_usd, utc_now()
                 )
-                turn = _Turn(m, notice, budget, facets)
+                turn = _Turn(m, channels, budget, facets)
                 try:
                     await _mine_rows(turn, rows, heads, clock, may_write, result)
                 finally:
@@ -1241,8 +1285,7 @@ async def _settled(
         result.waiting += 1
         await _settle(org, row, _waited(row, revision, "not_searchable"))
         return True
-    notice = turn.notice
-    if notice is not None and (hold := notice(slack_domain.channel_of(row.source_uri))):
+    if hold := mining.notice_hold(turn.m.src, row.source_uri, turn.channels):
         result.waiting += 1
         await _settle(org, row, _waited(row, revision, _HOLD_REASONS[hold]))
         return True
@@ -1272,7 +1315,7 @@ async def _not_now(turn: _Turn, result: MiningPassResult) -> _Stop | None:
     return _Stop(reason) if reason else None
 
 
-# Why a chat document waits for its channel's notice, by `slack.mining_hold`'s answer.
+# Why a chat document waits for its channel's notice, by `mining.notice_hold`'s answer.
 _HOLD_REASONS = {"notice": "pending_notice", "no_entry": "no_entry"}
 # Why a row waits for a label no live build may keep yet (`ExtractReport.label_wait`).
 _ROLLOUT_WAIT = "label:rollout_incomplete"
@@ -1420,8 +1463,11 @@ async def _over_cap(src: KnowledgeSource) -> bool:
 
 
 async def _still_mines(m: Mining) -> bool:
-    """Whether the source still mines as its registration and controls read now."""
+    """Whether the source still mines as its registration and controls read now; a
+    namespace's uploads, as its `mine_uploads` reads now."""
     src = m.src
+    if m.is_uploads:
+        return await upload_mining.mines(src.org, src.namespace)
     with sequential_reads():
         fresh = await source_store.get_source(src.org, src.namespace, src.name)
         if fresh is None or fresh.source_id != src.source_id:
@@ -1533,6 +1579,7 @@ __all__ = [
     "WORKER",
     "Mining",
     "MiningPassResult",
+    "backfilling",
     "counts_as_try",
     "discover",
     "keep_counts",

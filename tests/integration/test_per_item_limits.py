@@ -3,8 +3,8 @@
 
 Past `write_label_max_items` the write is kept for x, with the reason that names the
 width. Past `kept_label_max_items` it is refused 422 `per_item_label_over_limit`, cause
-`kept_limit`, with the text and next step the reference pins, and the key's current
-version is unchanged.
+`kept_limit`, with the text and next step the reference pins, which the Python SDK raises
+as `LabelRefused` naming no namespace, and the key's current version is unchanged.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from loom.errors import LabelRefused, from_response
 
 from server.core.errors import PER_ITEM_OVER_KEPT_LIMIT_NEXT, PER_ITEM_OVER_KEPT_LIMIT_TEXT
 from server.settings import settings
@@ -62,6 +63,13 @@ async def test_past_the_kept_limit_nothing_is_stored(
     assert (got["message"], got["next_step"]) == (
         PER_ITEM_OVER_KEPT_LIMIT_TEXT,
         PER_ITEM_OVER_KEPT_LIMIT_NEXT,
+    )
+    err = from_response(r.json(), r.status_code)
+    assert type(err) is LabelRefused
+    assert (err.reason, err.namespaces, err.detail["cause"]) == (
+        "per_item_label_over_limit",
+        (),
+        "kept_limit",
     )
     (head,) = await writes.heads("limited")
     assert (head["namespace"], head["value"]) == (ENG, "Before any restricted read.")

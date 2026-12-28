@@ -121,8 +121,18 @@ async def chunk_keys(
     return [chunk_key(row) for row in rows]
 
 
+async def revisions(org: str, model: str, keys: Sequence[VersionKey]) -> dict[VersionKey, int]:
+    """The revision of each of `keys` (copy rows a mirror's access-set read ranked) whose
+    chunk is live and embedded under the request's label scope: a key it leaves out has
+    no entry, so no other version stands in."""
+    if not keys:
+        return {}
+    rows = await rows_at(keys, "", *await _scope(org, model, keys, embedded_only=True))
+    return {key: int(row["revision"]) for key, row in rows.items()}
+
+
 async def _scope(
-    org: str, model: str, keys: Sequence[ChunkKey], *, embedded_only: bool
+    org: str, model: str, keys: Sequence[ChunkKey] | Sequence[VersionKey], *, embedded_only: bool
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope of a read at admitted keys: the live chunks of the keys' namespaces under
     one model, in the label scope's condition for them, embedded ones only unless a

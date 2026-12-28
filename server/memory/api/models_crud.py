@@ -872,6 +872,9 @@ class MemorySetInput(
     # Not on the wire: the tags say in full where the row applies, as memory.move's do, so a
     # repeat of a scoped row's text that names no scope applies everywhere.
     _states_scope: bool = PrivateAttr(default=False)
+    # Not on the wire: a model wrote the text from messages (an extracted fact written alone
+    # for its label), so the person whose own call it is verifies none of it.
+    _extracted: bool = PrivateAttr(default=False)
     # Not on the wire: `pinned` keeps the pin of a stored row, whose `pinned_by` this is
     # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
     # caller asks for the pin.
@@ -2055,8 +2058,8 @@ class MemoryUpdateByIdInput(DisclosureFields):
         default=False,
         json_schema_extra=MCP_HIDDEN,
         description=(
-            "Preview the disclosure sent beside it and store nothing; refused without "
-            "disclosure. Default false."
+            "Preview the disclosure, or the share (per_item_outcome labelled), sent beside "
+            "it and store nothing; refused without either. Default false."
         ),
     )
     # Not on the wire: the pairs of `entity_types` that name an accepted type, by canonical

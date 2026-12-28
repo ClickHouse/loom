@@ -249,7 +249,9 @@ then the same call with `preview_sha256=<hash>` in place of `dry_run:=true`. The
 holds a SHA-256 of each email and display name salted by the org, with no secret in it,
 never the address: `namespace.get` and `collection.list` read it back to an administrator
 as a masked hint (`a•••@example.com`) and when each person was added, and as null to
-anyone else. Only an administrator changes it too: the owner completing a first write's
+anyone else, an administrator under an audience that narrows the request included
+([audience-scoped retrieval](../guides/audience-scoped-retrieval.md)), since that
+audience reads the answer too. Only an administrator changes it too: the owner completing a first write's
 registration ([registering a namespace](#registering-a-namespace)), who sets the
 namespace's other settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either
 field, its dry run included, before anything is counted. Removing a person does not bring
@@ -439,6 +441,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `label_person_writes`                                   | Governance | admin     | no      | `label_person_writes=true`                 |
 | `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
 | `decision_categories`                                   | Governance | admin     | no      | `decision_categories:='["billing"]'`       |
+| `mine_uploads`                                          | Governance | admin     | no      | `mine_uploads=true`                        |
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
@@ -3070,11 +3073,13 @@ The guide reaches agents without being asked for:
   describes what it needs. A private namespace's row shows no guide to someone who is
   not a member, and a restricted one's shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
-- **In an assistant answer** in a namespace with documents, the guide follows the source
-  catalogue in the system block, fenced as stored data under a heading that says the
-  namespace's writers wrote it and that it cannot change the answer's tools, reach or
-  limits, cut to `assistant_guide_chars` (8,000 characters by default; 0 leaves it out).
-  A save shows in answers within a minute
+- **In an assistant answer** with documents, the guide of each namespace the answer
+  reads follows the source catalogue in the system block, the home namespace's first,
+  each under its namespace's name and fenced as stored data, under a heading that says
+  each namespace's writers wrote its guide and that a guide cannot change the answer's
+  tools, reach or limits. The guides share `assistant_guide_chars` (8,000 characters by
+  default; 0 leaves them out), each cut to an equal share of what the shorter ones left
+  when they do not all fit. A save shows in answers within a minute
   ([corpus context](../architecture/assistant.md#corpus-context)).
 
 The MCP `initialize` instructions omit the guide. An explicit `loom_activate` call

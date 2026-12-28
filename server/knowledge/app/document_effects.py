@@ -45,6 +45,7 @@ from server.knowledge.app import (
     drafts,
     item_links_write,
     link_effects,
+    mirror_access_sets,
 )
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WaveReads, WriterReads
 from server.knowledge.app.link_effects import (
@@ -415,12 +416,15 @@ async def _outdate_drafts(ctxs: Sequence[WriteContext], at: datetime) -> None:
 async def after_publish_many(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     """The effects of documents a route stored (or deleted, `row` None), in waves of
     WAVE_MAX: each wave's plans are made EFFECTS_CONCURRENCY at a time and inserted
-    with one insert per table. The outcomes are in the order of `ctxs`."""
+    with one insert per table. The outcomes are in the order of `ctxs`. A mirror
+    document whose list changed and whose text did not keeps its chunks, whose copy rows
+    move to its new access set (`mirror_access_sets.after_lists`)."""
     outcomes: list[AnchorOutcome] = []
     for wave in batched(ctxs, WAVE_MAX):
         outcomes += await _wave(wave)
         # Inside the route's claim, so two derives of one document never interleave.
         await item_links_write.on_wave(wave)
+    await mirror_access_sets.after_lists(ctxs)
     for ctx in ctxs:
         await _audit_new_hidden(ctx)
     return outcomes

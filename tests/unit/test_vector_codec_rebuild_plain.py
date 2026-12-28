@@ -8,8 +8,9 @@ A defect these fail on: a coded or differently declared twin, a twin that keeps 
 the copy already holds or drops a mirror's or a shadow's, a gate that hashes the source's
 vectors as they were rather than as the twin stores them, a recall gate over a twin with
 no codes, a copy in one statement past the abort file, a partition id spliced in
-unchecked, a run before the migration or beside an older server process, and a rebuild
-of `chunks` back onto the codec.
+unchecked, a patch part's partition copied as one of the table's, a run before the
+migration or beside an older server process, and a rebuild of `chunks` back onto the
+codec.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from server.core import instances
 from server.core.schema import table_rebuild as tr
 from server.knowledge.domain.vector_copy import VECTORS_IN_COPY_MIGRATION, keeps_vector_sql
 from server.settings import settings as loom_settings
+from tests.unit.clickhouse_local import CLICKHOUSE, run
 from tests.unit.test_vector_codec_rebuild_tool import _CH, _R, DIM, _writes
 
 CODED = f"""CREATE TABLE loom.chunks
@@ -53,7 +55,8 @@ class _Chunks(_CH):
     def _answer(self, sql: str, p: dict[str, Any]) -> _R:
         if sql == vcr.VECTORS_IN_COPY_RECORDED:
             return _R([(self.ledger,)])
-        if sql.startswith("SELECT DISTINCT _partition_id FROM loom."):
+        if sql == vcr.PARTITIONS_SQL:
+            assert p == {"t": "chunks"}
             return _R([(part,) for part in self.partitions])
         return super()._answer(sql, p)
 
@@ -178,6 +181,28 @@ def test_a_partition_id_of_another_form_stops_the_copy() -> None:
         vcr.VectorRebuild(
             ch, vcr.parse(["--table", "chunks", "--columns", "embedding", "--plain"])
         ).copy_parts()
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_partitions_a_plain_copy_reads_leave_out_patch_parts() -> None:
+    """Fails when the partitions the copy reads name a patch part's, whose partition id is
+    `patch-<hash>-<partition id>`: each such id would cost one copy statement that copies
+    no row."""
+    setup = [
+        "USE loom",
+        "CREATE TABLE chunks (created_at DateTime, k UInt32, v UInt32) ENGINE = MergeTree"
+        " PARTITION BY toYYYYMM(created_at) ORDER BY k"
+        " SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1",
+        "INSERT INTO chunks VALUES ('2025-01-02 00:00:00', 1, 1), ('2025-02-03 00:00:00', 2, 2)",
+        "UPDATE chunks SET v = 5 WHERE k = 1",
+    ]
+    patched = (
+        "SELECT partition_id FROM system.parts"
+        " WHERE database = currentDatabase() AND table = 'chunks' AND active"
+    )
+    assert any(r["partition_id"].startswith("patch-") for r in run(setup, patched))
+    found = run(setup, vcr.PARTITIONS_SQL, {"t": "chunks"})
+    assert sorted(r["partition_id"] for r in found) == ["202501", "202502"]
 
 
 def test_a_run_before_the_migration_is_refused_untouched(capsys: Any) -> None:

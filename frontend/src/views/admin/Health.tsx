@@ -348,7 +348,7 @@ export function Health() {
               <Section
                 id="mining_spend"
                 title="Decision mining spend"
-                about="What mining decisions from each source cost over the last 7 days, in UTC. A source that spends its daily budget queues the rest for the next day: raise its budget or narrow what it mines with knowledge.source.update and its mining options."
+                about="What mining decisions from each source cost over the last 7 days, in UTC. A source that spends its daily budget queues the rest for the next day: raise its budget in the source's Decision mining section, or narrow what it mines from the command line. A namespace's uploaded files spend the deployment's daily budget: raise it, or turn off the namespace's Mine uploads."
                 arrived={arrived("mining_spend")}
               >
                 <DecisionMiningSpendPanel />

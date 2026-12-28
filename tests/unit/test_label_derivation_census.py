@@ -376,12 +376,18 @@ UNLABELLED: dict[str, str] = {
     "conversation.append": "stores a turn in the thread's namespace",
     "conversation.import": "stores imported turns in the thread's namespace",
     "conversation.save_message": "stores a turn in the thread's namespace",
-    "decision.outcome": "rewrites a decision with the outcome it sends, under its row's label",
+    "decision.outcome": (
+        "rewrites a decision with the outcome it sends, under its row's label; an outcome "
+        "per-item reads attribute is refused"
+    ),
     "decision.record": (
         "stores a decision's scenario, reasoning and alternatives as a record and a memory "
-        "in the namespace"
+        "in the namespace; a decision per-item reads attribute is refused"
     ),
-    "decision.review": "rewrites a decision's fields from a person's correction",
+    "decision.review": (
+        "rewrites a decision's fields from a person's correction; a correction, note or "
+        "reject reason per-item reads attribute is refused"
+    ),
     "experiment.record": "stores an experiment's record and memory in the namespace",
     "hypothesis.record": "stores a hypothesis's record and memory in the namespace",
     "knowledge.add": "stores a document in the namespace; knowledge.upsert labels it",
@@ -394,7 +400,9 @@ UNLABELLED: dict[str, str] = {
     "knowledge.update_metadata": "rewrites a document's title and tags in place",
     "learnings.review": "stores an accepted learning as a memory in the namespace",
     "memory.amend": "rewrites a memory in place under its row's label",
-    "memory.append_batch": "appends memories in the namespace",
+    "memory.append_batch": (
+        "appends memories in the namespace; a batch per-item reads attribute is refused"
+    ),
     "memory.change_request_decide": (
         "an accept revises the memory with the asked text as the person, as "
         "memory.update_by_id revises it in the namespace"
@@ -408,7 +416,10 @@ UNLABELLED: dict[str, str] = {
     ),
     "memory.record.write": "stores a record in the namespace",
     "memory.set_aside": "rewrites a row with the set-aside note it sends, under its row's label",
-    "memory.set_from_messages": "stores extracted memories in the namespace",
+    "memory.set_from_messages": (
+        "stores extracted memories in the namespace; one per-item reads attribute is "
+        "labelled with their items or kept in its person's own scope"
+    ),
     "memory.update": "revises a memory in the namespace",
     "memory.update_by_id": "revises a memory in the namespace",
     "namespace.restore": (
