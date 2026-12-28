@@ -5,8 +5,10 @@ In a namespace that is the caller's own, or whose Record conversations switch is
 session. Elsewhere only the turns whose `writer` is in the caller's writer list: the
 caller's `session_owner()` and, for a person, the general tokens they made that read
 through their grants. A turn with no writer ('', written before writers were recorded) is
-nobody's. The same writer list decides who may delete a session (`delete_verdict`). Pure:
-`server.knowledge.app.session_reach` reads the directory rows and the writer list.
+nobody's. A read for an audience that narrows it has no writer list and no own namespace,
+so it reads only where the switch is on. The same writer list decides who may delete a
+session (`delete_verdict`). Pure: `server.knowledge.app.session_reach` reads the directory
+rows and the writer list.
 """
 
 from __future__ import annotations
@@ -40,7 +42,8 @@ class NamespaceReach:
 
 @dataclass(frozen=True, slots=True)
 class Reach:
-    # The caller's `session_owner()`; may be ''.
+    # The caller's `session_owner()`; '' for a caller with none and under an audience
+    # that narrows the read.
     me: str
     # The caller's writer list (`my_writer_list`); () when `me` is ''.
     mine: tuple[str, ...]

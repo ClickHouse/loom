@@ -327,6 +327,10 @@ Under any other audience a read also leaves out:
 - personal collections, and the rows of any one user: it reads the rows of no user
   (`user_id` `-`), as every reader of the namespace does. A document's end user records
   who wrote it, so a document is read as its namespace is;
+- the turns of a session that only its writers read: a read inside the
+  [session reach](security.md#session-reach) takes turns only from a namespace that
+  records conversations, where every reader of the namespace reads every session, so it
+  takes none of the caller's own sessions elsewhere;
 - documents mirrored under one person's access, and live reads of a connected account: a
   search's live leg is `skipped` with reason `audience`, or `partial` with it when the
   live sources' search operations of the namespaces read were searched, and a
