@@ -339,10 +339,11 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
 - **The mixed-version pair.** `dev/clickhouse_mixed_pair.sh up` starts the two-replica
   stack with its first replica on the oldest release Loom runs on and its second on the
   release `latest` names, both pinned with `compatibility` to the older line and with the
-  `join_algorithm` list the upgrade guide sets, and prints the `LOOM_CH_*` exports; `eval "$(dev/clickhouse_mixed_pair.sh up)"` takes them.
-  `tests/integration/test_clickhouse_mixed_versions.py` writes through each replica, reads
-  through the other, then runs `dev/clickhouse_mixed_pair.sh roll`, which restarts the
-  first replica on the second's release, as an upgrade's last restart does. The
+  `join_algorithm` list the upgrade guide sets, and prints the `LOOM_CH_*` exports;
+  `eval "$(dev/clickhouse_mixed_pair.sh up)"` takes them.
+  `tests/integration/test_clickhouse_mixed_versions.py` writes through each replica,
+  reads through the other, then runs `dev/clickhouse_mixed_pair.sh roll`, which restarts
+  the first replica on the second's release, as an upgrade's last restart does. The
   `ClickHouse nightly` workflow runs it too; `dev/clickhouse_mixed_pair.sh down` removes
   the stack.
 - **The oldest release.** The parts run on the release `latest` names. The

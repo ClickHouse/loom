@@ -3920,12 +3920,12 @@ that pass's window ([rolling upgrades](../architecture/rolling-upgrades.md), rul
 A ClickHouse release rolls back by binary only inside its compatibility window: until 24
 hours after the last replica ran it, while the profile Loom's user reads pins
 `compatibility` to the older line (`loom upgrade window` says which). Restart each replica
-on the older release, and keep the pin, with its `join_algorithm` list where the roll set
-one, until every replica runs it. Past the
-window, or after the pin was lifted, parts may use what the older release cannot read: a
-rollback is a restore of the native backups into a ClickHouse on the older release
-([restoring native backups](./backup-and-recovery.md#restoring-native-backups)), which
-`loom upgrade check` made sure exist from the day before the upgrade.
+on the older release, and keep the pin, with its `join_algorithm` list where the roll
+set one, until every replica runs it. Past the window, or after the pin was lifted,
+parts may use what the older release cannot read: a rollback is a restore of the native
+backups into a ClickHouse on the older release ([restoring native
+backups](./backup-and-recovery.md#restoring-native-backups)), which `loom upgrade check`
+made sure exist from the day before the upgrade.
 
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until

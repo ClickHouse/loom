@@ -1,12 +1,13 @@
 """A rolling ClickHouse upgrade's mixed pair (`dev/clickhouse_mixed_pair.sh`): ch-1 on the
 oldest release Loom runs on and ch-2 on the release CI tests, both pinned to ch-1's line
-with `compatibility` and given the upgrade guide's `join_algorithm` list. What Loom writes through either replica (memories with their
-quantized embeddings, a document's text-indexed chunks, a lightweight update's patch part
-and a merge of the chunks) reads the same on the other: every table of the backup groups
-holds the same rows on both, a search through the other finds the document, and a read
-there returns the patched values. After ch-1 restarts on ch-2's release the rows are
-unchanged and `loom upgrade window --from <ch-1's old release>` keeps the pin. Skips
-without LOOM_CH_HOST_B, which `dev/clickhouse_mixed_pair.sh up` exports."""
+with `compatibility` and given the upgrade guide's `join_algorithm` list. What Loom writes
+through either replica (memories with their quantized embeddings, a document's
+text-indexed chunks, a lightweight update's patch part and a merge of the chunks) reads
+the same on the other: every table of the backup groups holds the same rows on both, a
+search through the other finds the document, and a read there returns the patched values.
+After ch-1 restarts on ch-2's release the rows are unchanged and `loom upgrade window
+--from <ch-1's old release>` keeps the pin. Skips without LOOM_CH_HOST_B, which
+`dev/clickhouse_mixed_pair.sh up` exports."""
 
 from __future__ import annotations
 

@@ -206,6 +206,8 @@ def test_a_roll_across_the_join_rename_names_the_list_both_releases_read(
     assert (listed in lines[-1]) is named
     # A rollback inside the pin's window mixes the releases again.
     assert ("remove it only together with compatibility" in lines[-1]) is named
+    # The profile's own list is neither overwritten where it is safe nor lost.
+    assert ("Keep a list the profile already sets" in lines[-1]) is named
 
 
 def test_the_mixed_pair_and_the_runbook_set_the_join_list_the_check_prints() -> None:
