@@ -57,6 +57,7 @@ import { DecisionRederiveSpendPanel } from "./DecisionRederiveSpend";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
 import { GovernanceJournalRow } from "./GovernanceJournalRow";
+import { CapacityClassIncident } from "./CapacityClassPanel";
 
 // Its own chunk, so the Health chunk stays within its budget.
 const HealthIndexMethods = lazy(() => import("./HealthIndexMethods"));
@@ -320,6 +321,7 @@ export function Health() {
           description="Whether Loom is working right now, and whether what it stores is any good."
         />
       </div>
+      <CapacityClassIncident />
       <AssistantHealthRow />
       <Tabs value={open} onValueChange={(v) => selectTab(oneOf(TAB_IDS, v) ?? home)}>
         <Tabs.TriggersList className="mb-5" aria-label="Health">

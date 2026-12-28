@@ -6,20 +6,47 @@ import argparse
 import asyncio
 import json
 import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from server.cli import cell as cell_cli
 from server.cli import doctor_cell
 from server.cli._ch import connect_declared, disconnect, reads
 from server.cli.doctor import FAIL, PASS, WARN
-from server.core import cell, pg, pg_profile
+from server.core import (
+    capacity_class,
+    cell,
+    pg,
+    pg_profile,
+    runtime_overrides,
+    settings_overrides,
+)
 from server.core.cell_identity import is_cell_name
 from server.core.ch import CHClient, get_client
+from server.core.numbers import percent
+from server.core.vectors.index import thresholds
+from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.insights.app import capacity_class as capacity_class_app
 from server.knowledge.api.models_vector_search import VectorSearchReportEntry
-from server.knowledge.domain.vector_search_option import percent
 from server.memory.app import capacity
 from server.settings import settings
+
+# The name every vector method threshold setting starts with.
+THRESHOLD = "vector_method_threshold_"
+UNREAD_OVERRIDES = "unavailable: the stored overrides could not be read"
+
+
+@dataclass(frozen=True)
+class Deployment:
+    """The deployment-wide readings `_observe` takes before the scope's."""
+
+    # The deployment against its capacity class, or why it could not be judged.
+    judged: capacity_class.Judgement | str
+    # Each vector class's stored method thresholds with their source (`threshold_settings`);
+    # None when the stored overrides could not be read.
+    thresholds: str | None
 
 
 def _placement() -> tuple[str, str, str]:
@@ -83,13 +110,38 @@ async def _open_verified(ch: CHClient, why: str) -> bool:
     return True
 
 
-async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
+async def _deployment(ch: CHClient) -> Deployment:
+    """The capacity class and the stored method thresholds, from the overrides in force
+    rather than this process's environment; the thresholds' write times come from the same
+    read. Each unread reading is its own line, never the scope's: with the overrides
+    unread, the class is not judged from this process's environment."""
+    try:
+        stored, versions = await runtime_overrides.stored(ch=ch)
+        settings_overrides.adopt(stored)
+    except Exception:  # noqa: BLE001 — unread overrides are their own lines, not the scope's
+        return Deployment(UNREAD_OVERRIDES, None)
+    judged: capacity_class.Judgement | str
+    try:
+        judged = await capacity_class_app.judge_now(ch)
+    except Exception:  # noqa: BLE001 — an unread class is its own line, not the scope's
+        judged = "unavailable: the deployment's size could not be read"
+    written = runtime_overrides.written_at(runtime_overrides.SETTING, stored, versions)
+    return Deployment(judged, threshold_settings(written))
+
+
+async def _observe(
+    org: str | None, namespace: str | None
+) -> tuple[Deployment | None, dict[str, object]]:
     from server.auth import tenancy
 
     ch = get_client()
     try:
         if not await _open_verified(ch, "loom doctor reads capacity"):
-            return {"deployment": {"status": "unknown", "reason": "deployment has not booted"}}
+            return None, {
+                "deployment": {"status": "unknown", "reason": "deployment has not booted"}
+            }
+
+        deployment = await _deployment(ch)
 
         async def authorized_scope() -> ReadFilters:
             assert org is not None  # observe calls this only with both names
@@ -97,7 +149,8 @@ async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
                 raise PermissionError("scope unavailable")
             return WHOLE_NAMESPACE
 
-        return await capacity.observe(org, namespace, authorize=authorized_scope, ch=ch)
+        observed = await capacity.observe(org, namespace, authorize=authorized_scope, ch=ch)
+        return deployment, observed
     finally:
         first = sys.exception()
         try:
@@ -111,16 +164,49 @@ def capacity_checks(
     org: str | None, namespace: str | None, *, check: bool = False
 ) -> list[tuple[str, str, str]]:
     """One requested scope at most; failure is reported without raw database errors.
-    With `check`, the vector method thresholds of `org` (every org's with None) too: an
-    org named without a namespace selects only those, beside the deployment's capacity."""
+    With `check`, a deployment past 80% of its capacity class fails, and the vector
+    method thresholds of `org` (every org's with None) are checked too: an org named
+    without a namespace selects only those, beside the deployment's capacity."""
     if check and org is not None and namespace is None:
         if not capacity.org_valid(org):
             return [("capacity_scope", FAIL, "select one named org")]
-        return _capacity(None, None) + vector_method_checks(org)
+        return _capacity(None, None, check=check) + vector_method_checks(org)
     if not capacity.selection_valid(org, namespace):
         return [("capacity_scope", FAIL, "select exactly one named org and namespace")]
-    out = _capacity(org, namespace)
+    out = _capacity(org, namespace, check=check)
     return out + vector_method_checks(org) if check else out
+
+
+def class_line(j: capacity_class.Judgement | str, *, check: bool = False) -> tuple[str, str, str]:
+    """The deployment against its capacity class: WARN past 80% of the class's bound, FAIL
+    with `check`. A class that could not be judged, `j` saying why, is a WARN, as any
+    unread capacity reading is; no class admitted is the default state, and passes."""
+    if isinstance(j, str):
+        return "capacity_class", WARN, j
+    text = capacity_class.detail(j)
+    if not capacity_class.warns(j):
+        return "capacity_class", PASS, text
+    return "capacity_class", FAIL if check else WARN, f"{text}; {capacity_class.warning(j)}"
+
+
+def threshold_settings(written: Mapping[tuple[str, ...], datetime]) -> str:
+    """Each vector class's stored scan and exact thresholds with where each came from:
+    `set <date>` for an override, from when it was written, else the source the settings
+    listing names (`default`, `env`, ...)."""
+    sources = {r["name"]: r["source"] for r in settings_overrides.rows(prefix=THRESHOLD)}
+
+    def one(name: str, value: int) -> str:
+        source = sources.get(name, "default")
+        if source == "override":
+            at = written.get((name,))
+            source = f"set {at:%Y-%m-%d}" if at else "set"
+        return f"{value:,} ({source})"
+
+    return "; ".join(
+        f"{cls} scan {one(f'{THRESHOLD}{cls}', thresholds.scan_rows(cls))}, "
+        f"exact {one(f'{THRESHOLD}exact_{cls}', thresholds.exact_rows(cls))}"
+        for cls in VECTOR_CLASSES
+    )
 
 
 async def _vector_report(
@@ -177,13 +263,22 @@ def vector_method_checks(org: str | None) -> list[tuple[str, str, str]]:
     return [(name, PASS, "no vector scope is past its report share")]
 
 
-def _capacity(org: str | None, namespace: str | None) -> list[tuple[str, str, str]]:
-    """The capacity observations of the deployment, and of the one scope selected."""
+def _capacity(org: str | None, namespace: str | None, *, check: bool) -> list[tuple[str, str, str]]:
+    """The capacity observations of the deployment, its capacity class and stored method
+    thresholds, and the one scope selected."""
     try:
-        answer = asyncio.run(_observe(org, namespace))
+        deployment, answer = asyncio.run(_observe(org, namespace))
     except Exception:  # noqa: BLE001 — unread or mismatched stores are not capacity evidence
         return [("capacity", WARN, "unavailable: stores or deployment could not be verified")]
     out = [_placement()]
+    if deployment is not None:
+        out.append(class_line(deployment.judged, check=check))
+        thresholds = deployment.thresholds
+        out.append(
+            ("vector_method_threshold_settings", PASS, thresholds)
+            if thresholds is not None
+            else ("vector_method_threshold_settings", WARN, UNREAD_OVERRIDES)
+        )
     for name, value in answer.items():
         grade = WARN if isinstance(value, dict) and value.get("status") == "unknown" else PASS
         if name == "scope" and isinstance(value, dict):

@@ -14,7 +14,7 @@ from collections.abc import Callable
 from datetime import UTC
 from typing import Any
 
-from server.core import pg
+from server.core import capacity_class, pg
 from server.core.ch_errors import error_code
 from server.core.ch_names import database
 from server.core.datetimes import parse_iso_aware
@@ -25,7 +25,7 @@ from server.core.naming import mirror_name_sql, not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.core.vectors.index import budget as vector_budget
 from server.core.vectors.index import warm
-from server.core.vectors.index.classes import VECTOR_CLASSES, graph_tables
+from server.core.vectors.index.classes import VECTOR_CLASSES, graph_tables, sized_tables
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
@@ -42,9 +42,10 @@ def _probe_state() -> dict[str, Any]:
 
     Deliberately a single query rather than one per gauge: the metric reader
     exports every 3s, and the caller wraps this in a 30s TTL cache, so the
-    steady-state cost is two queries a minute regardless of gauge count. No
-    statement here reads a table's rows. On the lease holder the integrity
-    census (`_probe_invariants_cached`) rides along on its own clocks.
+    steady-state cost is two queries a minute regardless of gauge count. It reads
+    part metadata, server counters and the query log, the newest rows of the two audit
+    tables, and the active namespaces the capacity class counts. On the lease holder the
+    integrity census (`_probe_invariants_cached`) rides along on its own clocks.
 
     `loom.*` here, unlike the rest of this module, which writes to `default`.
     """
@@ -104,8 +105,11 @@ def _probe_state() -> dict[str, Any]:
                AND query_kind = 'Select'
                AND has(tables, concat({loom_db:String}, '.memory_embeddings'))
                AND has(columns, concat({loom_db:String}, '.memory_embeddings.embedding')))
-               AS vector_reads_indexed_ratio
+               AS vector_reads_indexed_ratio,
+            -- The deployment's size against its capacity class (loom.capacity.class_share).
         """
+        + capacity_class.READING_SQL,
+        parameters={"vector_tables": list(sized_tables())},
     ).result_rows
     if not row:
         return {}
@@ -117,6 +121,7 @@ def _probe_state() -> dict[str, Any]:
         usearch_searches_total,
         usearch_adds_total,
         vector_reads_indexed_ratio,
+        *class_reading,
     ) = row[0]
     out = {
         "vectors_stored_rows": int(vectors_stored_rows or 0),
@@ -126,6 +131,7 @@ def _probe_state() -> dict[str, Any]:
         "usearch_searches_total": int(usearch_searches_total or 0),
         "usearch_adds_total": int(usearch_adds_total or 0),
         "vector_reads_indexed_ratio": float(vector_reads_indexed_ratio or 0.0),
+        **{k: int(v or 0) for k, v in zip(capacity_class.READING_KEYS, class_reading, strict=True)},
     }
     out.update(_probe_invariants_cached())
     return out

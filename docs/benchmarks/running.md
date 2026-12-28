@@ -2099,12 +2099,13 @@ documents scope it loaded through the server, and refuses a server that returns 
 clusters is off or stalled, and the `cold` and `backfill` legs while no process runs it.
 `--tokens` is the load mix's tokens file ([documents load mix](#documents-load-mix));
 its `admin` token is a platform admin's, which the settings ops need. `--leg` runs one
-leg, and may be repeated; the legs `thresholds`, `metadata-filter`, `concurrency`,
-`scoped`, `stored-bytes`, `lexical`, `literal`, `cold` and `backfill` run beside the
-load mix, so the corpus that `--shape` names (`full` by default) is loaded first. A
-scope's namespace stays for the next run, so a second run of the same class loads
-nothing. The report is written as each row is judged, to
-`bench/out/documents_scale/class-<class>.json` unless `--out` names another file.
+leg, and may be repeated; a leg that does not run at the class, `ivf-vs-scan` at `10m`,
+is refused. The legs `thresholds`, `metadata-filter`, `concurrency`, `scoped`,
+`stored-bytes`, `lexical`, `literal`, `cold` and `backfill` run beside the load mix, so
+the corpus that `--shape` names (`full` by default) is loaded first. A scope's namespace
+stays for the next run, so a second run of the same class loads nothing. The report is
+written as each row is judged, to `bench/out/documents_scale/class-<class>.json` unless
+`--out` names another file.
 
 The `cold` leg restarts ClickHouse replicas through an operator's
 [restart hook](#restart-hook), run once for each replica
@@ -2138,6 +2139,32 @@ Merge them into the file `LOOM_SETTINGS_FILE` names and restart the server. A cl
 graph tables take a new quantization only at the next embedding rebuild, and until then
 the memory budget prices each at the quantization it declares. A column's codec is held
 in its table's definition, so the run reports it and sets nothing for it.
+
+A run that admits a deployment to its class takes `--admission` and every leg on the
+reference shape: the class's scopes loaded from a listed corpus at the sizes the class
+sets ([results](./results.md#class-run)), beside the load mix's `full` corpus
+(`--shape full`, the default). `--admission` with another `--shape` stops the run before
+any leg, with exit status 3. The report's header and its `admission` block record the
+load mix's corpus as `shape`. The block lists each target the class publishes with its
+measured value, and the verdict of each leg that runs at the class
+([overview](./overview.md)). `ivf-vs-scan` runs at `100m` only, so a `10m` run leaves it
+out of its legs, its verdict and its block. The warm vector targets read the documents
+graph's cell at the `ef` and rescore multiplier the `graph` leg chose for every class,
+and the metadata-filtered p95 the slowest filter on either method of the chosen filter
+cell. A target no leg measured reads `measured: null` and is not met, and sixteen
+targets are read from no leg yet (`SOURCES` in `bench/documents_scale_class.py` reads
+them as unmeasured): `knowledge_p95_ms`,
+`knowledge_p99_ms`, `unfiltered_p95_ms`, `permission_filtered_p95_ms`, `link_depth1_ms`,
+`link_3hop_ms`, `sync_docs_per_hour`, `backfill_days`, `vector_cold_p95_ms`,
+`lexical_p95_ms`, `lexical_cpu_s`, `literal_p95_ms`, `memory_search_p95_ms`,
+`code_search_p95_ms`, `conversations_p95_ms` and `other_p95_ms`. So no class run reads
+admissible until legs measure them. Only when a report reads
+`admissible: true` does the run print
+`admit: set capacity_class to <class> through settings.set`; a platform admin of a
+deployment of that release then sets `capacity_class`
+([capacity class](../operations/monitoring.md#capacity-class)). A report that is not
+admissible names the targets not met or not measured and the legs that did not pass,
+leaves the setting as it is, and exits with status 3 even when every row passed.
 
 ### Web CPU a call
 

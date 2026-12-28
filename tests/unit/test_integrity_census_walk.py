@@ -311,7 +311,7 @@ def test_a_failed_step_keeps_the_walk_and_the_fast_readings(
 
         def query(self, sql: str, **_k: Any) -> _Rows:
             if "AS vectors_stored_rows" in sql:
-                return _Rows([(7, 0, 0, 0, 0, 0, 0.0)])
+                return _Rows([(7, 0, 0, 0, 0, 0, 0.0, 0, 0, 0)])
             raise RuntimeError("ClickHouse away")
 
     walk = integrity_census.Walk(started=0, last={"orphan_vectors": 2})

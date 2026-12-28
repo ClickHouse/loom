@@ -33,6 +33,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final, Literal, NamedTuple
 
+from server.core.numbers import percent
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import (
     CHUNKS_SCOPE,
@@ -450,11 +451,6 @@ def whole(value: float) -> int:
     """A figure as a whole number, halves rounded up as the dashboard's `Math.round`
     rounds them: Python's `round` and format specs round halves to even."""
     return math.floor(value + 0.5)
-
-
-def percent(share: float) -> int:
-    """A share as a whole percent, halves rounded up as the dashboard rounds them."""
-    return whole(share * 100)
 
 
 def binding_text(binding: str, share: float, method: str, filtered: float | None) -> str:

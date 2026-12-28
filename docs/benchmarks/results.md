@@ -3094,9 +3094,9 @@ whose op or setting the build lacks is withheld as "not built":
 - `scoped`: each scoped class at ten times its largest expected scope, set through
   `knowledge.vector_search_set` to the method the threshold report recommends for it,
   beside the load mix, against its p95 and CPU bars; and the statements of `memory.set`
-  against the conflict read's 0.2 s of CPU, an upper bound since it counts all of the
-  write's statements.
-- `ivf-vs-scan`: at `100m` only, withheld at `10m`. The clusters of the largest
+  against the conflict read's 0.2 s of CPU at p95 over the writes, an upper bound since it
+  counts all of the write's statements.
+- `ivf-vs-scan`: at `100m` only; a `10m` run leaves it out. The clusters of the largest
   documents scope at the chosen probes against its codes scan at the chosen multiplier,
   each by the store's copy read at the server's settings (`vector_copy.candidates_sql`)
   over the copy as served and over a scratch copy ordered without the tenant prefix:
@@ -3207,15 +3207,14 @@ ClickHouse knows, they read the connected one alone.
 
 **Admission.** After the legs, the report's `admission` lists every row's verdict, the
 rows that do not count, the legs that did not run and the settings a sweep could not set
-back (`unrestored`). `admits_class` is true only when every leg ran on an admitting
-corpus, every row that counts passed and no setting was left moved, which fails the run
-whatever its rows say. A row that does not count carries `applies: false`:
-`ivf-vs-scan`'s row at `10m`, where it does not run, its arms at `100m` that are
-reported with no bar, and the `copy` row of a build with nothing to upgrade. Such a row
-leaves the run's exit status alone too. Any other withheld row counts, so a run that
-could not measure a row does not admit its class, and exits 3. A run in which no row
-counts, such as `ivf-vs-scan` alone at `10m`, measured nothing: it is withheld and exits
-3 as well.
+back (`unrestored`). `admits_class` is true only when every leg that runs at the class
+ran on an admitting corpus, every row that counts passed and no setting was left moved,
+which fails the run whatever its rows say. A row that does not count carries
+`applies: false`: `ivf-vs-scan`'s arms that are reported with no bar, and the `copy` row
+of a build with nothing to upgrade. Such a row leaves the run's exit status alone too.
+Any other withheld row counts, so a run that could not measure a row does not admit its
+class, and exits 3. A run in which no row counts measured nothing: it is withheld and
+exits 3 as well.
 
 **The restart hook.** The cold leg runs `--restart-command` once for each name of
 `--replicas`, through a shell with `{replica}` replaced by that name, as the load mix

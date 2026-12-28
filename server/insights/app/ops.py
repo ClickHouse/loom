@@ -9,6 +9,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from server.core import capacity_class
 from server.core.errors import caller_text
 from server.core.paths import SCHEMA_SQL
 from server.core.read_envelope import NextCall
@@ -30,6 +31,7 @@ from server.insights.api.models_ops import (
     ProjectionFailureRetryRow,
     ProjectionFailureRow,
 )
+from server.insights.app import capacity_class as capacity_class_app
 from server.insights.app.incidents import org_whole_read
 from server.insights.store import ops as ops_store
 from server.knowledge.app import mirror_readiness
@@ -453,6 +455,29 @@ async def _backups_check(ch: Any) -> OpsHealthCheck:
     return OpsHealthCheck(name="backups", status=status, detail=detail, data=data, repair=repair)
 
 
+async def _capacity_class_check(ch: Any) -> OpsHealthCheck:
+    """The deployment's size against `capacity_class`: `warn` past 80% of the admitted
+    class's bound, naming the run the next class needs; `ok` within it and with no class
+    admitted. Every count in it is the deployment's: no org's name or row."""
+    try:
+        j = await capacity_class_app.judge_now(ch)
+    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+        return OpsHealthCheck(
+            name="capacity_class",
+            status="fail",
+            detail=_probe_error("capacity class", e),
+            repair="check SELECT on system.parts and loom.namespaces",
+        )
+    warn = capacity_class.warns(j)
+    return OpsHealthCheck(
+        name="capacity_class",
+        status="warn" if warn else "ok",
+        detail=capacity_class.detail(j),
+        data=capacity_class.summary(j),
+        repair=capacity_class.next_run(j) if warn else "",
+    )
+
+
 # Memory search's text indexes (migration 275). Parts written before it lack them until
 # scripts/ops/materialize_partitions.py builds them.
 MEMORY_TEXT_INDEXES = {
@@ -811,36 +836,14 @@ def _not_counted(name: str, read: OrgRead) -> OpsHealthCheck:
     )
 
 
-async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
-    """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
-    op mix, procedure plane, workers) and report each as ok, warn or fail. With a
-    `namespace`, its counts are that namespace's: read only where the gate admits the
-    caller there, so a restricted namespace or a repository needs its own grant. With
-    none, they are the whole org's, counted only for a caller that reads the org whole
-    (`incidents.org_whole_read`): one that reads part of it could subtract the namespaces
-    it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
-    leaves out when the caller may not read the org (`not_permitted`), since its own reach
-    is no health problem, and counts as a warning when its reach could not be told
-    (`unread`), a read that failed."""
+async def _schema_checks() -> list[OpsHealthCheck]:
+    """The schema dump against the memory mirror's persisted columns and the high-risk
+    tables' columns."""
     import asyncio
 
-    from server.auth.authz import check_authorized, is_platform_admin
-    from server.auth.context import current_auth
-    from server.core.ch import get_client
-    from server.core.errors import AuthInsufficientError
     from server.memory.app.snapshot_rows import persisted_columns
-    from server.operations.base import Role
-    from server.workers.status import get_registry, shown_worker_row
 
-    if input.namespace:
-        try:
-            await check_authorized(current_auth(), Role.VIEWER, input.org, input.namespace)
-        except PermissionError as e:
-            raise AuthInsufficientError(str(e)) from e
-    counted: OrgRead = "read" if input.namespace else (await org_whole_read(input.org))[0]
-    ch = get_client()
     checks: list[OpsHealthCheck] = []
-
     # Schema contract: canonical dump must include every RMT mirror column.
     schema = await asyncio.to_thread(_read_schema_sql)
     memory_columns = _schema_columns(schema, "memory")
@@ -879,6 +882,35 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             else "",
         )
     )
+    return checks
+
+
+async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
+    """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
+    capacity class, op mix, procedure plane, workers) and report each as ok, warn or fail. With a
+    `namespace`, its counts are that namespace's: read only where the gate admits the
+    caller there, so a restricted namespace or a repository needs its own grant. With
+    none, they are the whole org's, counted only for a caller that reads the org whole
+    (`incidents.org_whole_read`): one that reads part of it could subtract the namespaces
+    it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
+    leaves out when the caller may not read the org (`not_permitted`), since its own reach
+    is no health problem, and counts as a warning when its reach could not be told
+    (`unread`), a read that failed."""
+    from server.auth.authz import check_authorized, is_platform_admin
+    from server.auth.context import current_auth
+    from server.core.ch import get_client
+    from server.core.errors import AuthInsufficientError
+    from server.operations.base import Role
+    from server.workers.status import get_registry, shown_worker_row
+
+    if input.namespace:
+        try:
+            await check_authorized(current_auth(), Role.VIEWER, input.org, input.namespace)
+        except PermissionError as e:
+            raise AuthInsufficientError(str(e)) from e
+    counted: OrgRead = "read" if input.namespace else (await org_whole_read(input.org))[0]
+    ch = get_client()
+    checks: list[OpsHealthCheck] = await _schema_checks()
 
     if counted != "read":
         checks.append(_not_counted("embedding_stubs", counted))
@@ -906,7 +938,11 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
                 )
             )
 
-    checks += [await _clickhouse_parts_check(ch), await _backups_check(ch)]
+    checks += [
+        await _clickhouse_parts_check(ch),
+        await _backups_check(ch),
+        await _capacity_class_check(ch),
+    ]
     checks.append(await _memory_text_index_check(ch))
     checks.append(await _code_text_index_check(ch))
     checks.extend(await _served_session_search_checks(ch))
