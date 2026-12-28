@@ -405,7 +405,7 @@ A save that wrote also answers who may publish the draft, as far as the server c
 | `no_publisher` | Why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), or an empty string                                                                                  |
 | `next`         | A message for the caller or an agent to relay. It explains who can publish directly, when a contributor can publish after approval or what prevents publication.                                |
 
-A save that wrote nothing leaves them empty. The dashboard's toast after a save says the same: "Saved revision 2 of deploy-notes as a draft, not served yet; tom@example.com or carol@example.com can publish it." When you may publish it yourself, the toast says so, and its **Open draft** opens the draft on **Changes**, where **Publish** is.
+A save that wrote nothing leaves them empty. After saving a draft in the dashboard, choose **Open draft** in the confirmation. Choose **See review status** to go to **Decision** on the saved revision. Writers can see who has approved it. If you can publish it, the page offers **Publish**.
 
 The bounds: a namespace holds at most 200 skills, and a skill at most 500 saved revisions. A deleted skill or revision counts under neither bound from the moment its delete answers. A service account's token does not save over a draft a person saved, and a namespace holds at most 20 open drafts saved by service accounts. [Skill packages](../architecture/skills.md#a-save) gives each refusal's code and the order of a save.
 
@@ -592,7 +592,7 @@ The text of a revision that is not published is never in `content`. `skill.get` 
 
 ## Review a draft
 
-On **Skills**, open the draft and check its files and **Changes**. The **Decision** section lists who approved this revision. The review queue lists open drafts for writers. Sending a draft for review does not notify an individual.
+On **Skills**, open the draft and check its files. When there are two revisions to compare, **Changes** shows the differences. Choose **See review status** to go to **Decision** and check who approved this revision. The review queue lists open drafts for writers. Sending a draft for review does not notify an individual.
 
 | Who acts                         | What they can do                                                                                                                            |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |

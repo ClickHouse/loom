@@ -173,19 +173,18 @@ export function draftSavedLine(lead: string, answer: SkillSaveResponse, namespac
   if (names.length > 0) {
     const either = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0];
     if (answer.self_publish) return `${lead} in the review queue. You or ${either} can publish it.`;
-    return `${lead}, not served yet; ${either} can publish it.`;
+    return `${lead}. ${either} can publish it. You can also publish after an admin approves this revision.`;
   }
   const none = noPublisherLine(answer.no_publisher, namespace);
   return `${lead}, not served yet.${none ? ` ${none}` : ""}`;
 }
 
-/** The toast of a save that stored a draft. When the caller may publish it themselves, its
- *  action opens the draft on Changes, where Publish is. */
+/** Open the revision just saved so a writer can check its approvals on Changes. */
 export function savedToast(answer: SkillSaveResponse, namespace: string, navigate: AppState["navigate"]): void {
   const line = draftSavedLine(`Saved revision ${answer.revision} of ${answer.name} as a draft`, answer, namespace);
   const open = () => navigate("skills", { query: reviewQuery(namespace, answer.name, answer.revision) });
   toast(line, "ok", {
     durationMs: errorToastMs(line),
-    ...(answer.self_publish ? { action: { label: "Open draft", run: open } } : {}),
+    action: { label: "Open draft", run: open },
   });
 }
