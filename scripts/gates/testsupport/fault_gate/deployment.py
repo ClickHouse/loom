@@ -746,6 +746,8 @@ class PostgresDeployment(ReplicatedDeployment):
             # The address the cell hands out: its fingerprint must name the host the cell is
             # prepared at (`--host`), the router's.
             "LOOM_PUBLIC_BASE_URL": f"http://{self.router_host}",
+            # The cell's own number: a cell issues no content id under 0.
+            "LOOM_CELL_NUMBER": "1",
         }
 
     def pg_dsn(self, port: int | None = None, db: str = "loom") -> str:
@@ -1096,10 +1098,6 @@ class ContentDeployment(PostgresDeployment):
         # The search statements I4 has judged, and when the shards were last read.
         self._judged: set[str] = set()
         self._read_at = 0
-
-    def base_env(self) -> dict[str, str]:
-        # The cell's own number: a cell issues no content id under 0.
-        return {**super().base_env(), "LOOM_CELL_NUMBER": "1"}
 
     def shard_container(self, shard: str) -> str:
         return f"loom-fault-{self.run_id}-shard-{shard}"
