@@ -770,10 +770,11 @@ async def _list_counts(
     decision_filter: DecisionFilter | None,
 ) -> tuple[int, int]:
     """The total and today counts, the second 0 for a list that skips it (`_count_today`),
-    remembered per (scope, label scope, namespace version, UTC day). Not remembered under an
-    `instruction_state` filter: a sync changes the ids it matches and leaves the namespace
-    version as it was; nor where the rows matched move with no write (`_moves_with_time`),
-    an origin filter's lineage edges among them."""
+    remembered per (scope, label scope, namespace version, newest version of the derived
+    shadow (`_shadow_version`), UTC day). Not remembered under an `instruction_state`
+    filter: a sync changes the ids it matches and leaves the namespace version as it was;
+    nor where the rows matched move with no write (`_moves_with_time`), an origin filter's
+    lineage edges among them."""
     # The two counts under FINAL are remembered per (scope, label scope, namespace version,
     # shadow version, UTC day) — a changed page recomputes them once, not on every poll that
     # saw a change.
