@@ -469,13 +469,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
     *_ITEM_LINKS_NS,
-    # The namespaces' label sets, removal entries and mirrors' label items, then the named
-    # ones' label settings.
+    # The namespaces' label sets, removal entries, publication requests and mirrors' label
+    # items, then the named ones' label settings.
     (
         "label_state.delete",
         (
             (D, "loom.label_removals"),
             (D, "loom.label_sets"),
+            (D, "loom.publication_requests"),
             (D, "loom.label_item_sets"),
             (D, "loom.namespace_label_settings"),
         ),
@@ -1000,8 +1001,16 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     _class_vectors_user("conversations"),
-    # The label sets that hold the user's person entry.
-    ("label_state.delete", ((D, "loom.label_sets"),)),
+    # The label sets that hold the user's person entry, then the publication requests
+    # naming the user as a holder or as their person.
+    (
+        "label_state.delete",
+        (
+            (D, "loom.label_sets"),
+            (D, "loom.publication_requests"),
+            (D, "loom.publication_requests"),
+        ),
+    ),
 ]
 
 

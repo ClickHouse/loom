@@ -447,8 +447,8 @@ def _vendor_records(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[KeptCH, list[LabelScope]]:
     """`loom.memory` and the record tables, conflicts included, on clickhouse-local under
-    the ClickHouse authority, a vendor schema of an identity `name` and a `rating`, and the label scope
-    every read takes, `reader[0]`: the plain filter until a test narrows it."""
+    the ClickHouse authority, a vendor schema of an identity `name` and a `rating`, and the
+    label scope every read takes, `reader[0]`: the plain filter until a test narrows it."""
     from server.memory.app import past_time, past_time_records
     from server.memory.app import records as h
 
@@ -509,7 +509,7 @@ async def _rated(rating: str) -> Any:
     )
 
 
-async def _served(record_ids: list[str], *, as_of: datetime | None = None) -> list[str]:
+async def _served(*, as_of: datetime | None = None) -> list[str]:
     """The ids memory.record.query serves of the vendor schema, at the world time `as_of`
     when one is given."""
     from server.memory.api.models_records import MemoryRecordQueryInput
@@ -554,13 +554,13 @@ async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_writte
     first, second = await _rated("4"), await _rated("5")
     assert second.superseded_record_id == first.record_id
     ids = [first.record_id, second.record_id]
-    assert await _served(ids) == [second.record_id]
+    assert await _served() == [second.record_id]
     assert await _history(ids) == sorted(
         [(first.record_id, "active"), (first.record_id, "superseded")]
         + [(second.record_id, "active")]
     )
     reader[0] = _LACKING
-    assert await _served(ids) == []
+    assert await _served() == []
     assert await _history(ids) == []
 
 
@@ -584,10 +584,10 @@ async def test_a_removal_the_writers_row_takes_after_its_record_hides_the_active
     await kept.insert("loom.memory", [_writer_row(2, (_REMOVAL,), deleted=deleted)])
     ids, later = [first.record_id, second.record_id], datetime(2100, 1, 1)
     superseded = [(first.record_id, "active"), (first.record_id, "superseded")]
-    assert await _served(ids) == await _served(ids, as_of=later) == [second.record_id]
+    assert await _served() == await _served(as_of=later) == [second.record_id]
     assert await _history(ids) == sorted([*superseded, (second.record_id, "active")])
     reader[0] = _LACKING
-    assert await _served(ids) == await _served(ids, as_of=later) == []
+    assert await _served() == await _served(as_of=later) == []
     assert await _history(ids) == sorted(superseded)
 
 
@@ -612,8 +612,7 @@ async def test_the_writer_row_check_reads_only_for_a_narrowing_scope_and_answers
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             sent.append(sql)
             if "FROM loom.memory_records" in sql:
-                at = {"namespace": "n", "user_id": "-", "session_id": "-", "memory_key": "vendor:x"}
-                return [{"rid": r, "identity_agent": a, **at} for r, a in writers.items()]
+                return [_writer_row(1) | {"rid": r, "agent": a} for r, a in writers.items()]
             return [
                 _writer_row(1, tuple(removals[k[2]])) | {"agent": k[2]}
                 for k in params["keys"]
@@ -627,12 +626,13 @@ async def test_the_writer_row_check_reads_only_for_a_narrowing_scope_and_answers
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(label_scope, "_loader", load)
-    asked = [hidden.upper(), kept, rowless.replace("-", "")]
+    spelled = [hidden.upper(), hidden.replace("-", "")]
+    asked = [*spelled, kept, rowless]
     client: Any = _WriterCH()
     assert await record_query.hidden_records("o", "n", asked, ch=client) == set()
     assert sent == []
     reader[0] = _LACKING
-    assert await record_query.hidden_records("o", "n", asked, ch=client) == {hidden.upper()}
+    assert await record_query.hidden_records("o", "n", asked, ch=client) == set(spelled)
     assert len(sent) == 2
 
 

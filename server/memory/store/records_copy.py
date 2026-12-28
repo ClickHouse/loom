@@ -282,9 +282,8 @@ async def head_keys_since(after: datetime) -> list[tuple[str, str, str, str]]:
 
 # The cursor before every head of `heads_page`: no record id is the nil UUID.
 HEADS_START: Final = ("", "", str(UUID(int=0)))
-# Heads per page of the one-time relabel (`records_boot.relabel_page`): a Postgres read of
-# the heads and one of their orgs' older jobs, then for each namespace the page holds two
-# more and one ClickHouse read.
+# Heads per page of the one-time relabel (`records_boot.relabel_page`), whose statements
+# the `record_relabel` worker's room for a page counts (`_PAGE_ROOM_S`).
 RELABEL_PAGE = 1000  # not a setting: a one-time walk's page
 
 
@@ -294,10 +293,12 @@ async def heads_page(
     """The next `limit` heads past `after` (org, namespace, record id) in that order, which
     the unique key `records_id` reads in, of `org` alone when it is given (a range of the
     key that ends at the org's last head): each with its org, namespace, record id, schema
-    name and key."""
+    name and key, and whether it stores no published label (`published_unstored`), as a
+    build before that column left it."""
     of_org = "" if org is None else "AND org = $5 "
     rows = await pg.fetch(
-        "SELECT org, namespace, record_id::text AS record_id, schema_name, memory_key "
+        "SELECT org, namespace, record_id::text AS record_id, schema_name, memory_key, "
+        f"{_PUBLISHED} IS NULL AS published_unstored "
         f"FROM loom.records WHERE (org, namespace, record_id) > ($1, $2, $3::uuid) {of_org}"
         "ORDER BY org, namespace, record_id LIMIT $4",
         *after,
@@ -357,6 +358,40 @@ async def heads_of_keys(
         )
         for r in rows
     }
+
+
+# The relabel's store of the label a head's version was published with, on each head of
+# one namespace ($1, $2) still at the version read and storing none.
+_STORE_PUBLISHED = (
+    f"UPDATE loom.records r SET {_PUBLISHED} = s.label "
+    "FROM unnest($3::uuid[], $4::bigint[], $5::jsonb[]) AS s(record_id, version, label) "
+    "WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = s.record_id "
+    f"AND r.version = s.version AND r.{_PUBLISHED} IS NULL"
+)
+
+
+async def store_published(
+    org: str, namespace: str, heads: Sequence[tuple[pg_records.Prior, Mapping[str, Any]]]
+) -> int:
+    """The relabel's store of the label of one namespace's heads that store none, each
+    with the projection's active row of it at its version: in one transaction under the
+    keys' record locks, one statement stores on each head that row's label columns, which
+    its version was published with, while the head is still that version and stores none,
+    as the first boot's copy stores those of the row it copies. Nothing is sent: the
+    projection carries that label already. Returns the heads stored on."""
+    if not heads:
+        return 0
+    async with pg.transaction() as conn:
+        await pg_records.lock_keys(conn, org, namespace, [_key_of(p.record) for p, _ in heads])
+        status = await conn.execute(
+            _STORE_PUBLISHED,
+            org,
+            namespace,
+            [UUID(p.record["record_id"]) for p, _ in heads],
+            [p.record["version"] for p, _ in heads],
+            [_label_value(row) for _, row in heads],
+        )
+    return int(status.rsplit(" ", 1)[-1])
 
 
 async def republish(

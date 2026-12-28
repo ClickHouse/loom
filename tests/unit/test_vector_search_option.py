@@ -1069,18 +1069,31 @@ async def test_a_move_from_a_graph_keeps_it_serving_until_its_check_passes(
 
 @pytest.mark.parametrize(("placed", "table"), [(1, "chunk_vectors_2"), (None, "chunk_vectors")])
 async def test_a_move_off_a_graph_names_the_table_of_the_graph_it_keeps_serving(
-    world: World, placed: int | None, table: str
+    world: World, monkeypatch: pytest.MonkeyPatch, placed: int | None, table: str
 ) -> None:
     """While a move keeps the graph serving, the status names the index table that
-    graph is in: the one its slot names, the first with no slot row."""
+    graph is in: the one its slot names, the first with no slot row. That table's part
+    figures go to a platform admin, and the org's share of its parts to a namespace
+    admin, as for a graph configured: the graph still holds them."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_000)
+    monkeypatch.setattr(settings, "vector_index_parts_per_org_max", 0.5)
     world.indexed(vi.READY, rows=900, partition_rows={"0": 900})
     world.row["build_written_at"] = datetime(2031, 3, 4, 6, 0, 0)
     if placed is not None:
         world.slots[(NS, DOCUMENT_INDEX.graph_slot)] = DOCUMENT_INDEX.tables[placed]
+    world.graph_parts = {f"loom.{table}": 1_200}
+    world.org_parts = {f"loom.{table}": 250}
 
-    scope = _scope(await _set("exact"))
+    answer = await _set("exact")
 
+    scope = _scope(answer)
     assert (scope.serving, scope.reason, scope.table) == ("hnsw", "moving", table)
+    assert scope.part_budget is None
+    assert answer.org_budget is not None and answer.org_budget.parts_share == 0.25
+    world.platform = True
+    figures = _scope(await _status()).part_budget
+    assert figures is not None
+    assert (figures.table, figures.parts, figures.share) == (table, 1_200, 0.25)
 
 
 async def test_a_move_from_a_stale_graph_keeps_none(world: World) -> None:
@@ -2799,6 +2812,26 @@ async def test_a_fallback_cost_of_fewer_than_a_hundred_searches_is_estimated(
     # An unread count leaves the cost out and refuses nothing.
     world.searches = OverloadedError("busy")
     assert (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost is None
+
+
+async def test_a_fallback_alone_answers_while_its_graph_tables_parts_are_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set of the fallback alone meets none of a method's refusals: a count of its
+    graph table's parts that cannot be read leaves the table's other parts out of the
+    dry run of the configured graph, and the set answers and writes its row."""
+    world.indexed(vi.READY)
+    world.searches = (1_000, 250)
+
+    async def unread(table: str, **_: Any) -> int:
+        raise OverloadedError("busy")
+
+    monkeypatch.setattr(budget, "parts_used", unread)
+
+    dry = (await _set_fallback("exact", dry_run=True)).dry_run
+    assert dry.fallback_cost is not None and dry.table_parts == dry.parts == 1
+    assert (await _set_fallback("exact")).changed
+    assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
 
 
 async def test_the_copy_costs_its_codes_and_through_clusters_only_the_probed_rows(

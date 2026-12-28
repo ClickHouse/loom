@@ -2135,6 +2135,24 @@ WITH gone AS (
 )
 SELECT count(*) FROM gone
 """
+_DELETE_PUBLICATION_REQUESTS = """
+WITH gone AS (
+    DELETE FROM loom.publication_requests
+    WHERE (org, request_id) IN (
+        SELECT org, request_id
+        FROM loom.publication_requests WHERE org = $1 AND {pred} LIMIT $3
+    )
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+# A publication request naming the name bound as $2 as a holder, then as its person: a step's
+# pages, one statement per column, so the GIN index on `holders` serves the first (`@>`,
+# which `= ANY` is not). A census counts those naming one of the names bound as $2 in one
+# statement (`_REQUEST_OF_NAMES`). Both columns hold the names lower-cased.
+_REQUEST_HOLDING = "holders @> ARRAY[$2::text]"
+_REQUEST_ASKED_BY = "requester = $2::text"
+_REQUEST_OF_NAMES = "(holders && $2::text[] OR requester = ANY($2::text[]))"
 # A label entry `e.v` that names a person, plain (`user:<P>`), kept (`user:<P>#kept`) or
 # in a bot's form (`user:<P>/<bot>`), and that person, folded under "C" and without the
 # `#0` an older build's write appends (`label_scope.person_of`).
@@ -2172,9 +2190,9 @@ async def _label_set_names(
 
 
 async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    """The namespaces' removal entries, their label sets, then the items of their
-    mirrors. Only the last page of the items marks the step, so a copy restored between
-    them never skips the sets or the items."""
+    """The namespaces' removal entries, their label sets, the publication requests of their
+    shadows' rows, then the items of their mirrors. Only the last page of the items marks
+    the step, so a copy restored between them never skips the sets or the items."""
     names = sorted(set(_storable(namespace)))
     if pg.unstorable(org) or not names:
         return 0
@@ -2184,18 +2202,30 @@ async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence
     removed += await _erase_in_pages(
         org, _DELETE_LABEL_SETS, "namespace = $2", names, None, marks=False
     )
+    removed += await _erase_in_pages(
+        org, _DELETE_PUBLICATION_REQUESTS, "namespace = $2", names, None, marks=False
+    )
     return removed + await _erase_in_pages(org, _DELETE_LABEL_ITEMS, "mirror = $2", names, None)
 
 
 async def delete_pg_label_sets_by_user(org: str, user_id: str, spellings: Sequence[str]) -> int:
     """The label sets that hold a person entry naming the user under one of the names
-    `_label_set_names` gives, in every shadow of the org."""
+    `_label_set_names` gives, in every shadow of the org, then the publication requests
+    naming any of those names. Only the requests' last page marks the step."""
     if pg.unstorable((org, user_id)):
         return 0  # no row holds what Postgres cannot store
     # The org's label sets: their own connection, with no statement timeout.
     async with pg.dedicated(session_class="long") as conn:
         names = await _label_set_names(conn, org, user_id, spellings)
-    return await _erase_in_pages(org, _DELETE_LABEL_SETS, _LABEL_SET_OF_USER, names, user_id)
+    removed = await _erase_in_pages(
+        org, _DELETE_LABEL_SETS, _LABEL_SET_OF_USER, names, user_id, marks=False
+    )
+    removed += await _erase_in_pages(
+        org, _DELETE_PUBLICATION_REQUESTS, _REQUEST_HOLDING, names, user_id, marks=False
+    )
+    return removed + await _erase_in_pages(
+        org, _DELETE_PUBLICATION_REQUESTS, _REQUEST_ASKED_BY, names, user_id
+    )
 
 
 # The document catalog under the Postgres authority (server/knowledge/store/pg_blobs.py):
@@ -5055,6 +5085,9 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.label_removals": "pg_label_state.delete",
     # The items per-item labels carry, counted in the namespace of their mirror.
     "pg:loom.label_item_sets": "pg_label_state.delete",
+    # A publication request: the shadow of the row it asks about, its person and the people
+    # it asks (a user scope counts those naming the user either way); no content.
+    "pg:loom.publication_requests": "pg_label_state.delete",
     # A run's record of the namespaces it read: namespace names, run keys and the readers'
     # names (`subjects`).
     f"pg:{_RUN_READS}": "pg_run_reads.delete",
@@ -6230,20 +6263,32 @@ async def _scope_run_reads(
 async def _scope_label_state(
     conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str]
 ) -> dict[str, int]:
-    """A scope's label sets and, in a namespace scope, its removal entries and the items
-    of its mirrors; a user's are the sets that hold a person entry naming the user under
-    one of the names `_label_set_names` gives."""
+    """A scope's label sets and publication requests and, in a namespace scope, its removal
+    entries and the items of its mirrors; a user's are the sets that hold a person entry
+    naming the user, and the requests naming the user, under one of the names
+    `_label_set_names` gives."""
     if scope_type != "namespace":
+        names = await _label_set_names(conn, org, str(arg), spellings)
         sets = await conn.fetchval(
             f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {_LABEL_SET_OF_SPELLINGS}",
             org,
-            await _label_set_names(conn, org, str(arg), spellings),
+            names,
         )
-        return {"pg:loom.label_sets": int(sets or 0)}
+        requests = await conn.fetchval(
+            "SELECT count(*) FROM loom.publication_requests"
+            f" WHERE org = $1 AND {_REQUEST_OF_NAMES}",
+            org,
+            names,
+        )
+        return {
+            "pg:loom.label_sets": int(sets or 0),
+            "pg:loom.publication_requests": int(requests or 0),
+        }
     out: dict[str, int] = {}
     for table, column in (
         ("loom.label_sets", "namespace"),
         ("loom.label_removals", "namespace"),
+        ("loom.publication_requests", "namespace"),
         ("loom.label_item_sets", "mirror"),
     ):
         n = await conn.fetchval(
@@ -6295,6 +6340,8 @@ _WRITE_TIMES = {
     _CORRECTIONS: "updated_at",
     "loom.label_sets": "first_at",
     "loom.label_item_sets": "first_at",  # counted by the namespace of its mirror
+    # A close updates the row in place and leaves `opened_at`.
+    "loom.publication_requests": "opened_at",
     # No `loom.label_removals`: an entry is written with the rows that carry it, each
     # dated here, and the label upkeep recount moves its `counted_at` at every count.
     _RUN_READS: "first_read_at",
@@ -6444,6 +6491,10 @@ _LABEL_SETS_AFTER = (
     f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {_LABEL_SET_OF_SPELLINGS}"
     f" AND {_WRITE_TIMES['loom.label_sets']} > $3"
 )
+_REQUESTS_AFTER = (
+    f"SELECT count(*) FROM loom.publication_requests WHERE org = $1 AND {_REQUEST_OF_NAMES}"
+    f" AND {_WRITE_TIMES['loom.publication_requests']} > $3"
+)
 
 
 async def pg_written_after(
@@ -6484,12 +6535,18 @@ async def pg_written_after(
     )
     # A candidate has no user column: a user scope counts its curator drafts below. A run
     # read and its item entries name the user in `subjects`, counted with the access rows
-    # (`_subjects_written`), and a label set names its person under any of the names
-    # `_label_set_names` reads on the count's connection (`_widened_after`).
+    # (`_subjects_written`), and a label set and a publication request name the user under
+    # any of the names `_label_set_names` reads on the count's connection (`_widened_after`).
     skip = (
         set()
         if scope_type == "namespace"
-        else {"loom.learning_candidates", _RUN_READS, _RUN_READ_ITEMS, "loom.label_sets"}
+        else {
+            "loom.learning_candidates",
+            _RUN_READS,
+            _RUN_READ_ITEMS,
+            "loom.label_sets",
+            "loom.publication_requests",
+        }
     )
     counted, named_tables = [], []
     for table, at in _WRITE_TIMES.items():
@@ -6573,12 +6630,14 @@ async def _widened_after(
 ) -> int:
     """The user's rows written after `after` that a count finds by names it first widens
     by the org's values beyond ASCII, read on `conn` (`pg_spellings`): with `label_sets`,
-    the label sets naming the user, as `delete_pg_label_sets_by_user` deletes them, and
-    the memory rows naming `principals` as the principal of an act (`_principals_after`)."""
+    the label sets and the publication requests naming the user, as
+    `delete_pg_label_sets_by_user` deletes them, and the memory rows naming `principals` as
+    the principal of an act (`_principals_after`)."""
     total = 0
     if label_sets:
         names = await _label_set_names(conn, org, user_id, spellings)
         total += int(await conn.fetchval(_LABEL_SETS_AFTER, org, names, after) or 0)
+        total += int(await conn.fetchval(_REQUESTS_AFTER, org, names, after) or 0)
     if principals:
         total += await _principals_after(conn, org, principals, spellings, after)
     return total

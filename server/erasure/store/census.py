@@ -133,7 +133,7 @@ from server.erasure.store.steps_item_links import (
     LINK_USER,
     SPELLED,
 )
-from server.erasure.store.steps_labels import LABEL_SET_USER
+from server.erasure.store.steps_labels import LABEL_SET_USER, REQUEST_USER, REQUEST_USER_BRANCHES
 from server.erasure.store.steps_memory import (
     PRINCIPAL_TABLES,
     SESSION_OUTCOME_TABLES,
@@ -1387,6 +1387,15 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.label_sets", LABEL_SET_USER, "label_state.delete", "label_state.delete"),
     Substrate("loom.label_removals", None, "label_state.delete", None),
     Substrate("loom.label_item_sets", None, "label_state.delete", None, ns_pred=MIRROR_NS_EQ),
+    # A publication request: the shadow of the row it asks about, its person and the people
+    # it asks; no content. A user's are those naming the user either way.
+    Substrate(
+        "loom.publication_requests",
+        REQUEST_USER,
+        "label_state.delete",
+        "label_state.delete",
+        user_branches=REQUEST_USER_BRANCHES,
+    ),
 )
 
 
@@ -2248,6 +2257,9 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     # A Loom user's extra sign-in addresses, which `person_aliases.delete` deletes.
     "loom.person_aliases": _PRINCIPALS,
     "loom.principal_groups": _PRINCIPALS,
+    # A publication request's person and holders: Loom users, whose user erasure deletes
+    # every request naming them (`label_state.delete`, user scope).
+    "loom.publication_requests": _PRINCIPALS,
     "loom.read_receipts": "speaker.receipts",
     "loom.read_receipts_private": "speaker.receipts",
     # The person an item was read as (`reader_person`) and the one it was read for
