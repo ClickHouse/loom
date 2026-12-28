@@ -94,10 +94,10 @@ async def test_a_persons_write_after_a_per_item_read_is_kept_for_the_person(
     await writes.read(w.item_p)
     for before, body in case.before:
         await w.ok("xw", before, _sent(case, body))
-    answer = case.answer(await w.ok("xw", op, _sent(case, case.body)))
-    held = answer["withheld"]
-    assert held is not None and held["reason"] == "derived_from_mirror", answer
-    assert held["kept_in"]["namespace"] == ENG, answer
+    reply = await w.ok("xw", op, _sent(case, case.body))
+    held = case.stored(reply)["withheld"]
+    assert held is not None and held["reason"] == "derived_from_mirror", reply
+    assert held["kept_in"]["namespace"] == ENG, reply
     (head,) = await _heads(writes, case)
     assert (head["namespace"], kept_entries(head["entries"])) == (SHADOW, KEPT), head
     assert await writes.items_of(int(head["item_set_id"])) == {w.item_p}

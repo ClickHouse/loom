@@ -186,7 +186,7 @@ async def test_a_bots_write_after_an_item_read_carries_the_item(
     sent, item = await _run_read_item(w, f"item-{op.replace('.', '-')}")
     reply = await w.ok(w.x, op, {"namespace": NS, **case.body}, **sent)
     answer = case.answer(reply)
-    held = answer["withheld"]
+    held = case.stored(reply)["withheld"]
     assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), reply
     assert answer["input_namespaces"] == [R1]
     assert await _heads(w, case.table, case.column, case.value) == [(SHADOW, [R1])]
