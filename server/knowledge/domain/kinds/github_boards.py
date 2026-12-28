@@ -14,10 +14,11 @@ field keeps its key. An item the installation cannot read, or one in a repositor
 it, is counted, never fetched another way.
 
 A board's status reaches Loom only through its listing, so a board is listed at every
-turn of its source, as its repositories are read. Each selected board is a container of
-its source (`source_containers`), `board:<owner>/<number>`, kept apart from every
-repository's `owner/name`, named `<owner>/projects/<number>` (by its id until a turn first
-records it), with the health its status maps to (`CONTAINER_HEALTH`).
+turn of a sync pass, as its source's repositories are read, and at a turn a hint or a sync
+request starts once its last listing is a sync interval old. Each selected board is a
+container of its source (`source_containers`), `board:<owner>/<number>`, kept apart from
+every repository's `owner/name`, named `<owner>/projects/<number>` (by its id until a turn
+first records it), with the health its status maps to (`CONTAINER_HEALTH`).
 """
 
 from __future__ import annotations

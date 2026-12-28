@@ -965,6 +965,10 @@ class Pass:
     # ARCHIVE_PROMPT_LEG_MAX_S for a request worker pass, none for any other pass, which
     # runs no leg.
     leg_time: LegTime = field(default_factory=LegTime)
+    # The request worker's pass (`source_requests`), whose turns a hint or a sync request
+    # starts as soon as a request gap after the source's last turn: a github turn lists
+    # in it only the boards a sync interval old (`github_boards.step`).
+    prompt: bool = False
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time

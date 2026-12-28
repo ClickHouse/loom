@@ -5,15 +5,17 @@ stores to the board, and its board rules' matches are proposed for approval
 
 Each turn proposes boards when due (`_propose`), then lists whole each selected board
 (`_list`, `_refresh`), the one whose last listing started longest ago (`tried_at`) first,
-while the pass has time: a board is listed at every turn of its source, as its
-repositories are read, so a board whose listings end `ok` lags no more than they do. It
-writes the members' links as the source's asserter of that board, which owns neither
-another board's rows nor those another source of the namespace writes for the same board
-(`item_links_write.assert_batch`). A board no item selects any more has its links
-retracted and its entry dropped, so a board's entry is stored before its first listing.
-Without the installation's organization projects read, no board is read: every selected
-board reads `no_permission` and is recorded as a `no_access` container without being
-listed, the turn's note (`sync.error`) names the missing permission
+while the pass has time: a pass's turn lists every board, as it reads the repositories, so
+a board whose listings end `ok` lags no more than they do, and a turn a hint or a sync
+request starts between passes lists only the boards whose last listing started a sync
+interval before, so those turns add at most one listing of a board a sync interval to the
+passes' turns. It writes the members' links as the source's asserter of that board, which
+owns neither another board's rows nor those another source of the namespace writes for the
+same board (`item_links_write.assert_batch`). A board no item selects any more has its
+links retracted and its entry dropped, so a board's entry is stored before its first
+listing. Without the installation's organization projects read, no board is read: every
+selected board reads `no_permission` and is recorded as a `no_access` container without
+being listed, the turn's note (`sync.error`) names the missing permission
 (`NO_PERMISSION_NOTE`), and nothing is removed but the links of a board no item selects
 any more.
 
@@ -192,15 +194,22 @@ async def _list(
     """Refresh each board of `listed`, the selected boards whose entry is stored, the one
     whose last listing started longest ago (`tried_at`) first, while the pass has time and
     no rate limit ended the step. A board the pass did not reach keeps its `tried_at`, so
-    the next turn lists it before every board this one listed."""
+    the next turn lists it before every board this one listed. A pass's turn lists every
+    board; a request worker's turn (`run.prompt`), which a hint or a sync request starts as
+    soon as a request gap after the last turn, lists only a board whose last listing started
+    a sync interval before, so those turns add at most one listing of a board a sync
+    interval."""
+    now = utc_now()
+    interval_s = int(settings.knowledge_source_sync_interval_seconds)
     boards = state["boards"]
     order = sorted(listed, key=lambda b: (str(boards[b.text()].get("tried_at") or ""), b))
     for b in order:
         if run.cut_by():
             return
-        if not await _refresh(
-            src, inst, b, inside, boards[b.text()], run, result, complete=complete
-        ):
+        entry = boards[b.text()]
+        if run.prompt and not due(entry.get("tried_at"), interval_s, now):
+            continue
+        if not await _refresh(src, inst, b, inside, entry, run, result, complete=complete):
             return
 
 

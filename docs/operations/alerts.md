@@ -2776,11 +2776,11 @@ the time its copies may go unverified. A source that never succeeded counts from
 was added. Every turn stamps `last_synced_at`, a failed or held one too, so the time a
 source last succeeded is kept apart (`last_ok_at` in its sync state). A source that reads
 channels, projects, repositories or boards is no later than the earliest of them that
-still reads
-([a source's containers](../architecture/document-sources.md#a-sources-containers)), so it
-is behind once one of them passes the bound, though its turns end `ok`. The sync pass
-publishes the count per kind from the states it reads; sources an admin paused are left
-out. The alert's label names the kind alone, never a source, a container or an org.
+still reads, so it is behind once one of them passes the bound, though its turns end `ok`
+([a source's containers](../architecture/document-sources.md#a-sources-containers)). The
+sync pass publishes the count per kind from the states it reads; sources an admin paused
+are left out. The alert's label names the kind alone, never a source, a container or an
+org.
 
 First step: Health → Sources, as an org admin, lists every source with its state, the last
 turn's status and error, and for a status that names its remedy what to do. A source
@@ -2816,17 +2816,23 @@ Causes and remedies:
   it. `rate_limited`: the installation's GraphQL budget ran out, which board listings
   share with comment and pull request reads, and the turn ends `rate_limited`
   ([LoomUpstreamThrottled](#loomupstreamthrottled)); if it recurs, select fewer boards
-  across the installation's sources, or raise
-  `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, as a board is listed at every turn of its
-  source.
+  across the installation's sources, or raise `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`
+  and `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS`: a pass's turn lists every board, a
+  turn a hint or a sync request starts lists a board once its last listing is a sync
+  interval old, so a board is listed at most twice a sync interval, and the request gap
+  spaces those turns, which read the repositories' comments and pull requests too.
 - Behind through a GitHub board with no code (health `ok`): no turn recorded the board
-  since its last `ok` listing, or since it was selected. The pass's time, or the turn's
-  document bound (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`), ran out before or
-  during its listing: the board step records nothing for it and marks no
-  `pass bound reached` on the turn. A board the pass did not reach keeps its `tried_at`
-  and is listed first at the next turn; one whose listing the pass cut has its `tried_at`
-  moved to that listing's start and is listed last at the next turn, so a board whose
-  listing alone outlasts what the pass leaves it is cut at every turn. Raise
+  since its last `ok` listing, or since it was selected, and its entry in `boards` keeps
+  its last status with an old `listed_at`. A pass bound stopped the board step before the
+  board's listing ended: the step records nothing for the board and marks no
+  `pass bound reached` on the turn. A board's listing writes no document, so the turn's
+  document bound can only be spent by the repositories before the board step: raise
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`, or wait for the repositories' backlog
+  to drain. The pass's time (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) can run out
+  before or during a listing. A board the pass did not reach keeps its `tried_at` and is
+  listed first at the next turn; one whose listing the pass cut has its `tried_at` moved
+  to that listing's start and is listed last at the next turn, so a board whose listing
+  alone outlasts what the pass leaves it is cut at every turn. Raise
   `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or remove the board from its item's
   `boards`. `knowledge.source.inspect` answers a board `pending` in `boards` while the
   link writers' gate stays closed: a live replica does not run migration 324 yet, or the

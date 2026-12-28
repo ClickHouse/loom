@@ -722,16 +722,19 @@ sync-state `detail`, so one that fails holds only itself:
   move on, as a board's listing writes links and never a document. Two endings reach the
   turn: the missing permission adds `boards: organization projects read missing` to
   `sync.error`, and a rate limit ends the turn `rate_limited`, as a repository's does. A
-  board is listed at every turn of its source, as its repositories are read: passes reach
-  a source a sync interval apart, and a turn a sync request starts comes at least
-  `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` after the source's last turn, so a
-  board whose listings end `ok` lags no more than the repositories. A listing past the
-  installation's GraphQL budget is not sent: the turn ends `rate_limited`, and the
-  source's turns wait until the budget's pause ends
-  ([upstream budgets](upstream-budgets.md)). A board a turn did not list (`pending` behind
-  a closed link write gate, a pass out of time, a turn a rate limit or a refused
-  credential ended before its board step) keeps its entry, and one no item selects any
-  more is dropped at the next turn.
+  pass's turn lists every board as it reads the repositories, and passes reach a source a
+  sync interval apart, so a board whose listings end `ok` lags no more than the
+  repositories. A turn a hint or a sync request starts between passes, at least
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` after the source's last turn, lists
+  only the boards whose last listing (`tried_at`) started a sync interval before or
+  longer (`source_sync.Pass.prompt`), so those turns add at most one listing of a board a
+  sync interval to the passes'. A listing past the installation's GraphQL budget is not
+  sent: the turn ends `rate_limited`, and the source's turns wait until the budget's
+  pause ends ([upstream budgets](upstream-budgets.md)). A board a turn did not list
+  (`pending` behind a closed link write gate, a pass out of time, a request turn before
+  its listing is a sync interval old, a turn a rate limit or a refused credential ended
+  before its board step) keeps its entry, and one no item selects any more is dropped at
+  the next turn.
 - **Synced through.** A Slack channel's time is the start of the leg that reached the
   present, less the clock skew the leg allows. A leg cut short hands the days below its
   own to the walk; when the channel's `since` was older than those days (a channel that
@@ -844,8 +847,9 @@ installation reaches and one page of issues updated since the last turn for each
 repository: two more than its repositories while that page of 100 names every one of
 them, and one more for each further page of the listing or each repository a listing
 that stops early leaves to be looked up. The token request has no documented rate. Each
-board its items select adds one GraphQL query for each 100 of the board's items. A
-source with an item that sets `pulls` also ends the turn with its
+board its items select adds one GraphQL query for each 100 of the board's items to a
+pass's turn, and to a turn a hint or a sync request starts once the board's last listing
+is a sync interval old. A source with an item that sets `pulls` also ends the turn with its
 [revalidation](#revalidation) pass, which reads again each stored open pull request whose
 copy is due.
 A `selected_refresh` source's count holds the one call that asks its source worker which
