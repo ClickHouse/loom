@@ -530,7 +530,9 @@ value. Read both files to check the stream behavior at runtime.
 Two spellings of a version can identify a Python generator. For example,
 “Our release includes blue9 alongside blue_4_7. Where is the legacy
 alias emitted and where are the resulting names included in the local
-bundle sequence?” The client checks the version key, the two yields and
+bundle sequence?” You can also ask where the generator emits the alias
+and where the names get added to the list of local bundles.
+The client checks the version key, the two yields and
 a linked `yield from` call on the imported module. This can distinguish
 generators with the same name. Inspect the caller to verify the inputs.
 
