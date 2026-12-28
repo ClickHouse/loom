@@ -12,7 +12,8 @@ with the count of the others beside it, as a label settings change's does
 of another org than the row's: no reader of the row is told that name, or that org.
 
 The row of a sign-in, an account link, a password link or a token mint lists the
-namespaces the account or the token holds, and a token's role map is keyed by them. It
+namespaces the account or the token holds, and a token's role map is keyed by them; the
+row of a bot's consent lists the namespaces the consent covers, each with its role. It
 is filed under `-`, or under the one namespace a token names, and can list every
 namespace of the org, so a reader is told the names its read of the whole org shows
 (`Naming.org_read`) in place of a viewer check of each, with the others counted.
@@ -53,20 +54,26 @@ class Naming:
     # The fields that each hold an object keyed by names, each with the field that counts
     # the keys a reader is not told.
     maps: tuple[tuple[str, str], ...] = ()
+    # The fields that each hold a list of `[name, role]` pairs, each with the field that
+    # counts the pairs a reader is not told.
+    pairs: tuple[tuple[str, str], ...] = ()
     # The fields that hold a SHA-256 over the listed names, which a reader who guesses a
     # name computes too.
     hashes: tuple[str, ...] = ()
     # The field that holds the org the `single` names are of, for an event that can name
     # a namespace of another org; blank or absent there is the row's own org.
     org: str = ""
-    # Whether a name is answered by what the reader's read of the whole org shows, one
-    # read for a page, in place of a viewer check of each name.
+    # Whether a name is answered by what the reader's read of the whole org shows,
+    # resolved once for the rows of one read, in place of a viewer check of each name.
     org_read: bool = False
 
 
 # The namespaces an account or a token holds, as the rows of the accounts and the mints
 # list them.
 _HELD: Final = Naming(lists=(("namespaces", "namespaces_hidden"),), org_read=True)
+# The namespaces a bot's consent covers, each with the role on it, as the rows of a
+# consent list them.
+_CONSENT: Final = Naming(pairs=(("ns_roles", "ns_roles_hidden"),), org_read=True)
 
 
 # The events whose subject names other namespaces, each with where it names them. An
@@ -91,6 +98,10 @@ NAMING_EVENTS: Final[Mapping[str, Naming]] = {
     "token.minted": Naming(
         lists=_HELD.lists, maps=(("ns_roles", "ns_roles_hidden"),), org_read=True
     ),
+    # A person's consent for a bot, its end, and an admin's consent for a group.
+    "auth.delegation_granted": _CONSENT,
+    "auth.delegation_revoked": _CONSENT,
+    "auth.delegation_admin_consent_set": _CONSENT,
 }
 
 
@@ -121,6 +132,11 @@ def _keys(parsed: Mapping[str, Any], field: str) -> list[Any] | None:
     return list(held) if isinstance(held, dict) else None
 
 
+def _pair_name(entry: Any) -> Any:
+    """The name a `[name, role]` pair holds; None for an entry of any other shape."""
+    return entry[0] if isinstance(entry, list) and len(entry) == 2 else None
+
+
 def _told(name: Any, readable: Collection[str]) -> bool:
     """Whether a reader of `readable` is told the entry `name`: a name it reads, or the
     claim of every namespace (`EVERY`). An entry that is not a name is not."""
@@ -133,32 +149,45 @@ def _elsewhere(naming: Naming, parsed: Mapping[str, Any], org: str) -> bool:
     return bool(naming.org) and parsed.get(naming.org) not in ("", None, org)
 
 
-def other_namespaces(
-    event: str, subject: str, org: str = "", *, org_read: bool = False
-) -> set[str]:
-    """Every namespace of `org`, the row's own, that the audit subject of `event` names
-    in the fields `NAMING_EVENTS` gives it; none for another event. A name of another
-    org is none of them: no check of `org` answers for it. The events whose names take a
-    viewer check each, or with `org_read` those answered by the reader's read of the
-    whole org (`Naming.org_read`): each name is asked one way."""
-    naming = NAMING_EVENTS.get(event)
-    if naming is None or naming.org_read != org_read:
-        return set()
-    parsed = _audit_object(subject) or {}
+def _names(naming: Naming, parsed: Mapping[str, Any], org: str) -> set[str]:
+    """The namespaces of `org` that the fields of `naming` name in `parsed`. A name of
+    another org is none of them, nor is the claim of every namespace (`EVERY`)."""
     named = [] if _elsewhere(naming, parsed, org) else [parsed.get(f) for f in naming.single]
     named += [entry for field, _ in naming.lists for entry in _entries(parsed, field)]
     named += [key for field, _ in naming.maps for key in _keys(parsed, field) or ()]
+    named += [_pair_name(pair) for field, _ in naming.pairs for pair in _entries(parsed, field)]
     return {name for name in named if isinstance(name, str) and name and name != EVERY}
 
 
-def scoped_naming_subject(
-    event: str, subject: str, readable: Collection[str], org: str = ""
-) -> str:
+def other_namespaces(event: str, subject: str, org: str) -> set[str]:
+    """The namespaces of `org`, the row's own, that the audit subject of `event` names
+    and a viewer check answers for, one by one: none for an event outside
+    `NAMING_EVENTS`, and none for one whose names the reader's read of the whole org
+    answers (`held_namespaces`). A name of another org is none of them: no check of
+    `org` answers for it."""
+    naming = NAMING_EVENTS.get(event)
+    if naming is None or naming.org_read:
+        return set()
+    return _names(naming, _audit_object(subject) or {}, org)
+
+
+def held_namespaces(event: str, subject: str, org: str) -> set[str]:
+    """The namespaces of `org` that the audit subject of `event` lists as held by an
+    account, a token or a consent, which the reader's read of the whole org answers for
+    (`Naming.org_read`); none for any other event."""
+    naming = NAMING_EVENTS.get(event)
+    if naming is None or not naming.org_read:
+        return set()
+    return _names(naming, _audit_object(subject) or {}, org)
+
+
+def scoped_naming_subject(event: str, subject: str, readable: Collection[str], org: str) -> str:
     """The audit subject of `event`, one of `NAMING_EVENTS`, on a row of `org`, for a
     reader who reads `readable` there: as stored, byte for byte, when it names no other
     namespace. Otherwise a field that holds one name is blank, and a list keeps the names
     in `readable`, in stored order, with the count of the entries left out in the field
-    beside it, as an object keyed by names keeps the keys in `readable` and counts the
+    beside it, as an object keyed by names keeps the keys in `readable`, and a list of
+    `[name, role]` pairs the pairs whose name is in `readable`, each counting the
     others. A claim of every namespace (`EVERY`) is kept: it names none. A name of
     another org than `org` is blank for every reader, and so is the field that names that
     org (`Naming.org`): `readable` holds namespaces of `org` alone. A hash over the names
@@ -184,6 +213,11 @@ def scoped_naming_subject(
     for field, count in naming.lists:
         entries = _entries(parsed, field)
         kept = [name for name in entries if _told(name, readable)]
+        if len(kept) != len(entries):
+            cut |= {field: kept, count: len(entries) - len(kept)}
+    for field, count in naming.pairs:
+        entries = _entries(parsed, field)
+        kept = [pair for pair in entries if _told(_pair_name(pair), readable)]
         if len(kept) != len(entries):
             cut |= {field: kept, count: len(entries) - len(kept)}
     for field, count in naming.maps:

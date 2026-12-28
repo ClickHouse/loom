@@ -92,10 +92,10 @@ def caller_audit_subject(
     event_type: str,
     subject: str,
     *,
+    org: str,
     readable_names: frozenset[str] = frozenset(),
     listed_namespaces: frozenset[str] = frozenset(),
     withhold_items: bool = False,
-    org: str = "",
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
     tail return it: without the labels of the rows it names (`audit_label.without_labels`;
@@ -128,12 +128,12 @@ def caller_audit_subject(
     taken from, and a procedure fork's the namespace of the original, by the same rule
     when that namespace is of `org`; one of another org is blank, with the org, for every
     caller. The subject of a sign-in, an account link, a password link or a token mint
-    lists the namespaces the account or the token holds: it keeps those in
-    `readable_names`, which for these rows are the ones the caller's read of the whole
-    org shows, and counts the others (`audit_naming.Naming.org_read`). A group edit's
-    subject, and a trunk access change's, names only the namespaces in
-    `listed_namespaces` and counts the others (`scoped_audit_subject`). Each default
-    withholds."""
+    lists the namespaces the account or the token holds, and a bot's consent's the
+    namespaces it covers: it keeps those in `readable_names`, which for these rows are
+    the ones the caller's read of the whole org shows, and counts the others
+    (`audit_naming.Naming.org_read`). A group edit's subject, and a trunk access
+    change's, names only the namespaces in `listed_namespaces` and counts the others
+    (`scoped_audit_subject`). Each default withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)

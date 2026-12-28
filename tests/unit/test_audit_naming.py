@@ -7,7 +7,8 @@ procedure fork's row the namespace of the original, only to a reader of it, and 
 namespace of another org than the row's, with that org, to no reader. The row of a
 sign-in, an account link, a password link or a token mint names the namespaces the account
 or the token holds only as the reader's read of the whole org shows them, with the others
-counted in `namespaces_hidden`, and a token's role map the same way.
+counted in `namespaces_hidden`, and a token's role map and the namespaces a bot's consent
+covers the same way; a row names the namespace it is filed under to every reader of it.
 
 These tests fail when a row names a namespace its reader does not read, when a reader of
 every name gets the row other than as stored, or when an audit reader (`audit.list`,
@@ -108,6 +109,23 @@ SCOPED_MINTED = {
     "ns_roles": {"legal": "admin"},
     "ns_roles_hidden": 1,
 }
+# The events whose row lists the namespaces a bot's consent covers, each with its role.
+CONSENT_EVENTS = [
+    "auth.delegation_granted",
+    "auth.delegation_revoked",
+    "auth.delegation_admin_consent_set",
+]
+# The row of a person's consent for a bot on three namespaces, as its writer files it
+# under `-`.
+CONSENTED: dict[str, Any] = {
+    "bot": "helpdesk",
+    "person": "ada",
+    "consent_id": "c1",
+    "ns_roles": [["legal", "viewer"], ["board", "writer"], ["finance", "viewer"]],
+    "audiences": [],
+    "expires_at": "2030-01-01T00:00:00.000Z",
+    "renewed": False,
+}
 # The row a restore leaves under its target `team`, of a snapshot taken in `board`.
 RESTORED: dict[str, Any] = {
     "snapshot_id": "88888888-8888-4888-8888-888888888888",
@@ -139,15 +157,19 @@ NAMED_ELSEWHERE = [
 
 
 def _read(event: str, readable: set[str], stored: str) -> Any:
-    return json.loads(caller_audit_subject(event, stored, readable_names=frozenset(readable)))
+    return json.loads(
+        caller_audit_subject(event, stored, org=ORG, readable_names=frozenset(readable))
+    )
 
 
 def test_a_reader_of_every_namespace_named_gets_the_row_as_stored() -> None:
     # Byte for byte: no key is added, sorted or spaced again.
     for event, stored in PAGE:
-        assert caller_audit_subject(event, stored, readable_names=frozenset(NAMES)) == stored
+        assert (
+            caller_audit_subject(event, stored, org=ORG, readable_names=frozenset(NAMES)) == stored
+        )
         more = frozenset({*NAMES, "other"})
-        assert caller_audit_subject(event, stored, readable_names=more) == stored
+        assert caller_audit_subject(event, stored, org=ORG, readable_names=more) == stored
 
 
 def test_a_dropped_namespace_the_reader_does_not_read_is_counted_never_named() -> None:
@@ -163,10 +185,14 @@ def test_a_dropped_namespace_the_reader_does_not_read_is_counted_never_named() -
 
 def test_a_reader_of_no_dropped_namespace_and_the_default_get_the_count_alone() -> None:
     answers = (
-        caller_audit_subject(DECLASSIFIED, STORED["d"]),
-        caller_audit_subject(DECLASSIFIED, STORED["d"], readable_names=frozenset({"other"})),
+        caller_audit_subject(DECLASSIFIED, STORED["d"], org=ORG),
+        caller_audit_subject(
+            DECLASSIFIED, STORED["d"], org=ORG, readable_names=frozenset({"other"})
+        ),
         # The names `code.repos` lists to a caller are not names it reads.
-        caller_audit_subject(DECLASSIFIED, STORED["d"], listed_namespaces=frozenset(NAMES)),
+        caller_audit_subject(
+            DECLASSIFIED, STORED["d"], org=ORG, listed_namespaces=frozenset(NAMES)
+        ),
     )
     for answered in answers:
         assert json.loads(answered) == {
@@ -212,7 +238,7 @@ def test_a_declassification_that_dropped_nothing_is_answered_as_stored(
     row: dict[str, Any],
 ) -> None:
     stored = json.dumps(row)
-    assert caller_audit_subject(DECLASSIFIED, stored) == stored
+    assert caller_audit_subject(DECLASSIFIED, stored, org=ORG) == stored
 
 
 def test_a_dropped_list_of_another_shape_names_only_what_the_reader_reads() -> None:
@@ -221,7 +247,9 @@ def test_a_dropped_list_of_another_shape_names_only_what_the_reader_reads() -> N
     odd = json.dumps({"dropped": ["legal", 7, ["board"], None, {"finance": 1}]})
     assert _read(DECLASSIFIED, {"legal"}, odd) == {"dropped": ["legal"], "dropped_hidden": 4}
     one = json.dumps({"dropped": "legal"})
-    assert caller_audit_subject(DECLASSIFIED, one, readable_names=frozenset({"legal"})) == one
+    assert (
+        caller_audit_subject(DECLASSIFIED, one, org=ORG, readable_names=frozenset({"legal"})) == one
+    )
     assert _read(DECLASSIFIED, set(), one) == {"dropped": [], "dropped_hidden": 1}
     nested = json.dumps({"dropped": {"legal": 1}})
     assert _read(DECLASSIFIED, {"legal"}, nested) == {"dropped": [], "dropped_hidden": 1}
@@ -238,11 +266,11 @@ def test_a_move_names_its_other_end_only_to_a_reader_of_it() -> None:
     for readable in (set(), {"board", "finance"}, {NS}):
         assert _read(MOVE, readable, STORED["l"]) == {**LEFT, "to_namespace": ""}
     answers = (
-        caller_audit_subject(MOVE, STORED["a"]),
-        caller_audit_subject(MOVE, STORED["l"]),
+        caller_audit_subject(MOVE, STORED["a"], org=ORG),
+        caller_audit_subject(MOVE, STORED["l"], org=ORG),
         # The names `code.repos` lists to a caller are not names it reads.
-        caller_audit_subject(MOVE, STORED["a"], listed_namespaces=frozenset(NAMES)),
-        caller_audit_subject(MOVE, STORED["l"], listed_namespaces=frozenset(NAMES)),
+        caller_audit_subject(MOVE, STORED["a"], org=ORG, listed_namespaces=frozenset(NAMES)),
+        caller_audit_subject(MOVE, STORED["l"], org=ORG, listed_namespaces=frozenset(NAMES)),
     )
     for answered in answers:
         assert not any(name in answered for name in NAMES)
@@ -260,7 +288,7 @@ def test_a_move_row_that_names_no_other_namespace_is_answered_as_stored(
     row: dict[str, Any],
 ) -> None:
     stored = json.dumps(row)
-    assert caller_audit_subject(MOVE, stored) == stored
+    assert caller_audit_subject(MOVE, stored, org=ORG) == stored
 
 
 @pytest.mark.parametrize("name", [7, ["legal"], {"legal": 1}, True])
@@ -274,12 +302,12 @@ def test_a_move_whose_other_end_is_not_a_name_is_blank(name: Any) -> None:
 def test_a_subject_that_is_not_an_object_is_withheld_whole(stored: str) -> None:
     for event in (MOVE, DECLASSIFIED):
         for readable in (frozenset(), frozenset(NAMES)):
-            assert caller_audit_subject(event, stored, readable_names=readable) == "{}"
+            assert caller_audit_subject(event, stored, org=ORG, readable_names=readable) == "{}"
 
 
 def test_another_event_naming_the_same_fields_is_answered_as_stored() -> None:
     for stored in (*STORED.values(), "not json"):
-        assert caller_audit_subject("memory.set", stored) == stored
+        assert caller_audit_subject("memory.set", stored, org=ORG) == stored
 
 
 def test_an_event_is_scoped_by_one_rule() -> None:
@@ -287,7 +315,14 @@ def test_an_event_is_scoped_by_one_rule() -> None:
     from server.identity.domain.label_settings_audit import CHANGED_EVENT
     from server.memory.domain.copy_rules import SOURCE_NAMING_EVENTS
 
-    assert set(audit_naming.NAMING_EVENTS) == {MOVE, DECLASSIFIED, RESTORE, FORK, *HELD_EVENTS}
+    assert set(audit_naming.NAMING_EVENTS) == {
+        MOVE,
+        DECLASSIFIED,
+        RESTORE,
+        FORK,
+        *HELD_EVENTS,
+        *CONSENT_EVENTS,
+    }
     others = {*NAMING_OPS, *SOURCE_NAMING_EVENTS, CHANGED_EVENT}
     assert not set(audit_naming.NAMING_EVENTS) & others
 
@@ -324,9 +359,14 @@ def test_a_source_in_another_org_is_named_to_no_reader(
         assert json.loads(answered) == {**row, name: "", of_org: ""}
         assert "rival" not in answered and "board" not in answered
         assert audit_naming.other_namespaces(event, stored, ORG) == set()
-    # A reader that states no org is answered as one of another org.
-    unstated = caller_audit_subject(event, json.dumps({**row, of_org: ORG}))
-    assert json.loads(unstated) == {**row, name: "", of_org: ""}
+    # An audit subject keeps an org's name whole, so two long names that begin alike
+    # are two orgs.
+    long = "a" * 300
+    near = json.dumps({**row, of_org: long + "b"})
+    answered = caller_audit_subject(event, near, org=long, readable_names=frozenset({"board"}))
+    assert json.loads(answered) == {**row, name: "", of_org: ""}
+    own = json.dumps({**row, of_org: long})
+    assert caller_audit_subject(event, own, org=long, readable_names=frozenset({"board"})) == own
     # The org is blank beside a source that names no namespace too.
     orphan = json.dumps({**row, name: "", of_org: "rival"})
     assert json.loads(caller_audit_subject(event, orphan, org=ORG)) == {**row, name: "", of_org: ""}
@@ -431,7 +471,7 @@ async def test_the_row_a_declassification_writes_is_the_row_a_reader_is_scoped(
     assert (event, filed) == (DECLASSIFIED, NS)
     assert audit_naming.DECLASSIFIED_EVENT == declassify.EVENT == DECLASSIFIED
     stored = json.dumps(subject)
-    assert caller_audit_subject(event, stored, readable_names=frozenset(NAMES)) == stored
+    assert caller_audit_subject(event, stored, org=ORG, readable_names=frozenset(NAMES)) == stored
     assert _read(event, {"legal"}, stored) == {
         **subject,
         "dropped": ["legal"],
@@ -655,16 +695,16 @@ def test_a_row_that_lists_held_namespaces_names_only_those_the_reader_is_shown(
 ) -> None:
     stored = json.dumps(SIGNED_IN)
     # Byte for byte to a reader of every name.
-    assert caller_audit_subject(event, stored, readable_names=frozenset(NAMES)) == stored
+    assert caller_audit_subject(event, stored, org=ORG, readable_names=frozenset(NAMES)) == stored
     assert _read(event, {"legal"}, stored) == SCOPED_SIGNED_IN
     # The list keeps its stored order.
     got = _read(event, {"finance", "legal"}, stored)
     assert (got["namespaces"], got["namespaces_hidden"]) == (["legal", "finance"], 1)
     for answered in (
-        caller_audit_subject(event, stored),
-        caller_audit_subject(event, stored, readable_names=frozenset({"other"})),
+        caller_audit_subject(event, stored, org=ORG),
+        caller_audit_subject(event, stored, org=ORG, readable_names=frozenset({"other"})),
         # The names `code.repos` lists to a caller are not names it reads.
-        caller_audit_subject(event, stored, listed_namespaces=frozenset(NAMES)),
+        caller_audit_subject(event, stored, org=ORG, listed_namespaces=frozenset(NAMES)),
     ):
         assert json.loads(answered) == {**SIGNED_IN, "namespaces": [], "namespaces_hidden": 3}
         assert not any(name in answered for name in NAMES)
@@ -672,9 +712,11 @@ def test_a_row_that_lists_held_namespaces_names_only_those_the_reader_is_shown(
 
 def test_a_minted_token_s_role_map_keeps_only_the_namespaces_the_reader_is_shown() -> None:
     stored = json.dumps(MINTED)
-    assert caller_audit_subject(MINT, stored, readable_names=frozenset(NAMES)) == stored
+    assert caller_audit_subject(MINT, stored, org=ORG, readable_names=frozenset(NAMES)) == stored
     assert _read(MINT, {"legal"}, stored) == SCOPED_MINTED
-    assert "board" not in caller_audit_subject(MINT, stored, readable_names=frozenset({"legal"}))
+    assert "board" not in caller_audit_subject(
+        MINT, stored, org=ORG, readable_names=frozenset({"legal"})
+    )
     # A token with no role map keeps the field as its writer stored it.
     flat = {**MINTED, "ns_roles": None}
     assert _read(MINT, {"legal"}, json.dumps(flat)) == {
@@ -682,25 +724,60 @@ def test_a_minted_token_s_role_map_keeps_only_the_namespaces_the_reader_is_shown
         "namespaces": ["legal"],
         "namespaces_hidden": 1,
     }
-    assert caller_audit_subject(MINT, json.dumps(flat), readable_names=frozenset(NAMES)) == (
-        json.dumps(flat)
-    )
+    assert caller_audit_subject(
+        MINT, json.dumps(flat), org=ORG, readable_names=frozenset(NAMES)
+    ) == (json.dumps(flat))
     # A map of another shape names nothing to a reader of none of it.
     odd = {**MINTED, "namespaces": [], "ns_roles": ["board"]}
-    assert "board" not in caller_audit_subject(MINT, json.dumps(odd))
+    assert "board" not in caller_audit_subject(MINT, json.dumps(odd), org=ORG)
 
 
 @pytest.mark.parametrize("event", HELD_EVENTS)
 def test_a_claim_of_every_namespace_names_none_and_is_answered_as_stored(event: str) -> None:
     stored = json.dumps({**MINTED, "namespaces": ["*"], "ns_roles": {"*": "viewer"}})
-    assert caller_audit_subject(event, stored) == stored
-    assert audit_naming.other_namespaces(event, stored, org_read=True) == set()
+    assert caller_audit_subject(event, stored, org=ORG) == stored
+    assert audit_naming.held_namespaces(event, stored, ORG) == set()
     beside = json.dumps({**SIGNED_IN, "namespaces": ["*", "board"]})
-    assert json.loads(caller_audit_subject(event, beside)) == {
+    assert json.loads(caller_audit_subject(event, beside, org=ORG)) == {
         **SIGNED_IN,
         "namespaces": ["*"],
         "namespaces_hidden": 1,
     }
+
+
+@pytest.mark.parametrize("event", CONSENT_EVENTS)
+def test_a_consent_s_row_keeps_only_the_pairs_whose_namespace_the_reader_is_shown(
+    event: str,
+) -> None:
+    stored = json.dumps(CONSENTED)
+    # Byte for byte to a reader of every name.
+    assert caller_audit_subject(event, stored, org=ORG, readable_names=frozenset(NAMES)) == stored
+    assert _read(event, {"legal"}, stored) == {
+        **CONSENTED,
+        "ns_roles": [["legal", "viewer"]],
+        "ns_roles_hidden": 2,
+    }
+    # The list keeps its stored order.
+    got = _read(event, {"finance", "legal"}, stored)
+    assert got["ns_roles"] == [["legal", "viewer"], ["finance", "viewer"]]
+    assert got["ns_roles_hidden"] == 1
+    answered = caller_audit_subject(event, stored, org=ORG)
+    assert json.loads(answered) == {**CONSENTED, "ns_roles": [], "ns_roles_hidden": 3}
+    assert not any(name in answered for name in NAMES)
+    # The names are asked of the caller's read of the org, never of a viewer check.
+    assert audit_naming.held_namespaces(event, stored, ORG) == NAMES
+    assert audit_naming.other_namespaces(event, stored, ORG) == set()
+    # An entry that is no pair names nothing: it is left out and counted.
+    odd = {**CONSENTED, "ns_roles": [["legal", "viewer"], "board", ["finance"], {"board": 1}]}
+    assert _read(event, NAMES, json.dumps(odd)) == {
+        **odd,
+        "ns_roles": [["legal", "viewer"]],
+        "ns_roles_hidden": 3,
+    }
+    assert audit_naming.held_namespaces(event, json.dumps(odd), ORG) == {"legal"}
+    # A consent on every namespace names none.
+    every = json.dumps({**CONSENTED, "ns_roles": [["*", "viewer"]]})
+    assert caller_audit_subject(event, every, org=ORG) == every
 
 
 def test_held_namespaces_are_asked_of_the_org_read_and_the_others_of_a_viewer_check() -> None:
@@ -708,9 +785,9 @@ def test_held_namespaces_are_asked_of_the_org_read_and_the_others_of_a_viewer_ch
         stored = json.dumps(MINTED)
         assert audit_naming.other_namespaces(event, stored, ORG) == set()
         assert copy_rule_audit.audit_names(event, stored, ORG) == set()
-        assert audit_naming.other_namespaces(event, stored, org_read=True) == {"legal", "board"}
+        assert audit_naming.held_namespaces(event, stored, ORG) == {"legal", "board"}
     for event, stored in PAGE:
-        assert audit_naming.other_namespaces(event, stored, org_read=True) == set()
+        assert audit_naming.held_namespaces(event, stored, ORG) == set()
 
 
 @pytest.fixture
@@ -855,7 +932,7 @@ async def test_an_org_scope_that_cannot_be_read_withholds_every_held_name(
     readable = await copy_rule_audit.readable_names(ORG, HELD_PAGE, op="audit.list")
     assert readable == frozenset() and marked == [True] and asked == []
     for (event, stored), row in zip(HELD_PAGE[:2], (SIGNED_IN, MINTED), strict=True):
-        answered = json.loads(caller_audit_subject(event, stored, readable_names=readable))
+        answered = json.loads(caller_audit_subject(event, stored, org=ORG, readable_names=readable))
         assert answered["namespaces"] == [] and answered["namespaces_hidden"] == len(
             row["namespaces"]
         )
@@ -910,8 +987,191 @@ async def test_the_rows_the_mints_and_a_password_link_write_are_the_rows_a_reade
     for event, _, subject in written:
         stored = json.dumps(subject)
         both = frozenset({"legal", "board"})
-        assert caller_audit_subject(event, stored, readable_names=both) == stored
-        answered = caller_audit_subject(event, stored, readable_names=frozenset({"legal"}))
+        assert caller_audit_subject(event, stored, org=ORG, readable_names=both) == stored
+        answered = caller_audit_subject(event, stored, org=ORG, readable_names=frozenset({"legal"}))
         assert "board" not in answered
         assert json.loads(answered)["namespaces"] == ["legal"]
         assert json.loads(answered)["namespaces_hidden"] == 1
+
+
+async def test_the_row_an_adopt_writes_is_the_row_a_reader_is_scoped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an adopt files the namespaces of the accounts it links in a field the
+    readers do not scope."""
+    from server.identity.app import account_admin
+
+    written: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def emit(event: str, *, org: str, namespace: str, actor: str, subject: Any) -> bool:
+        written.append((event, namespace, subject))
+        return True
+
+    async def link_live(email: str, accounts: list[tuple[str, str]], by: str) -> Any:
+        return accounts
+
+    monkeypatch.setattr(account_admin.audit, "emit", emit)
+    monkeypatch.setattr(account_admin.sso_links, "link_live", link_live)
+    monkeypatch.setattr(account_admin.settings, "oauth_login_provider", "oidc")
+    plan = [
+        {"email": "a@example.com", "org": ORG, "owner": "a", "namespace": name, "skip": False}
+        for name in ("legal", "board")
+    ]
+    assert await account_admin.adopt(plan, by="root", keep_tokens=True) == 2
+    [(event, filed, subject)] = written
+    assert (event, filed) == ("auth.sso_linked", "-")
+    stored = json.dumps(subject)
+    assert _read(event, {"legal", "board"}, stored) == subject
+    answered = _read(event, {"legal"}, stored)
+    assert (answered["namespaces"], answered["namespaces_hidden"]) == (["legal"], 1)
+
+
+async def _snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    namespace: str,
+    events: list[tuple[str, str]],
+    copied_from: tuple[str, ...] = (),
+) -> Any:
+    """A snapshot of `namespace` whose audit log holds `events` and whose memories are one
+    row copied from each namespace of `copied_from`, keyed by it."""
+    import server.identity.app.namespace as registry
+    import server.identity.app.namespace_snapshot as ns_handlers
+    import server.memory.app.namespace_types as types
+    from server.identity.api.models import NamespaceSnapshotInput
+    from server.memory.app import snapshot_rows
+
+    now = datetime(2030, 1, 1, tzinfo=UTC)
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if "loom.audit_log" not in sql:
+                return []
+            return [
+                {"ts": now, "event_type": event, "actor": "user:root", "subject_json": stored}
+                for event, stored in events
+            ]
+
+        async def query_one(self, sql: str, params: Any = None) -> None:
+            return None
+
+        async def insert(self, *a: Any, **k: Any) -> None:
+            return None
+
+    async def _rows(*a: Any, **k: Any) -> Any:
+        return snapshot_rows.NamespaceRows(
+            [
+                {
+                    "memory_id": f"00000000-0000-4000-8000-00000000000{n}",
+                    "agent": "a",
+                    "user_id": "-",
+                    "session_id": "-",
+                    "run_id": "-",
+                    "memory_key": source,
+                    "memory_type": "semantic",
+                    "value": '"v"',
+                    "confidence": 1.0,
+                    "source_trace": "",
+                    "pinned": 0,
+                    "sensitivity": "",
+                    "cross_promoted_from_namespace": source,
+                    "cross_promoted_from_memory_id": "99999999-9999-4999-8999-999999999999",
+                }
+                for n, source in enumerate(copied_from)
+            ]
+        )
+
+    async def _no_types(org: str, namespace: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(ns_handlers, "get_client", lambda: _CH())
+    monkeypatch.setattr(snapshot_rows, "read_namespace", _rows)
+    monkeypatch.setattr(types, "list_type_configs", _no_types)
+    monkeypatch.setattr(registry, "resolve_subject", lambda *a: "alice")
+    return await ns_handlers.handle_namespace_snapshot(
+        NamespaceSnapshotInput(org=ORG, namespace=namespace, include_audit_tail_n=10)
+    )
+
+
+async def test_a_row_names_the_namespace_it_is_filed_under_to_every_reader_of_it(
+    monkeypatch: pytest.MonkeyPatch, asked: list[str], org_read: list[list[str]]
+) -> None:
+    """A token minted on one namespace is filed under it and lists it, and a caller is
+    served that row as a reader of the namespace, which its read of the whole org can
+    leave out. Fails when `audit.list`, `erasure.export` or a snapshot's audit tail
+    counts the namespace a row is filed under among the ones it hides, or names it in a
+    row filed elsewhere."""
+    from server.erasure.app import handlers
+    from server.insights.app import audit as handler
+
+    minted = {**MINTED, "namespaces": ["board"], "ns_roles": {"board": "viewer"}}
+    stored = json.dumps(minted)
+    hidden = {
+        **minted,
+        "namespaces": [],
+        "namespaces_hidden": 1,
+        "ns_roles": {},
+        "ns_roles_hidden": 1,
+    }
+    page = [
+        AuditRow(
+            ts=datetime(2030, 1, 1, tzinfo=UTC),
+            event_type=MINT,
+            org=ORG,
+            namespace=filed,
+            actor="user:root",
+            subject=stored,
+            request_id=f"r{n}",
+            row_hash="ab" * 32,
+        )
+        for n, filed in enumerate(("board", "-"))
+    ]
+    own, elsewhere = await handler._caller_rows(ORG, page)
+    assert (own.subject, own.row_hash) == (stored, "ab" * 32)
+    assert (json.loads(elsewhere.subject), elsewhere.row_hash) == (hidden, "")
+
+    exported: list[dict[str, object]] = [
+        {"event_type": MINT, "namespace": filed, "subject": stored} for filed in ("board", "-")
+    ]
+    _, audited = await handlers._as_the_caller_reads(ORG, [], exported)
+    assert audited[0]["subject"] == stored
+    assert json.loads(str(audited[1]["subject"])) == hidden
+
+    out = await _snapshot(monkeypatch, "board", [(MINT, stored)])
+    assert [a.subject_json for a in out.audit_tail] == [stored]
+    # The caller's read of the org shows `legal` alone, and no name took a viewer check.
+    assert org_read == [["board"]] * 3 and asked == []
+
+
+async def test_a_snapshot_row_s_lineage_is_named_by_the_viewer_check_alone(
+    monkeypatch: pytest.MonkeyPatch, asked: list[str]
+) -> None:
+    """A snapshot's audit tail answers the namespaces an account holds by the caller's
+    read of the whole org, and a row's lineage by a viewer check of its source. Fails
+    when a row copied from a namespace that only the caller's read of the org shows
+    keeps its lineage, or when a source the caller reads loses it."""
+    scope = object()
+
+    async def resolve_org_scope(org: str) -> object:
+        return scope
+
+    async def admitted(asked_scope: object, names: list[str]) -> list[str]:
+        return [name for name in names if name == "board"]
+
+    monkeypatch.setattr(copy_rule_audit, "resolve_org_scope", resolve_org_scope)
+    monkeypatch.setattr(copy_rule_audit, "admitted", admitted)
+    signed_in = json.dumps({**SIGNED_IN, "namespaces": ["board"]})
+    out = await _snapshot(
+        monkeypatch, NS, [("auth.sso_signin", signed_in)], copied_from=("board", "legal")
+    )
+    # The tail names `board`, which the caller's read of the org shows.
+    assert [a.subject_json for a in out.audit_tail] == [signed_in]
+    # The viewer check, which admits `legal` alone, decides each row's lineage.
+    lineage = {
+        m.memory_key: (m.cross_promoted_from_namespace, m.cross_promoted_from_memory_id)
+        for m in out.memories
+    }
+    assert lineage == {
+        "board": ("", ""),
+        "legal": ("legal", "99999999-9999-4999-8999-999999999999"),
+    }
+    assert sorted(asked) == ["board", "legal"]

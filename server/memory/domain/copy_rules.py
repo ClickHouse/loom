@@ -71,8 +71,9 @@ LEDGER_SOURCE_FIELDS = ("from_namespace", "out_from_namespace")
 # and a procedure fork's, filed under the fork's namespace with the original's in
 # `from_namespace`.
 LEDGER_SOURCE_EVENTS = SOURCE_NAMING_EVENTS | {"skill.fork", "procedure.fork"}
-# The argument that names the org of the source, for a call that can name a namespace of
-# another org (`procedure.fork`); blank or absent there is the row's own org.
+# The argument that names the org of the source: a copy's call sends its own org there,
+# and a `procedure.fork` can name a namespace of another org; blank or absent there is the
+# row's own org.
 LEDGER_SOURCE_ORG = "from_org"
 # The fields of a run's subject that record a write into the destination, and who and
 # what made the run: every reader of the destination reads them, but the source's name,

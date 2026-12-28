@@ -999,7 +999,9 @@ async def test_the_answer_and_the_audit_name_only_the_branches_the_listing_shows
     async def read_back() -> str:
         """The row as `audit.list` answers it to the reader `world.hidden` stands for."""
         rows = [("code.repo.set_access", stored)]
-        return caller_audit_subject(*rows[0], listed_namespaces=await listed_namespaces(ORG, rows))
+        return caller_audit_subject(
+            *rows[0], org=ORG, listed_namespaces=await listed_namespaces(ORG, rows)
+        )
 
     unlisted = json.loads(await read_back())
     assert (unlisted["applied_to"], unlisted["hidden_branches"]) == ([], 1)

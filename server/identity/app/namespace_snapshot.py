@@ -156,10 +156,12 @@ async def handle_namespace_snapshot(
         op="namespace.snapshot",
         transport="op",
     )
-    # The namespaces an account's or a token's row lists as held are answered by the
-    # caller's read of the whole org, as `audit.list` and `erasure.export` answer them:
-    # for the tail alone, since a lineage is named by the viewer check.
-    told = named | await held_names_shown(input.org, events, op="namespace.snapshot")
+    # The namespaces an account's, a token's or a consent's row lists as held are answered
+    # by the caller's read of the whole org, as `audit.list` and `erasure.export` answer
+    # them, beside the snapshot's own namespace, which its caller reads: for the tail
+    # alone, since a lineage is named by the viewer check.
+    held = await held_names_shown(input.org, events, op="namespace.snapshot")
+    told = named | held | {input.namespace}
     for m in [*memories, *labelled]:
         if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
             m.cross_promoted_from_namespace = m.cross_promoted_from_memory_id = ""
@@ -176,7 +178,7 @@ async def handle_namespace_snapshot(
             # caller: the tail leaves the server inside the snapshot, a file read later by
             # people no scope check saw.
             subject_json=caller_audit_subject(
-                event, subject, readable_names=told, withhold_items=True, org=input.org
+                event, subject, org=input.org, readable_names=told, withhold_items=True
             ),
         )
         for a, (event, subject) in zip(audit_rows, events, strict=True)
@@ -237,9 +239,9 @@ async def handle_namespace_snapshot(
 
 
 def restore_audit_namespace(input: NamespaceRestoreInput, _response: Any) -> str:
-    """A restore's own audit row is the target's: the call names no other namespace the
-    gate admits it in, and a row under no namespace is read by people who may not read
-    the target."""
+    """A restore's own audit row is filed under the target: a row is listed to the
+    readers of the namespace it is filed under, and the target is the one namespace the
+    gate admits the call in."""
     return input.target_namespace
 
 

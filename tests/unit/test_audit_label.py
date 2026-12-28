@@ -387,7 +387,7 @@ def test_no_reader_is_served_the_labels() -> None:
     assert audit_label.without_labels("not json row_labels") == "not json row_labels"
     labelled = _subject(memory_key="plan", row_labels=[LABEL])
     assert json.loads(audit_label.without_labels(labelled)) == {"memory_key": "plan"}
-    served = caller_audit_subject("memory.set", labelled)
+    served = caller_audit_subject("memory.set", labelled, org=ORG)
     assert json.loads(served) == {"memory_key": "plan"} and SHADOW not in served
 
 
@@ -560,11 +560,11 @@ def test_a_snapshot_tail_withholds_the_documents_a_write_cited() -> None:
         "labels": {"b": {"derived_from": ["knowledge:docs/https://docs.example.com/b"]}},
     }
     subject = json.dumps(cited)
-    served = json.loads(caller_audit_subject("memory.set", subject, withhold_items=True))
+    served = json.loads(caller_audit_subject("memory.set", subject, org=ORG, withhold_items=True))
     assert served["derived_from"] == ["notes/a"]
     assert served["labels"] == {"b": {"derived_from": []}}
     # Only the snapshot's tail withholds them: `audit.list` checks each row it serves.
-    assert caller_audit_subject("memory.set", subject) == subject
+    assert caller_audit_subject("memory.set", subject, org=ORG) == subject
     plain = '{"memory_key":"plan","derived_from":["notes/a"]}'
     assert audit_label.without_items(plain) == plain
     assert audit_label.without_items('"knowledge:"') == '"knowledge:"'

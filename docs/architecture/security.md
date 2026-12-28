@@ -1899,35 +1899,39 @@ exist:
   entries dropped, as its length alone ([declassify](labels.md#declassify)). A check
   that fails withholds the name and marks the request.
 - The audit rows of a restore and of a procedure fork name their source by the same
-  rule, with each distinct name checked once per answer. A restore leaves under its
-  target a `namespace.restore` row that names where the snapshot was taken
-  (`source_org`, `source_namespace`), as the payload its caller sent says it, and a
-  `procedure.fork` row names the namespace of the original (`from_namespace`).
-  `audit.list`, `erasure.export` and a snapshot's audit tail answer that namespace only
-  to a caller who reads it. The check is made in the row's org: a namespace of another
-  org is blank, with the field that names the org, for every caller. A fork's ledger row
-  keeps `from_namespace` too, which `erasure.export` answers by the same rule, with the
+  rule, with each distinct name checked once per read. A restore leaves under its target
+  a `namespace.restore` row that names where the snapshot was taken (`source_org`,
+  `source_namespace`), as the payload its caller sent says it, and a `procedure.fork`
+  row names the namespace of the original (`from_namespace`). `audit.list`,
+  `erasure.export` and a snapshot's audit tail answer that namespace only to a caller
+  who reads it. The check is made in the row's org: a namespace of another org is blank,
+  with the field that names the org, for every caller. A fork's ledger row keeps
+  `from_namespace` too, which `erasure.export` answers by the same rule, with the
   `_sha256` beside it blank. The op's own row of a restore is filed under the target and
   holds neither the payload's `org` nor its `source_namespace`, and a namespace the
   restore creates is described as `Restored from a snapshot`. A forked procedure's
   stored value, which every memory read of its namespace serves, keeps the original's
   revision and digest and not its org, namespace or key; the fork's answer carries those
   for its caller, who read the original.
-- The namespaces an account or a token holds are named by what the caller's read of the
-  org shows. The rows of a sign-in, an account link, a password link and a token mint
-  (`auth.sso_signin`, `auth.sso_linked`, `auth.password_link_made`, `auth.password_set`,
-  `auth.platform_admin_minted`, `token.minted`) are filed under `-`, or under the one
-  namespace a minted token names, and list those namespaces in `namespaces`; a minted
-  token's `ns_roles` is keyed by them. `audit.list`, `erasure.export` and a snapshot's
-  audit tail answer only the namespaces the caller's org-wide read shows
-  (`context.resolve_org_scope`, the scope of an `audit.list` that names no namespace),
-  in stored order, and count the others in `namespaces_hidden` and `ns_roles_hidden`.
-  For an org admin or a platform admin those are every namespace but the restricted
-  namespaces, repositories and collections it does not read and the namespaces whose
-  default label the request does not hold; `admin.users` leaves the memberships of the
-  same restricted and labelled namespaces out. The scope is read once per answer and no
-  name takes a viewer check. A scope that cannot be read withholds every name and marks
-  the request.
+- The namespaces an account or a token holds, and those a bot's consent covers, are
+  named by what the caller's read of the org shows. The rows of a sign-in, an account
+  link, a password link and a token mint (`auth.sso_signin`, `auth.sso_linked`,
+  `auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
+  `token.minted`) are filed under `-`, or under the one namespace a minted token names,
+  and list those namespaces in `namespaces`; a minted token's `ns_roles` is keyed by
+  them. The rows of a consent (`auth.delegation_granted`, `auth.delegation_revoked`,
+  `auth.delegation_admin_consent_set`) are filed under `-` and list in `ns_roles` each
+  namespace the consent covers with its role. `audit.list`, `erasure.export` and a
+  snapshot's audit tail answer only the namespaces the caller's org-wide read shows
+  (`context.resolve_org_scope`, the scope of an `audit.list` that names no namespace)
+  and the namespace the row is filed under, which its reader reads, in stored order, and
+  count the others in `namespaces_hidden` and `ns_roles_hidden`. For an org admin or a
+  platform admin those are every namespace but the restricted namespaces, repositories
+  and collections it does not read and the namespaces whose default label the request
+  does not hold; `admin.users` leaves the memberships of the same restricted and
+  labelled namespaces out. The scope is resolved once per read for these names and no
+  name takes a viewer check. A scope that cannot be read withholds every name but the
+  row's own namespace and marks the request.
 - A user's export matches the user id in the subject its caller is answered.
   `erasure.export` of a `user_id` scope reads the audit rows whose stored subject holds
   the id as a substring, answers each by the rules above, and serves a row only when a

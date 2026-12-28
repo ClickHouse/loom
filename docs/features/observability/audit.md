@@ -346,10 +346,10 @@ from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name
 subject leaves a name, a count or an error's text out (a cut failure reason, a copy's
 source, a label change's namespaces, a repository group's members, a trunk access
 change's branches, a document move's other end, a declassification's dropped namespaces,
-a restore's or a procedure fork's source, the namespaces an account or a token holds)
-answers `row_hash` as `''`. A row returned as stored, or without its labels alone,
-answers the hash the row stores. `erasure.export`, `namespace.snapshot` and an evidence
-pack answer no `row_hash`.
+a restore's or a procedure fork's source, the namespaces an account or a token holds or a
+consent covers) answers `row_hash` as `''`. A row returned as stored, or without its
+labels alone, answers the hash the row stores. `erasure.export`, `namespace.snapshot` and
+an evidence pack answer no `row_hash`.
 
 ## Per-row hashes and checkpoints
 
@@ -623,11 +623,14 @@ account link, a password link or a token mint (`auth.sso_signin`, `auth.sso_link
 `auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
 `token.minted`) lists in `namespaces` the namespaces the account or the token holds. A
 caller is answered the ones its read of the org shows, which are the namespaces whose rows
-an `audit.list` that names no namespace answers it, in stored order, with the others
-counted in `namespaces_hidden`; a minted token's `ns_roles` keeps the same namespaces and
-counts the others in `ns_roles_hidden`. A `*` in the list names no namespace and stays.
-`erasure.export` and the audit tail of `namespace.snapshot` answer these rows the same
-way.
+an `audit.list` that names no namespace answers it, and the namespace the row is filed
+under, in stored order, with the others counted in `namespaces_hidden`; a minted token's
+`ns_roles` keeps the same namespaces and counts the others in `ns_roles_hidden`. The row
+of a bot's consent (`auth.delegation_granted`, `auth.delegation_revoked`,
+`auth.delegation_admin_consent_set`) lists in `ns_roles` each namespace the consent covers
+with its role, and keeps the pairs of the same namespaces with the others counted in
+`ns_roles_hidden`. A `*` in a list names no namespace and stays. `erasure.export` and the
+audit tail of `namespace.snapshot` answer these rows the same way.
 
 | Field        | Meaning                                                              |
 | ------------ | -------------------------------------------------------------------- |

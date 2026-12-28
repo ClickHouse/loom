@@ -800,20 +800,6 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
     return subject
 
 
-# The fields of a fork's lineage that say where the original is.
-_ORIGINAL_PLACE = ("org", "namespace", "memory_key")
-
-
-def _stored_lineage(forked_from: dict[str, Any]) -> dict[str, Any]:
-    """The lineage a fork's copy stores: the original's revision, digest, template flag
-    and run counts, and who adopted it, why and when. Not its org, namespace or key
-    (`_ORIGINAL_PLACE`): a memory's value is served to every reader of its namespace, and
-    only the fork's caller had to read the original's. The fork's audit and ledger rows
-    keep those names, and answer them to a reader of that namespace
-    (`audit_naming.FORK_EVENT`, `copy_rules.LEDGER_SOURCE_EVENTS`)."""
-    return {k: v for k, v in forked_from.items() if k not in _ORIGINAL_PLACE}
-
-
 def _fork_class(read_as: str, crosses: bool) -> str | None:
     """The class a fork's copy declares, for a source whose row is read by `read_as`.
     Inside one namespace that class where a request may declare it (`_write_back_class`),
@@ -832,8 +818,8 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     by other agents in another namespace is unproven here — exactly what the
     per-agent record and the `authored` status will then say. Lineage is kept
     in `forked_from`: the answer names the original to its caller, who read it, and the
-    copy's value keeps the rest (`_stored_lineage`), since every reader of the copy's
-    namespace is served it. The copy declares a copy's class across namespaces and, inside
+    copy's value keeps the rest, since every reader of the copy's namespace is served
+    it. The copy declares a copy's class across namespaces and, inside
     one, the class its source's row is read by where a request may declare it
     (`_fork_class`); the answer names the class it declares, which every later read of
     the copy names, and the class its source's row is read by where it declares none. A
@@ -887,10 +873,13 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     tags = [
         t for t in served_strings(source.get("tags")) if t not in ("template", "mined", "forked")
     ]
-    forked_from = {
-        "org": from_org,
-        "namespace": input.from_namespace,
-        "memory_key": input.memory_key,
+    # What the copy stores of its lineage. Not the original's org, namespace or key: a
+    # memory's value is served to every reader of its namespace, and only the fork's
+    # caller had to read the original's. The fork's audit and ledger rows keep the three:
+    # they answer the org and the namespace to a reader of that namespace
+    # (`audit_naming.FORK_EVENT`, `copy_rules.LEDGER_SOURCE_EVENTS`) and the key to every
+    # reader of the row, as a copy's rows answer the key of their source.
+    lineage = {
         "revision": served_revision(source),
         "digest": graph_digest(src_graph),
         "template": bool(source.get("template", False)),
@@ -910,7 +899,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         "runs": [],
         "template": False,
         "revision": 1,
-        "forked_from": _stored_lineage(forked_from),
+        "forked_from": lineage,
     }
     crosses = (from_org, input.from_namespace) != (input.org, input.namespace)
     declared = _fork_class(read.source_class, crosses)
@@ -933,6 +922,11 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         version=int(result.version),
         name=name,
         steps=list(value["steps"]),
-        forked_from=forked_from,
+        forked_from={
+            "org": from_org,
+            "namespace": input.from_namespace,
+            "memory_key": input.memory_key,
+            **lineage,
+        },
         source_class=declared or read.source_class,
     )

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -37,6 +38,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.api.models_delegation import DelegationConsentLinkInput, DelegationGrantInput
 from server.operations.base import Role
 from server.settings import settings
@@ -90,6 +92,15 @@ async def _grant(
 
 def _key(c: consent.Consent) -> consent.ConsentKey:
     return consent.ConsentKey(c.bot, c.person, c.consent_id)
+
+
+def _lists_its_namespaces_where_readers_scope_them(event: str, row: dict[str, Any]) -> None:
+    """The audit row of a consent on `support` is filed under `-` and lists that
+    namespace in the field its readers scope: one whose read of the org shows none of
+    them is told their count."""
+    assert (row["namespace"], row["subject"]["ns_roles"]) == ("-", [["support", "viewer"]])
+    answered = json.loads(caller_audit_subject(event, json.dumps(row["subject"]), org=row["org"]))
+    assert (answered["ns_roles"], answered["ns_roles_hidden"]) == ([], 1)
 
 
 def _bot(**kw: Any) -> dict[str, Any]:
@@ -519,6 +530,7 @@ async def test_a_grant_writes_its_row_then_its_widening_record_then_its_audit_ro
     assert audited["consent_id"] == c.consent_id and audited["renewed"] is False
     assert audited["audiences"] == []
     assert c.expires_at - c.granted_at == timedelta(days=90)
+    _lists_its_namespaces_where_readers_scope_them("auth.delegation_granted", store.log[2][1])
 
 
 async def test_a_grant_bound_to_audiences_audits_them(store: Store) -> None:
@@ -559,6 +571,7 @@ async def test_a_revoke_ends_the_tokens_then_records_then_writes_its_tombstone(
     await consent.revoke("acme", _key(c), by="admin", reason="test")
     steps = [step for step, _ in store.log]
     assert steps == ["revocation", "restrictive", "write", "auth.delegation_revoked"]
+    _lists_its_namespaces_where_readers_scope_them("auth.delegation_revoked", store.log[3][1])
     token_id, kw = store.log[0][1]
     assert token_id == c.consent_id
     assert kw["expires_at"] == c.expires_at + timedelta(seconds=consent.TOKEN_TTL_MAX_S)

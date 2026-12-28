@@ -647,7 +647,7 @@ async def test_the_audit_rows_hold_nothing_the_caller_s_reach_decides(world: Wor
     assert op_row["previewed"] == op_row["applied"] == out.previewed.model_dump(mode="json")
     for event, subject in ((PREVIEW_EVENT, world.audit[0]["subject"]), ("grants.create", op_row)):
         stored = subject if isinstance(subject, str) else json.dumps(subject)
-        assert caller_audit_subject(event, stored) == stored
+        assert caller_audit_subject(event, stored, org=ORG) == stored
         for told in (
             "col-w",
             "lapsed_withheld",
