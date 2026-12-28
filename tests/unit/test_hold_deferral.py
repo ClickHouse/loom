@@ -4,19 +4,24 @@ address and cause, which the release leg runs once nothing holds the document.
 Row 1: a sync's retirement of what the store reports gone. Row 2: the address a written
 document moved away from. Row 4: the retirement queue's copies by reason, and a worker
 commit's reported ones. Row 7: the privacy purge. (Row 3, a removed source's documents,
-is in tests/unit/test_source_sync_holds.py.)
+is in tests/unit/test_source_sync_holds.py, and row 11, a revalidation pass's retirement
+of a copy its upstream answered gone, in tests/unit/test_revalidation_pass.py.)
 """
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from server.knowledge.app import document_removals, legal_holds, source_retirements, source_sync
+from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
-from server.knowledge.domain.removals import Decided, deferral_id
+from server.knowledge.domain.removals import Decided, deferral_id, deferred_ns
 from server.knowledge.store import source_retirements as queue
 from tests.unit.hold_deferral_fakes import NS, ORG, Deletes, Records, held_on, retirement, run
 from tests.unit.hold_deferral_fakes import records as records  # the fixture
@@ -26,6 +31,7 @@ from tests.unit.purge_worker_fakes import FakeClock, FakeHolds, FakePurge, FakeR
 
 HELD, FREE = "kb://eng/held.md", "kb://eng/free.md"
 LOOKUP = Decided("lookup")
+_WAITING_ON_HOLD = document_removals.waiting_on_hold  # before a fixture fakes it
 
 
 def _listing(monkeypatch: pytest.MonkeyPatch, deletes: Deletes) -> None:
@@ -126,11 +132,14 @@ def test_unread_holds_defer_and_retire_nothing(
 # ---- row 2: the address a written document moved away from ----
 
 
-def _moved(sync: dict[str, Any], deletes: Deletes, monkeypatch: pytest.MonkeyPatch) -> Any:
+def _moved(
+    sync: dict[str, Any], deletes: Deletes, monkeypatch: pytest.MonkeyPatch, *uris: str
+) -> tuple[source_sync.TurnResult, source_sync.Retired]:
+    """`retire_confirmed` over `uris` (HELD by default): the turn, and what it did."""
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
-    turn = source_sync.TurnResult()
-    asyncio.run(source_sync._retire_moved(_source(), HELD, run(), turn))
-    return turn
+    turn, got = source_sync.TurnResult(), source_sync.Retired()
+    asyncio.run(source_sync.retire_confirmed(_source(), uris or [HELD], run(), turn, into=got))
+    return turn, got
 
 
 def test_a_held_prior_address_is_deferred_not_retired(
@@ -138,7 +147,7 @@ def test_a_held_prior_address_is_deferred_not_retired(
 ) -> None:
     sync["held"] = held_on(HELD, no=9)
     deletes = Deletes(set())
-    turn = _moved(sync, deletes, monkeypatch)
+    turn, _ = _moved(sync, deletes, monkeypatch)
     assert deletes.deleted == [] and turn.deferred == 1
     assert records.deferrals[0]["docs"] == {HELD: (9,)}
     assert records.deferrals[0]["cause"] == "store_retired"
@@ -175,7 +184,7 @@ def test_a_hold_landing_before_the_retire_defers_it(
         return fresh
 
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
-    turn = _moved(sync, Deletes({HELD}), monkeypatch)  # the backstop refuses
+    turn, _ = _moved(sync, Deletes({HELD}), monkeypatch)  # the backstop refuses
     assert turn.deferred == 1 and records.deferrals[0]["docs"] == {HELD: nos}
 
 
@@ -186,8 +195,106 @@ def test_a_refused_unheld_address_is_not_recorded(
         return False
 
     monkeypatch.setattr(source_sync, "_free", not_ours)
-    turn = _moved(sync, Deletes(set()), monkeypatch)
+    turn, answer = _moved(sync, Deletes(set()), monkeypatch)
     assert records.deferrals == [] and (turn.removed, turn.deferred) == (0, 0)
+    assert answer == source_sync.Retired(1)  # done with, and neither retired nor deferred
+
+
+def test_held_addresses_are_deferred_in_one_write_and_the_others_retired(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    other = "kb://eng/held-too.md"
+    sync["held"] = held_on(HELD, other)
+    deletes = Deletes(set())
+    turn, answer = _moved(sync, deletes, monkeypatch, HELD, FREE, other)
+    (call,) = records.deferrals
+    assert call["docs"] == {HELD: (7,), other: (7,)} and deletes.deleted == [FREE]
+    assert (turn.removed, turn.deferred) == (1, 2)
+    assert answer == source_sync.Retired(3, {FREE}, {HELD, other})
+
+
+def test_held_addresses_past_a_page_are_deferred_a_page_at_a_time(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    monkeypatch.setattr(document_removals, "MAX_ADDRESSES", 2)
+    held = [f"kb://eng/held-{i}.md" for i in range(3)]
+    sync["held"] = held_on(*held)
+    turn, answer = _moved(sync, Deletes(set()), monkeypatch, *held)
+    assert [list(call["docs"]) for call in records.deferrals] == [held[:2], held[2:]]
+    assert (turn.deferred, answer) == (3, source_sync.Retired(3, deferred=set(held)))
+
+
+def test_an_address_whose_retirement_waits_on_the_hold_is_left_as_it_is(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    """Fails when a retirement confirmed again writes a second deferral, and its audit
+    row, for an address whose retirement already waits on the hold, or counts it."""
+    sync["held"] = held_on(HELD)
+    records.add(HELD, "store_retired")
+    deletes = Deletes(set())
+    turn, answer = _moved(sync, deletes, monkeypatch)
+    assert records.deferrals == [] and deletes.deleted == []
+    assert (turn.deferred, answer) == (0, source_sync.Retired(1))
+    # Only the held address is asked about, never every deferred address of the source.
+    assert records.waiting_reads == [[HELD]] and records.uri_reads == 0
+
+
+@pytest.mark.parametrize(("head_after_ns", "again"), [(-1, False), (0, True), (10**9, True)])
+def test_an_address_written_again_since_its_deferral_is_deferred_again(
+    sync: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    records: Records,
+    head_after_ns: int,
+    again: bool,
+) -> None:
+    """The head is written `head_after_ns` after the millisecond of the address's deferral.
+    Fails when a deferral the address was written again since, which the hold's release
+    cancels, is taken as waiting: the copy confirmed gone or moved once more stays live
+    after the release."""
+    records.add(HELD, "store_retired")
+    deferral = replace(records.rows[-1], changed_at=datetime(2026, 6, 1, 12, tzinfo=UTC))
+
+    async def deferred_of(org: str, ns: str, hashes: list[str], *, source_name: str) -> Any:
+        assert hashes == [address_sha256(HELD)] and source_name == "weekly"
+        return [deferral]
+
+    async def head_facts(org: str, ns: str, keys: Any) -> dict[str, HeadFacts]:
+        version = deferred_ns(deferral) + head_after_ns
+        return {HELD: HeadFacts(version, False, None, "-", "d1", 1, {}, ())}
+
+    monkeypatch.setattr(document_removals, "waiting_on_hold", _WAITING_ON_HOLD)
+    monkeypatch.setattr(document_removals.store, "deferred_of", deferred_of)
+    monkeypatch.setattr(document_removals.document_state, "head_facts", head_facts)
+    sync["held"] = held_on(HELD)
+    turn, answer = _moved(sync, Deletes(set()), monkeypatch)
+    assert [call["docs"] for call in records.deferrals] == ([{HELD: (7,)}] if again else [])
+    deferred = {HELD} if again else set()
+    assert (turn.deferred, answer) == (int(again), source_sync.Retired(1, deferred=deferred))
+
+
+def test_a_failed_later_page_still_counts_what_the_earlier_ones_did(
+    sync: dict[str, Any], monkeypatch: pytest.MonkeyPatch, records: Records
+) -> None:
+    """Fails when a store failure on a later page drops from the turn's counts, or from
+    the caller's record, the addresses earlier pages already retired or deferred."""
+    monkeypatch.setattr(document_removals, "MAX_ADDRESSES", 1)
+    sync["held"] = held_on(HELD)
+    deletes = Deletes(set())
+    real = source_sync._retire_page
+
+    async def second_page_fails(src: Any, uris: Any, **kw: Any) -> Any:
+        if uris[0] != FREE:
+            raise ConnectionError("store down")
+        return await real(src, uris, **kw)
+
+    monkeypatch.setattr(source_sync, "_retire_page", second_page_fails)
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    turn, got = source_sync.TurnResult(), source_sync.Retired()
+    uris = [HELD, FREE, "kb://eng/free-too.md"]
+    with pytest.raises(ConnectionError):
+        asyncio.run(source_sync.retire_confirmed(_source(), uris, run(), turn, into=got))
+    assert deletes.deleted == [FREE] and (turn.removed, turn.deferred) == (1, 1)
+    assert (got.retired, got.deferred) == ({FREE}, {HELD})
 
 
 # ---- row 4: the retirement queue, and a worker commit's reports ----
