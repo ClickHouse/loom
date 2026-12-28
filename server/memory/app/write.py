@@ -1046,9 +1046,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         if existing is not None and bool(getattr(existing, "memory_id", ""))
         else str(_uuid.uuid4())
     )
-    # Captured here because `existing` is rebound inside the merge branch below. It
-    # distinguishes a first write to this key from a new version of one that already
-    # existed — both insert a row and reuse the same memory_id, but "learning something new"
+    # A first write to this key and a new version of one that already existed both insert
+    # a row and reuse the same memory_id. This tells them apart: "learning something new"
     # vs "restating what we had" is the question the writes panel asks.
     had_existing_row = existing is not None
 
