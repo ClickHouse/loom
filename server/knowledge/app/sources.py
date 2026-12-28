@@ -529,6 +529,11 @@ async def credential_for(src: KnowledgeSource, *, deadline: float) -> Credential
     return credential_of(src)
 
 
+def _require_credential(credential: str) -> None:
+    if not credential.strip():
+        raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
+
+
 def _require_sealable(credential: str) -> None:
     """NO_ROOT_SECRET before a probe when this deployment cannot store a credential."""
     seal(_CREDENTIAL_PURPOSE, credential)
@@ -2271,8 +2276,7 @@ async def handle_knowledge_source_list(
                 **shown,
             )
         )
-    rates = await _list_rates(input.org, rated, viewer)
-    _fill_rates(found, entries, rates, sync_details, now)
+    _fill_rates(found, entries, await _list_rates(input.org, rated, viewer), sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
     await _fill_revocations(
         input.org,
@@ -3634,8 +3638,7 @@ async def _add_shared(
         input, kind, backfill, items, mining=choice.on, retention_days=_retention_days(controls)
     )
     notice = await _recording_add_notice(input, kind)
-    if not input.credential.strip():
-        raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
+    _require_credential(input.credential)
     await _require_source_namespace(input.org, input.namespace)
     repo = await _source_repo(input.org, input.repo)
     await _require_no_erasure(input.org, input.namespace)
@@ -4569,8 +4572,7 @@ async def _rotate(
         return await rotate(src, input.credential)
     _require_served(src)
     _require_supported_recording_provider(src)
-    if not input.credential.strip():
-        raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
+    _require_credential(input.credential)
     # A deployment that cannot store the credential says so before the probe.
     _require_sealable(input.credential)
     await _require_source_namespace(input.org, input.namespace)
@@ -6488,15 +6490,20 @@ async def handle_knowledge_source_parse_links(
     )
 
 
-async def handle_knowledge_source_remove(
-    input: KnowledgeSourceRemoveInput,
-) -> KnowledgeSourceRemoveOutput:
+def _confirmed_removal_name(input: KnowledgeSourceRemoveInput) -> str:
     name = domain.normalize_name(input.name)
     if domain.normalize_name(input.confirm) != name:
         raise ValidationError(
             f"type the source name ({domain.shown(name)}) in `confirm` to retire it",
             code="CONFIRM_REQUIRED",
         )
+    return name
+
+
+async def handle_knowledge_source_remove(
+    input: KnowledgeSourceRemoveInput,
+) -> KnowledgeSourceRemoveOutput:
+    name = _confirmed_removal_name(input)
     reason, requester = _removal_asked_by(input)
     if input.delete_documents:
         from server.knowledge.app import source_rules  # it imports this module
