@@ -1887,14 +1887,26 @@ now, at the namespace's current incarnation (`label_scope.set_admitted`). The re
 holds a namespace when the gate admits the request to it (`authz.row_reach`: its caller's
 reach, its audience and the label settings; an answer it could not verify holds nothing).
 A namespace the caller reads and a narrowed audience does not is noted as cut by the
-audience. No read counts the labelled rows it costs, so the scope says so
-(`LabelScope.uncounted`), and each read that takes the scope marks its own leg of a
-search, a `loom.search` or a context pack partial for the audience
-(`reach.note_uncounted`), even a leg that counts what else the audience withheld from it.
-No answer counts the labelled rows left out, a list's or a search's facet counts included:
-each statement holds only the rows the request reads in its condition, so a count beside
-its own would count none of them, and counting them would take one more statement per
-read. The condition then reads `OR (namespace = '<shadow>' AND label_set_id IN [...])`
+audience. A set of no items whose every entry the caller holds under no audience (each
+such namespace at its current incarnation, and the person entries its reader holds,
+`namespace_labels._caller_admit`) and the request does not is withheld by the audience
+(`LabelScope.withhold`). A search counts their rows where it counts what the audience cut
+([reading for an audience](sharing.md#reading-for-an-audience)): the first pass of an `all_mine` `memory.search` reads
+them with the fact leg of its main vector search, and the vector leg of the documents leg
+ranks them in one scan beside its page, each over those rows alone
+(`label_scope.withheld_scope`: the withheld set ids under the removals the request leaves
+out, and no row of a target itself). Those ranked at or above the page's last row are
+counted under `withheld.label`. The count reads only sets the caller's own entries admit,
+so it never counts a row its caller could not read. Each read that takes the scope notes
+the shadow on the count open around it (`reach.note_uncounted`), and the leg reads partial
+for the audience until a count of that shadow ran (`coverage_tally.labels_counted`). A list,
+a context pack section, a keyword-only search, a search of one memory namespace, and a
+count that fails, runs past its wait or finds no free pool slot leave the leg partial,
+never a zero. A withheld set that carries items, whose lists were checked for no one, a
+shadow with more withheld sets than `SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows
+no count reads (`LabelScope.uncounted`), so every leg whose read takes the scope reads
+partial. A facet count counts none of the withheld rows, and the summary of a narrowed
+read states no `label` count, as it states no `audience` count. The condition then reads `OR (namespace = '<shadow>' AND label_set_id IN [...])`
 inside the target's group, and `key_sql` names the shadow beside the target; a statement
 beside the rows that holds no label column, such as a chunk retirement, reads the shadow's
 name too (`label_scope.read_names`). Past `SHADOW_IDS_BOUND_MAX` (1,000) readable sets,
