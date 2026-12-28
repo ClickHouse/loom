@@ -1269,49 +1269,41 @@ async def test_an_org_at_its_share_of_the_parts_is_refused_hnsw(
     assert refused.message == rules.ORG_PARTS_REFUSAL.format(share=0.5)
 
 
-async def test_a_managed_service_at_four_times_the_budget_refuses_hnsw(
+async def test_index_tables_at_half_their_part_limit_refuse_hnsw_at_that_budget(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On a managed service whose tables together hold four times
-    vector_index_part_budget, a namespace not placed yet is refused with the service's
-    own sentence, though its class's index tables have room."""
-    monkeypatch.setattr(settings, "vector_index_part_budget", 1_000)
-    world.managed, world.service_parts = True, 4_000
+    """Index tables whose part budget half their max_parts_in_total holds under
+    vector_index_part_budget refuse a namespace not placed yet at that budget, which the
+    sentence and a platform admin's figures name; a table under it takes the index."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 8_000)
+    world.part_budgets = {t.removeprefix("loom."): 5_000 for t in DOCUMENT_INDEX.tables}
+    world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 5_000)
     refused = await _refused(world, PreconditionFailedError, "not_eligible")
-    assert refused.message == rules.SERVICE_PARTS_REFUSAL.format(budget="4,000")
-    assert "4,000 active parts" in refused.message
+    assert refused.message == rules.PART_BUDGET_REFUSAL.format(budget="5,000")
 
-    world.service_parts = 3_999
+    world.platform = True
+    world.graph_parts[DOCUMENT_INDEX.tables[1]] = 4_999
+    figures = _scope(await _status()).part_budget
+    assert figures is not None
+    assert (figures.table, figures.parts, figures.budget) == ("chunk_vectors_2", 4_999, 5_000)
     assert (await _set()).changed is True
 
 
-def test_a_build_held_by_the_service_says_so() -> None:
-    """A build held for the part budget names the index tables it could be placed in,
-    and one the managed service's parts hold names the service instead."""
-    limit, serving = "vector_index_part_budget", rules.words("codes_first")
-    tables = rules.HELD_FOR_PARTS.format(limit=limit, serving=serving)
-    service = rules.HELD_FOR_SERVICE_PARTS.format(serving=serving)
-    assert rules.detail(vi.HELD, serving="codes_first", limit=limit) == tables
-    assert rules.detail(vi.HELD, serving="codes_first", limit=limit, service=True) == service
-    assert "service" in rules.HELD_FOR_SERVICE_PARTS and "service" not in rules.HELD_FOR_PARTS
-
-
-@pytest.mark.parametrize("service", [False, True])
-async def test_the_status_of_a_build_held_for_parts_names_what_holds_it(
-    world: World, service: bool
+@pytest.mark.parametrize("kept", [{}, {"service_parts": 4_000}])
+async def test_the_status_of_a_build_held_for_parts_names_the_index_tables(
+    world: World, kept: dict[str, int]
 ) -> None:
-    """The status of a build held for the part budget gives the sentence of what holds
-    it: the index tables, or the managed service when its row records the service's
-    parts."""
+    """The status of a build held for the part budget names the index tables it could
+    be placed in, of a row the release before this one wrote with its service's parts
+    too."""
     limit = "vector_index_part_budget"
-    held = {vi.SERVICE_PARTS: 4_000} if service else {}
-    world.indexed(vi.HELD, reason=vi.REASON_PARTS, limit=limit, parts=2_500, **held)
+    world.indexed(vi.HELD, reason=vi.REASON_PARTS, limit=limit, parts=2_500, **kept)
 
     scope = _scope(await _status())
 
     assert (scope.phase, scope.reason, scope.budget_limit) == ("held", vi.HELD, limit)
-    sentence = rules.HELD_FOR_SERVICE_PARTS if service else rules.HELD_FOR_PARTS
-    assert scope.detail == sentence.format(limit=limit, serving=rules.words(scope.serving))
+    serving = rules.words(scope.serving)
+    assert scope.detail == rules.HELD_FOR_PARTS.format(limit=limit, serving=serving)
 
 
 async def test_unreadable_part_counts_refuse_hnsw(world: World) -> None:
@@ -2487,7 +2479,6 @@ _TEMPLATES = [
     rules.HELD_UNNAMED,
     rules.HELD_FOR_SLOT,
     rules.HELD_FOR_PARTS,
-    rules.HELD_FOR_SERVICE_PARTS,
     rules.INVALID_SCOPE,
     rules.CHUNKS_NOT_SETTABLE,
     rules.METHOD_UNAVAILABLE,
@@ -2499,7 +2490,6 @@ _TEMPLATES = [
     rules.BUDGET_UNREAD,
     rules.PARTS_UNREAD,
     rules.PART_BUDGET_REFUSAL,
-    rules.SERVICE_PARTS_REFUSAL,
     rules.ORG_PARTS_REFUSAL,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
@@ -2861,7 +2851,8 @@ async def test_a_fallback_alone_answers_while_its_graph_tables_parts_are_unread(
 ) -> None:
     """A set of the fallback alone meets none of a method's refusals: a count of its
     graph table's parts that cannot be read leaves the table's other parts out of the
-    dry run of the configured graph, and the set answers and writes its row."""
+    dry run of the configured graph, a part budget that cannot be read is the setting,
+    and the set answers and writes its row."""
     world.indexed(vi.READY)
     world.searches = (1_000, 250)
 
@@ -2869,9 +2860,11 @@ async def test_a_fallback_alone_answers_while_its_graph_tables_parts_are_unread(
         raise OverloadedError("busy")
 
     monkeypatch.setattr(budget, "parts_used", unread)
+    monkeypatch.setattr(budget, "part_budget", unread)
 
     dry = (await _set_fallback("exact", dry_run=True)).dry_run
     assert dry.fallback_cost is not None and dry.table_parts == dry.parts == 1
+    assert dry.part_budget == settings.vector_index_part_budget
     assert (await _set_fallback("exact")).changed
     assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
 
@@ -2991,3 +2984,133 @@ async def test_a_waiting_graph_reports_a_queued_or_failed_clusters_build(
         rules.REASON_COPY_NOT_CLUSTERED,
     )
     assert (failed.progress, failed.recall, failed.budget_limit) == (None, 0.91, "")
+
+
+# --- The mirror scope: a namespace's mirrored sources ---
+
+_MIRROR = "acl-0123456789abcdef01234567"
+
+
+def _no_mirror_name(answer: Any) -> None:
+    assert _MIRROR not in answer.model_dump_json()
+
+
+@pytest.mark.parametrize("method", [vi.HNSW, vi.IVF])
+async def test_a_graph_or_clusters_on_the_mirror_scope_is_the_mirrors_remedy(
+    world: World, method: str
+) -> None:
+    world.mirror = _MIRROR
+    refused = await _refused(
+        world, ValidationError, rules.REASON_MIRROR_REMEDY, method=method, scope="mirror"
+    )
+    assert refused.message == rules.MIRROR_REMEDY
+    assert not re.search(r"\b[A-Z]{1,3}-?\d", refused.message)  # no design or issue id
+    assert world.slots == {} and world.tables == {}
+
+
+@pytest.mark.parametrize("method", ["codes_first", "exact", vi.DEFAULT, vi.BRUTE_FORCE])
+async def test_any_other_method_on_the_mirror_scope_is_not_settable(
+    world: World, method: str
+) -> None:
+    world.mirror = _MIRROR
+    refused = await _refused(
+        world, ValidationError, "scope_not_settable", method=method, scope="mirror"
+    )
+    assert refused.message == rules.MIRROR_FIXED
+    assert world.slots == {} and world.tables == {}
+
+
+async def test_the_mirror_scope_of_a_namespace_with_no_mirror_is_invalid(world: World) -> None:
+    refused = await _refused(world, ValidationError, "invalid_scope", scope="mirror")
+    assert refused.message == rules.NO_MIRROR
+
+
+async def test_the_mirror_scope_is_a_documents_scope_alone(world: World) -> None:
+    world.mirror = _MIRROR
+    await _refused(world, ValidationError, "invalid_scope", vector_class="memory", scope="mirror")
+    assert rules.valid_scope("documents", "mirror")
+    assert not rules.valid_scope("memory", "mirror")
+
+
+async def test_the_status_lists_the_mirrored_sources_read_only(world: World) -> None:
+    world.mirror, world.mirror_chunks = _MIRROR, 1234
+
+    answer = await _status()
+
+    scope = _scope(answer, scope="mirror")
+    assert (scope.configured, scope.serving, scope.phase, scope.source) == (
+        "codes_first",
+        "codes_first",
+        "ready",
+        "default",
+    )
+    assert (scope.reason, scope.detail) == (
+        rules.REASON_MIRROR_REMEDY,
+        rules.DETAIL[rules.REASON_MIRROR_REMEDY],
+    )
+    assert scope.rows == 1234
+    assert scope.refused == {"hnsw": rules.MIRROR_REMEDY, "ivf": rules.MIRROR_REMEDY}
+    block = next(c for c in answer.classes if c.vector_class == "documents")
+    assert [s.scope for s in block.scopes] == ["", "mirror"]
+    VectorSearchStatusOutput.model_validate(answer.model_dump())
+    _no_mirror_name(answer)
+
+
+async def test_a_namespace_with_no_rows_of_its_own_lists_its_mirror_alone(world: World) -> None:
+    """Every document of the namespace lives in its mirror: the documents class lists the
+    mirror's row and no whole-namespace scope, for an admin and a viewer alike."""
+    world.present, world.mirror, world.mirror_chunks = frozenset(), _MIRROR, 1234
+    for admin in (True, False):
+        world.admin = admin
+        answer = await _status()
+        listed = {c.vector_class: [s.scope for s in c.scopes] for c in answer.classes}
+        assert listed == {"documents": ["mirror"], **{c: [] for c in VECTOR_CLASSES[1:]}}
+        _no_mirror_name(answer)
+    world.mirror = ""
+    assert all(not c.scopes for c in (await _status()).classes)
+
+
+async def test_a_viewer_reads_the_mirrored_sources_without_sizes_or_refusals(
+    world: World,
+) -> None:
+    world.mirror, world.mirror_chunks, world.admin = _MIRROR, 1234, False
+
+    scope = _scope(await _status(), scope="mirror")
+
+    assert (scope.configured, scope.serving, scope.reason) == (
+        "codes_first",
+        "codes_first",
+        rules.REASON_MIRROR_REMEDY,
+    )
+    assert (scope.rows, scope.refused) == (None, {})
+
+
+async def test_a_mirror_that_cannot_be_read_lists_no_mirror_row(world: World) -> None:
+    world.mirror = RuntimeError("down")
+
+    answer = await _status()
+
+    block = next(c for c in answer.classes if c.vector_class == "documents")
+    assert [s.scope for s in block.scopes] == [""]
+
+
+def test_a_mirror_reads_no_slot_for_its_method() -> None:
+    """A mirror's method is its default whatever its slots say, the discovery's row
+    listing it past the graph minimum included, and an unread state changes nothing: it
+    is ready, with no graph to wait for or name."""
+    discovery = {
+        "namespace": "",
+        "slot": vi.DISCOVERY,
+        "value": "done",
+        "detail": json.dumps({vi.WAITING: [_MIRROR], vi.OVER_BUDGET: [_MIRROR]}),
+    }
+    method = {"namespace": _MIRROR, "slot": "method", "value": vi.HNSW, "detail": "{}"}
+    for read in (index_state.SlotValues.of_rows([method, discovery]), None):
+        for scope in ("", "mirror"):
+            state = methods.method_from(read, _MIRROR, "documents", scope)
+            assert (state.configured, state.serving, state.phase) == (
+                "codes_first",
+                "codes_first",
+                "ready",
+            )
+            assert (state.source, state.reason) == ("default", None)

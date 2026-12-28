@@ -1045,11 +1045,13 @@ where no read serves one, that is every kept save, but for Haystack, whose get b
 reads its kept documents back at every setting. At `"own"` and `True` it is a save kept
 in another namespace, or under another user than the store reads under: `Session`
 compares the session's user, since `resume()` packs a flush's memories under it, and the
-LangGraph store, the OpenAI Agents session and Agno compare the namespace alone. The
-warning names the first line outside the SDK that led to the save, which a `SyncAgent`
-raises in the thread that made the call once it returns, and the default `warnings`
-filter shows it once for each message and line
+LangGraph store and Agno compare the namespace alone. The warning names the first line
+outside the SDK that led to the save, which a `SyncAgent` raises in the thread that made
+the call once it returns, and the default `warnings` filter shows it once for each
+message and line
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+The OpenAI Agents session warns of nothing: an addition after a read of per-item content
+in the run raises `ValidationError` (`per_item_append`) and stores nothing.
 A store of your own makes the same check with
 `loom.per_item.kept_elsewhere(answer, namespace, setting, user_id=None)`, the `withheld`
 of each row the answer kept where it does not read it back, and warns as the stores do
@@ -1080,9 +1082,11 @@ own ([refusal reasons](./errors.md#refusal-reasons)):
 - `DelegationRequired` (an `AuthInvalid`) for `delegation_required`: `.consent_link` is
   the page to show the person the call acts for, and only that person. The message never
   holds it, and a stored or bot login neither renews its token nor resends the call for it.
-- `LabelRefused` (a `ValidationError`) for `derivation_required`, `derivation_unknown`,
-  `derived_from_mirror` and `label_too_wide`: nothing was stored, and `.namespaces` names
-  the namespaces the write read.
+- `LabelRefused` (a `ValidationError`) for each reason the
+  [refusal reasons](./errors.md#refusal-reasons) table maps to `LabelRefused`: nothing was
+  stored, and `.namespaces` names the namespaces the write read, empty for a refusal that
+  names none. A `per_item_label_over_limit` body names its `cause` and that cause's
+  `next_step` in `.detail`.
 
 `.category` (an `ErrorCategory`, one of six names) and `.retryable` read the server's
 `detail` ([the error envelope](./errors.md#the-error-envelope-over-http)). For an error
@@ -1191,7 +1195,7 @@ whose body has neither, or one the SDK raised itself:
 | Class                  | Code(s)                                                                                                                | Notes                                                                                                                                        |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ValidationError`      | `VALIDATION_FAILED`; status 400, 422                                                                                   |                                                                                                                                              |
-| `LabelRefused`         | `VALIDATION_FAILED` with reason `derivation_required`, `derivation_unknown`, `derived_from_mirror` or `label_too_wide` | subclass of `ValidationError`; nothing stored; `.namespaces` names what the write read                                                       |
+| `LabelRefused`         | `VALIDATION_FAILED` with a reason that the [refusal reasons](./errors.md#refusal-reasons) table maps to `LabelRefused` | subclass of `ValidationError`; nothing stored; `.namespaces` names what the write read, if any                                               |
 | `AuthInvalid`          | `AUTH_INVALID`; status 401                                                                                             |                                                                                                                                              |
 | `DelegationRequired`   | `AUTH_INVALID` with reason `delegation_required`                                                                       | subclass of `AuthInvalid`; `.consent_link`, to show the person the call acts for alone; no token is renewed and the call is not resent       |
 | `AuthInsufficient`     | `AUTH_INSUFFICIENT`; status 403                                                                                        |                                                                                                                                              |

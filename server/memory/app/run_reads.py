@@ -586,25 +586,55 @@ async def _record_served(
 
 
 # The answer fields that hold every row a reply of these content ops serves: a keyed
-# read's `found`, the items of a search, a history or a timeline, the sections of a
-# profile. An answer whose fields are all empty served no row (`_served_none`).
+# read's `found`, the items of a search, a list page, a bulk read, an export page, a
+# history or a timeline, the hits and documents of a file's read, the sections of a pack
+# or a profile, what points at a key, and the pages of briefs, proposals, conflicts and
+# link suggestions, whose counts and keys serve no row. An answer whose fields are all
+# empty served no row (`_served_none`).
 _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.get": ("found",),
     "memory.search": ("results", "taken_up_results", "private_results"),
+    "memory.list": ("entries", "private_entries"),
+    "memory.bulk_get": ("results",),
+    "memory.export_evidence": ("chunks", "digests", "edges"),
     "memory.history": ("rows",),
     "memory.timeline": ("events",),
+    "memory.for_file": ("hits", "documents", "document_marks", "anchored_symbols"),
+    "memory.backlinks": (
+        "versions",
+        "digests",
+        "links_in",
+        "links_out",
+        "related",
+        "resting_documents",
+    ),
+    "session.brief_get": ("found",),
+    "session.brief_list": ("briefs",),
+    "memory.proposals": ("proposals",),
+    "conflicts.list": ("rows",),
+    "memory.suggestions": ("suggestions",),
+    "context.pack": ("section_count",),
+    "profile.render": ("labels",),
     "knowledge.get": ("found",),
     "knowledge.search": ("results", "rows", "facet_counts", "glossary"),
-    "profile.render": ("labels",),
 }
 
 
 def _served_none(op: Operation, answer: Any) -> bool:
-    """Whether `answer` says its reply served no row: each field of it that holds the rows
-    a reply of `op` serves is empty (`_SERVED_IN`). False for any other op, and for an
-    answer without those fields."""
+    """Whether `answer` says its reply served no row: no field of it that holds the rows a
+    reply of `op` serves holds one (`_SERVED_IN`, `_holds_row`). False for any other op,
+    and for an answer without those fields."""
     fields = _SERVED_IN.get(op.name)
-    return fields is not None and not any(getattr(answer, f, True) for f in fields)
+    return fields is not None and not any(_holds_row(getattr(answer, f, True)) for f in fields)
+
+
+def _holds_row(value: Any) -> bool:
+    """Whether an answer field holds a served row: any non-empty one, except keyed entries
+    that each answer `found: false`, as a bulk read for another time answers every key whose
+    version did not answer."""
+    if isinstance(value, Mapping):
+        return any(getattr(entry, "found", True) for entry in value.values())
+    return bool(value)
 
 
 async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
@@ -1334,11 +1364,21 @@ async def marked_reads(
 ) -> RunReads:
     """`label_reads` with the separate marker read `reads_of` adds, without the begin row:
     for a write that a run's lost reads refuse. A key read beside the chain marks only its
-    items. Raises `RunReadsUnavailable`."""
-    walked = await label_reads(org, key, chain=chain, extra_keys=extra_keys)
-    keys = list(dict.fromkeys((*walked.chain, *_extra(key, extra_keys))))
-    # Each key holds at most one marker of each kind: incomplete and item incomplete.
-    marked = await _reads().incomplete_of(org, keys, 2 * len(keys), window_start())
+    items. A read with no chain knows its keys before its rows, so its two statements run
+    at once. Raises `RunReadsUnavailable`."""
+
+    async def markers(keys: list[str]) -> set[tuple[str, str]]:
+        # Each key holds at most one marker of each kind: incomplete and item incomplete.
+        return await _reads().incomplete_of(org, keys, 2 * len(keys), window_start())
+
+    if chain:
+        walked = await label_reads(org, key, chain=True, extra_keys=extra_keys)
+        marked = await markers(list(dict.fromkeys((*walked.chain, *_extra(key, extra_keys)))))
+    else:
+        walked, marked = await asyncio.gather(
+            label_reads(org, key, chain=False, extra_keys=extra_keys),
+            markers([key, *_extra(key, extra_keys)]),
+        )
     in_chain = any(kind == INCOMPLETE and run in walked.chain for run, kind in marked)
     lost = {run for run, kind in marked if kind == ITEM_INCOMPLETE}
     return replace(

@@ -82,6 +82,7 @@ from server.memory.domain.worklist import (
 from server.memory.store import publication_requests as store
 from server.memory.store.publication_requests import Request
 from server.memory.store.rows import MemoryRow
+from server.observability import degradations
 from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -266,11 +267,16 @@ async def _close_moved_on(org: str, requests: Sequence[OpenRequest]) -> dict[str
     or removed the row and left the request open (`memory.clear`, a blacklist sweep, a close
     that failed) would leave it counted for holders who can act on no version of it. The
     lists that call this, `governance.labelled_list` and `namespace.worklist`, are read ops,
-    which write this repair. A read or a close that fails is logged and left for a later
-    list; a failed read answers no head."""
-    heads: dict[str, MemoryRow] = {}
+    which write this repair. A read that fails answers no head, so the list leaves out
+    every request a plain read showed moved on, one that read lagged included, and says so
+    in `degraded`; a close that fails is logged and left for a later list."""
     try:
         heads = await _heads_by_shadow(org, requests, strong=True)
+    except Exception as e:  # noqa: BLE001 — the list answers the requests a plain read shows current
+        log.warning("rows of publication requests unread: %s", error_summary(e))
+        degradations.partial("publication_requests", "moved_on_unconfirmed", e)
+        return {}
+    try:
         await _close(
             org,
             {

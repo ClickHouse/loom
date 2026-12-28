@@ -628,7 +628,7 @@ function RequestList({ scope, onDone }: { scope: { org: string; namespace: strin
         <Suspense fallback={null}>
           <PublishDialog
             org={org}
-            memoryId={publishing.memory_id}
+            subject={{ memoryId: publishing.memory_id }}
             memoryKey={publishing.title}
             target={publishing.target}
             keeps={publishing.keeps}

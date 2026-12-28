@@ -16,7 +16,7 @@ without the items or the kept entry once it is settled over the version it revis
 retires no kept row, so the kept row stays as it was; a copy the target already states in
 another row stores nothing and is refused (409 `already_stated`). The call publishes the row
 as it is: a change to the row beside the disclosure is refused, and `dry_run` previews a
-disclosure only.
+disclosure, or a share (`share.asks_share`), never a revision.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemoryUpdateByIdInput, MemoryUpdateByIdOutput
 from server.memory.api.models_labels import Disclosure
-from server.memory.app import declassify, disclosure, labels, publish_requests
+from server.memory.app import declassify, disclosure, labels, publish_requests, share
 from server.memory.app.get_output import set_input_from_row
 from server.memory.app.id_namespace import namespace_for_id, refuse_wildcard_row, requested_only
 from server.memory.app.write import handle_memory_set, nested_value_refusal
@@ -50,16 +50,17 @@ ALONE_TEXT: Final = (
     "the row first or after."
 )
 DRY_RUN_ALONE_TEXT: Final = (
-    "dry_run previews a disclosure on memory.update_by_id: send it with disclosure. A "
-    "revision is written as sent."
+    "dry_run previews a disclosure or a share on memory.update_by_id: send it with "
+    "disclosure, or with per_item_outcome labelled. A revision is written as sent."
 )
 
 
 def refuse_without_disclosure(input: MemoryUpdateByIdInput) -> None:
     """422, before anything is read, for a field only a disclosure takes sent without
-    one: `preview_sha256`, and `dry_run`, which previews no revision."""
+    one: `preview_sha256`, and `dry_run` unless it previews a share, since it previews no
+    revision."""
     disclosure.refuse_hash_alone(input.preview_sha256)
-    if input.dry_run:
+    if input.dry_run and not share.asks_share(input):
         raise ValidationError(DRY_RUN_ALONE_TEXT, field="dry_run")
 
 

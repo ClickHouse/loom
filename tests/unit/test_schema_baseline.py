@@ -38,6 +38,7 @@ from server.knowledge.store.catalog import INDEX_MIGRATION
 from server.live.domain.cards import CATALOG_LINES_MIGRATION
 from server.memory.app.private_notes import PRIVATE_NOTES_MIGRATION
 from server.memory.domain.change_requests import CHANGE_REQUESTS_MIGRATION
+from server.memory.domain.decision_rederive import DECISION_REDERIVE_MIGRATION
 from server.memory.domain.entity_kinds import (
     ENTITY_PAIRS_MIGRATION,
     ENTITY_PERSON_MIGRATION,
@@ -611,6 +612,11 @@ def test_the_journal_files() -> None:
         "492_memory_scope_builds.sql",
         "493_publication_requests.sql",
         "494_citation_credits_reserved_names.sql",
+        "495_vector_access_sets.sql",
+        "496_decision_rederivations.sql",
+        "497_list_origin_gate.sql",
+        "498_label_items_gone.sql",
+        "499_turn_per_item_gate.sql",
     ]
 
 
@@ -651,6 +657,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{MINING_SPEND_MIGRATION}_decision_mining_spend.sql").is_file()
     assert (MIGRATIONS / f"{MINE_UPLOADS_MIGRATION}_namespace_mine_uploads.sql").is_file()
     assert (MIGRATIONS / f"{SCOPE_BUILD_MIGRATION}_memory_scope_builds.sql").is_file()
+    assert (MIGRATIONS / f"{DECISION_REDERIVE_MIGRATION}_decision_rederivations.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

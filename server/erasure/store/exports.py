@@ -380,9 +380,9 @@ def _from_states(column: str) -> str:
     if column == "user_id":
         return f"{turn_saves.user_column()} AS user_id"
     if column == "is_saved":
-        return f"states.{turn_saves.SAVED} AS is_saved"
+        return f"{turn_saves.saved_column()} AS is_saved"
     if column == "saved_at":
-        return f"states.{turn_saves.SAVED_AT} AS saved_at"
+        return f"{turn_saves.saved_at_column()} AS saved_at"
     return column
 
 

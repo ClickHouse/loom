@@ -66,11 +66,13 @@ DASHBOARD_REQUEST = (
     "search its exact name on the Namespaces in your org page)"
 )
 # The next step for a namespace the token may not read. A namespace that does not exist
-# is refused alike, so the step is the same for both and confirms neither.
+# is refused alike, so the step is the same for both and confirms neither. It carries
+# its own period, as a refusal row's step does: an op's own step that stands in for it
+# (`mcp_refusals._step_text`) removes the sentence whole.
 NAMESPACE_NEXT = (
     "Call namespace.list_accessible (through loom_op) to check which namespaces "
     "this token can read and its role in each. A scoped token may have less "
-    "access than the memberships shown by namespace.list_mine"
+    "access than the memberships shown by namespace.list_mine."
 )
 
 
@@ -155,7 +157,7 @@ def _not_accessible_result(
             f"collection.list (through loom_op) lists the collections you can read.{creator}"
         )
     else:
-        msg += f" Next: {NAMESPACE_NEXT}."
+        msg += f" Next: {NAMESPACE_NEXT}"
         if away:
             msg += f" Request {grant}.{creator}"
         else:

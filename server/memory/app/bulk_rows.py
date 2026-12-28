@@ -185,6 +185,9 @@ class _BulkWriteState:
 
     # False: a restatement, merge or identity duplicate records no `evidence` event.
     reinforce: bool = True
+    # True: a stored row whose value runs past its excerpt is also cut into verbatim
+    # chunks, as memory.set cuts its own (`bulk_set._write_long_value_chunks`).
+    chunk_long_values: bool = False
     # Entries the conflict check reaches; None reads bulk_conflict_check_max_entries.
     conflict_check_cap: int | None = None
     existing_ids: dict[str, str] = field(default_factory=dict)

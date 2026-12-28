@@ -55,6 +55,9 @@ CLASSIFIED: dict[str, str] = {
     # erasure, or a removal's plan for the versions of a mined decision.
     "memory/app/decision_purge.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/expiry.py": CHANGES_NO_SEARCHABLE_ROW,
+    # An item re-point stores each row again where it is under its new label set, its
+    # vectors written again under that label (`labels.relabel_in_place`).
+    "memory/app/labels.py": WRITES_THE_VECTOR,
     # Pin, unpin, touch and tombstones; memory.delete_version puts back a head whose own
     # writer stored its vector.
     "memory/app/handlers.py": CHANGES_NO_SEARCHABLE_ROW,

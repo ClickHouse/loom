@@ -37,7 +37,12 @@ no person alone (`withheld`, with its writer identity's kept entry) or refuses i
 `kept_label_max_items`; its label carries the items as an interned item set, and its
 answer says which (`row_fields`, `per_item_applied`). A revision keeps the items of the
 version it replaces (`with_revised_items`). Nothing carrying items is stored before every
-live build reads and erases such rows (`per_item_ready`).
+live build reads and erases such rows (`per_item_ready`). A task or run line (`line_label`)
+and a conversation turn (`turn_label`) take that outcome alone, with no namespace entry.
+An op marked `per_item_only` (`memory.set_from_messages`) takes that outcome alone too,
+with no label from its writer's reads; `attribution_of` tells whether any per-item read
+stores its request's rows apart, and under which user, and refuses, before anything is
+written, where each of its rows' writes would refuse.
 
 A derivation leg, a worker or step that writes rows built from stored rows for no request,
 labels them through `derive_label`, from what each source row passes on
@@ -141,6 +146,7 @@ from server.memory.domain.labels import (
     WriterRule,
     is_person_entry,
 )
+from server.memory.domain.memory_import import ALONE_OVER_LIMIT
 from server.memory.domain.run_reads import (
     READS_MAX,
     WRITER_KEY_PREFIX,
@@ -463,7 +469,11 @@ def one_call() -> Iterator[None]:
     `label_for_write` shares the request run's record, the token run's, a cited run's,
     each `derived_from` item, whether the target labels people's writes and the login
     handle of each person a label keeps a row for, each read once. A cited run's record is
-    read once per call, refused or not; a failed read is not kept."""
+    read once per call, refused or not; a failed read is not kept. Inside another, it
+    shares the outer call's reads."""
+    if _call_reads.get() is not None:
+        yield
+        return
     token = _call_reads.set({})
     try:
         yield
@@ -558,11 +568,12 @@ async def label_for_write(
     target for every build to apply removals: 503 `rollout_incomplete` until then. An op
     that stores content then takes the per-item reads that attribute the write
     (`resolve_outcome`): its label carries their items, and the write may be kept, withheld
-    or refused (422 `per_item_label_over_limit`). `replaced`: the label of the version the
-    write revises, when that version is served to the writer, which the answer keeps
-    (`labels.union`), refused `label_too_wide` as a computed label is where the union
-    widens past the limit (`held_to_width`). The writer rule and kind go on the call's
-    ledger row."""
+    or refused (422 `per_item_label_over_limit`). An op whose rows take no label from its
+    writer's reads (`per_item_only`) takes those per-item reads alone, and refuses only as
+    they do. `replaced`: the label of the version the write revises, when that version is
+    served to the writer, which the answer keeps (`labels.union`), refused
+    `label_too_wide` as a computed label is where the union widens past the limit
+    (`held_to_width`). The writer rule and kind go on the call's ledger row."""
     label = await _computed(ctx, declared)
     if replaced is not None:
         label = revised(replaced, label)
@@ -587,11 +598,15 @@ def held_to_width(label: LabelSet, *over: RowLabel) -> LabelSet:
 
 
 async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
-    """`label_for_write`'s label from the write's own evidence and declarations."""
+    """`label_for_write`'s label from the write's own evidence and declarations; for an op
+    whose rows take no label from its writer's reads (`per_item_only`), from the per-item
+    reads that attribute the write alone."""
     p = ctx.principal
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
         return LabelSet((), (), "person", "person", derived_from=declared.sent)
+    if ctx.op.per_item_only:
+        return await _items_label(ctx, p)
     per_item = ctx.op.stores_content
     label, found = await _read_label(ctx, p, declared, per_item=per_item)
     return await _attributed(ctx, label, found) if per_item else label
@@ -823,6 +838,12 @@ async def per_item_ready() -> bool:
     return True
 
 
+def _too_many_reads() -> LabelTooWideError:
+    """The refusal of a write whose run, token run or cited run holds more reads than one
+    read takes whole (422 `label_too_wide`, cause `reads`)."""
+    return LabelTooWideError(TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads")
+
+
 async def _attributed(ctx: WriteContext, label: LabelSet, found: rules.ItemEvidence) -> LabelSet:
     """`label` once the per-item reads that attribute the write settle it
     (`resolve_outcome`): unchanged when none does, else carrying their items and, for a
@@ -830,7 +851,7 @@ async def _attributed(ctx: WriteContext, label: LabelSet, found: rules.ItemEvide
     level of item reads too large to read whole refuses as too many reads (422
     `label_too_wide`, cause `reads`)."""
     if found.truncated:
-        raise LabelTooWideError(TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads")
+        raise _too_many_reads()
     resolved = await resolve_outcome(ctx, found, requested=ctx.requested)
     return await _settled_label(ctx, label, resolved)
 
@@ -884,21 +905,20 @@ async def resolve_outcome(
 ) -> Resolved:
     """How a write whose per-item reads and cited items are `ev` is settled
     (`rules.decide`), over the row it revises (`revising`), whose items it keeps. 503
-    `derivation_pending` while reads it may draw on are not all recorded: those of a run,
-    or of the run it cites, for good, so only a write from a new run passes
-    (`run_incomplete`); the writer identity's until they leave `labels_token_run_window_s`
-    (`held_s`, `_identity_held_s`). 503 `rollout_incomplete` for an attributed write
-    before `per_item_ready`. The target's readers are read and checked against every
-    item's list only when nothing above the readers' row settles it
-    (`rules.needs_readers`)."""
-    await _require_recorded(ctx, ev)
+    `derivation_pending` while reads it may draw on are not all recorded (`_hold`). 503
+    `rollout_incomplete` for an attributed write before `per_item_ready`. The target's
+    readers are read and checked against every item's list only when nothing above the
+    readers' row settles it (`rules.needs_readers`)."""
+    await _hold(ctx, ev)
     items = {*(e.item for e in ev.entries), *ev.cited, *(revising.items if revising else ())}
     return await _resolve(ctx, items, _write_person(ctx, ev, revising), requested, revising)
 
 
-async def _require_recorded(ctx: WriteContext, ev: rules.ItemEvidence) -> None:
-    """503 `derivation_pending` while per-item reads a write may draw on are not all
-    recorded (`resolve_outcome`)."""
+async def _hold(ctx: WriteContext, ev: rules.ItemEvidence) -> None:
+    """503 `derivation_pending` while reads a write may draw on are not all recorded: those
+    of a run, or of the run it cites, for good, so only a write from a new run passes
+    (`run_incomplete`); the writer identity's until they leave `labels_token_run_window_s`
+    (`held_s`, `_identity_held_s`)."""
     if ev.incomplete or ev.mirror_without_items:
         raise DerivationPendingError(RUN_ITEMS_LOST_TEXT, run_incomplete=True)
     if ev.identity_incomplete or ev.token_unrecorded:
@@ -908,15 +928,10 @@ async def _require_recorded(ctx: WriteContext, ev: rules.ItemEvidence) -> None:
 
 async def refuse_drawn_from_items(ctx: WriteContext) -> None:
     """Refuse a decision's or a review's text, served across its namespace with no item,
-    when per-item reads attribute it (`_write_evidence`): 422 `derived_from_mirror`,
-    counted as a refused write drawn from a mirror. 503 `derivation_pending` while those
-    reads are not all recorded (`_require_recorded`); `_write_evidence`'s own refusals pass
-    through. Nothing with no writer."""
-    found = await _write_evidence(ctx)
-    if found is None:
-        return
-    await _require_recorded(ctx, found)
-    if not found.entries:
+    when per-item reads attribute it (`item_reads_for_write`, whose own refusals pass
+    through): 422 `derived_from_mirror`, counted as a refused write drawn from a mirror.
+    Nothing with no writer."""
+    if not (await item_reads_for_write(ctx)).entries:
         return
     metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
     raise DerivedFromMirrorError(DECISION_FROM_ITEMS_TEXT, namespaces=())
@@ -1303,16 +1318,13 @@ async def _joined(
     return Line(label.item_set_id, _line_holder(ctx, resolved), label)
 
 
-async def _write_evidence(ctx: WriteContext) -> rules.ItemEvidence | None:
-    """The per-item reads that attribute a write that computes no label of its own (a
-    line, a decision): its run's and its token run's (`item_evidence`); None with no
-    writer. 503 `derivation_pending` when the reads could not be read,
-    `rollout_incomplete` for a write its run labels that read a mirror before every live
-    replica records item entries, and 422 `label_too_wide` (cause `reads`) for a level of
-    item reads too large to read whole."""
-    p = ctx.principal
-    if p is None:
-        return None
+async def _item_reads(ctx: WriteContext, p: Principal) -> rules.ItemEvidence:
+    """The per-item reads that attribute a write that takes no label from its writer's reads
+    (a task or run board line, a conversation turn, a decision, an extracted memory): those
+    of its run, of its MCP session's run and writer identity key, and of a bot's token run
+    (`item_evidence`). 503 `derivation_pending` when a record cannot be read; 503
+    `rollout_incomplete` for a mirror read its run labels while not every live replica
+    records item entries."""
     try:
         (read, own_run), token = await asyncio.gather(
             _once(
@@ -1332,28 +1344,127 @@ async def _write_evidence(ctx: WriteContext) -> rules.ItemEvidence | None:
                 raise machines.rollout_refusal()
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
-    if found.truncated:
-        raise LabelTooWideError(TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads")
     return found
+
+
+async def item_reads_for_write(ctx: WriteContext) -> rules.ItemEvidence:
+    """The per-item reads that attribute the bound request's write, read as for a write
+    that takes no label from its writer's reads (`_item_reads`, which raises as it does),
+    refused or held as that write's label is (`_attributed`): 422 `label_too_wide` (cause
+    `reads`) for more reads than one read holds, then 503 `derivation_pending` as
+    `resolve_outcome` holds the write (`_hold`); none with auth off."""
+    p = ctx.principal
+    if p is None:
+        return rules.ItemEvidence()
+    found = await _item_reads(ctx, p)
+    if found.truncated:
+        raise _too_many_reads()
+    await _hold(ctx, found)
+    return found
+
+
+async def _items_label(ctx: WriteContext, p: Principal) -> LabelSet:
+    """The label of a write that takes no label from its writer's reads (`per_item_only`):
+    what the per-item reads that attribute it settle (`_attributed`), and nothing else."""
+    found = await _item_reads(ctx, p)
+    return await _attributed(ctx, LabelSet((), (), p.rule, p.kind), found)
+
+
+@dataclass(frozen=True, slots=True)
+class Attribution:
+    """What the per-item reads that attribute a `per_item_only` write make of each of its
+    rows (`attribution_of`): whether they store it apart from the target, and the user it is
+    stored under, its person's for a row kept for them, else the request's."""
+
+    apart: bool
+    user_id: str
+
+
+async def attribution_of(ctx: WriteContext) -> Attribution:
+    """Whether per-item reads attribute the bound request's write of a `per_item_only` op,
+    so that the label each of its rows takes (`_items_label`) stores it apart, and the user
+    it stores the rows under (`person_user`). Computed before anything is written, so the
+    call refuses there as each row's write would: 503 `derivation_pending` while those
+    reads are not all recorded or cannot be read, 503 `rollout_incomplete` before
+    `per_item_ready`, 422 `label_too_wide` (cause `reads`) for more reads than one read
+    holds, 422 `per_item_label_over_limit` past `kept_label_max_items` and 422
+    `person_entry_user` for rows kept for a person the request's `user_id` does not name.
+    Inside `one_call`, each row's label reuses its reads and outcome. Nothing apart with
+    auth off."""
+    p = ctx.principal
+    if p is None:
+        return Attribution(False, ctx.user_id)
+    label = await _items_label(ctx, p)
+    person = await person_user(ctx, label, ctx.user_id)
+    return Attribution(label.stored_apart, person or ctx.user_id)
 
 
 async def _own_line(ctx: WriteContext, migration: int, *, for_person: bool) -> Line:
     """`line_label`'s outcome of the write itself, with no stored line."""
-    found = await _write_evidence(ctx)
-    if found is None:
+    label = await _own_items(ctx, migration, for_person=for_person)
+    if label is None:
         return NO_LINE
-    p = cast(Principal, ctx.principal)
+    return Line(label.item_set_id, _line_holder(ctx, cast(Resolved, label.resolved)), label)
+
+
+async def _own_items(ctx: WriteContext, gate: int, *, for_person: bool = False) -> LabelSet | None:
+    """The label of a write settled by its own per-item reads alone (`resolve_outcome` over
+    `_item_reads`), with no namespace entry: None when no item attributes it or with auth
+    off. An attributed write waits for every live build to run the migration `gate`, past
+    which it reads such a row (503 `rollout_incomplete`); a write a person must read
+    (`for_person`) refuses a withheld outcome, which only its writer identity reads (422
+    `per_item_label_over_limit`, cause `label_limit`). Raises as `_item_reads` does, 422
+    `label_too_wide` (cause `reads`) for more reads than one read holds, and 422
+    `per_item_label_over_limit` past `kept_label_max_items`."""
+    p = ctx.principal
+    if p is None:
+        return None
+    found = await _item_reads(ctx, p)
+    if found.truncated:
+        raise _too_many_reads()
     resolved = await resolve_outcome(ctx, found, requested=ctx.requested)
     if resolved.outcome == "none":
-        return NO_LINE
+        return None
     if resolved.outcome != "refused":
-        await machines.require_fleet_cached(migration)
+        await machines.require_fleet_cached(gate)
     if for_person and resolved.outcome == "withheld":
         if not ctx.dry_run:
             metrics.count_write_derived_from_mirror("refused", p.kind)
         raise PerItemLabelOverLimitError(cause="label_limit")
-    label = await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
-    return Line(label.item_set_id, _line_holder(ctx, resolved), label)
+    return await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
+
+
+# --- Conversation turns -----------------------------------------------------------------------
+
+TURN_MARKED_TEXT: Final = (
+    "This request served a restricted item whose read is not recorded yet, so the readers "
+    "of this turn are unknown; nothing was stored. Retry."
+)
+
+
+async def turn_label(ctx: WriteContext) -> LabelSet | None:
+    """The label a conversation turn is stored with: its per-item outcome alone
+    (`_own_items`), since a turn takes no entry for the namespaces its writer read; None
+    for a turn no item attributes, which is stored in its thread's namespace. A kept turn
+    carries its person's kept entry and a withheld one its writer identity's; either, and
+    a labelled one, carries the items as an item set and is stored in its target's derived
+    shadow (`store_namespace`) once every live build holds turns there
+    (`label_scope.TURN_PER_ITEM_MIGRATION`). A request that served an item itself
+    (`request_work.mirror_marked`) and whose reads attribute nothing is refused 503
+    `derivation_pending`: the item's read is not recorded yet, and the turn would be
+    stored for every reader of the thread. A kept turn's answer offers no
+    `publish_in_dashboard`: no dashboard page lists a turn, and no declassification lifts
+    one (`declassify.NOT_REWRITTEN`). Raises as `_own_items` does."""
+    label = await _own_items(ctx, label_scope.TURN_PER_ITEM_MIGRATION)
+    if label is None:
+        if ctx.principal is not None and request_work.mirror_marked():
+            raise DerivationPendingError(TURN_MARKED_TEXT)
+        return None
+    resolved = label.resolved
+    if resolved is None or "publish_in_dashboard" not in resolved.routes:
+        return label
+    routes = tuple(r for r in resolved.routes if r != "publish_in_dashboard")
+    return dataclasses.replace(label, resolved=dataclasses.replace(resolved, routes=routes))
 
 
 def _left(ctx: WriteContext, stored: Line) -> Line:
@@ -1821,7 +1932,7 @@ async def _evidence(
     present = present and labels_run
     own = raw if present else _NO_READS
     if any(r.truncated for r in (own, tok, cit)):
-        raise LabelTooWideError(TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads")
+        raise _too_many_reads()
     rows, (read, unread) = cited_rows.result(), reached.result()
     carried = {e for row in rows for e in evidence_of(row)}
     targets = sorted({naming.target_of(str(row["namespace"])) for row in rows})
@@ -2790,6 +2901,130 @@ async def sets_carrying(
     return {(shadow, label_set_id): held[set_id] for shadow, label_set_id, set_id in carried}
 
 
+# Who the label sets a re-point stores were written by: the process, never a principal.
+REPOINT_ACTOR: Final = "process:items-repoint"
+
+
+async def repoint_items(org: str, mapping: Mapping[ItemRef, ItemRef]) -> int:
+    """Re-point the per-item labels that carry an item of `mapping` to the item it maps to,
+    for a source retired in favour of a survivor that holds the same documents. Each live
+    label set that carries a mapped item (`sets_carrying`) is stored again with its item
+    set's items mapped (`record_item_set`, then the label set under its `label_identity`),
+    and each live row of its shadow that carries it gets a new version under the new set,
+    every other column as it was, held to the head it read (`build_memory_version_row`),
+    with its vectors and chunks relabelled as a declassification relabels them. The rows
+    then read under the survivor's lists. A set that lost an item for good (it carries
+    `RETIRED_ITEM`) is left as it is: no list admits it again. A row whose head moved since
+    it was read is left to the next call. Returns the rows re-pointed. Raises what a read
+    or a write raises: what was re-pointed stays so, and a call again re-points the rest."""
+    moved = {
+        old: new for old, new in mapping.items() if old != new and old != label_scope.RETIRED_ITEM
+    }
+    if not moved:
+        return 0
+    done = 0
+    for shadow, old_set in sorted(await sets_carrying(org, moved)):
+        item_set, items = await items_of_set(org, shadow, old_set)
+        entries = (await namespace_labels.sets_by_id(org, shadow, [old_set])).get(old_set)
+        if not item_set or label_scope.RETIRED_ITEM in items or entries is None:
+            continue
+        new_items = tuple(sorted({moved.get(i, i) for i in items}))
+        label = LabelSet(
+            entries=tuple(entries),
+            reach_removed=(),
+            writer_rule="",
+            writer_kind="",
+            items=new_items,
+            item_set_id=await record_item_set(org, new_items),
+        )
+        if await _write_set(org, shadow, label, REPOINT_ACTOR):
+            await set_stored(org, naming.target_of(shadow))
+        done += await _repoint_rows(org, shadow, old_set, label.label_set_id)
+    return done
+
+
+async def _repoint_rows(org: str, shadow: str, old_set: int, new_set: int) -> int:
+    """Store a new version of each live row of `shadow` under `old_set`, under `new_set`, a
+    page at a time; how many were."""
+    import server.memory.store as memory_repo
+    from server.core.ch import get_client
+    from server.memory.app import publish_requests
+    from server.memory.store import label_item_upkeep
+    from server.memory.store.pg_memory import AdmissionContendedError
+    from server.memory.store.rows import version_over
+
+    done = 0
+    skipped: set[str] = set()
+    ch = get_client()
+    while True:
+        rows = await label_item_upkeep.rows_carrying(org, shadow, [old_set])
+        ids = [r.memory_id for r in rows if r.memory_id not in skipped]
+        if not ids:
+            return done
+        heads = await memory_repo.heads_by_ids_for_write(org, shadow, ids, strong=True)
+        for memory_id in ids:
+            head = heads.get(memory_id)
+            if head is None or int(head.label_set_id or 0) != old_set:
+                skipped.add(memory_id)
+                continue
+            new = memory_repo.build_memory_version_row(
+                head,
+                version=version_over(head),
+                updated_at=memory_repo.written_now(),
+                label_set_id=new_set,
+            )
+            try:
+                await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
+            except AdmissionContendedError:
+                skipped.add(memory_id)
+                continue
+            done += 1
+            await publish_requests.withdraw_on_revision(org, head, new)
+            await relabel_in_place(
+                head,
+                version=new["version"],
+                label_set_id=new_set,
+                reach_removed=head.reach_removed,
+                ch=ch,
+                op="item re-point",
+            )
+
+
+async def relabel_in_place(
+    row: Any,
+    *,
+    version: int,
+    label_set_id: int,
+    reach_removed: Sequence[str],
+    ch: Any,
+    op: str,
+) -> None:
+    """Relabel what `row` feeds once its version `version` is stored where it is under the
+    label set `label_set_id` and `reach_removed` (a declassification that leaves the row in
+    place, an item re-point): the vectors of its key re-emitted under that label, at
+    `version` when its content hash is a real one, then its own chunks
+    (`set_chunks.relabel_row_chunks`). A vector failure is logged under `op` and leaves them
+    under the old label, served to fewer readers, never more."""
+    import server.memory.store as memory_repo
+    from server.memory.app import set_chunks
+    from server.memory.domain.redaction_lineage import is_content_hash
+
+    identity = (row.org, row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
+    hashes = {identity: row.content_sha256} if is_content_hash(row.content_sha256) else {}
+    mirror: dict[str, Any] = {"label_set_id": label_set_id, "reach_removed": list(reach_removed)}
+    if hashes:
+        mirror["version"] = version
+    try:
+        await memory_repo.reemit_embedding_rows_for_keys(
+            [(identity, mirror)], ch=ch, of_content=hashes
+        )
+    except Exception as e:  # noqa: BLE001 — the row's new version stands; its old vectors serve fewer readers
+        log.warning("%s: vector relabel failed (non-fatal): %s", op, type(e).__name__)
+    await set_chunks.relabel_row_chunks(
+        row, label_set_id=label_set_id, reach_removed=reach_removed, ch=ch
+    )
+
+
 async def _write_set(org: str, shadow: str, label: LabelSet, actor: str) -> bool:
     """Store the set of `label` under `shadow` unless the shadow holds it live; whether it
     was stored or made live again, keeping what the shadow held of it but `removed`."""
@@ -2847,7 +3082,7 @@ def past_alone_max() -> ValidationError:
     alone, before any write; the call's other entries are stored."""
     return ValidationError(
         ALONE_MAX_TEXT.format(limit=ALONE_MAX),
-        reason="labelled_entries_over_limit",
+        reason=ALONE_OVER_LIMIT,
         limit=ALONE_MAX,
     )
 

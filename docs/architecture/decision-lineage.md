@@ -1600,7 +1600,7 @@ that for a version they strip.
 | A person stands behind it otherwise                                                     | `keep`, its `source_gone` mark taken off while a live source supports it                                                                                                  |
 | Not live, and a removed source supported it, or a privacy removal found no source of it | `purge`                                                                                                                                                                   |
 | Not live, its documents gone with no privacy cause                                      | `retire`: its record is tombstoned and the history keeps it                                                                                                               |
-| Live, its author removed                                                                | `rederive`: purged as `purge` is, since its words came from the removed source                                                                                            |
+| Live, its author removed                                                                | `rederive`: stripped and stated again from its remaining sources ([re-derivation](#re-derivation)), or purged as `purge` is when they may not state it                    |
 | Live, only restating or folded sources removed                                          | `keep`: its text and people fields stay, since none came from them, and its `source_gone` mark goes                                                                       |
 
 The current version is the one said latest among those that stay, write time breaking a
@@ -1695,8 +1695,147 @@ The edges come last, so a pass that stops earlier finds the key again and runs t
 once more; a step whose rows are gone or already settled writes nothing. A head or edge
 moved since the read, a busy lease or a failed step leaves the key for the next pass.
 Each applied plan writes one `decision.cascade` audit subject with the action
-`versions` and the counts `versions_purged` and `versions_retired`, which the pass's
-outcome also counts.
+`versions` and the counts `versions_purged`, `versions_retired` and
+`versions_rederiving`, which the pass's outcome also counts.
+
+## Re-derivation
+
+A version whose author a privacy removal took, while another live source still supports
+it, is stated again from the words of its remaining sources. It is a step of the removal,
+not mining: no source's mining switch, budget, queue or quiet period holds it back. Once
+every live process runs the migration that adds `loom.decision_rederivations`
+(`decision_gates.rederive_ready`; before it such a version is purged), the removal's pass
+(`decision_cascade_acts.act_versions`) sorts its `rederive` versions
+(`decision_rederive.rederivable`):
+
+- A remaining source counts only when the people whose words it holds were told that a
+  model reads them, as mining reads it: the answer of the source the document's
+  `source_name` registers (`mining_notice.notice_holds`: the documents of one source read
+  it and its sync state once), and for a document of no registered source, told unless
+  its address names a chat channel, whose notice only its source records. A version with
+  no such source is purged, reason `notice`.
+- One removal states again at most `memory_decision_rederive_max_per_removal` versions
+  (default 1000; 0 purges them all), counted over the versions it queued in every
+  namespace: one it purged in a pass without queuing it (for want of a notice, past the
+  cap, or with the decision deleted whole first) takes no room.
+  Past it a version is purged, reason `removal_cap`.
+- A provider's terms purge the version, whatever its sources.
+
+A replay of the removal's pass, after one that stopped before its edges, keeps what the
+earlier one did: a version it queued keeps its row, with its tries and spend; one its
+remaining sources stated again since stays as it is, neither stripped nor queued again;
+one it purged is purged again with no second row; one it queued that the replay purges
+otherwise, its last remaining source or its last told one gone since, is purged with the
+reason `gone`. A row of the removal shows that a pass past the gate wrote it, so a replay
+keeps the rows whatever the gate answers then (a fleet read can fail); the gate decides
+only whether a version with no row is queued.
+
+Each version kept for it is queued first: a `pending` row with its told sources, due 24
+hours after the removal's privacy record, which the worker leaves until the pass has
+redacted the memory versions that held the removed words. The pass then releases it
+(`released`, its next try now), so the worker never states a version again over words a
+replay would still have to find. The row also keeps the numbers of the memory versions
+the pass redacts, as read before the strip: the strip changes the version's statement, so
+a later read no longer maps those memory versions to it, and a replay of the pass or the
+expiry redacts them from the row whatever became of the version. The same pass then
+strips it. Its record is restamped in the erasure form with its texts (`scenario`,
+`reasoning`, `outcome`, `alternatives`, `due_text`) empty and the people fields its
+removed author's source gave it gone (`decision_rederive.stripped`); its category, scope,
+item, review keys and other people fields stay. A due date a person gave or confirmed
+stays without its wording, which may be the removed source's, and a version stated again
+has no due text: the try writes the four statement texts only. When it is current, the
+memory row takes an empty memory version (`decision_current.retire_versions`), so no
+statement is rendered over the empty texts and no earlier version is served in its place.
+The memory versions that held its text are redacted as those of a purged version are. A
+version purged in the pass for want of a notice or past the cap leaves a `purged` row
+with its reason, so the removal's counts hold it. When no version can stay and the
+decision is deleted whole, the versions its remaining sources could have stated again get
+`purged` rows, a queued one with the reason `gone` and one the pass never queued (no
+version left, or a lock read before any write) with the reason `deleted`, after the delete
+has taken the decision out of every read; until then a stripped version is served as
+being stated again.
+
+The `decision_rederive` worker runs every 60 seconds, with or without a model: its purge
+at the deadline needs none. Each pass first purges every pending row past its deadline,
+whatever its next try (`decision_rederive.expire`), then tries the released rows whose
+next try came, the earliest next try first and then the earliest deadline (`run_one`): a
+row that waited or failed has its next try moved past now, so it goes behind every row
+whose try came before, and one namespace at its cost cap never fills the read ahead of
+another org's rows. It reads the two kinds apart, at most 200 of each, so late rows whose
+purge keeps waiting never crowd out a try. Every write over a pending row runs under the
+decision's review lease, after a read under it finds the row pending as it was read: a
+copy of the worker holding an older read leaves the row to the copy that moved it. A try:
+
+1. It waits, with no try counted, while the lease is busy, or while the namespace's
+   daily cost cap is reached or an org hold stops the call (reason `cap`).
+2. It reads the quotes of the remaining sources' edges that support the version, and the
+   label their documents give the decision (`decision_lineage_write.decision_label`, the
+   label every worker-side derivation takes). A label the decision cannot keep fails the
+   try (`label`).
+3. It makes one model call (`decision_extract.rederive_prompt`), booked on the ledger to
+   the decision's namespace with the remaining source's id and the removal's id
+   (`removal_id`), and on that source's spend rows with the kind `rederive`. The call
+   may take as long as the deployment gives any model call (`llm_request_timeout_s`) and
+   fails as the provider's past it. A pass starts tries in its first 40 seconds, and a
+   call only with that whole time left: the pass's deadline holds one such call and its
+   writes after that span, so the pass's end never cuts a call short; with less left the
+   row waits for the next pass, with no call and no try counted.
+4. It keeps the reply only when the reply states a scenario and an outcome and one of its
+   quotes is found in the remaining sources' quotes (`decision_extract.ground_restated`).
+   Otherwise the try fails: `support`, or `provider` for no model, a failed or timed-out
+   call or an unreadable reply.
+5. It writes the texts back in place (`records.restamp_records`, not the erasure form,
+   so the schema's required fields are checked): the same record id, so its edges and
+   the history still name it, with `rederived_from` the remaining sources' addresses.
+   The empty memory row moves to it with the label of step 2, and the row turns `done`.
+   A write that fails after the call fails the try (`write`), keeping what the call
+   cost; when the blacklist or a lock refuses the restated texts, the try brings the
+   row's deadline to now (`refused`), so the next pass purges the version.
+
+A failed try leaves the row pending with one try more, its reason, the call's cost, and
+its next try 60 seconds later, doubled each failed try up to an hour. A wait of the
+moment (a busy lease, a label not yet storable, too little of the pass left for a call)
+keeps the reason the row holds.
+
+At the deadline the pending rows of one removal and one decision are purged together,
+under its review lease, through the removal's own steps (`decision_removal.expiry_plan`,
+then `decision_purge.settle_versions` and `purge_versions`), which make the latest-said
+version left current. A decision left with no version is purged whole, and so is one
+whose row cannot move to the version left: a lock refuses the change of value, read
+before any write, or the blacklist or a lock set since refuses the move. The removal's
+whole delete goes past the lock, as the removal's own pass does. Each row turns `purged`
+with the reason of its last failed try or of the cap, else `deadline`, and its audit row
+names its own removal; a decision deleted meanwhile ends its rows `gone`. The expiry
+stops at the pass's deadline; a busy lease leaves the rows for the next pass, and while
+the mutation tables are behind every purge waits for a later pass.
+
+While a row is pending, the decision is served with `rederiving: true` by `memory.get`,
+`memory.get_by_id` and every decision row a read serves, and the version in
+`memory.history` carries it too. When the pending version is the current one, the
+decision holds no text and its quote is a remaining source's; otherwise its text and
+quote are its current version's. Every review action is refused with the reason
+`rederiving`, and `decision.review` answers 409. The review queue leaves the decision out
+of every view and count but its `memory_key` filter, which lists it with every review
+action refused the same way, and mining defers, with no model call, a candidate whose
+placement search finds the decision: only that call names the decision the candidate goes
+onto. That deferral is a wait, never a failed try: the document's mining row waits with the
+reason `rederiving` and is mined again, however long the re-derivation takes, until a run
+places the candidate once it ended.
+
+Each version that ends writes a `decision.version` audit row (action `rederived` or
+`rederive_purged`) with its record id, its reason and the removal's counts as its rows
+hold them then: `decision_versions_rederived`, `decision_versions_purged`,
+`decision_versions_pending` and `decision_rederive_usd`
+(`decision_rederivations.receipt`), and counts one `loom.decision.rederive` with its
+outcome, `done` or `purged`. The rows hold references only: keys, record ids, the
+removal's id and the sources' addresses, never a source's words. A decision purge
+deletes the decision's pending rows, which would mark a later decision under the key as
+being stated again; the rows that ended stay, so the removal's counts keep every version
+it ended, a decision it purged whole included, and a namespace erasure deletes them all.
+The table holds one row per version: a later removal that strips a version again takes
+its row over, and an earlier removal's counts no longer include that version. The
+worker's scans of every org's pending rows read only the granules whose state index
+holds a pending row, so the rows that ended cost those scans index reads alone.
 
 ## Lineage links
 

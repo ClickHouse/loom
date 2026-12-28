@@ -47,6 +47,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
     "server.knowledge.app.connected_sources": (_OPENS, "_add; check, rotate, update: sources'"),
     "server.knowledge.app.connection_routes": (_NONE, "account sign-in: connected_oauth"),
+    "server.knowledge.app.connections": (_NONE, "source_covering's sync-state keys and kinds"),
     "server.knowledge.app.crawl_authority": (_UNDER, "source_sync._sync_turn, the op's scope"),
     "server.knowledge.app.crawl_delegation": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
@@ -63,6 +64,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
     "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
     "server.knowledge.app.mining_notice": (_NONE, "notice_hold: a sync state read"),
+    "server.knowledge.app.overlap": (_UNDER, "source_sync._sync_turn: a tenant after a turn"),
     "server.knowledge.app.person_directory": (
         _OPENS,
         "member_names: live_scope on the workspace's drawer",
@@ -75,6 +77,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.scheduled_probes": (_OPENS, "_run_probe: sync_scope per source"),
     "server.knowledge.app.slack_sources": (_UNDER, "sources' op scopes, the sync turn's"),
     "server.knowledge.app.source_access": (_NONE, "crawl_authority's scope and approval only"),
+    "server.knowledge.app.source_covering": (_UNDER, "the sync turn's; sources' add and rotate"),
     "server.knowledge.app.source_draw": (
         _NONE,
         "each kind's METHOD_CLASSES and recording.credential_key, which send nothing",

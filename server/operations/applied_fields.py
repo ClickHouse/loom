@@ -126,6 +126,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recall_per_item": "recall_per_item",
         "working_for": "",
     },
+    # A server a release behind stores a turn for every reader of its thread and names
+    # `per_item_outcome` in `ignored_args`.
+    "conversation.append": {**_PER_ITEM_FIELDS},
+    "conversation.import": {**_PER_ITEM_FIELDS},
+    "conversation.save_message": {**_PER_ITEM_FIELDS},
     # A server a release behind runs a fresh search for a `page` and names it in
     # `ignored_args`: the answer is the first page again.
     "conversation.search": {"page": ""},
@@ -585,7 +590,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].entity_types": "types_resolved",
     },
     # The answer echoes no class: `ignored_args` alone tells.
-    "memory.set_from_messages": {"source_class": ""},
+    "memory.set_from_messages": {"source_class": "", **_PER_ITEM_FIELDS},
     # No answer field proves it was applied: `ignored_args` alone tells.
     "namespace.worklist": {"upstream_key": ""},
     # A server a release behind lists the first ops again for a continuation's `cursor`,

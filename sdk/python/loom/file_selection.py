@@ -14,6 +14,7 @@ from typing import Any
 from loom.file_annotations import names_annotation
 from loom.file_intent import (
     _COMMAND,
+    class_roles,
     command_text,
     inline_names,
     location_request,
@@ -738,17 +739,37 @@ def _python_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     return (owner, leaf) if re.match(pattern, source.lstrip()) else None
 
 
-def _python_stub(lines: list[str], *, complete: bool) -> bool:
+def _python_method_owner(row: Mapping[str, Any]) -> str:
+    """Read a checked symbol even when the preview omits its long signature."""
+    if not row["path"].endswith(".py") or not implementation_path(row["path"]):
+        return ""
+    symbol: str = row["symbol"]
+    parts = symbol.rsplit("::", 2)
+    if len(parts) != 3:
+        return ""
+    # Nested classes have the same number of symbol parts. Their header
+    # can be omitted too. Only a visible method opening contradicts the kind.
+    if row.get("kind") in ("class", "class_skeleton") and not _python_names(
+        {**row, "kind": "method"}
+    ):
+        return ""
+    return parts[1]
+
+
+def _python_body(lines: list[str]) -> list[ast.stmt] | None:
     """Check the function's own statements after an optional docstring."""
     try:
         nodes = ast.parse(dedent("\n".join(lines))).body
     except (SyntaxError, ValueError, RecursionError):
         # A three-line preview can end inside a signature or expression.
-        return False
-    if not nodes or not isinstance(nodes[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
+        return None
+    if len(nodes) != 1 or not isinstance(nodes[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
     function = nodes[0]
-    body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+    return function.body[1:] if ast.get_docstring(function) is not None else function.body
+
+
+def _python_stub(body: list[ast.stmt], *, complete: bool) -> bool:
     if not body:
         return complete
     if len(body) != 1:
@@ -814,11 +835,10 @@ def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
                 lines.pop(0).lstrip(),
             ):
                 return None
-        if (
-            not lines
-            or not lines[0].rstrip().endswith(":")
-            or _python_stub(lines, complete=complete)
-        ):
+        if not lines or not lines[0].rstrip().endswith(":"):
+            return None
+        body = _python_body(lines)
+        if body is not None and _python_stub(body, complete=complete):
             return None
         return _python_names(row)
     if path.endswith(".go"):
@@ -1097,6 +1117,27 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
     files = _checked_files(namespace, preview)
     if not files:
         return ()
+    choices = _suggest(query, namespace, preview, files)
+    if len(choices) == 1 and len(files) > 1 and (roles := class_roles(query)):
+        # A matching filename cannot hide another requested owner.
+        for row in preview["results"]:
+            if (
+                row["path"] not in files
+                or row["path"] == choices[0]
+                or not row["path"].endswith(".py")
+            ):
+                continue
+            owner = _python_method_owner(row)
+            if not owner and row.get("kind") in ("class", "class_skeleton"):
+                owner = row["symbol"].rsplit("::", 1)[-1]
+            if any(role.name == owner for role in roles):
+                return ()
+    return choices
+
+
+def _suggest(
+    query: str, namespace: str, preview: Mapping[str, Any], files: dict[str, str]
+) -> tuple[str, ...]:
     if (
         preview.get("route") == "symbol_exact"
         and query.isascii()

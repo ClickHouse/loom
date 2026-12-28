@@ -619,9 +619,8 @@ def _register_search_leg_gauges(meter: Any, probe: Callable[[], CodeSeries] | No
 
 
 def _register_vector_part_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
-    """The active parts of each vector graph table against the part budget, and of the
-    whole service on a managed one. No probe, no gauges. Cached one minute: system.parts
-    metadata, moving on inserts and merges."""
+    """The active parts of each vector graph table against the part budget. No probe, no
+    gauges. Cached one minute: system.parts metadata, moving on inserts and merges."""
     if probe is None:
         return
     cache = _TTLCache(60.0, probe)
@@ -637,15 +636,8 @@ def _register_vector_part_gauges(meter: Any, probe: Callable[[], CodeSeries] | N
         name="loom.vector_index.part_budget",
         callbacks=[_cached_series(cache, "vector_part_budget")],
         description="vector_index_part_budget: the active parts one documents graph table "
-        "may hold before no new documents graph is placed in it",
-        unit="{part}",
-    )
-    meter.create_observable_gauge(
-        name="loom.vector_index.service_parts",
-        callbacks=[_cached_series(cache, "vector_service_parts")],
-        description="Active parts of every table on a managed ClickHouse service, which "
-        "holds new graph builds past four times vector_index_part_budget; no series on "
-        "another deployment",
+        "may hold before no new documents graph is placed in it, or half the table's "
+        "max_parts_in_total where that is less",
         unit="{part}",
     )
 

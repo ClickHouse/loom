@@ -316,6 +316,13 @@ The gate prints each arm's mean answer length and cost, the judge's spend, its e
 reason, the verifier's refusals and the cascade's coverage beside the verdict. None of them
 is scored.
 
+`gate --by cohort` also gates each cohort of the judgments, the measured-goal report's
+rule for its cohorts: a cohort of at least 30 items (`min_units`) gets its own verdict
+under the [few-cluster rule](#few-clusters), and a smaller one prints its interval as
+reported, never a verdict, since an interval over so few items is too wide to decide on.
+The pooled comparison is the one the run was planned for, so its verdict alone sets the
+exit code; a cohort's verdict says where a pooled result comes from.
+
 #### The cascade
 
 A claim goes through up to three tiers, and the first that decides it stands:

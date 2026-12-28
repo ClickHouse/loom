@@ -462,7 +462,9 @@ class ValidationError(LoomServerError):
     `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
     on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
-    be written alone for their labels, which another call writes.
+    be written alone for their labels, which another call writes. `memory.append_batch`
+    answers `per_item_append` for a batch that per-item reads attribute, which its one
+    commit would store for every reader of the namespace; nothing was appended.
     `procedure.evolve`, `procedure.revise` and `procedure.fork` answer it with `reason`
     `procedure_unreadable` and the `fields` at fault for a stored procedure that holds
     its `revision`, `steps`, `tags`, `metadata` or `graph`, or a bookkeeping record of
@@ -563,7 +565,9 @@ PER_ITEM_SHARE_TOO_WIDE_NEXT: Final = (
     "Disclose it instead: open the memory in the dashboard and use Publish to the target, "
     "or Request publication if you cannot publish it."
 )
-_OVER_LIMIT: Final = {
+# Which bound a `per_item_label_over_limit` refusal names in `cause`.
+OverLimitCause = Literal["kept_limit", "label_limit", "share_width"]
+_OVER_LIMIT: Final[dict[OverLimitCause, tuple[str, str]]] = {
     "kept_limit": (PER_ITEM_OVER_KEPT_LIMIT_TEXT, PER_ITEM_OVER_KEPT_LIMIT_NEXT),
     "label_limit": (PER_ITEM_OVER_LABEL_LIMIT_TEXT, PER_ITEM_OVER_LABEL_LIMIT_NEXT),
     "share_width": (PER_ITEM_SHARE_TOO_WIDE_TEXT, PER_ITEM_SHARE_TOO_WIDE_NEXT),
@@ -579,7 +583,7 @@ class PerItemLabelOverLimitError(ValidationError):
     takes per-item reads names a key (a memory key, a document's address, a block, a
     question), whose current version the refusal leaves as it was."""
 
-    def __init__(self, *, cause: Literal["kept_limit", "label_limit", "share_width"]) -> None:
+    def __init__(self, *, cause: OverLimitCause) -> None:
         text, next_step = _OVER_LIMIT[cause]
         super().__init__(text, reason="per_item_label_over_limit", cause=cause, next_step=next_step)
 
@@ -1540,7 +1544,10 @@ class PreconditionFailedError(LoomServerError):
     an outbound host setting that leaves `enforce` with no allowlist entry,
     `knowledge_source_max_documents` above 200,000, `erasure_keep_out_max_entries` above
     10,000, `audit_reads_required` other than `off`): set or reset it once the rollout
-    ends.
+    ends. It answers a change that turns `knowledge_mirrored_sources_enabled` on with
+    `reason: "mirror_readiness_red"`, `setting` and `red` (the readiness prerequisites that
+    are not green) while mirror readiness is not green: the switch is read at startup, so
+    once readiness is green set `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` and restart.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
     `namespace`, `knowledge.source.update` with a `reads_as` mapping that adds a target)
     answers it with `reason: "preview_required"` when sent without the `preview_sha256` of
@@ -2562,10 +2569,14 @@ class OverloadedError(LoomServerError):
     `retry_after_s` 1, the text saying the record is stored: write it again to link it, or
     to read the refusal; a `knowledge.links.confirm` while another write of the
     finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was
-    confirmed); and a `knowledge.source.worker_assign`, its preview or a
+    confirmed); a `knowledge.source.worker_assign`, its preview or a
     `knowledge.source.update` that sends mail fields while a store of people's addresses
     the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
-    `retry_after_s` 5; nothing was written).
+    `retry_after_s` 5; nothing was written); and a `memory.set_from_messages` sent to the
+    queue that per-item reads attribute, and so is extracted in the request, while an
+    earlier window its caller queued for the session still waits in the queue
+    (`reason: "windows_queued"`, `retry_after_s` the queue's cadence; nothing was
+    extracted or stored).
     Safe to resend on an idempotent op, when it came before the handler ran, or when the
     raise names `retryable` itself; `retry_after_s` is the wait."""
 
