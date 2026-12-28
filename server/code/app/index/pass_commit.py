@@ -264,7 +264,7 @@ async def _ingest_commit_files(
 
     changed_paths: list[str] = []
     changed_symbols: list[dict[str, Any]] = []
-    file_stats: list[Any] = []
+    file_stats: list[FileIngestStats] = []
     done = min(max(0, skip), len(entries))
     result.files_planned += len(entries) - done
     size = round_size()
@@ -456,7 +456,7 @@ async def _ingest_round_files(
     tombstone_file: Any,
     changed_paths: list[str],
     changed_symbols: list[dict[str, Any]],
-    file_stats: list[Any],
+    file_stats: list[FileIngestStats],
 ) -> None:
     """One round's files in order (headers first), each through `ingest_file`; a file
     over the byte cap gets its verdict from its size, unread."""

@@ -684,9 +684,10 @@ async def _edit_the_page(
     pairs_only: bool = False,
 ) -> tuple[_Repo, FileIngestStats, set[str]]:
     """The table over the page's calls to the card at `before`, then a commit leaving them
-    at `after` and its risk refresh; the compiler rows (to the card, a library's `Card`, a
-    second `Card` in the card's file) predate the commit. `pairs_only` drops moves on both
-    sides."""
+    at `after` and its risk refresh. The compiler, which predates the commit, binds the
+    lines `compiler` to the card, `elsewhere` to a library's `Card` and `overload` to a
+    second `Card` in the card's file. `pairs_only` keeps only the moves whose caller pair
+    came or went."""
     from server.code.app.index import ingest_reconcile as reconcile
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit

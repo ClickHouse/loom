@@ -239,8 +239,11 @@ def _owed(repo: _Repo) -> dict[str, Any]:
 
 
 _MOVE = CallerMove("target", (), (ScipSite("calls", "caller", "target", "src/a.cpp", 3),))
-# a refused or failed dependent's edges retired
-_GONE = CallerMove("target", (ScipSite("calls", "old", "target", "src/b.cpp", 5),), ())
+
+
+def _gone(path: str) -> CallerMove:
+    """The move of a refused or failed dependent, whose call to the target was retired."""
+    return CallerMove("target", (ScipSite("calls", "old", "target", path, 5),), ())
 
 
 def _fakes(missing: set[str] | None = None):
@@ -256,9 +259,14 @@ def _fakes(missing: set[str] | None = None):
         call_sources = ["caller"]
 
     retired = {
-        "src/refused.cpp": SimpleNamespace(skipped=True, caller_moves=[_GONE], call_sources=[]),
+        "src/refused.cpp": SimpleNamespace(
+            skipped=True, caller_moves=[_gone("src/refused.cpp")], call_sources=[]
+        ),
         "src/failed.cpp": SimpleNamespace(
-            skipped=False, error="edges: parse", caller_moves=[_GONE], call_sources=["old"]
+            skipped=False,
+            error="edges: parse",
+            caller_moves=[_gone("src/failed.cpp")],
+            call_sources=["old"],
         ),
     }
 
@@ -972,7 +980,7 @@ def test_reextract_skips_missing_paths_and_counts_failures() -> None:
     )
     assert (res.reingested, res.skipped, res.errors) == (1, 2, 2)
     # every file's edge moves, a refused or failed one's included, for the risk refresh
-    assert sorted(res.caller_moves) == [_MOVE, _GONE, _GONE]
+    assert sorted(res.caller_moves) == [_MOVE, _gone("src/failed.cpp"), _gone("src/refused.cpp")]
     assert sorted(res.call_sources) == ["caller", "old"]
 
 
