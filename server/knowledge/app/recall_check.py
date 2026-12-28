@@ -22,7 +22,7 @@ from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import AccessScope
 from server.knowledge.domain.vector_lists import Key, RecallWindow, Rescored, Slice
 from server.knowledge.store import vector_codes as store
-from server.knowledge.store.vector_codes import PROBES, LegQuery
+from server.knowledge.store.vector_codes import LegQuery
 from server.settings import settings
 from server.workers import pass_context
 
@@ -133,7 +133,8 @@ async def _check_pending() -> None:
 async def check(sample: Sample) -> tuple[int, int]:
     """Rank `sample`'s exact top 10 and count it in the slice's `metering` rows: the results
     the search's top 10 should have held, and those it found. A sample that should have
-    held none, or whose top 10 is past `content_recall_truth_rows`, is not counted."""
+    held none, or whose top 10 is not within the slice's best `content_recall_truth_rows`
+    rows, is not counted."""
     truth = await _truth(sample)
     if truth is None:
         log.info("recall check: slice %d of shard %d not ranked", sample.slice.ns_id, sample.shard)
@@ -145,39 +146,36 @@ async def check(sample: Sample) -> tuple[int, int]:
 
 
 async def _truth(sample: Sample) -> list[tuple[Key, float]] | None:
-    """On the shard's search service, as every search statement: the slice's best rows,
-    as many as the caller's readable share needs, then more while too few were readable,
-    up to `content_recall_truth_rows`. None past it."""
+    """On the shard's search service, as every search statement: the readable rows of the
+    slice's best `content_recall_truth_rows`, best first, in one statement that scans the
+    slice within `content_recall_truth_seconds`. None where fewer than 10 of them are
+    readable and the slice may hold more; nothing is ranked for a caller who reads none."""
     client = await content_directory.search_client(sample.shard)
     s = sample.slice
     stats = await store.slice_stats(
         client, sample.org_id, {s.ns_id: s.model}, sample.scope, shown=sample.shown
     )
-    share = stats[s.ns_id].share if s.ns_id in stats else 1.0
-    if not share:
+    if not stats[s.ns_id].share:
         return []
-    depth, most = vector_lists.RESCORE_DEPTH, settings.content_recall_truth_rows
-    rows = min(most, vector_lists.truth_rows(share))
-    while True:
-        sql, params = store.truth_sql(
-            sample.org_id,
-            s.ns_id,
-            s.model,
-            sample.query,
-            sample.scope,
-            rows=rows,
-            depth=depth,
-            shown=sample.shown,
-        )
+    depth, rows = vector_lists.RESCORE_DEPTH, settings.content_recall_truth_rows
+    sql, params = store.truth_sql(
+        sample.org_id,
+        s.ns_id,
+        s.model,
+        sample.query,
+        sample.scope,
+        rows=rows,
+        depth=depth,
+        shown=sample.shown,
+    )
+    # The read class's deadline is a search's; a scan of a large slice takes longer.
+    with ch.statement_timeout(settings.content_recall_truth_seconds):
         found, ranked = await store.truth(
             client, sql, params, ns_id=s.ns_id, threads=settings.content_recall_truth_threads
         )
-        if len(found) >= depth or ranked < rows:
-            return found
-        if rows >= most:
-            return None
-        # The share the ranked rows showed, a readable row past them where none was.
-        rows = min(most, vector_lists.truth_rows(max(len(found), 1) / ranked))
+    if len(found) < depth and ranked >= rows:
+        return None
+    return found
 
 
 async def _count(sample: Sample, wanted: int, hits: int) -> None:
@@ -262,9 +260,8 @@ async def _adjust_shard(shard: int, refused: Collection[str], result: Result) ->
         if probes is None or not org_registry.takes_work(w.org, refused):
             continue
         names = {"org": w.org, "namespace": w.namespace}
-        await client.insert(
-            "pass_marks", [store.mark_row(w.org_id, w.ns_id, names, PROBES, probes=probes)]
-        )
+        mark = store.mark_row(w.org_id, w.ns_id, names, store.probes_pass(w.model), probes=probes)
+        await client.insert("pass_marks", [mark])
         result.raised += 1
         log.info("recall check raised slice %d of shard %d to %d probes", w.ns_id, shard, probes)
 

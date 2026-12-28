@@ -3364,7 +3364,13 @@
           "default": 200000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most rows of a slice the recall check ranks for a sample's exact top 10. Its statement holds that many rows at once, so its memory grows with this and not with the slice; a sample whose caller reads too little of the slice to find 10 readable rows within it, under about 2x10^-4 of it at the default, is not counted."
+          "description": "Rows of a slice the recall check ranks for a sample's exact top 10. Its statement holds that many rows at once: this bounds its memory, not its scan, which reads the whole slice. A sample with fewer than 10 readable rows among them is not counted: at the default, one whose caller reads under about 5x10^-5 of the slice."
+        },
+        "content_recall_truth_seconds": {
+          "default": 3600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds the recall check's exact top 10 may run, its scan of the slice. The default covers a slice of about 10^9 rows of 1,024 dimensions read from the cache on 4 threads, about 2.5 s a million rows; reads from object storage are slower. A sample past it is not counted."
         },
         "content_recall_truth_threads": {
           "default": 4,

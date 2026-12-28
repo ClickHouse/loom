@@ -176,7 +176,8 @@ async def test_a_sampled_search_is_counted_and_a_slice_below_the_floor_is_raised
     writer = await content_directory.writer_client(entry.shard_of_bucket(0))
     [done] = [g for g in await store.generations(writer, entry.org_id, entry.ns_id) if g.complete]
     raised = min(done.lists, math.ceil(planned.probes * settings.content_recall_probe_growth))
-    mark = (await store.marks(writer, entry.org_id, entry.ns_id, [store.PROBES]))[store.PROBES]
+    probes = store.probes_pass(entry.models[0])
+    mark = (await store.marks(writer, entry.org_id, entry.ns_id, [probes]))[probes]
     assert (mark.probes, mark.cleared) == (raised, False)
     # The next search's plan reads the raised probes.
     [replanned] = (await _plan(entry)).slices
@@ -187,7 +188,7 @@ async def test_a_sampled_search_is_counted_and_a_slice_below_the_floor_is_raised
     await _train(entry)
     trained = {g.generation for g in await store.generations(writer, entry.org_id, entry.ns_id)}
     assert trained == {done.generation + 1}
-    mark = (await store.marks(writer, entry.org_id, entry.ns_id, [store.PROBES]))[store.PROBES]
+    mark = (await store.marks(writer, entry.org_id, entry.ns_id, [probes]))[probes]
     assert (mark.probes, mark.cleared) == (raised, False)
     await _train(entry)
     gens = await store.generations(writer, entry.org_id, entry.ns_id)
@@ -211,7 +212,8 @@ async def test_a_slice_at_the_floor_is_left_and_an_unsampled_search_is_not_check
     assert await _offer(entry, "rc-floor-1", full, queries, whole) == 1
     assert (await recall_check.adjust()).as_dict() == {"judged": 1, "unjudged": 0, "raised": 0}
     writer = await content_directory.writer_client(entry.shard_of_bucket(0))
-    assert await store.marks(writer, entry.org_id, entry.ns_id, [store.PROBES]) == {}
+    probes = store.probes_pass(entry.models[0])
+    assert await store.marks(writer, entry.org_id, entry.ns_id, [probes]) == {}
     # A search the choice by request id leaves out is neither kept nor counted.
     monkeypatch.setattr(settings, "content_recall_sample_share", 0.0)
     token = request_id_var.set("rc-floor-2")
@@ -241,14 +243,17 @@ async def test_the_truth_reads_around_the_cache_and_is_logged_without_its_text(
     rows = await client.query_all(
         "SELECT query, formatted_query, log_comment, "
         "Settings['read_from_filesystem_cache_if_exists_otherwise_bypass_cache'] AS bypass, "
-        "Settings['log_queries_cut_to_length'] AS cut FROM system.query_log "
+        "Settings['log_queries_cut_to_length'] AS cut, "
+        "Settings['max_execution_time'] AS deadline FROM system.query_log "
         "WHERE current_database = {db:String} AND type = 'QueryFinish' "
         "AND mapContains(Settings, 'read_from_filesystem_cache_if_exists_otherwise_bypass_cache') "
         "AND event_time > now() - INTERVAL 10 MINUTE",
         {"db": database},
     )
-    # The check's exact top 10: around the cache, its text cut before the query vector.
+    # The check's exact top 10: around the cache, its text cut before the query vector,
+    # under its own deadline.
     [truth] = rows
     assert (truth["bypass"], truth["cut"]) == ("1", "1")
+    assert float(truth["deadline"]) == settings.content_recall_truth_seconds
     assert "dotProduct" not in truth["query"] and truth["formatted_query"] == ""
     assert "content_recall_check" in truth["log_comment"]

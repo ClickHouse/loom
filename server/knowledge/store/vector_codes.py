@@ -66,15 +66,24 @@ from server.knowledge.domain.vector_lists import (
 )
 from server.knowledge.store import access_groups as group_store
 
-# The `pass_marks` passes a slice's training reads and writes: its own mark, the probes
-# the recall check raised, and the masking pass's watermark, which the mark records.
+# The `pass_marks` passes a slice's training reads and writes: its own mark, the masking
+# pass's watermark, which the mark records, and the probes the recall check raised a space
+# to, one pass a model (`probes_pass`).
 TRAINING: Final = "training"
-PROBES: Final = "probes"
 MASKING: Final = "masking"
+_PROBES: Final = "probes:"
+
+
+def probes_pass(model: str) -> str:
+    """The `pass_marks` pass of the probes the recall check raised the slice's space under
+    `model` to: kept per model, so a raise measured under one model never applies to
+    another."""
+    return _PROBES + model
+
 
 # Each generation of the namespace's centres on the shard, by model: whether its complete
-# row is stored, the rows and lists that row records, and its rows' newest `ins_time`,
-# which a recomputed centre moves.
+# row is stored, the rows and lists that row records and its `ins_time`, and its rows'
+# newest `ins_time`, which a recomputed centre moves.
 _GENERATIONS = (
     "/* content:vector_generations */ SELECT model, generation, max(complete) AS complete, "
     "maxIf(vector_centres.rows, vector_centres.complete = 1) AS rows, "
@@ -334,7 +343,7 @@ async def generations(client: ch.ContentShardClient, org_id: int, ns_id: int) ->
             r["newest"],
             int(r["rows"]),
             int(r["lists"]),
-            r["completed"] if r["complete"] else None,
+            r["completed"],
         )
         for r in rows
     ]
@@ -1153,9 +1162,9 @@ async def leg(
 
 def _slices_sql(readers: str) -> str:
     """What each slice's probes are planned by: the lists of its serving model's complete
-    generations, the recall check's probes, and the bitmaps' counts of its code rows and of
-    those of the groups the caller reads by (`readers`). `pass_marks` and
-    `access_principal_groups` are read by key."""
+    generations, the probes the recall check raised it to under that model, and the bitmaps'
+    counts of its code rows and of those of the groups the caller reads by (`readers`).
+    `pass_marks` and `access_principal_groups` are read by key."""
     return (
         "/* content:vector_slices */ SELECT n.ns_id AS ns_id, c.gens AS gens, "
         "m.probes AS probes, m.cleared AS cleared, b.rows AS rows, b.readable AS readable "
@@ -1165,8 +1174,8 @@ def _slices_sql(readers: str) -> str:
         "AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} "
         "AND complete = 1 GROUP BY ns_id) AS c ON n.ns_id = c.ns_id "
         "LEFT JOIN (SELECT ns_id, probes, cleared FROM pass_marks FINAL "
-        "WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} "
-        "AND pass = {probes_pass:String}) AS m ON n.ns_id = m.ns_id "
+        "WHERE org_id = {org_id:UInt64} "
+        "AND (ns_id, pass) IN {marks:Array(Tuple(UInt64, String))}) AS m ON n.ns_id = m.ns_id "
         "LEFT JOIN (SELECT ns_id, sumIf(row_count, principal = {r_all:FixedString(16)}) AS rows, "
         "sumIf(row_count, principal != {r_all:FixedString(16)}) AS readable "
         "FROM access_principal_groups WHERE org_id = {org_id:UInt64} "
@@ -1192,7 +1201,7 @@ async def slice_stats(
         "org_id": org_id,
         "ns": ns_ids,
         "slices": [(ns, models[ns]) for ns in ns_ids],
-        "probes_pass": PROBES,
+        "marks": [(ns, probes_pass(models[ns])) for ns in ns_ids],
         "r_all": PRINCIPAL_ALL,
     }
     sql = _slices_sql(_readers(params, scope, ns_ids, shown))
@@ -1470,10 +1479,10 @@ def recall_rows(
 
 
 # Each active slice's recall counts under each model over the last `days` days, those since
-# that model's newest complete generation's complete row and the slice's `probes` mark were
-# last written, with the model's newest complete generation's lists and the slice's names
-# from `placement`. Hours are whole, so samples in the hour of a training or a raise are
-# left out.
+# that model's newest complete generation's complete row and its probes mark were last
+# written, with the model's newest complete generation's lists and the slice's names from
+# `placement`. Hours are whole, so samples in the hour of a training or a raise are left
+# out.
 _RECALL_WINDOWS = (
     "/* content:recall_windows */ SELECT m.org_id AS org_id, m.ns_id AS ns_id, "
     "m.model AS model, any(n.org) AS org, any(n.namespace) AS namespace, "
@@ -1492,9 +1501,11 @@ _RECALL_WINDOWS = (
     "argMax(list, ins_time) AS lists FROM vector_centres WHERE complete = 1 "
     "GROUP BY org_id, ns_id, model) AS c "
     "ON m.org_id = c.org_id AND m.ns_id = c.ns_id AND m.model = c.model "
-    "LEFT JOIN (SELECT org_id, ns_id, max(ins_time) AS at FROM pass_marks "
-    "WHERE pass = {probes_pass:String} GROUP BY org_id, ns_id) AS p "
-    "ON m.org_id = p.org_id AND m.ns_id = p.ns_id "
+    "LEFT JOIN (SELECT org_id, ns_id, "
+    "substring(pass, length({mark_prefix:String}) + 1) AS model, max(ins_time) AS at "
+    "FROM pass_marks WHERE startsWith(pass, {mark_prefix:String}) "
+    "GROUP BY org_id, ns_id, model) AS p "
+    "ON m.org_id = p.org_id AND m.ns_id = p.ns_id AND m.model = p.model "
     "WHERE m.hour >= greatest(c.at, p.at) "
     "GROUP BY m.org_id, m.ns_id, m.model ORDER BY m.org_id, m.ns_id, m.model"
 )
@@ -1502,14 +1513,14 @@ _RECALL_WINDOWS = (
 
 async def recall_windows(client: ch.ContentShardClient, days: int) -> list[RecallWindow]:
     """Each active slice of the shard with recall counts in its window under a model: the
-    last `days` days, since that model's last training or the slice's last raise. A scan of
-    the shard's `metering` rows."""
+    last `days` days, since that model's last training or raise. A scan of the shard's
+    `metering` rows."""
     params = {
         "samples": RECALL_SAMPLES,
         "wanted": RECALL_WANTED,
         "hits": RECALL_HITS,
         "probes": RECALL_PROBES,
-        "probes_pass": PROBES,
+        "mark_prefix": _PROBES,
         "days": days,
     }
     rows = await client.query_all(_RECALL_WINDOWS, params)

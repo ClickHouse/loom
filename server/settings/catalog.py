@@ -4102,14 +4102,19 @@ class KnowledgeSettings(BaseModel):
     # Most samples a process holds in memory for the recall check while their exact top 10
     # waits; a slice sampled past it is not checked.
     content_recall_pending: Annotated[int, LIVE] = Field(default=32, ge=0)
-    # Most rows of a slice the recall check ranks for a sample's exact top 10. Its statement
-    # holds that many rows at once, so its memory grows with this and not with the slice; a
-    # sample whose caller reads too little of the slice to find 10 readable rows within it,
-    # under about 2x10^-4 of it at the default, is not counted.
+    # Rows of a slice the recall check ranks for a sample's exact top 10. Its statement holds
+    # that many rows at once: this bounds its memory, not its scan, which reads the whole
+    # slice. A sample with fewer than 10 readable rows among them is not counted: at the
+    # default, one whose caller reads under about 5x10^-5 of the slice.
     content_recall_truth_rows: Annotated[int, LIVE] = Field(default=200_000, ge=1)
     # Threads the recall check's exact top 10 runs on, a few of a search replica's cores, so
     # the searches beside it keep the rest.
     content_recall_truth_threads: Annotated[int, LIVE] = Field(default=4, ge=1)
+    # Seconds the recall check's exact top 10 may run, its scan of the slice. The default
+    # covers a slice of about 10^9 rows of 1,024 dimensions read from the cache on 4
+    # threads, about 2.5 s a million rows; reads from object storage are slower. A sample
+    # past it is not counted.
+    content_recall_truth_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Recall@10 below which the daily recall check raises a slice's probes.
     content_recall_floor: Annotated[float, LIVE] = Field(default=0.95, gt=0, le=1)
     # Fewest samples a slice's window holds before the recall check judges it: 20 samples of

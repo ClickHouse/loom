@@ -4,9 +4,10 @@ the choice by request id, what a slice's exact top 10 should have put in the sea
 10, and the probes a slice below the floor is raised to. On clickhouse-local: the exact top
 10 ranks only the slice's rows the caller's bitmaps admit, by the int8 dot product, within
 the rows it ranks, and leaves the filesystem cache as it was; a slice's window under a model
-counts only what came after that model's last training or the slice's last raise. On fakes:
-what a search offers and what is kept in memory, the rounds of each check's exact top 10 on
-the search service and its counts on the writer service, and the daily pass's marks.
+counts only what came after that model's last training or raise. On fakes: what a search
+offers and what is kept in memory, each check's one exact top 10 statement on the search
+service under its own deadline and its counts on the writer service, and the daily pass's
+marks, one a model.
 tests/integration/test_recall_check_pg.py runs them on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -119,12 +120,6 @@ def test_a_raise_is_always_above_the_mean_probes_until_every_list() -> None:
         w = _window(20, 200, 0, probes * 20, lists=150)
         raised = vl.raised_probes(w, floor=0.95, min_samples=20, growth=1.01)
         assert raised == (min(150, math.ceil(probes * 1.01)) if probes < 150 else None)
-
-
-def test_the_truth_ranks_twice_the_rows_that_hold_ten_readable_ones() -> None:
-    assert vl.truth_rows(1.0) == 20
-    assert vl.truth_rows(0.01) == 2000
-    assert vl.truth_rows(3 / 7) == 47
 
 
 # -- the exact top 10 on clickhouse-local ----------------------------------------------------
@@ -410,7 +405,8 @@ async def test_a_slices_window_counts_its_samples_since_its_last_training_or_rai
     _metering(shard, _counts(_hours_ago(6), 10, 0, 20, ns=NS + 2))
     _metering(shard, _counts(_hours_ago(1), 10, 4, 30, ns=NS + 2))
     names = {"org": "acme", "namespace": f"ns{NS + 2}"}
-    mark = store.mark_row(ORG, NS + 2, names, store.PROBES, probes=30, ins_time=_hours_ago(3))
+    probes = store.probes_pass("m")
+    mark = store.mark_row(ORG, NS + 2, names, probes, probes=30, ins_time=_hours_ago(3))
     shard.insert("pass_marks", [mark, {**mark, "cleared": 1}])
     # NS + 3: no sample since its training.
     _metering(shard, _counts(_hours_ago(9), 10, 0, 20, ns=NS + 3))
@@ -418,9 +414,15 @@ async def test_a_slices_window_counts_its_samples_since_its_last_training_or_rai
     # A dropped namespace is not judged.
     _metering(shard, _counts(_hours_ago(1), 10, 0, 20, ns=NS + 4))
     # NS + 5: the model a change of model builds, "n", trained after the serving one: its
-    # training starts no window of "m", and its own samples are a window of their own.
+    # training and a raise of its probes start no window of "m", and its own samples are a
+    # window of their own.
     _trained(shard, NS + 5, "m", 8, 10)
     _trained(shard, NS + 5, "n", 6, 4)
+    names = {"org": "acme", "namespace": f"ns{NS + 5}"}
+    raised = store.mark_row(
+        ORG, NS + 5, names, store.probes_pass("n"), probes=9, ins_time=_hours_ago(3)
+    )
+    shard.insert("pass_marks", [raised])
     _metering(shard, _counts(_hours_ago(5), 10, 7, 16, ns=NS + 5))
     _metering(shard, _counts(_hours_ago(1), 10, 8, 16, ns=NS + 5))
     _metering(shard, _counts(_hours_ago(1), 10, 2, 3, ns=NS + 5, model="n"))
@@ -552,18 +554,20 @@ async def test_a_full_queue_with_no_check_running_starts_one(
 
 class _Client:
     """A shard's client on one service: the statements it was sent, answered by marker,
-    and the rows inserted."""
+    each one's deadline scope (0 for none), and the rows inserted."""
 
     def __init__(self, service: str, answers: Mapping[str, list[dict[str, Any]]] = {}) -> None:
         self.service = service
         self.answers = dict(answers)
         self.sent: list[tuple[str, Any, Any]] = []
+        self.deadlines: list[float] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
 
     async def query_all(
         self, sql: str, params: Any = None, settings: Any = None
     ) -> list[dict[str, Any]]:
         self.sent.append((sql, params, settings))
+        self.deadlines.append(ch.statement_timeout_var.get())
         return next((rows for m, rows in self.answers.items() if sql.startswith(m)), [])
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
@@ -625,16 +629,18 @@ async def test_each_sample_ranks_its_truth_on_the_search_service_and_counts_on_t
     assert _offer(slices, rescored) == 3
     assert recall_check._checking is not None
     await recall_check._checking
-    # Shard 1: the slice's plan read for the caller's share, then its exact top 10, which
-    # ranks twice the rows that hold ten readable ones, against a search that found 9.
+    # Shard 1: the slice's plan read for the caller's share, then its exact top 10 within
+    # the slice's best rows, against a search that found 9. The plan read keeps the read
+    # class's deadline; the exact top 10, a scan of the slice, runs under its own.
     [(plan, _, _), (sql, params, sent)] = services[("search", 1)].sent
     assert plan.startswith(SLICES) and sql.startswith(TRUTH)
-    assert (params["rows"], params["depth"]) == (20, 10)
+    assert (params["rows"], params["depth"]) == (settings.content_recall_truth_rows, 10)
     assert sent == {
         **store.TRUTH_READ,
         "max_threads": settings.content_recall_truth_threads,
         **LOG_TEXT_CUT,
     }
+    assert services[("search", 1)].deadlines == [0, settings.content_recall_truth_seconds]
     [(table, rows)] = services[("writer", 1)].inserted
     assert table == "metering"
     assert {r["metric"]: r["value"] for r in rows} == {
@@ -686,35 +692,29 @@ class _Slice:
 
 
 @pytest.mark.parametrize(
-    ("rows", "every", "readable", "asked", "counted"),
+    ("rows", "every", "counted"),
     [
-        # The bitmaps' share is the slice's: one round of 80 rows, whose readable top 10
-        # holds 3 of the search's.
-        (10_000, 4, 2_500, [80], (10, 3)),
-        # They overstate it ten times: a second round at the share the first one showed.
-        (10_000, 100, 1_000, [200, 2_000], (10, 1)),
-        # A slice of fewer rows than the round: every row ranked, fewer than ten readable.
-        (30, 4, 8, [75], (8, 3)),
-        # A caller who reads too little to find ten within the most rows ranked: not
-        # counted.
-        (10_000, 1_000, 100, [2_000, 5_000], (0, 0)),
+        # Ten readable rows among those ranked: the search found 3 of them.
+        (10_000, 4, (10, 3)),
+        # A slice of fewer rows than are ranked: every row ranked, fewer than ten readable.
+        (30, 4, (8, 3)),
+        # A caller who reads too little to find ten among the rows ranked: not counted.
+        (10_000, 1_000, (0, 0)),
     ],
 )
-async def test_the_exact_top_10_ranks_more_rows_while_too_few_were_readable(
+async def test_the_exact_top_10_is_found_among_the_slices_best_rows_in_one_statement(
     monkeypatch: pytest.MonkeyPatch,
     services: dict[tuple[str, int], _Client],
     rows: int,
     every: int,
-    readable: int,
-    asked: list[int],
     counted: tuple[int, int],
 ) -> None:
     monkeypatch.setattr(settings, "content_recall_truth_rows", 5_000)
-    services[("search", 1)] = _Client("search", {SLICES: _stats_rows(rows, readable)})
+    services[("search", 1)] = _Client("search", {SLICES: _stats_rows(rows, rows // every)})
     fake = _Slice(rows, every)
     monkeypatch.setattr(store, "truth", fake.truth)
     assert await recall_check.check(_sample()) == counted
-    assert fake.asked == asked
+    assert fake.asked == [5_000]
     assert (("writer", 1) in services) == (counted != (0, 0))
 
 
@@ -786,12 +786,14 @@ async def test_the_daily_pass_raises_each_slice_below_the_floor_and_no_other(
                 RecallWindow(ORG, 7, "acme", "ns7", "m", 19, 190, 0, 300, 1000),
             ],
             # A suspended org's slice is not raised; a window of a model the namespace no
-            # longer serves, or of a namespace the directory leaves out, is not judged; a
-            # shard that answers nothing is noted.
+            # longer serves, or of a namespace the directory leaves out, is not judged, and
+            # one of the model it serves gets that model's mark; a shard that answers
+            # nothing is noted.
             2: [
                 _low("suspended", 3),
                 _low("acme", 4, probes=100),
                 _low("acme", 5),
+                _low("acme", 5, probes=60, model="n"),
                 _low("acme", 6),
             ],
             3: [],
@@ -804,7 +806,7 @@ async def test_the_daily_pass_raises_each_slice_below_the_floor_and_no_other(
 
     monkeypatch.setattr(content_directory, "writer_client", writer)
     result = await recall_check.adjust([1, 2, 3])
-    assert result.as_dict() == {"judged": 4, "unjudged": 1, "raised": 2}
+    assert result.as_dict() == {"judged": 5, "unjudged": 1, "raised": 3}
     marks = {
         s: [
             (table, r["ns_id"], r["pass"], r["probes"], r["namespace"])
@@ -814,8 +816,8 @@ async def test_the_daily_pass_raises_each_slice_below_the_floor_and_no_other(
         for s, c in shards.clients.items()
     }
     assert marks == {
-        1: [("pass_marks", 1, "probes", 18, "ns1")],
-        2: [("pass_marks", 4, "probes", 8, "ns4")],
+        1: [("pass_marks", 1, "probes:m", 18, "ns1")],
+        2: [("pass_marks", 4, "probes:m", 8, "ns4"), ("pass_marks", 5, "probes:n", 5, "ns5")],
         3: [],
     }
     assert daily == ["ConnectionError"]

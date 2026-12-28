@@ -62,6 +62,8 @@ UNTRAINED_LIST: Final = 0
 # take 8 MiB each at 1,024 dimensions, whatever the batch and the lists' number.
 # not a setting: it bounds a step's memory and never changes a vector's list.
 _BLOCK: Final = 1024
+# A `DateTime64`'s default, as the driver reads it: naive, in UTC.
+_NO_TIME: Final = datetime(1970, 1, 1)
 
 
 def list_id(generation: int, index: int) -> int:
@@ -92,9 +94,9 @@ class Generation:
     newest: datetime
     rows: int = 0
     lists: int = 0
-    # The complete row's `ins_time`: a probes mark written before it was answered by this
-    # generation's training. None where no complete row was read.
-    completed: datetime | None = None
+    # The complete row's `ins_time`, a `DateTime64`'s default where none is stored: a raise
+    # of the space's probes written after it is one no training has answered.
+    completed: datetime = _NO_TIME
 
 
 def _newest_of[T](found: Iterable[T], generation: Callable[[T], int]) -> T | None:
@@ -143,21 +145,14 @@ def next_generation(done: Generation | None) -> int:
     return 1 if done is None else done.generation % (GENERATIONS - 1) + 1
 
 
-def due(
-    rows: int,
-    done: Generation | None,
-    *,
-    exhaustive_rows: int,
-    growth: float,
-    probes_raised: bool,
-) -> bool:
-    """Whether a slice whose current generation holds `rows` code rows trains: one with no
-    complete generation once it passes `exhaustive_rows`; a trained one once it holds
-    `growth` times the rows its generation was trained on, which keeps its rows per list
-    within that many times the trained size, or once the recall check raised its probes."""
+def due(rows: int, done: Generation | None, *, exhaustive_rows: int, growth: float) -> bool:
+    """Whether a slice's space whose current generation holds `rows` code rows has grown
+    enough to train: one with no complete generation once it passes `exhaustive_rows`; a
+    trained one once it holds `growth` times the rows its generation was trained on, which
+    keeps its rows per list within that many times the trained size."""
     if done is None:
         return rows > exhaustive_rows
-    return probes_raised or rows >= growth * max(done.rows, 1)
+    return rows >= growth * max(done.rows, 1)
 
 
 @dataclass(frozen=True)
@@ -605,13 +600,6 @@ def recall_counts(
     return len(wanted), sum(key in found for key in wanted)
 
 
-def truth_rows(share: float, depth: int = RESCORE_DEPTH) -> int:
-    """How many of a slice's rows the recall check ranks to find the exact top `depth` of
-    a caller who reads about `share` of them: twice the rows that hold `depth` readable
-    ones at that share."""
-    return math.ceil(2 * depth / share)
-
-
 @dataclass(frozen=True)
 class RecallWindow:
     """A slice's recall counts under one model since its last training or raise."""
@@ -693,6 +681,5 @@ __all__ = [
     "shard_keep",
     "train",
     "training",
-    "truth_rows",
     "unit_means",
 ]
