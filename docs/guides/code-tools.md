@@ -354,6 +354,8 @@ if the bytes are not valid UTF-8?” Another example is “How does Reader
 report a decoding failure and where does Predicate check for a match at
 the start of the text?” In Python source catalogs up to 1 MiB with the
 optional parser installed, these checks take precedence over names.
+For the retry question, use UTF-8, UTF-16, UTF-32, ASCII or Latin-1.
+Other encodings can lead to suggestions based on class names alone.
 The check stops at a branch whose condition uses `and`, `or` or a
 conditional expression.
 If the catalog abstains, the source index can suggest files for a question

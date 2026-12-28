@@ -40,7 +40,7 @@ _ORIGIN = re.compile(
     rf"{_ACTION}(?:get|take|read|pull|copy|obtain) (the|that|this) ([a-z]+)(?: from)?"
 )
 _CODEC = r"(?i:utf[-_]?(?:8|16|32)|(?:us[-_])?ascii|latin[-_]?1|iso[-_]?8859[-_]1)"
-_REPORTED = re.compile(rf"(?<![\w-]){_CODEC}(?![\w-])")
+_REPORTED = re.compile(rf"(?<![\w-])({_CODEC})(?i:-encoded)?(?![\w-])")
 _CONDITION = (
     r"(?:if|when) (?:the|those|these|its) bytes "
     rf"(?:fail to decode as|aren't valid|are not valid|cannot be decoded as) ({_CODEC})"
@@ -64,6 +64,9 @@ def _report(text: str) -> bool:
     if not text:
         return True
     text = _REPORTED.sub("encoding", text)
+    # Other codec names contain digits, which simple_report already rejects.
+    if re.search(r"\bascii\b", text, re.I):
+        return False
     # An error message or log is an observation, not a source directory.
     text = re.sub(r"^((?:our|the|my) logs?) show ", r"\1 contain ", text, flags=re.I)
     text = re.sub(r"\bin (?:our|the|my) logs?\b", "logged", text, flags=re.I)

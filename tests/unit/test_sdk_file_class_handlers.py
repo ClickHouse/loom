@@ -452,7 +452,9 @@ def test_an_indented_comment_is_part_of_the_indexed_range() -> None:
     assert lazy and lazy.shortlist(_CHECKS, expected_commit=_COMMIT) == _PAIR
 
 
-@pytest.mark.parametrize("alias", ["US-ASCII", "us_ascii"])
+@pytest.mark.parametrize(
+    "alias", ["US-ASCII", "us_ascii", "ASCII-encoded bytes", "US-ASCII-encoded text"]
+)
 def test_the_report_can_use_an_alias_for_the_first_decoder(alias: str) -> None:
     report = f"Our title uses {alias}. "
     _check(report + _READING, _COPY, _RETRY, ())
@@ -499,3 +501,9 @@ def test_a_disabled_retry_cannot_supply_evidence(prefix: str, guard: str) -> Non
 def test_a_private_method_can_also_be_replaced_by_its_mangled_name() -> None:
     first = _CATCH.replace("def load", "def __load") + "Reader._Reader__load = other\n"
     _check(_CHECKS, first, _PATTERN, ())
+
+
+def test_a_hyphenated_encoding_in_the_report_must_match_the_error() -> None:
+    _check("The reader reports invalid ASCII-encoded text. " + _CHECKS, _CATCH, _PATTERN, ())
+    _check("The reader reports invalid UTF-8-encoded text. " + _CHECKS, _CATCH, _PATTERN, _PAIR)
+    _check("Our title uses ASCII-only bytes. " + _READING, _COPY, _RETRY, ())
