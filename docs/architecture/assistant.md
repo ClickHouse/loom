@@ -1873,7 +1873,8 @@ The `sql` field holds a report description. For example, to rank writers by coun
 SELECT actor, count() AS n FROM memory GROUP BY actor ORDER BY n DESC LIMIT 10
 ```
 
-A report reads one table from `insights.catalog` or one [document set](../reference/sql-surface.md#document-sets).
+A report reads from one table of `insights.catalog` or one [document set](../reference/sql-surface.md#document-sets),
+and a categorisation (below) also tests other sets.
 Select named columns or `*` for the public columns. Use `DISTINCT`, `count()`,
 `countDistinct`, `uniqExact`, `sum`, `avg`, `min` or `max`. For dates use `toDate`,
 `toStartOfHour`, `toStartOfDay`, `toStartOfWeek`, `toStartOfMonth` or `toYYYYMM`.
@@ -1903,9 +1904,11 @@ FROM docs_all GROUP BY kind ORDER BY n DESC
 Each `source_uri IN docs_<name>` test is followed by its label, a single-quoted
 string, and the last string labels a document no tested set holds, so the counts
 sum to the documents of the set after `FROM`. The field takes an `AS` alias, and the
-report reads, and `doc_sets` must define, every set it tests. Loom binds each label
-as a parameter and tests a set through a subquery on that set's generated table
-(`_field` in `server/insights/store/report.py`).
+report reads, and `doc_sets` must define, every set it tests. A tested set that was cut
+(`truncated`) moves the documents it lost to a later label, so each tested set
+repeats the filters of the set after `FROM`. Loom binds each label as a parameter and
+tests a set through a subquery on that set's generated table (`_field` in
+`server/insights/store/report.py`).
 
 Turning SQL off leaves existing ClickHouse users, profiles, policies and views in
 place. Wait until every replica has stopped serving SQL before removing analyst

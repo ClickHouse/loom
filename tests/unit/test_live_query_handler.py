@@ -28,7 +28,7 @@ from server.core.logging_config import request_id_var
 from server.core.read_envelope import ReplyBudget
 from server.live.api.models import LiveCallEstimate, LiveCallIn, LiveCallResult, LiveQueryInput
 from server.live.app import broker, engines, query, registrations
-from server.live.domain import jsonrows, outcomes
+from server.live.domain import digests, jsonrows, outcomes
 from server.live.domain.leg_identity import PERSON_MODES
 from server.live.domain.model import (
     CredentialMode,
@@ -836,13 +836,13 @@ def own_reach(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_under_an_audience_a_call_where_only_the_caller_reads_is_skipped_for_it(
     store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`ops` is the caller's and not the audience's. Fails when its call answers as an
-    operation that does not exist, names its source, reads its registration or runs, when
-    its coverage leg does not say the audience cut it, which leaves the asker no note that
-    the audience was kept from live evidence, or when the request is counted in
-    `loom.read.audience` as served rather than withheld. An operation that does not exist
-    where both read, and a namespace the caller cannot read, still answer `not_found`
-    alike."""
+    """`ops` is the caller's and not the audience's. Fails when its call, or a composite
+    call there, answers as an operation that does not exist, names its source, reads its
+    registration or runs, when its coverage leg does not say the audience cut it, which
+    leaves the asker no note that the audience was kept from live evidence, or when the
+    request is counted in `loom.read.audience` as served rather than withheld. An
+    operation that does not exist where both read, and a namespace the caller cannot read,
+    still answer `not_found` alike."""
     ticks: list[str] = []
     monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
     with auth_reach.bound(GROUP):
@@ -850,14 +850,16 @@ async def test_under_an_audience_a_call_where_only_the_caller_reads_is_skipped_f
             _input(
                 _call(id="in"),
                 _call("ops/jobs/daily", id="cut"),
+                {"op": "ops/composite/weekly", "id": "composite"},
                 _call("team/nowhere/daily", id="missing"),
                 _call(f"{CLOSED}/jobs/daily", id="closed"),
             )
         )
     assert ticks == ["withheld"]
-    served, cut, missing, closed = out.calls
+    served, cut, composite, missing, closed = out.calls
     assert (served.status, served.row_count) == ("ok", 1)
     assert (cut.status, cut.reason, cut.source, cut.rewrite) == ("skipped", "audience", None, None)
+    assert (composite.status, composite.reason, composite.parts) == ("skipped", "audience", None)
     assert missing.status == closed.status == "not_found"
     assert missing.model_dump(exclude={"id", "op", "rewrite"}) == closed.model_dump(
         exclude={"id", "op", "rewrite"}
@@ -870,6 +872,7 @@ async def test_under_an_audience_a_call_where_only_the_caller_reads_is_skipped_f
     assert [leg.id for leg in engine.calls] == ["in"]
     assert out.coverage is not None
     legs = {leg.leg: (leg.state, leg.reason) for leg in out.coverage.legs}
+    assert legs["live:ops/jobs/daily"] == legs["live:ops/composite/weekly"]
     assert legs["live:ops/jobs/daily"] == ("skipped", "audience")
     assert legs[f"live:{CLOSED}/jobs/daily"] == ("not_found", "unknown_operation")
     assert not out.coverage.complete
@@ -881,9 +884,10 @@ async def test_under_an_audience_a_call_where_only_the_caller_reads_is_skipped_f
 async def test_under_an_audience_an_ad_hoc_call_where_only_the_caller_reads_is_skipped(
     store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an ad hoc statement on a source of a namespace the audience does not
-    read answers as a missing source or reads the source's row, while one on a source of a
-    namespace the caller cannot read still answers `not_found`."""
+    """Fails when an ad hoc statement or query on a source of a namespace the audience
+    does not read answers as a missing source, reads the source's row, or leaves out the
+    `generated` mark and digest every ad hoc answer but `not_found` carries, while one on a
+    source of a namespace the caller cannot read still answers `not_found`."""
     rows: list[tuple[str, str]] = []
 
     async def row(org: str, namespace: str, name: str, *, fresh: bool = False) -> None:
@@ -894,12 +898,17 @@ async def test_under_an_audience_an_ad_hoc_call_where_only_the_caller_reads_is_s
         out = await query.handle_live_query(
             _input(
                 {"source": "ops/jobs", "sql": "SELECT 1", "id": "cut"},
+                {"source": "ops/jobs", "promql": "up", "id": "cut_promql"},
                 {"source": f"{CLOSED}/jobs", "sql": "SELECT 1", "id": "closed"},
             )
         )
-    cut, closed = out.calls
-    assert (cut.status, cut.reason, cut.source) == ("skipped", "audience", None)
+    cut, cut_promql, closed = out.calls
+    for skipped, text in ((cut, "SELECT 1"), (cut_promql, "up")):
+        assert (skipped.status, skipped.reason, skipped.source) == ("skipped", "audience", None)
+        assert skipped.generated is True
+        assert skipped.statement_digest == digests.statement_digest(text)
     assert (closed.status, closed.reason) == ("not_found", "unknown_operation")
+    assert (closed.generated, closed.statement_digest) == (False, None)
     assert rows == [] and engine.calls == []
 
 

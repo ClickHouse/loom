@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from server.core.ch import decision_reads, own_write_reads, query_tag
+from server.core.ch import decision_reads, mutate_org, own_write_reads, query_tag
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.observed import JOINED_STATES, FirstListingState, PresenterState
@@ -173,10 +173,12 @@ async def delete_of_source(org: str, source_id: str, *, ch: _CHClient | None = N
     """Delete every version of the source's presenter rows: who presented to it, their
     connection ids and listing times leave with the source. A lightweight delete on the
     sort key's prefix, applied on every replica before this returns."""
-    await (ch or _default_client()).execute(
+    await mutate_org(
+        [org],
         f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND source_id = {{id:String}}",
         params={"org": org, "id": source_id},
         settings={"lightweight_deletes_sync": 2},
+        client=ch or _default_client(),
     )
 
 

@@ -929,7 +929,7 @@ def test_listing_budget_chars_over_four():
     # one: "what did we decide last week" selects decisions by when they were said. `since`
     # names the offset a bare date lacks, which both fields refuse, and `until` refers to
     # it. The coding listing, at its end-state ceiling, leaves them out.
-    # The sentence that has an agent present an unconfirmed meeting or chat decision as a
+    # The sentence that has an agent present an unconfirmed discussion decision as a
     # lead and name where the person confirms it ends `loom_search` and
     # `loom_context_pack` (59 tokens each). Every listing here has both, except the
     # atomic one, which has `loom_search` but not `loom_context_pack`. No person stands

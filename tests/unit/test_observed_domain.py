@@ -12,6 +12,7 @@ again under it would share.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 from pathlib import Path
 
 from server.knowledge.domain import observed
@@ -42,9 +43,19 @@ def test_only_a_presenting_or_waiting_row_counts_toward_the_presenters() -> None
 
 
 def test_the_notice_says_whose_account_reads_and_who_reads_what_is_stored() -> None:
-    assert observed.NOTICE_VERSION >= 1
     for words in ("your account", "under your name", "opt in", "Stop presenting"):
         assert words in observed.NOTICE
+
+
+def test_a_change_of_the_notice_raises_its_version() -> None:
+    """A person's consent row holds the version they read, so a new text under an old
+    version records consent to words they never saw. Changing the text: raise
+    `NOTICE_VERSION`, then update both values here."""
+    digest = hashlib.sha256(observed.NOTICE.encode()).hexdigest()
+    assert (observed.NOTICE_VERSION, digest) == (
+        2,
+        "26cb93d14c364b14fcfb56d9a7d9887180049aeef9d4145f2031d94afdb773e0",
+    )
 
 
 def _observed() -> domain.KnowledgeSource:

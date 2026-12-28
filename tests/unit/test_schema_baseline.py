@@ -635,7 +635,8 @@ def test_the_journal_files() -> None:
         "508_shadow_chunks_in_copy.sql",
         "509_observed_presenters.sql",
         "510_terms_attestation_gate.sql",
-        "511_graph_link_formats.sql",
+        "511_content_term_stats.sql",
+        "512_graph_link_formats.sql",
     ]
 
 

@@ -1615,7 +1615,7 @@ async def test_under_postgres_an_upload_record_written_while_the_users_step_runs
     counts none. The step runs once more, and the user uploads bytes no held document
     names: that record stays too, the census counts it, and the step run again erases
     the original and deletes the record. Every page is given the erasable originals its
-    step read, with the held namespace, and no held original."""
+    step read, with the held namespace and its derived shadow, and no held original."""
     pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
     from server.erasure.store import steps_pg
     from server.knowledge.store import blobs
@@ -1682,7 +1682,7 @@ async def test_under_postgres_an_upload_record_written_while_the_users_step_runs
 
     # The document of the user's that no hold keeps still names its original, erased by
     # the first run, so each read finds it erasable again.
-    assert [args[:2] + args[4:] for args in deleted] == [[org, user, [ns]]] * 3
+    assert [args[:2] + args[4:] for args in deleted] == [[org, user, [ns, shadow_of(ns)]]] * 3
     assert [sorted(args[3]) for args in deleted] == [
         [erased[2]],
         [erased[2]],

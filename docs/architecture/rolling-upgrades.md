@@ -23129,6 +23129,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      serve a decision's `review_kinds` and `proposed_revision`, which N-1 leaves out.
      N's `use_guidance` lists the reason `people_unconfirmed`, which N-1 never lists: a
      client that lists reasons reads one more value from N, as rule 362 says of its three.
+     N also lists `discussion_unconfirmed` on a document decision no person confirmed,
+     where N-1 lists it on a meeting, chat, email or issue decision alone.
      **Rollback**: an accepted version and a decided proposal stay; N-1 serves the
      current version and lists only the meeting, chat, email and issue decisions no
      person confirmed.
@@ -25787,17 +25789,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1036. **A live call in a namespace the caller reads and the audience does not is skipped
       for the audience** (no migration; no wire field added or removed; nothing stored).
-      N's `live.query` answers such a call, an ad hoc one included, `skipped` with reason
-      `audience`, naming no source and reading no registration, and its coverage leg is
-      `skipped` with `audience`, which the SDK's `asker_note` reads as live evidence the
-      audience withheld; the broker's classify step reads a leg there the same way. N-1
-      answers the same call `not_found` with its close matches, as for an operation that
-      does not exist. While both builds serve, the same request reads either way by the
-      replica that answers; neither runs the call or serves a row of a namespace the
-      audience does not read, and both answer a namespace the caller cannot read
-      `not_found`. Nothing is stored, so a rollback needs no step.
-      `tests/unit/test_live_query_handler.py` and `tests/unit/test_live_reach.py` check
-      N's side; the mixed-version gate does not check this rule.
+      N's `live.query` answers such a call `skipped` with reason `audience`, naming no
+      source and reading no registration; an ad hoc call keeps its `generated` and
+      `statement_digest`, and a composite's live part there is skipped as well. Its
+      coverage leg is `skipped` with `audience`, which the SDK's `asker_note` reads as live
+      evidence the audience withheld; the broker's classify step reads a leg there the
+      same way. N-1 answers the same call or part `not_found`, a call with its close
+      matches, as for an operation that does not exist. While both builds serve, the same
+      request reads either way by the replica that answers; neither runs the call or
+      serves a row of a namespace the audience does not read, and both answer a namespace
+      the caller cannot read `not_found`. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py` and
+      `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 1037. **A bot's own read for an audience reads its working namespace through its label**
       (no migration; no wire field added or removed; no stored form). Under an audience
@@ -25867,59 +25871,117 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1040. **A namespace's graph link format** (`197_graph_writes_link_format.sql` under the
-     Postgres authority; one more key per namespace in `loom.graph_projections` under the
-     ClickHouse authority; `511_graph_link_formats.sql` under both): before its first key link or row
-     link into a namespace, N records the namespace's link format once, `LINK_FORMAT`
-     when it holds no key link or row link yet and `LEGACY` when it does
-     (`server/memory/app/graph_support.py`); a claim that fails fails the projection
-     before it writes a link, so a namespace with no format recorded holds no link N
-     wrote, and the projection's replay claims again. N's graph reads gated by rules 126 and
-     199 test a namespace at `LINK_FORMAT` against its rows before a `graph_relink`
-     sweep has gone past it. The premise is that no build writing a link without its
-     row's sort key serves beside N: keyed links come with rule 199's migration, which
-     no 1.4 build carries, and the first release after 1.4 is a full stop. N-1 never
-     reads the key or the column, writes keyed links, and reads a namespace as before
-     the sweep until the sweep has gone past it, as it did; a namespace N-1 wrote first
-     during a rollout holds links when N claims it, so it is `LEGACY` and waits for the
-     sweep. The KeeperMap key stores the format one up in `finished`, so the sweep of
-     stale projection slots, which deletes keys at 0, leaves it. No backup holds the
-     KeeperMap, and a switch of the memory authority copies no `loom.graph_writes` row,
-     so under both authorities the recorded format is also stored in
-     `loom.graph_link_formats` before a process's first link into a namespace, and a read that
-     finds no format recorded claims it again at the format stored there: after a
-     restore into an empty Keeper or a switch of the authority a namespace keeps its
-     format. That row is written by a quorum insert, one at a time
-     (`quorum_insert_settings`: a quorum of one on a table with one replica), unless a
-     sequential read finds it stored, and
-     both the graph read and the claim read it sequentially: a replica behind the one
-     that stored it answers with the row or refuses the read, which fails the graph read
-     or the projection, and never answers that no format is stored, which the next write
-     would record as `LEGACY` for good. An insert no majority acknowledged fails the
-     projection before its first link, and one refused while another namespace's is open
-     is sent again for three seconds first. That read and the claim's read of whether the
-     namespace holds a link are decision statements (`ch.decision_reads`,
-     `ch.decision_settings`). N's replay of a failed projection whose results name no
-     row, as a build before results named it recorded them, links its facts to the live
-     row its key holds and writes nothing when none holds it, so it leaves no fact
-     without a row link in a namespace at `LINK_FORMAT`; N-1's replay writes such a fact
-     with its key link alone, which N serves once a sweep has linked it. N reads a namespace with no format
-     recorded again at every graph read, so it follows the format another replica's
-     first write recorded. Under the Postgres
-     authority the claim inserts the namespace's `loom.graph_writes` row at generation
-     0 when it has none, which a walk reads as before the namespace's first write (a
-     snapshot reads no write time from a row at generation 0), and sets `link_format`
-     only where it is NULL. A format N does not know reads as
-     `LEGACY`. A rollback leaves the key, the table and the column: N-1 ignores them.
-     `tests/integration/test_graph_born_keyed.py` checks the reads, the race of two
-     first writes, a reader beside another replica's first write, a namespace whose
-     key is gone (a namespace with no Postgres format, a replica behind the stored
-     format and a refused quorum insert are checked in
-     `tests/unit/test_graph_projections_layouts.py`, and two real replicas, one of which
-     cannot fetch the format, in `tests/integration/test_graph_link_format_replicas.py`) and that a relink pass finds nothing to link or key in a namespace N
-     recorded at `LINK_FORMAT`, `tests/unit/test_graph_projections_layouts.py` each
-     authority's statements, and `tests/unit/test_graph_relink_plan.py` the gate and the
-     claim; the mixed-version gate does not check this rule.
+1040. **`memory.ask` fences each text a writer chose that its prompts quote, and its
+      synthesis prompt says where a block ends** (no migration; no wire field added or
+      removed; no stored row changes shape). In the synthesis prompt N fences each
+      knowledge passage under its `[knowledge:<source>#<chunk>]` head, with the first
+      200 characters of its title or section on the first line inside the fence, and
+      prints the source address by the fence's label rule; N-1 prints the passage, its
+      title and its address as stored on one line. The block's bound
+      (`LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS`) counts each passage with its markers
+      on N, so over the same hits N's block can hold fewer passages than N-1's, and the
+      read receipt names the passages the block held. N leaves out a passage that with
+      its markers is larger than the bound and keeps the passages ranked after it that
+      fit; N-1 drops such a passage and every passage ranked after it, so one at the top
+      empties its block. An answer that cites a passage whose address the rule rewrites
+      cites the printed form on N; neither build reads a passage citation back. N fences
+      every turn the deep pass opens and every dated turn, whatever class its row
+      stores, where N-1 fences only a turn copied from outside Loom, so the answer's
+      `deep_chars`, the length of the deep pass's block, counts the markers of every
+      turn on N and those of a copied turn alone on N-1. The deep pass's total bound
+      (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS`) and its bound on one memory's turns
+      (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS_PER_MEMORY`) count each turn on N as the
+      block holds it, with its date, keys, role and markers, so N's block stays inside
+      the total bound and over the same turns holds fewer characters of them than N-1's,
+      whose bounds count the turns' text alone. The prompt that selects the memories the
+      deep pass opens fences every candidate's excerpt on N, whatever class its row
+      names, and its instructions always say what the markers mean; N-1 fences the
+      excerpt of a candidate copied from outside Loom and says what the markers mean
+      only then. N fences the content of each working-memory block of the run an ask
+      names, under the block's key printed by the label rule, and counts the blocks'
+      bound over their content; N-1 prints the key and the content as stored and cuts
+      the joined text at the bound. In the instructions N quotes the list of amount
+      candidates and a premise check's premise and correction each in a `data` block,
+      and says once, after the last of those blocks, what those markers mean, and the
+      attribution note under the question prints the name of a speaker read from a row's
+      tag by the label rule, cut at 40 characters; N-1 prints each as it is. N adds the
+      note on authoritative pull request rows only for a row the code leg read; N-1 adds
+      it for a memory whose key starts `code_pr:` or `gh_item:` too. After the sentence
+      that says what the memory markers mean, the synthesis prompt, the one prompt of
+      `memory.ask` that holds blocks under more than one code, adds on N a sentence that
+      says where a block ends (`prompt_fence.BLOCK_END_NOTE`); the consistency check,
+      the premise check and the selector of the deep pass, whose blocks share one code,
+      add none. So while both builds serve, the same ask sends one of two synthesis
+      prompts and one of two selector prompts, by the replica that serves it. The
+      response cache (`loom.llm_response_cache`) is keyed by the whole prompt, so a
+      prompt that differs between the builds is cached once by each, and neither build
+      is served the other's reply. An answer stored for reuse keeps the text of the
+      build that stored it. Nothing else is stored, so a rollback needs no step.
+      `tests/unit/test_prompt_fence.py`, `tests/unit/test_ask_knowledge_plane.py`,
+      `tests/unit/test_ask_context_blocks.py`,
+      `tests/unit/test_memory_ask_deep_evidence.py`,
+      `tests/unit/test_ask_when_evidence.py`,
+      `tests/unit/test_ask_holds_out_external_turns.py`,
+      `tests/unit/test_ask_run_scratchpad.py`,
+      `tests/unit/test_working_memory_labels.py`,
+      `tests/unit/test_superlative_candidates.py`,
+      `tests/unit/test_ask_premise_check.py`, `tests/unit/test_ask_attribution.py` and
+      `tests/unit/test_pr_record_note.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1041. **A namespace's graph link format** (`197_graph_writes_link_format.sql` under the
+      Postgres authority; one more key per namespace in `loom.graph_projections` under the
+      ClickHouse authority; `512_graph_link_formats.sql` under both): before its first key link or row
+      link into a namespace, N records the namespace's link format once, `LINK_FORMAT`
+      when it holds no key link or row link yet and `LEGACY` when it does
+      (`server/memory/app/graph_support.py`); a claim that fails fails the projection
+      before it writes a link, so a namespace with no format recorded holds no link N
+      wrote, and the projection's replay claims again. N's graph reads gated by rules 126 and
+      199 test a namespace at `LINK_FORMAT` against its rows before a `graph_relink`
+      sweep has gone past it. The premise is that no build writing a link without its
+      row's sort key serves beside N: keyed links come with rule 199's migration, which
+      no 1.4 build carries, and the first release after 1.4 is a full stop. N-1 never
+      reads the key or the column, writes keyed links, and reads a namespace as before
+      the sweep until the sweep has gone past it, as it did; a namespace N-1 wrote first
+      during a rollout holds links when N claims it, so it is `LEGACY` and waits for the
+      sweep. The KeeperMap key stores the format one up in `finished`, so the sweep of
+      stale projection slots, which deletes keys at 0, leaves it. No backup holds the
+      KeeperMap, and a switch of the memory authority copies no `loom.graph_writes` row,
+      so under both authorities the recorded format is also stored in
+      `loom.graph_link_formats` before a process's first link into a namespace, and a read that
+      finds no format recorded claims it again at the format stored there: after a
+      restore into an empty Keeper or a switch of the authority a namespace keeps its
+      format. That row is written by a quorum insert, one at a time
+      (`quorum_insert_settings`: a quorum of one on a table with one replica), unless a
+      sequential read finds it stored, and
+      both the graph read and the claim read it sequentially: a replica behind the one
+      that stored it answers with the row or refuses the read, which fails the graph read
+      or the projection, and never answers that no format is stored, which the next write
+      would record as `LEGACY` for good. An insert no majority acknowledged fails the
+      projection before its first link, and one refused while another namespace's is open
+      is sent again for three seconds first. That read and the claim's read of whether the
+      namespace holds a link are decision statements (`ch.decision_reads`,
+      `ch.decision_settings`). N's replay of a failed projection whose results name no
+      row, as a build before results named it recorded them, links its facts to the live
+      row its key holds and writes nothing when none holds it, so it leaves no fact
+      without a row link in a namespace at `LINK_FORMAT`; N-1's replay writes such a fact
+      with its key link alone, which N serves once a sweep has linked it. N reads a namespace with no format
+      recorded again at every graph read, so it follows the format another replica's
+      first write recorded. Under the Postgres
+      authority the claim inserts the namespace's `loom.graph_writes` row at generation
+      0 when it has none, which a walk reads as before the namespace's first write (a
+      snapshot reads no write time from a row at generation 0), and sets `link_format`
+      only where it is NULL. A format N does not know reads as
+      `LEGACY`. A rollback leaves the key, the table and the column: N-1 ignores them.
+      `tests/integration/test_graph_born_keyed.py` checks the reads, the race of two
+      first writes, a reader beside another replica's first write, a namespace whose
+      key is gone (a namespace with no Postgres format, a replica behind the stored
+      format and a refused quorum insert are checked in
+      `tests/unit/test_graph_projections_layouts.py`, and two real replicas, one of which
+      cannot fetch the format, in `tests/integration/test_graph_link_format_replicas.py`) and that a relink pass finds nothing to link or key in a namespace N
+      recorded at `LINK_FORMAT`, `tests/unit/test_graph_projections_layouts.py` each
+      authority's statements, and `tests/unit/test_graph_relink_plan.py` the gate and the
+      claim; the mixed-version gate does not check this rule.
 
 ## What checks them
 
