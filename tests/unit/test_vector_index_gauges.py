@@ -4,9 +4,11 @@ process wrote, and every replica's document reads and cache misses."""
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from server.core.vectors.index.classes import SHARED_GRAPH_CLASSES
 from server.observability import otel_probes
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -343,3 +345,59 @@ def test_the_cold_and_timeout_gauges_export_each_replica_and_index() -> None:
         }
     finally:
         warm.reset()
+
+
+class _Parts:
+    """A probe client that answers the graph tables' active parts."""
+
+    def __init__(self, tables: list[tuple[str, int]]) -> None:
+        self.tables = tables
+        self.sent: list[tuple[str, dict[str, object]]] = []
+
+    def query(self, sql: str, parameters: dict[str, object] | None = None) -> SimpleNamespace:
+        self.sent.append((sql, dict(parameters or {})))
+        assert sql == otel_probes._VECTOR_PARTS_SQL
+        return SimpleNamespace(result_rows=self.tables)
+
+
+def test_the_parts_probe_exports_every_graph_table_and_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One series per graph table of every class, a table with no active part at 0, and
+    the part budget, from one statement: no other table's parts are read."""
+    client = _Parts([("chunk_vectors", 1_900), ("chunk_vectors_3", 12)])
+    monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
+
+    got = otel_probes._probe_vector_parts()
+
+    assert client.sent == [
+        (otel_probes._VECTOR_PARTS_SQL, {"tables": list(otel_probes._GRAPH_TABLES)})
+    ]
+    assert got["vector_parts"] == [
+        (1_900.0, {"table": "chunk_vectors"}),
+        (0.0, {"table": "chunk_vectors_2"}),
+        (12.0, {"table": "chunk_vectors_3"}),
+        (0.0, {"table": "chunk_vectors_4"}),
+        (0.0, {"table": "memory_vectors"}),
+        (0.0, {"table": "memory_chunk_vectors"}),
+        *((0.0, {"table": f"{cls}_hnsw"}) for cls in SHARED_GRAPH_CLASSES),
+    ]
+    assert got.keys() == {"vector_parts", "vector_part_budget"}
+    assert got["vector_part_budget"] == [(2_500.0, {})]
+
+
+def test_the_cache_probe_reads_every_document_graph_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The document reads count a read of any of the class's graph tables, named in
+    Loom's database as the query log names them."""
+    sent: list[Any] = []
+
+    class _Log(_QueryLog):
+        def query(self, sql: str, *_: object, **kw: Any) -> SimpleNamespace:
+            sent.append(kw.get("parameters"))
+            return super().query(sql)
+
+    _probe(monkeypatch, _Log(), "")
+    (params,) = sent
+    graphs = ["chunk_vectors", "chunk_vectors_2", "chunk_vectors_3", "chunk_vectors_4"]
+    assert params["graphs"] == [f"{otel_probes.database()}.{t}" for t in graphs]

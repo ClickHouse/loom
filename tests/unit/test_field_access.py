@@ -5,16 +5,27 @@ reads."""
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from server.auth import authz, field_access, gateway, reach, service_accounts, sharing
+from server.auth import (
+    authz,
+    delegation,
+    fail_closed,
+    field_access,
+    gateway,
+    reach,
+    service_accounts,
+    sharing,
+)
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache
-from server.core.field_classes import EVERY, Held
+from server.core.field_classes import EVERY, Declaration, Held, OrgClasses
 from server.core.principals import bot_of
+from server.knowledge.app import field_masking
 from server.operations.base import Role, grant_rank, rank_role
 from server.settings import settings
 from tests.unit.audience_forms import FORMS, gate_reach
@@ -633,6 +644,122 @@ async def test_a_party_whose_role_cannot_be_read_is_no_admin(
         assert await field_access.held(ORG, NS) == EVERY
         unread.add("u2")
         assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+def _account_row_unread(world: _World, monkeypatch: pytest.MonkeyPatch, account: str) -> None:
+    """The account row of `account` cannot be read: the read of the creator it inherits
+    from notes the failure and answers None, at the gate and for its classes."""
+
+    async def inheriting_creator(org: str, subject: str) -> str | None:
+        if subject != account:
+            return world.creators.get(subject)
+        fail_closed.note_unreadable()
+        return None
+
+    monkeypatch.setattr(service_accounts, "inheriting_creator", inheriting_creator)
+    monkeypatch.setattr(field_access, "inheriting_creator", inheriting_creator)
+
+
+def _request_of(
+    kind: str, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> tuple[AuthInfo, Callable[[], None]]:
+    """A request of `kind` that reads every class of `NS` through an admin by a grant that
+    lists `contact`, and the call that makes the read the kind names fail with a note."""
+
+    def admin(subject: str) -> None:
+        world.grant(subject, "contact", rank=grant_rank("admin"))
+
+    def own(subject: str) -> AuthInfo:
+        # A token whose claim does not decide the gate's admin check.
+        return principal(
+            "viewer",
+            org=ORG,
+            namespaces=("b",),
+            subject=subject,
+            service_account=subject.startswith("sa:"),
+        )
+
+    if kind in ("person", "own-grant"):
+        subject = "u1" if kind == "person" else "sa:ci"
+        admin(subject)
+        unread = _roles_read(world, monkeypatch, gate=True)
+        return own(subject), lambda: unread.add(subject)
+    if kind in ("inherits", "inherits-own-grant-unread"):
+        admin("u2")
+        world.creators["sa:ci"] = "u2"
+        unread = _roles_read(world, monkeypatch, gate=True)
+        if kind == "inherits":
+            return own("sa:ci"), lambda: _account_row_unread(world, monkeypatch, "sa:ci")
+        return own("sa:ci"), lambda: unread.add("sa:ci")
+    if kind == "delegated":
+
+        async def active(org: str, creator: str) -> bool:
+            return True
+
+        async def provisioned(auth: Any, org: str | None) -> None:
+            return None
+
+        admin("jdoe")
+        unread = _roles_read(world, monkeypatch, gate=True)
+        monkeypatch.setattr(delegation, "creator_account_active", active)
+        monkeypatch.setattr(authz, "_check_provisioning", provisioned)
+        auth = principal("admin", org=ORG, namespaces=(NS,), subject="sa:bot", creator="jdoe")
+        return auth, lambda: unread.add("jdoe")
+    # The gate admits the caller as admin; the read runs through or for another party.
+    world.admin = True
+    unread = _roles_read(world, monkeypatch)
+    if kind == "bot":
+        admin("sa:helper")
+        auth = principal("viewer", subject="sa:helper:triage")
+        world.bound = reach.for_token(auth, ORG)
+        return auth, lambda: unread.add("sa:helper")
+    if kind == "trusted-caller":
+        admin("gateway")
+        return _carried("u1", "gateway"), lambda: unread.add("gateway")
+    assert kind == "person-audience"
+    admin("u2")
+    world.bound = reach.Reach(ORG, person="u1", audience=reach.Audience("user", "u2", "user:u2"))
+    return principal("viewer", subject="u1", service_account=False), lambda: unread.add("u2")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "person",
+        "own-grant",
+        "inherits",
+        "inherits-own-grant-unread",
+        "delegated",
+        "bot",
+        "trusted-caller",
+        "person-audience",
+    ],
+)
+async def test_a_read_that_refuses_answers_unavailable_whichever_partys_role_could_not_be_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Each kind of request reads every class of the namespace through an admin by a grant
+    that lists `contact`, so a read that refuses a hidden class is served. Where the read
+    the kind names could not be, the request reads the classes the grant maps list, the
+    read that refuses answers 503 `field_classes_unavailable`, and the failed read is no
+    note of the request's."""
+
+    async def org_classes(org: str) -> OrgClasses:
+        return OrgClasses.build(
+            [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
+        )
+
+    monkeypatch.setattr(field_masking, "org_classes", org_classes)
+    auth, fail = _request_of(kind, world, monkeypatch)
+    listed = frozenset() if kind == "inherits" else frozenset({"contact"})
+    with acting_as(auth):
+        assert await field_access.held(ORG, NS) == EVERY
+        await field_masking.refuse_hidden(ORG, [NS], "knowledge.inspect")
+        fail()
+        with pytest.raises(field_masking.FieldClassesUnavailable):
+            await field_masking.refuse_hidden(ORG, [NS], "knowledge.inspect")
+        assert not fail_closed.unreadable()
+        assert await field_access.held(ORG, NS) == Held(False, listed)
 
 
 async def test_a_party_whose_role_cannot_be_read_on_a_collection_refuses_the_read(

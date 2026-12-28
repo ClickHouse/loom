@@ -125,6 +125,35 @@ async def test_heads_for_identity_narrows_each_named_axis(fake: _PG) -> None:
 
 
 @pytest.mark.asyncio
+async def test_heads_for_identity_read_the_readers_own_heads_of_a_set_a_limit_refuses(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`memory.bulk_get`'s heads of a shadow set a collection limit refuses the reader
+    (`LabelScope.own_only`) are read on the rows the reader wrote: the set is bound once,
+    beside the reader as the head's writer, so another writer's head of it is not read, as
+    on ClickHouse. Fails when the statement names no writer column, which reads none."""
+    from server.core import label_scope
+
+    shadow = "n~derived"
+    scope = LabelScope(
+        targets=("n",), org="o", own_only={shadow: frozenset({13})}, own_actor="sa:x"
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await pg_memory.heads_for_identity(("o", "n", "a", "u", "s"), ["k"], scope=WHOLE_NAMESPACE)
+    sql, args = fake.only()
+    assert args.count([13]) == 1
+    name, sets, writer = (f"${args.index(value) + 1}" for value in (shadow, [13], "sa:x"))
+    assert (
+        f"(namespace = {name}::text AND (row->>'label_set_id')::numeric = ANY({sets}::numeric[])"
+        f" AND row->>'actor' = {writer}::text)"
+    ) in sql
+
+
+@pytest.mark.asyncio
 async def test_heads_for_identity_reads_nothing_for_unstorable_text(fake: _PG) -> None:
     assert (
         await pg_memory.heads_for_identity(("o", "n", "a", "u", "s"), [NUL], scope=OWN_USER) == {}
@@ -151,6 +180,21 @@ async def test_a_first_page_of_live_heads_reads_the_whole_namespace(fake: _PG) -
     await pg_memory.live_heads_in("o", "n")
     sql, args = fake.only()
     assert args == ("o", "n", 1000) and "user_id =" not in sql and ") >" not in sql
+
+
+@pytest.mark.asyncio
+async def test_the_kept_heads_of_a_shadow_are_one_count(fake: _PG) -> None:
+    """Fails when the count reads a head that is gone, or one whose entry only starts as a
+    person's or only ends as a kept one: `reads.kept_row_count` counts neither."""
+    fake.rows = [{"count": 2}]
+    assert await pg_memory.kept_head_count("o", "n~derived") == 2
+    sql, args = fake.only()
+    assert args == ("o", "n~derived", "user:", "#kept", len("#kept"))
+    assert "tombstoned_at' IS NULL" in sql
+    assert "starts_with(e.entry, $3) AND right(e.entry, $5) = $4" in sql
+    fake.calls.clear()
+    assert await pg_memory.kept_head_count(NUL, "n~derived") == 0
+    assert fake.calls == []
 
 
 @pytest.mark.asyncio
@@ -595,6 +639,34 @@ async def test_live_heads_reads_only_real_ids_and_storable_names(fake: _PG) -> N
     # The scope filters the heads itself, so none carries its label columns.
     assert "WHERE org = $1 AND (namespace = ANY($3::text[])) AND memory_id" in sql
     assert pg_memory._LABEL_FIELDS not in sql
+
+
+@pytest.mark.asyncio
+async def test_live_heads_read_the_readers_own_heads_of_a_set_a_limit_refuses(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow set whose items' lists admit the reader and a collection limit refuses is
+    read on the reader's own rows (`LabelScope.own_only`): the statement binds the reader
+    as its heads' writer, and its heads are answered as read, as on ClickHouse
+    (`test_namespaces_of_id`)."""
+    from server.core import label_scope
+    from server.memory.store import IdHead
+
+    shadow, mid = "n~derived", uuid.uuid4()
+    scope = LabelScope(
+        targets=("n",), org="o", own_only={shadow: frozenset({13})}, own_actor="sa:x"
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    fake.rows = [_id_head(shadow, mid, label_set_id=13)]
+    heads = await reads.live_heads("o", [str(mid)], ["n"], strong=False)
+    assert heads == [IdHead(shadow, str(mid), None, "active", False, label_set_id=13)]
+    sql, args = fake.only()
+    assert [13] in args and "sa:x" in args and "row->>'actor' = $" in sql
 
 
 @pytest.mark.asyncio

@@ -25,6 +25,10 @@ CARRIER_OPS = sorted(
     if (op.stores_content or op.stores_lines) and op.name not in PER_ITEM_EXEMPT
 )
 
+# Ops that store no new content but take the option to share a kept row they revise,
+# answering the shared row's parts.
+SHARE_OPS: tuple[str, ...] = ("memory.update_by_id",)
+
 # The answer of each multi-row carrier: the list field whose rows carry the outcome.
 ROW_LISTS: dict[str, str] = {
     "knowledge.bulk_add": "written",
@@ -53,6 +57,8 @@ def test_the_carrier_set_is_every_op_that_stores_content_or_a_line() -> None:
         "memory.import",
         "memory.pin",
         "memory.set",
+        "question.answer",
+        "question.ask",
         "run.complete",
         "run.intent",
         "run.progress",
@@ -114,9 +120,18 @@ def test_the_option_is_proven_by_ignored_args_alone() -> None:
     for name, fields in APPLIED_FIELDS.items():
         if "per_item_outcome" in fields:
             assert fields["per_item_outcome"] == "", name
-            assert name in CARRIER_OPS
+            assert name in CARRIER_OPS or name in SHARE_OPS
         assert "entries[].per_item_outcome" not in fields
     applied_fields()
+
+
+@pytest.mark.parametrize("name", SHARE_OPS)
+def test_a_share_op_takes_the_option_and_answers_the_row(name: str) -> None:
+    op = OPERATIONS_BY_NAME[name]
+    assert not op.stores_content
+    assert "per_item_outcome" in op.input_model.model_fields
+    assert issubclass(op.output_model, PerItemRow)
+    assert APPLIED_FIELDS[name]["per_item_outcome"] == ""
 
 
 def test_an_op_that_stores_content_without_the_carriers_fails() -> None:

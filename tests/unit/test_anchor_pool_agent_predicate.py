@@ -105,6 +105,8 @@ def test_anchor_pool_where_is_unchanged_for_a_cross_agent_request() -> None:
             "e.status IN ('active', 'conflicted')",
             "(e.expires_at IS NULL OR e.expires_at > now())",
             "(e.valid_to IS NULL OR e.valid_to > now())",
+            "e.scope = {scope:String}",
+            "e.memory_type NOT IN {non_searchable:Array(String)}",
         ]
 
 

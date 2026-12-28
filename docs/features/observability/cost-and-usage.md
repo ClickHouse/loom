@@ -252,10 +252,10 @@ What the measures leave out:
   row. Storage apportions each part's own bytes by its rows over fewer tables, so the two
   differ for the same org.
 - **Compute** counts statements tagged `<op> <request id>`: requests, a registered
-  source's sync turn (`worker.<name>.turn st_<id>`), and its mining leg
-  (`worker.knowledge_source_sync st_<id>`) and `loom rechunk --source` run
-  (`cli.rechunk st_<id>`) once a document of it spent. A mining leg or rechunk run that
-  spent nothing, a removed source's retirement, other worker passes, private work (whose
+  source's sync turn (`worker.<name>.turn st_<id>`), and its decision mining
+  (`worker.decision_mining st_<id>`) and `loom rechunk --source` run
+  (`cli.rechunk st_<id>`) once a document of it spent. Decision mining or a rechunk run
+  that spent nothing, a removed source's retirement, other worker passes, private work (whose
   statements carry an empty `log_comment`) and statements already rotated out of
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
   reused for calls of the same operation in the org counts the statements of all of them
@@ -605,7 +605,7 @@ a file's, its path in the checkout, and with a failed command's, its program and
 A row without a key declared none. The cause can name a file, so it goes to no span and no
 metric, and the row of a call in a restricted namespace, under no org or namespace, or to
 an op that retains no payload keeps the trigger without it. The erasure of a user or a
-speaker writes `<erased>` over the cause on the ledger rows it scrubs. A
+speaker writes `<erased>` over the cause on the person's ledger rows. A
 [marked](../../architecture/document-sources.md) request's row keeps none of the three.
 `empty_packs` counts the packs that rendered no section; a `memory.for_file` row records no
 such count.

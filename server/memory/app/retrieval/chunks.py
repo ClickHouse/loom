@@ -5,6 +5,7 @@ and the rank score of one chunk hit.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from collections.abc import Sequence
@@ -13,15 +14,24 @@ from typing import Any, NamedTuple
 from server.core import pg, request_work
 from server.core.datetimes import to_naive_utc_second
 from server.core.tag_sql import excluded_where, required_where
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, RECENT_USE_S, TtlCache
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.retrieval.memory_vector_leg import ChunkPlan, chunk_candidates
+from server.memory.app.retrieval.pool import SetRowsAhead
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain.fact_scope import SAME_REPOSITORY_SQL
 from server.memory.domain.passage_trim import trim_chunk_excerpt
 from server.memory.domain.provenance import chunk_class
 from server.memory.domain.record_kinds import private_where
 from server.memory.domain.search_parsing import _iso_date
-from server.memory.domain.search_sql import hard_tag_filter, names_key_sql, names_sql, read_bounds
+from server.memory.domain.search_sql import (
+    CHUNKS,
+    EMBEDDINGS,
+    hard_tag_filter,
+    names_key_sql,
+    names_sql,
+    read_bounds,
+)
 from server.memory.domain.search_types import (
     SearchHit,
     SearchQuery,
@@ -46,10 +56,10 @@ log = logging.getLogger("server.memory.app.retrieval")
 _ENTITY_RANK_BOOSTS = [0.40, 0.25, 0.15, 0.08, 0.04]
 
 
-def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = False) -> str:
+def _chunk_candidates_sql(limit: int, agent_pred: str) -> str:
     """Stage 1 of the chunk leg: the one query shape the codes-first read
     serves — a bare `ORDER BY cosineDistance LIMIT` over the table with no
-    FINAL and no JOIN — returning only the chunk identity, its parent key and
+    FINAL and no JOIN — returning only the chunk identity, its writer, its parent key and
     its distance. `agent_pred` carries the whole namespace condition
     (`_chunk_identity_pred`), not the names alone, so a chunk the condition hides takes no
     candidate place; stage 2 re-reads each candidate under FINAL with it, so a version
@@ -61,14 +71,16 @@ def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = Fa
     `max_threads` pin: on a no-FINAL scan the threads follow the marks
     and a pin of 4 cost 40% (106 -> 150-183 ms). The parent
     key rides along (lazily materialised for the LIMIT rows only) so stage 2
-    can key its parent-date read instead of merging the namespace. With `with_writer`
-    (under Postgres) the chunk's agent and user ride along too: the parent's head is
+    can key its parent-date read instead of merging the namespace. The chunk's agent and
+    user ride along too: the rows behind the set chunks among the candidates are read by
+    writer beside stage 2 (`pool.SetRowsAhead`), and under Postgres the parent's head is
     read by the whole identity (`_ParentHeads`).
     """
-    writer = "c.agent AS agent, c.user_id AS user_id, " if with_writer else ""
     return f"""
         SELECT
-            {writer}c.session_id AS session_id,
+            c.agent AS agent,
+            c.user_id AS user_id,
+            c.session_id AS session_id,
             c.chunk_index AS chunk_index,
             c.parent_memory_key AS parent_memory_key,
             cosineDistance(c.embedding, {{q:Array(Float32)}}) AS distance
@@ -84,7 +96,7 @@ def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = Fa
     """
 
 
-def _chunk_graph_sql(agent_pred: str, *, with_writer: bool = False) -> str:
+def _chunk_graph_sql(agent_pred: str) -> str:
     """Stage 1 over the chunk rows a graph proposed (`memory_vector_leg.chunk_candidates`):
     the scan's rows, terms and order (`_chunk_candidates_sql`), keyed to the proposed
     rows' keys (`{g_sess}`, `{g_idx}`, `{g_sha}`), each ranked by the distance the graph
@@ -92,10 +104,11 @@ def _chunk_graph_sql(agent_pred: str, *, with_writer: bool = False) -> str:
     since its index row was written has a new key, so the old row's distance names no
     live row. It reads no vector. `agent_pred` names those chunks (`_GRAPH_CHUNKS`) to
     the reads of their parents."""
-    writer = "c.agent AS agent, c.user_id AS user_id, " if with_writer else ""
     return f"""
         SELECT
-            {writer}c.session_id AS session_id,
+            c.agent AS agent,
+            c.user_id AS user_id,
+            c.session_id AS session_id,
             c.chunk_index AS chunk_index,
             c.parent_memory_key AS parent_memory_key,
             transform(concat(toString(c.session_id), '\\x1f', toString(c.chunk_index),
@@ -116,17 +129,21 @@ def _chunk_graph_sql(agent_pred: str, *, with_writer: bool = False) -> str:
 
 
 class _ParentTerms(NamedTuple):
-    """The terms of a read of the chunks' parents in `loom.memory` (`_chunk_parent_state`)."""
+    """The terms of a read of the chunks' parents (`_chunk_parent_state`)."""
 
     names: list[str]  # the org and the namespace names, which a read of the chunks takes too
     identity: list[str]  # `names`, and the agent of a private, agent-bound read
-    state: list[str]  # what a parent the read serves holds
+    state: list[str]  # what a parent the read serves holds, over `loom.memory`
+    # The same over `loom.memory_embeddings`, whose namespace condition finds the reader's
+    # own rows by their memory row, since the table names no writer (`names_sql`).
+    embedded: list[str]
 
 
 def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> _ParentTerms:
     """Share the fact leg's status rules without depending on a vector projection. The
     identity names the namespace (`names_key_sql`); a row the read's label scope leaves
-    out is one the read would not serve, so the namespace condition is a state term."""
+    out is one the read would not serve, so the namespace condition is a state term,
+    rendered for each table that reads it."""
     from server.memory.domain.temporal_sql import served_status_sql
 
     names = ["org = {org:String}", names_key_sql(q, params, alias="")]
@@ -134,16 +151,20 @@ def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> _ParentTerms:
     if q.scope == "private" and q.agent not in ("*", "-"):
         identity.append("agent = {agent:String}")
         params["agent"] = q.agent
-    state = [
+    served = [
         "tombstoned_at IS NULL",
         served_status_sql(
             include_duplicates=q.include_duplicates,
             include_superseded=q.include_superseded,
             include_proposed=q.include_proposed,
         ),
-        names_sql(q, params, alias=""),
     ]
-    return _ParentTerms(names, identity, state)
+    return _ParentTerms(
+        names,
+        identity,
+        [*served, names_sql(q, params, alias="", table="loom.memory")],
+        [*served, names_sql(q, params, alias="", table=EMBEDDINGS)],
+    )
 
 
 # The chunks a graph proposed to stage 1, as `_chunk_parent_pred` takes them.
@@ -197,7 +218,7 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     if chunks:
         named.append(f"memory_key IN (SELECT parent_memory_key {_named_chunks(terms, chunks)})")
 
-    def parents(kept: str, state: Sequence[str] = terms.state) -> str:
+    def parents(kept: str, state: Sequence[str] = terms.embedded) -> str:
         rows = " AND ".join([*reached, *state, *named])
         return f"(SELECT memory_key FROM loom.memory_embeddings FINAL WHERE {rows} {kept})"
 
@@ -217,7 +238,7 @@ def _chunk_parent_pred(q: SearchQuery, params: dict[str, Any], chunks: str = "")
     if asked:
         # Whatever a note's status: the chunks of one replaced or on trial are in the table
         # too. One served row the read does ask for keeps its key's chunks, as above.
-        served = " AND ".join([*asked, *terms.state])
+        served = " AND ".join([*asked, *terms.embedded])
         notes = parents(
             f"GROUP BY memory_key HAVING NOT (min({asked[0]}) OR max({served}))", state=()
         )
@@ -296,7 +317,7 @@ def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str) -> str:
                        AS parent_unattested_external
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
-              AND {names_sql(q, params, alias="")}
+              AND {names_sql(q, params, alias="", table=EMBEDDINGS)}
               AND tombstoned_at IS NULL
               AND {keys}
             GROUP BY memory_key
@@ -738,7 +759,7 @@ async def _stage_one(
     while True:
         rows = await _chunk_query(
             ch,
-            _chunk_candidates_sql(limit, pred, with_writer=True),
+            _chunk_candidates_sql(limit, pred),
             {**params, "chunk_limit": limit},
         )
         try:
@@ -777,7 +798,7 @@ async def _graph_stage_one(
         "g_ident": [f"{s}\x1f{i}\x1f{sha}" for s, i, sha, _d in chunks],
         "g_dist": list(distances),
     }
-    rows = await _chunk_query(ch, _chunk_graph_sql(pred, with_writer=heads is not None), keyed)
+    rows = await _chunk_query(ch, _chunk_graph_sql(pred), keyed)
     if heads is not None:
         try:
             rows = await heads.keep(rows)
@@ -813,7 +834,7 @@ def _chunk_identity_pred(q: SearchQuery, params: dict[str, Any]) -> str:
     the caller's session pick) holds here as on the fact leg; session_id
     leads the chunk table's sort key after the namespace, so it also prunes
     the scan."""
-    terms = [f"AND {names_sql(q, params, alias='c')}"]
+    terms = [f"AND {names_sql(q, params, alias='c', table=CHUNKS)}"]
     if q.scope == "private" and q.agent not in ("*", "-"):
         terms.append("AND c.agent = {agent:String}")
         params["agent"] = q.agent
@@ -843,7 +864,7 @@ def _chunk_overlap_join(q: SearchQuery, chunk_params: dict[str, Any]) -> tuple[s
                            AS entity_overlap_count
                 FROM loom.memory_embeddings FINAL
                 WHERE org = {{org:String}}
-                  AND {names_sql(q, chunk_params, alias="")}
+                  AND {names_sql(q, chunk_params, alias="", table=EMBEDDINGS)}
                   AND tombstoned_at IS NULL
             ) AS eo ON eo.memory_key = c.parent_memory_key
         """
@@ -1036,6 +1057,7 @@ async def _search_memory_chunks(
     ch: _CHClient,
     q: SearchQuery,
     parent_params: dict[str, Any],
+    ahead: SetRowsAhead | None = None,
 ) -> list[SearchHit]:
     """Cosine + rank-decayed entity-overlap boost + neighbor expansion.
 
@@ -1048,7 +1070,8 @@ async def _search_memory_chunks(
          so multi-chunk passages stay together, re-ranked by token density.
 
     Returns hits with memory_key prefix 'chunk:{session}:{idx}'. Empty on
-    empty table, or on a CH error that outlives the fresh-part retry.
+    empty table, or on a CH error that outlives the fresh-part retry. With `ahead`, the
+    rows behind the set chunks among the stage 1 candidates are read beside stage 2.
     """
     chunk_params = {
         "q": parent_params["q"],
@@ -1108,6 +1131,8 @@ async def _search_memory_chunks(
     ]
     if not candidates:
         return []
+    if ahead is not None:
+        ahead.start(ch, q, candidates)
     chunk_params["cand_sess"] = [str(r["session_id"]) for r in candidates]
     chunk_params["cand_idx"] = [int(r["chunk_index"]) for r in candidates]
     # Stage 2 never touches `c.embedding` for a candidate. Stage 1 already
@@ -1194,11 +1219,11 @@ async def _search_memory_chunks(
     # Neighbor expansion: for the top-3 anchors, fetch ±1 chunk_index
     # neighbors from the same session, ranked below their anchor.
     if not primary_hits or not q_tokens:
-        return _served(primary_hits, rows, int(q.top_k))
+        return _served(q.org, primary_hits, rows, int(q.top_k))
 
     anchor_keys = _chunk_anchor_keys(rows)
     if not anchor_keys:
-        return _served(primary_hits, rows, int(q.top_k))
+        return _served(q.org, primary_hits, rows, int(q.top_k))
     neighbor_rows = await _chunk_anchor_windows(
         ch,
         anchor_keys,
@@ -1217,10 +1242,27 @@ async def _search_memory_chunks(
         primary_hits.append(_chunk_neighbor_hit(r, q, q_tokens))
 
     primary_hits.sort(key=hit_sort_key)
-    return _served(primary_hits, [*rows, *neighbor_rows], int(q.top_k) * 3)
+    return _served(q.org, primary_hits, [*rows, *neighbor_rows], int(q.top_k) * 3)
 
 
-def _served(hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[SearchHit]:
+# (org, sha256 of a chunk text) -> `reads_high` of the text. The check reads only the text,
+# so a verdict holds for good, and searches serve the same chunks again and again. Keyed by
+# org too, so a search's speed tells nothing of another org's chunks.
+_CHUNK_VERDICTS: TtlCache[tuple[str, bytes], bool] = TtlCache(
+    ENTRY_LIFE_MAX_S, name="memory.chunk_reads_high", maxsize=16_384, fresh_s=RECENT_USE_S
+)
+
+
+def _chunk_reads_high(org: str, text: str) -> bool:
+    key = (org, hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest())
+    high = _CHUNK_VERDICTS.get(key)
+    if high is None:
+        high = reads_high(text)
+        _CHUNK_VERDICTS.put(key, high)
+    return high
+
+
+def _served(org: str, hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[SearchHit]:
     """The first `n` hits whose chunk text does not read as high. A chunk written
     as one has no vector and never gets here; this holds back one an earlier build embedded.
     Every embedded version of a key the read returned is checked: a hit is held back when
@@ -1234,7 +1276,7 @@ def _served(hits: list[SearchHit], rows: list[dict[str, Any]], n: int) -> list[S
     for hit in hits:
         if len(served) >= n:
             break
-        if not any(reads_high(text) for text in versions[hit.memory_key]):
+        if not any(_chunk_reads_high(org, text) for text in versions[hit.memory_key]):
             served.append(hit)
             label = hit.label
             request_work.note_served_row(

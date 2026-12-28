@@ -42,6 +42,9 @@ PLACEHOLDER_COLUMNS: dict[str, tuple[str, ...]] = {
     # A write copies only chunk rows that carry a vector; the rule keeps it that way
     # on the coded column.
     "loom.chunk_ivf": ("embedding",),
+    # The memory copies take only rows that carry a vector, as `loom.chunk_ivf` does.
+    "loom.memory_ivf": ("embedding",),
+    "loom.memory_chunk_ivf": ("embedding",),
     "loom.entity_summaries": ("summary_embedding",),
     # code_answers writes a stub row with an empty question_embedding
     # (code_repo defaults), and an importer fills categories from a foreign
@@ -94,6 +97,16 @@ PAD_WHEN_CODED: frozenset[str] = frozenset({"loom.chunks"})
 # `loom.chunks` whose vector is in its copy row. A plain column stores its size alone; a
 # coded one refuses it.
 EMPTY_VECTOR_SQL: Final = "CAST([] AS Array(BFloat16))"
+
+
+def no_vector_sql(coded_width: int | None) -> str:
+    """What a statement writes for a vector a row stores elsewhere: `EMPTY_VECTOR_SQL` in a
+    plain column (`coded_width` None), and in a coded one, which refuses it, the zeros of
+    the column's width, the placeholder an insert pads an empty vector to there
+    (`pad_rows`)."""
+    if coded_width is None:
+        return EMPTY_VECTOR_SQL
+    return f"CAST(arrayWithConstant({int(coded_width)}, toBFloat16(0)) AS Array(BFloat16))"
 
 
 def placeholder_width(table: str, column: str) -> int:

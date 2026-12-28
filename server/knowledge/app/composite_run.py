@@ -49,6 +49,8 @@ from server.core.read_envelope import (
 from server.identity.app import policy_gate
 from server.identity.app.restricted_access import note_restricted_access
 from server.identity.domain import read_scope
+from server.knowledge.app import catalog_admin
+from server.knowledge.domain import catalog_card
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
 from server.live.api.models import (
@@ -125,6 +127,8 @@ class PartRun:
     # Never on the wire: by select, None for a column the result does not have.
     outputs: Mapping[str, list[Any] | None] = field(default_factory=dict)
     receipts: read_receipts.PartScope | None = None
+    # Never on the wire: the items its result holds; None for a part that answered nothing.
+    hits: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,7 +225,8 @@ async def run_call(
         }
         return _refused(row, "param_invalid", rewrite)
     try:
-        args = dom.bind_params(decl, call.params)
+        # A default the card leaves out is not sent to the parts or answered in `params`.
+        args = dom.bind_params(served(decl), call.params)
     except ValidationError as e:
         rewrite = {k: e.extra.get(k) for k in ("param", "schema", "value")} | {"text": e.message}
         return _refused(row, "param_invalid", rewrite)
@@ -251,12 +256,26 @@ async def run_call(
         digest=row.digest,
         status=dom.call_status([(w.status, w.reason) for w in wires]),
         params=args,
-        coverage=_coverage(wires),
+        coverage=_coverage(runs),
         receipt=dom.call_receipt(namespace, row.name, row.digest, args, [w.receipt for w in wires]),
         parts=runs,
         elapsed_ms=request_work.ms_since(began),
         upstream_calls=sum(_upstream_calls(w) for w in wires),
     )
+
+
+def served(decl: dom.Declaration) -> dom.Declaration:
+    """The declaration as its card serves it: each text a refusing finding holds now left
+    out, as a source card leaves out such a text (`catalog_admin.summary_for`)."""
+    names, said = catalog_admin.registry_names(), catalog_admin.phrases()
+    caught = [
+        at
+        for at, text, most in dom.card_texts(decl)
+        if catalog_card.caught_at_read(
+            text, field=at, max_chars=most, registry_names=names, phrases=said
+        )
+    ]
+    return dom.without_texts(decl, caught) if caught else decl
 
 
 def _refused(row: store.CompositeRow, reason: str, rewrite: dict[str, Any]) -> CompositeCall:
@@ -306,9 +325,10 @@ def fit_entry(entry: LiveCallResult, budget: ReplyBudget) -> LiveCallResult:
     cover what it is over. An entry still over `budget` with every result left out is
     refused `reply_budget_too_small`, as a call whose first row does not fit is, with the
     `reply_chars` that serves it sent alone (`query.alone_chars`): the entry is measured
-    with every time it names at its widest, since the call sent again takes its own. No
-    budget, or an entry that fits, is returned as it is. `live.query` places the entry in
-    its reply as it comes and never cuts it."""
+    with every time it names at its widest, since the call sent again takes its own. The
+    refusal keeps the entry's `stats`: its parts ran. No budget, or an entry that fits, is
+    returned as it is. `live.query` places the entry in its reply as it comes and never
+    cuts it."""
     if budget.chars is None or not entry.parts:
         return entry
     over = _measure(entry, budget) - budget.chars
@@ -339,6 +359,7 @@ def fit_entry(entry: LiveCallResult, budget: ReplyBudget) -> LiveCallResult:
         reason="reply_budget_too_small",
         rewrite=rewrite,
         composite=composite,
+        stats=entry.stats,
     )
 
 
@@ -378,7 +399,7 @@ async def _part(ctx: _CallRun, part: dom.Part, done: Mapping[str, PartRun]) -> P
     timer = asyncio.timeout(_left_s(ctx.deadline))
     try:
         async with timer:
-            return await _run_part(ctx, part, done)
+            return await _run_part(ctx, part, done, began)
     except TimeoutError:
         if timer.expired():
             return _failed(part, "cut_off", "deadline", began)
@@ -389,10 +410,11 @@ async def _part(ctx: _CallRun, part: dom.Part, done: Mapping[str, PartRun]) -> P
         return _failed(part, "unavailable", "internal_error", began)
 
 
-async def _run_part(ctx: _CallRun, part: dom.Part, done: Mapping[str, PartRun]) -> PartRun:
+async def _run_part(
+    ctx: _CallRun, part: dom.Part, done: Mapping[str, PartRun], began: float
+) -> PartRun:
     from server.operations.registry import OPERATIONS_BY_NAME  # the registry imports this module
 
-    began = time.perf_counter()
     sources = dom.part_sources(part)
     if unrun := dom.unrun_reason([(done[s].wire.status, done[s].wire.reason) for s in sources]):
         return _skipped(part, unrun)
@@ -510,7 +532,7 @@ def _returned(
         result=result,
     )
     outputs = {sel: dom.selected(part.kind, sel, result) for sel in dom.selects_of(decl, part.id)}
-    return PartRun(wire, outputs, receipts)
+    return PartRun(wire, outputs, receipts, hits)
 
 
 def _leg_coverage(
@@ -577,22 +599,20 @@ def _missing(part: dom.Part) -> PartRun:
     )
 
 
-def _coverage(wires: list[CompositePart]) -> Coverage:
+def _coverage(runs: list[PartRun]) -> Coverage:
     """The call's coverage: one leg `part:<id>` per part, in its status, with its hits and
     its time, 0 for a part that did not run, so which legs name a time never turns on how
     fast the parts ran (`fit_entry` measures them at their widest)."""
-    legs: list[LegCoverage] = []
-    for w in wires:
-        hits = None if w.result is None else dom.result_count(w.kind, w.result)
-        legs.append(
-            LegCoverage(
-                leg=f"part:{w.id}",
-                state=_LEG_STATES[w.status],
-                reason=w.reason,
-                hits=hits,
-                ms=w.elapsed_ms,
-            )
+    legs = [
+        LegCoverage(
+            leg=f"part:{r.wire.id}",
+            state=_LEG_STATES[r.wire.status],
+            reason=r.wire.reason,
+            hits=r.hits,
+            ms=r.wire.elapsed_ms,
         )
+        for r in runs
+    ]
     return present_coverage(
         legs,
         empty=not any(leg.hits for leg in legs),

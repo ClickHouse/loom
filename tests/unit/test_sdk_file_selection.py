@@ -174,6 +174,331 @@ def _preview(*rows: tuple[str, str], **changes: Any) -> dict[str, Any]:
     }
 
 
+def _package(name: str, **changes: Any) -> dict[str, Any]:
+    result = _preview(("reader.go", name), route="symbol_exact")
+    result["results"][0].update(kind="symbol", via="symbol", body="1\tfunc Read() {}\n")
+    result.update(changes)
+    return result
+
+
+def _rate_limit_preview(opening: str, extension: str) -> dict[str, Any]:
+    preview = _preview(
+        ("src/limits." + extension, "src.limits::RateLimits"),
+        ("src/backend.ts", "src.backend::enforceRateLimits"),
+        ("src/clock.ts", "src.clock::now"),
+    )
+    limits, backend, clock = preview["results"]
+    limits.update(kind="class_skeleton", body=f"1\t{opening}\n2\t  capacity: number;\n3\t}}\n")
+    backend.update(
+        kind="function",
+        end_line=3,
+        body=(
+            "1\texport function enforceRateLimits(amount: number, capacity: number) {\n"
+            "2\t  return amount <= capacity;\n3\t}\n"
+        ),
+    )
+    clock.update(
+        kind="function",
+        end_line=3,
+        body="1\texport function now() {\n2\t  return Date.now();\n3\t}\n",
+    )
+    return preview
+
+
+@pytest.mark.parametrize(
+    ("opening", "extension"),
+    [
+        ("export interface RateLimits {", "ts"),
+        ("export type RateLimits = {", "tsx"),
+        ("export default interface RateLimits<T> {", "mts"),
+        ("declare type RateLimits = {", "cts"),
+    ],
+)
+@pytest.mark.parametrize("report", ["", "Requests always succeed after a burst. "])
+async def test_a_type_opening_cannot_settle_a_behavior_question_by_filename(
+    opening, extension, report
+):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview(opening, extension)
+    agent = _agent(preview)
+    query = report + "Where does the token bucket enforce rate limits?"
+    answer = await CodeClient(agent).file_selection(query, namespace="code-lib")
+    assert answer.preview is preview
+    agent.transport.post.assert_awaited_once()
+    # The preview shows an alternative, but its name alone cannot prove the action.
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+
+    preview["results"].pop(1)
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+
+
+@pytest.mark.parametrize(
+    ("opening", "query"),
+    [
+        ("export interface RateLimits {", "Where is the rate limits interface declared?"),
+        (
+            "export interface RateLimits {",
+            "Show the rate limits interface that I need to implement",
+        ),
+        (
+            "export interface RateLimits {",
+            "Where is the rate limits interface implemented by the gateway declared?",
+        ),
+        (
+            "export interface RateLimits {",
+            "Show the declaration of the rate limits interface I implemented.",
+        ),
+        (
+            "export interface RateLimits {",
+            "Show the definition of the rate limits interface used by this implementation.",
+        ),
+        ("export interface RateLimits {", "Show the rate limits interface I implemented."),
+        ("export interface RateLimits {", "Where is the rate limits interface I implemented?"),
+        (
+            "export interface RateLimits {",
+            "Where is the rate limits interface that the gateway implemented?",
+        ),
+        ("export type RateLimits = {", "Where is the rate limits type defined?"),
+        ("export interface RateLimits {", "rate limits"),
+        ("export class RateLimits {", "Where does the token bucket enforce rate limits?"),
+    ],
+)
+async def test_a_type_question_or_a_concrete_class_can_keep_the_filename(opening, query):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview(opening, "ts")
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert answer.shortlist == ("src/limits.ts",)
+    assert tool_files(query, "code-lib", preview) == (None, answer.shortlist)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Where is RateLimits implemented?", ()),
+        ("Where is RateLimits declared?", ("src/limits.ts",)),
+        ("Where is RateLimits?", ("src/limits.ts",)),
+        ("Which file implements the rate limits interface?", ()),
+        ("Which class implements RateLimits?", ()),
+        ("Where is the rate limits interface implemented?", ()),
+        ("Where is the rate limits interface I implemented?", ("src/limits.ts",)),
+        (
+            "Where is the rate limits interface that the gateway implemented?",
+            ("src/limits.ts",),
+        ),
+        ("Show the declaration of the rate limits interface I implemented.", ("src/limits.ts",)),
+        (
+            "Show the definition of the rate limits interface used by this implementation.",
+            ("src/limits.ts",),
+        ),
+    ],
+)
+async def test_a_single_type_preview_still_needs_the_right_declaration(query, expected):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface RateLimits {", "ts")
+    preview["results"] = preview["results"][:1]
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert answer.shortlist == expected
+    first = expected[0] if expected else None
+    assert tool_files(query, "code-lib", preview) == (first, expected)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Where is Decoder?", ("src/decoder.ts",)),
+        ("Where is `Decoder`?", ("src/decoder.ts",)),
+        ("Where is Decoder implemented?", ()),
+        ("Where does Decoder live?", ("src/decoder.ts",)),
+    ],
+)
+async def test_a_simple_type_name_is_a_location_request(query, expected):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface Decoder {", "ts")
+    row = preview["results"][0]
+    row.update(path="src/decoder.ts", symbol="src.decoder::Decoder")
+    preview["results"] = [row]
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert answer.shortlist == expected
+    first = expected[0] if expected else None
+    assert tool_files(query, "code-lib", preview) == (first, expected)
+
+
+@pytest.mark.parametrize("name", ["implementation.RateLimits", "src.implementation::RateLimits"])
+async def test_implementation_in_the_package_name_is_not_a_request(name):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface RateLimits {", "ts")
+    row = preview["results"][0]
+    row.update(path="src/implementation.ts", symbol="src.implementation::RateLimits")
+    preview["results"] = [row]
+    query = f"Where is {name} declared?"
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert answer.shortlist == ("src/implementation.ts",)
+    assert tool_files(query, "code-lib", preview) == ("src/implementation.ts", answer.shortlist)
+
+
+@pytest.mark.parametrize(
+    ("query", "name"),
+    [
+        ("Where does the token bucket enforce limits?", "formatTokenBucket"),
+        ("Where does the token bucket enforce rate limits?", "formatRateLimits"),
+    ],
+)
+async def test_rejecting_a_type_cannot_promote_a_different_operation(query, name):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface RateLimits {", "ts")
+    preview["results"][1].update(
+        symbol=f"src.backend::{name}",
+        body=f"1\texport function {name}(n: number) {{\n2\t  return n.toString();\n3\t}}\n",
+    )
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+
+
+@pytest.mark.parametrize(("verb", "expected"), [("format", ()), ("enforce", ("src/backend.ts",))])
+async def test_a_concrete_function_needs_more_than_the_words_in_the_type(verb, expected):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface BudgetLimits {", "ts")
+    preview["results"][0].update(symbol="src.limits::BudgetLimits")
+    function = verb + "BudgetLimits"
+    preview["results"][1].update(
+        symbol="src.backend::" + function,
+        body=f"1\texport function {function}(n: number) {{\n2\t  return n <= 3;\n3\t}}\n",
+    )
+    query = "Where does the token bucket enforce budget limits?"
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+    # An explicit request for the function still needs a matching declaration.
+    preview["results"] = preview["results"][1:2]
+    answer = await CodeClient(_agent(preview)).file_selection(
+        "Where is enforceBudgetLimits declared?", namespace="code-lib"
+    )
+    assert answer.shortlist == expected
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Where is the Implementation interface declared?", ("src/implementation.ts",)),
+        ("Show the interface Implementation.", ("src/implementation.ts",)),
+        ("Where is the `Implementation` type defined?", ("src/implementation.ts",)),
+        ("Show me the Implementation implementation.", ()),
+    ],
+)
+async def test_an_implementation_type_keeps_its_own_name(question, expected):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface Implementation {", "ts")
+    row = preview["results"][0]
+    row.update(path="src/implementation.ts", symbol="src.implementation::Implementation")
+    preview["results"] = [row]
+    answer = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert answer.shortlist == expected
+    first = expected[0] if expected else None
+    assert tool_files(question, "code-lib", preview) == (first, expected)
+
+
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [
+        ("batchLimits", "Where does the batch importer enforce rate limits?"),
+        ("batchRateLimits", "Where does the batch importer enforce rate limits?"),
+        ("batchRateLimits", "Where does the importer enforce batch rate limits?"),
+        ("defaultRateLimits", "Where does the gateway enforce default rate limits?"),
+    ],
+)
+async def test_an_incidental_noun_cannot_promote_another_function(name, query):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface RateLimits {", "ts")
+    preview["results"][1].update(
+        symbol=f"src.backend::{name}",
+        body=f"1\texport function {name}() {{\n2\t  return {{ maxBatchSize: 100 }};\n3\t}}\n",
+    )
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+
+
+@pytest.mark.parametrize("name", ["/.stream::Read", "src.io-core::Reader.Read"])
+async def test_exact_package_preview_can_suggest_a_file_without_another_read(name: str):
+    answer = _package(name)
+    agent = _agent(answer)
+    result = await CodeClient(agent).file_selection(name, namespace="code-lib")
+    assert result.shortlist == ("reader.go",)
+    assert result.definition is None and result.path is None
+    assert result.preview is answer
+    agent.transport.post.assert_awaited_once()
+    assert agent.transport.post.await_args.args[0] == "/v1/code.search"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"route": "hybrid"},
+        {"next_cursor": "more"},
+        {"note": 'Preview omits results. Use bodies="auto" to page the ranking.'},
+        {"retrieval_work": {"preview_omitted": 1}},
+        {"coverage": {"audience": "partial"}},
+        {"as_of": {"status": "behind", "commit": "a" * 40}},
+        {"namespace": "code-b"},
+        {"partial": True},
+    ],
+)
+async def test_incomplete_package_preview_needs_review(changes: dict[str, Any]):
+    name = "/.stream::Read"
+    agent = _agent(_package(name, **changes))
+    result = await CodeClient(agent).file_selection(name, namespace="code-lib")
+    assert not result.shortlist
+    agent.transport.post.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"via": "both"},
+        {"kind": "chunk"},
+        {"next": "code.read expected_commit=" + "b" * 40},
+        {"symbol": "src.io-core::Reader::Read"},
+        {"symbol": "other.src.io-core::Reader.Read"},
+        {"path": "tests/reader.go"},
+    ],
+)
+async def test_package_suggestion_requires_the_verified_declaration(changes: dict[str, Any]):
+    name = "src.io-core::Reader.Read"
+    answer = _package(name)
+    answer["results"][0].update(changes)
+    result = await CodeClient(_agent(answer)).file_selection(name, namespace="code-lib")
+    assert not result.shortlist
+
+
+async def test_hybrid_package_hit_keeps_the_agreement_between_search_legs():
+    name = "/.stream::Reader::Read"
+    answer = _package(name, route="hybrid")
+    answer["results"][0].update(via="both", kind="function")
+    result = await CodeClient(_agent(answer)).file_selection(name, namespace="code-lib")
+    assert result.shortlist == ("reader.go",)
+
+
+async def test_second_package_owner_keeps_the_preview_open():
+    name = "/.stream::Read"
+    answer = _package(name)
+    answer["results"].append(dict(answer["results"][0], path="other.go"))
+    result = await CodeClient(_agent(answer)).file_selection(name, namespace="code-lib")
+    assert not result.shortlist
+
+
 @pytest.mark.parametrize(
     ("query", "rows", "expected"),
     [
@@ -375,6 +700,62 @@ async def test_file_selection_prefers_one_module_function_over_a_method() -> Non
     assert result.shortlist == ("pkg/io.py",)
     assert result.preview is preview and result.path is None
     assert preview["results"][0]["path"] == "pkg/cache.py"
+
+
+@pytest.mark.parametrize(
+    ("subject", "other", "expected"),
+    [
+        ("dispatch", "group_parcels", ()),
+        ("dispatch", "groupGroup", ("pkg/dispatch.py",)),
+        ("dispatch", "group_with", ("pkg/dispatch.py",)),
+        ("dispatch", "group_dispatch", ("pkg/dispatch.py",)),
+        ("dispatch_routes", "group_parcels", ("pkg/dispatch.py",)),
+    ],
+)
+async def test_one_rival_declaration_can_explain_the_action(subject, other, expected) -> None:
+    from loom.file_selection import tool_files
+
+    preview = _python_preview(
+        ("pkg/dispatch.py", f"pkg.dispatch::{subject}", f"def {subject}():"),
+        ("pkg/worker.py", f"pkg.worker::{other}", f"def {other}():"),
+    )
+    query = "How does dispatch group parcels with matching routes?"
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == expected
+    assert result.preview is preview and result.path is None
+    assert tool_files(query, "code-lib", preview) == (None, expected)
+
+
+@pytest.mark.parametrize(
+    ("path", "symbol", "opening", "supported"),
+    [
+        (
+            "pkg/dispatch.py",
+            "pkg.dispatch::DeliveryRoutes::dispatch",
+            "    def dispatch(self):",
+            True,
+        ),
+        ("pkg/dispatch.py", "pkg.dispatch::DeliveryRoutes::dispatch", "def dispatch():", False),
+        ("routes/dispatch.py", "routes.dispatch::dispatch", "def dispatch():", False),
+        ("pkg/dispatch.go", "pkg.routes::Dispatch", "func Dispatch() {", False),
+        (
+            "pkg/dispatch.go",
+            "pkg.app::DeliveryRoutes::Dispatch",
+            "func (r *DeliveryRoutes) Dispatch() {",
+            True,
+        ),
+    ],
+)
+async def test_a_method_owner_can_support_the_subject_but_a_package_cannot(
+    path: str, symbol: str, opening: str, supported: bool
+) -> None:
+    preview = _preview((path, symbol), ("pkg/worker.py", "pkg.worker::group_parcels"))
+    first, other = preview["results"]
+    first.update(kind="function", body=f"1\t{opening}\n")
+    other.update(kind="function", body="1\tdef group_parcels():\n")
+    query = "How does dispatch group parcels with matching routes?"
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ((path,) if supported else ())
 
 
 @pytest.mark.parametrize(
@@ -987,6 +1368,9 @@ async def test_one_owner_does_not_settle_two_location_questions(query: str) -> N
     ("query", "expected"),
     [
         ("What normalizes a record and stores it in the current ledger?", ()),
+        ("Find the reconciliation process that checks each ledger for duplicates.", ()),
+        ("Locate the high-priority dispatch which sends records to a ledger.", ()),
+        ("Find the ledger formatter that accepts a payment.", ("pkg/ledger.py",)),
         ("What normalizes a record and updates the ledger?", ("pkg/ledger.py",)),
         ("How does a ledger record values and link them to the ledger?", ("pkg/ledger.py",)),
     ],
@@ -1007,6 +1391,13 @@ async def test_only_the_destination_matches_a_filename(
 
 
 @pytest.mark.parametrize(
+    "query",
+    [
+        "Decode a frame and save it in the ledger",
+        "Find the frame decoder that saves its output in the ledger.",
+    ],
+)
+@pytest.mark.parametrize(
     ("name", "opening", "expected"),
     [
         ("Ledger", "class Ledger:", ()),
@@ -1015,15 +1406,13 @@ async def test_only_the_destination_matches_a_filename(
     ],
 )
 async def test_a_declaration_must_add_evidence_to_an_incidental_module(
-    name: str, opening: str, expected: tuple[str, ...]
+    query: str, name: str, opening: str, expected: tuple[str, ...]
 ) -> None:
     preview = _python_preview(
         ("pkg/ledger.py", f"pkg.ledger::{name}", opening),
         ("pkg/storage.py", "pkg.storage::flush", "def flush(stream):"),
     )
-    result = await CodeClient(_agent(preview)).file_selection(
-        "Decode a frame and save it in the ledger", namespace="code-lib"
-    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
     assert result.shortlist == expected
     assert result.preview is preview
 
@@ -1252,6 +1641,115 @@ async def test_an_excluded_owner_is_not_a_second_target(clause: str) -> None:
     assert tool_files(query, "code-lib", page) == (None, ())
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Locate the writer method that submits jobs and the helper that releases the buffer.",
+        "After a timeout, find the writer code scheduling work and the loop draining the queue.",
+        "Show me the writer and its retry logic which reopens the stream.",
+        "Find the writer and the helper that closes it. This happens after a timeout.",
+        "Find the writer and the helper that closes it.\nThis happens after a timeout.",
+        "Point me to the writer and the helper that closes it.",
+        "Find the writer method that sends both headers and frames and the helper that releases the buffer.",
+        "Find the writer method that takes both data and a callback that checks it and the code that closes it.",
+    ],
+)
+async def test_one_filename_cannot_locate_a_second_requested_operation(query: str) -> None:
+    from loom.file_selection import tool_files
+
+    page = _python_preview(
+        ("lib/writer.py", "lib.writer::submit", "def submit(job):"),
+        ("lib/jobs.py", "lib.jobs::run", "def run(job):"),
+    )
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.preview is page
+    assert not result.shortlist
+    assert tool_files(query, "code-lib", page) == (None, ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where does the writer find the job and the callback that processes it?",
+        "Find the writer function that takes both a job and a callback that handles completion.",
+        "Find the writer code that can submit work when both the queue and the callback that drains it are ready.",
+    ],
+)
+async def test_finding_two_inputs_can_be_the_action_of_one_method(query: str) -> None:
+    from loom.file_selection import tool_files
+
+    page = _python_preview(
+        (
+            "lib/writer.py",
+            "lib.writer::submit",
+            "def submit(job, callback):\n    if queue.ready and callback.registered: dispatch(job)",
+        ),
+        ("lib/other.py", "lib.other::submit", "def submit(job):"),
+    )
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ("lib/writer.py",)
+    assert tool_files(query, "code-lib", page) == (None, result.shortlist)
+
+
+@pytest.mark.parametrize(
+    ("query", "chosen"),
+    [
+        ("Two messages share a field. Where are duplicate keys detected?", ()),
+        (
+            "Several messages arrived. Show me the code that determines their order.",
+            ("lib/messages.py",),
+        ),
+        ("Two messages share a field. Find the helper that detects duplicate keys.", ()),
+        ("Two messages share a field. Which module checks for duplicate keys?", ()),
+        ("Given two messages, where are duplicate keys detected?", ()),
+        ("Given two messages, which module checks for duplicate keys?", ()),
+        ("Given two messages, which helper detects duplicate keys?", ()),
+        ("Given two messages, find the helper that detects duplicate keys.", ()),
+        (
+            "Two messages share a field. Find the helper that detects duplicate keys. This happens during import.",
+            (),
+        ),
+        (
+            "Two messages share a field. Where does the messages module check keys?",
+            ("lib/messages.py",),
+        ),
+        (
+            "Find the messages handler that validates keys and the data that arrives.",
+            ("lib/messages.py",),
+        ),
+        (
+            "I cannot find the sender and the helper that checks keys. Find the messages handler.",
+            ("lib/messages.py",),
+        ),
+    ],
+)
+async def test_a_filename_can_name_the_reported_input_without_naming_the_owner(
+    query: str, chosen: tuple[str, ...]
+) -> None:
+    page = _preview(("lib/messages.py", ""), ("lib/schema.py", "lib.schema::build"))
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.preview is page
+    assert result.shortlist == chosen
+
+
+async def test_rejecting_a_context_match_does_not_promote_a_different_operation() -> None:
+    from loom.file_selection import tool_files
+
+    page = _python_preview(
+        ("lib/messages.py", "", "class Service:"),
+        (
+            "lib/schema.py",
+            "lib.schema::format_duplicate_headers",
+            "def format_duplicate_headers(headers):\n    return str(headers)",
+        ),
+    )
+    query = "Two messages share a field. Where are duplicate headers detected?"
+    result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
+    assert result.preview is page
+    assert not result.shortlist
+    assert tool_files(query, "code-lib", page) == (None, ())
+
+
 async def test_a_context_sentence_can_precede_a_single_request() -> None:
     page = _python_preview(("lib/writer.py", "lib.writer::submit", "def submit(writer):"))
     result = await CodeClient(_agent(page)).file_selection(
@@ -1277,3 +1775,345 @@ async def test_multiple_topic_words_are_not_a_definition_with_a_condition(query:
     )
     result = await CodeClient(_agent(page)).file_selection(query, namespace="code-lib")
     assert result.shortlist == ("pkg/jobs.py",)
+
+
+def _member():
+    answer = _package("src.reader::factory::readFrame")
+    answer["results"][0].update(
+        tier="treesitter",
+        path="src/reader.ts",
+        body="1\t  function readFrame() {\n",
+    )
+    return answer
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is factory.readFrame implemented?",
+        "Which file implements `factory::readFrame()`?",
+        "Find the definition of factory.readFrame.",
+        "What file declares src.reader::factory::readFrame?",
+        "Where is the declaration of factory.readFrame?",
+    ],
+)
+async def test_qualified_question_can_use_one_complete_symbol_preview(question):
+    answer = _member()
+    agent = _agent(answer)
+    result = await CodeClient(agent).file_selection(question, namespace="code-lib")
+    assert result.shortlist == ("src/reader.ts",)
+    assert result.preview is answer and result.path is None and result.definition is None
+    agent.transport.post.assert_awaited_once()
+    assert agent.transport.post.await_args.args[0] == "/v1/code.search"
+    assert agent.transport.post.await_args.args[1]["query"] == question
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where is readFrame implemented?",
+        "Where is Factory.readFrame defined?",
+        "Which file declares other.readFrame?",
+        "What file implements readFrame?",
+        "Where is factory.readFrame implemented for queued jobs?",
+        "Where is factory.readFrame defined and who calls it?",
+        "Which file declares factory.readFrame or factory.writeFrame?",
+        "Where is factory.readFrame implemented? Which tests cover it?",
+        "Why does factory.readFrame drop frames?",
+    ],
+)
+async def test_exact_preview_cannot_answer_a_different_question(question):
+    result = await CodeClient(_agent(_member())).file_selection(question, namespace="code-lib")
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"note": "cut"},
+        {"coverage": {"complete": True}},
+        {"retrieval_work": {"preview_omitted": 1}},
+        {"next_cursor": "more"},
+        {"has_more": True},
+        {"route": "hybrid"},
+        {"retrieval_risk": "high"},
+        {"namespace": "elsewhere"},
+        {"partial": True},
+        {"not_covered": True},
+        {"set_changed": True},
+        {"ignored_args": ["path_prefix"]},
+        {"degraded": True},
+    ],
+)
+async def test_qualified_question_needs_a_complete_exact_response(updates):
+    answer = _member()
+    answer.update(updates)
+    result = await CodeClient(_agent(answer)).file_selection(
+        "Which file defines factory.readFrame?", namespace="code-lib"
+    )
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"via": "vector"},
+        {"kind": "function"},
+        {"symbol": "factory::readFrames"},
+        {"symbol": "notfactory::readFrame"},
+        {"symbol": "src::factory.readFrame"},
+        {"path": "src/reader.test.ts"},
+        {"path": "src/reader.d.ts"},
+        {"path": "src/other.ts"},
+        {"body": "1\t  function readFrame = fallback\n"},
+        {"body": "1\t  function readFrame(): number;\n", "end_line": 1},
+        {"body": "1\t  function readFrame(): number\n", "end_line": 1},
+        {"next": "code.read expected_commit=" + "b" * 40},
+        {"elided": True},
+        {"body": "1\t  readFrame(): number\n"},
+        {"body": "1\t  function readFrames() {}\n"},
+        {"body": "1\t// function readFrame() {}\n"},
+        {"body": "2\t  function readFrame() {\n"},
+        {"path": "src/reader.py"},
+        {"tier": "scip"},
+    ],
+)
+async def test_implementation_preview_must_identify_the_scoped_script_function(updates):
+    answer = _member()
+    answer["results"][0].update(updates)
+    result = await CodeClient(_agent(answer)).file_selection(
+        "Where is factory.readFrame implemented?", namespace="code-lib"
+    )
+    assert not result.shortlist
+
+
+async def test_competing_qualified_implementations_keep_the_preview_open():
+    answer = _member()
+    answer["results"].append({**answer["results"][0], "path": "other.ts"})
+    result = await CodeClient(_agent(answer)).file_selection(
+        "Where is factory.readFrame implemented?", namespace="code-lib"
+    )
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "function* readFrame() {",
+        "async function readFrame<T>() {",
+        "async function *readFrame() {",
+    ],
+)
+async def test_generator_and_async_openings_keep_the_same_member(opening: str):
+    answer = _member()
+    answer["results"][0].update(
+        path="src/Reader.vue", symbol="src.Reader::factory::readFrame", body=f"1\t{opening}\n"
+    )
+    result = await CodeClient(_agent(answer)).file_selection(
+        "Which file implements factory.readFrame?", namespace="code-lib"
+    )
+    assert result.shortlist == ("src/Reader.vue",)
+
+
+async def test_interface_member_answers_a_declaration_question_only():
+    answer = _member()
+    answer["results"][0].update(body="1\t  readFrame(): number;\n")
+    agent = CodeClient(_agent(answer, answer))
+    declared = await agent.file_selection(
+        "Where is factory.readFrame declared?", namespace="code-lib"
+    )
+    implemented = await agent.file_selection(
+        "Where is factory.readFrame implemented?", namespace="code-lib"
+    )
+    assert declared.shortlist == ("src/reader.ts",)
+    assert not implemented.shortlist
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Which layer writes events for account updates?", False),
+        ("Where is the conversion from a legacy event to an event handled?", False),
+        ("Which layer writes daily events for account updates?", True),
+        ("Where are daily event objects made?", True),
+        ("daily events", True),
+    ],
+)
+async def test_a_repeated_module_word_cannot_overrule_the_first_hit(question, expected):
+    second = "pkg/events.py"
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::send", "def send(event):"),
+        (second, "pkg.events::daily_events", "def daily_events():"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview and result.path is None
+    assert result.shortlist == ((second,) if expected else ())
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Where is the boundary between input and output records?", False),
+        ("The record is short. Find the boundary in the header.", False),
+        ("Which line reads the boundary of a record?", False),
+        ("Which line reads the boundary? Records start at a separator.", False),
+        ("Where do records cross the boundary?", False),
+        ("Find the boundary record", True),
+        ("How does a boundary-record work?", True),
+        ("Where are boundary records read?", True),
+        ("Where does the decoder handle a record?", True),
+    ],
+)
+async def test_a_scattered_class_name_cannot_overrule_the_first_hit(question, expected):
+    second = "pkg/decoder.py"
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read", "def read(data):"),
+        (second, "pkg.decoder::BoundaryRecord", "class BoundaryRecord:"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview and result.path is None
+    assert result.shortlist == ((second,) if expected else ())
+
+
+@pytest.mark.parametrize(
+    ("symbol", "query"),
+    [
+        ("BoundaryOfRecord", "Which line reads the boundary of a temporary record?"),
+        ("TypeOfBoundaryRecord", "Which type of iterator visits a record near the boundary?"),
+        ("RecordAndBoundary", "Where is the record and its upper boundary checked?"),
+    ],
+)
+async def test_a_connective_cannot_corroborate_two_distant_words(symbol, query):
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read", "def read(data):"),
+        ("pkg/table.py", "pkg.table::" + symbol, f"class {symbol}:"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not result.shortlist
+
+
+async def test_rejecting_a_lower_class_does_not_leave_an_uncontested_function():
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read_record_boundary", "def read_record_boundary(data):"),
+        ("pkg/table.py", "pkg.table::BoundaryRecord", "class BoundaryRecord:"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Which line will read a boundary of the record?", namespace="code-lib"
+    )
+    assert not result.shortlist
+
+
+async def test_the_complete_name_can_include_a_connective():
+    label = "BoundaryOfRecord"
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read", "def read(data):"),
+        ("pkg/table.py", "pkg.table::" + label, f"class {label}:"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Find the boundary of record", namespace="code-lib"
+    )
+    assert result.shortlist == ("pkg/table.py",)
+
+
+@pytest.mark.parametrize(
+    ("leaf", "query", "ok"),
+    [
+        ("Lockfile", "lock file", True),
+        ("Frameparser", "frame parsers", True),
+        ("Websocket", "web sockets", True),
+        ("Lockfile", "lock-file", True),
+        ("Lockfile", "lock\nfile", True),
+        ("BoundaryRecord", "Where are boundary\nrecords read?", True),
+        ("Lockfile", "lock. File", False),
+        ("Lockfile", "lock & file", False),
+        ("Lockfile", "lock or file", False),
+        ("Lockfile", "lock in file", False),
+        ("Websocket", "web, sockets", False),
+    ],
+)
+async def test_an_unsplit_class_name_can_match_adjacent_words(leaf, query, ok):
+    second = "pkg/types.py"
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read", "def read(data):"),
+        (second, "pkg.types::" + leaf, f"class {leaf}:"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ((second,) if ok else ())
+
+
+@pytest.mark.parametrize(
+    "path,leaf,signature,query",
+    [
+        ("lock", "Lockfile", "class Lockfile:", "lock file"),
+        ("frames", "frameparser", "def frameparser(data):", "frame parsers"),
+        ("web", "Websocket", "class Websocket:", "web sockets"),
+    ],
+)
+async def test_the_module_may_repeat_the_first_word_of_a_joined_name(path, leaf, signature, query):
+    target = f"pkg/{path}.py"
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::read", "def read(data):"),
+        (target, f"pkg.{path}::{leaf}", signature),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == (target,)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Find tests for read_frame and send_frame.",
+        "Who calls read_frame and send_frame?",
+        "Where are read_frame and send_frame used?",
+        "Find callers of read_frame and send_frame.",
+        "Locate the documentation for read_frame and send_frame.",
+    ],
+)
+async def test_the_implementation_pair_is_not_the_requested_artifact(question: str) -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "The documentation is outdated. Where are read_frame and send_frame implemented?",
+        "Where are read_frame and send_frame defined? I saw them used together.",
+    ],
+)
+async def test_a_report_does_not_replace_the_two_requested_definitions(question: str) -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview
+    assert result.shortlist == ("pkg/frames.py", "pkg/utils.py")
+
+
+@pytest.mark.parametrize(
+    "query,wants_files",
+    [
+        (
+            "The tests call read_frame and send_frame. Where are read_frame and send_frame implemented?",
+            True,
+        ),
+        ("I saw read_frame and send_frame. Where are their tests?", False),
+    ],
+)
+async def test_request_roles_in_a_report_also_apply_to_the_preview(
+    query: str, wants_files: bool
+) -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.preview is preview
+    expected = ("pkg/frames.py", "pkg/utils.py") if wants_files else ()
+    assert result.shortlist == expected

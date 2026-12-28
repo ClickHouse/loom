@@ -145,12 +145,12 @@ class DrillReport(StrictModel):
     # every ready `ivf` index holds the centroids of the generation it serves; None when
     # the check did not run to its end
     centroids_restored: bool | None
-    # `<class>:<org>/<namespace>` -> its graphs' load, in seconds
+    # `<class>:<org>/<namespace>`, with `/<scope>` after the class for a memory scope's
+    # build unit (`scope_id`) -> its graphs' load, in seconds
     scopes_warm_s: dict[str, float] = Field(default_factory=dict, max_length=NAMED_SCOPES)
-    # `<class>:<org>/<namespace>` -> why its index is not ready: `failed` or `not rebuilt`
-    # for one the drill built; `failed before the drill` or `held before the drill` for
-    # one it left as found, and `switched off` or `org takes no work` for one no build
-    # pass takes
+    # the same key -> why its index is not ready: `failed` or `not rebuilt` for one the
+    # drill built; `failed before the drill` or `held before the drill` for one it left
+    # as found, and `switched off` or `org takes no work` for one no build pass takes
     scopes_not_ready: dict[str, str] = Field(default_factory=dict, max_length=NAMED_SCOPES)
     # each step that raised or noted a failure: its error's type and code, never a value
     errors: list[str] = []
@@ -241,7 +241,10 @@ def planes() -> dict[str, Plane]:
 
 
 def scope_id(cls: str, state: IndexState) -> str:
-    return f"{cls}:{state.org}/{state.namespace}"
+    """`<class>:<org>/<namespace>`, the class followed by `/<scope>` for a build unit of
+    one scope (`IndexState.scope`)."""
+    of = f"{cls}/{state.scope}" if state.scope else cls
+    return f"{of}:{state.org}/{state.namespace}"
 
 
 def builds(cls: str, state: IndexState) -> bool:
@@ -454,7 +457,7 @@ async def warm_up(
     try:
         for cls, plane in by_class.items():
             set_query_tag(f"restore_drill.warm_up.{cls}")
-            store, model = plane.store, plane.hooks.model()
+            model = plane.hooks.model()
             for s in await index_state.build_states(plane.spec):
                 if s.method != vi.HNSW or reached(s) != vi.READY:
                     continue
@@ -463,9 +466,11 @@ async def warm_up(
                     continue
                 scope = scope_id(cls, s)
                 start = time.monotonic()
+                store = plane.store_of(s.scope)
+                table = plane.spec.table_of(s.placed)
                 try:
-                    await build.keep_loaded(store, s.org, s.namespace, model=model)
-                    parts = await store.parts(s.org, s.namespace, model=model)
+                    await build.keep_loaded(store, s.org, s.namespace, model=model, table=table)
+                    parts = await store.parts(s.org, s.namespace, model=model, table=table)
                 except Exception as e:  # noqa: BLE001 — a graph that does not load is a finding of the drill
                     print(
                         f"loom restore-drill: the graphs of {scope} did not load: "
@@ -496,9 +501,8 @@ async def centroids_restored(by_class: Mapping[str, Plane]) -> bool:
     recovery time too, and prints each scope that lacks its centroids to stderr."""
     from server.core.ch import set_query_tag
     from server.core.vectors.index import domain as vi
-    from server.core.vectors.index import methods
+    from server.core.vectors.index import methods, vector_centroids
     from server.core.vectors.index import state as index_state
-    from server.knowledge.store import vector_centroids
 
     plane = by_class.get(IVF_CLASS)
     if plane is None:

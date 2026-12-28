@@ -614,25 +614,27 @@ def _memory_row(
     *,
     agent: str = "claude-code",
     created_at: str = "now()",
+    updated_at: str = "now()",
     namespace: str = "ns",
     label_set_id: int = 0,
     removed: tuple[str, ...] = (),
 ) -> str:
     return (
         "INSERT INTO loom.memory (org, namespace, agent, session_id, memory_key, memory_id, "
-        f"version, status, created_at, label_set_id, reach_removed) VALUES ('o', '{namespace}', "
-        f"'{agent}', '-', '{key}', generateUUIDv4(), 1, '{status}', {created_at}, "
-        f"{label_set_id}, {list(removed)})"
+        "version, status, created_at, updated_at, label_set_id, reach_removed) VALUES ('o', "
+        f"'{namespace}', '{agent}', '-', '{key}', generateUUIDv4(), 1, '{status}', {created_at}, "
+        f"{updated_at}, {label_set_id}, {list(removed)})"
     )
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_pending_write_its_check_marked_a_duplicate_is_counted_once() -> None:
     """Fails when a write answered `pending` and marked a duplicate after its answer is not
-    counted, or when one left active, one answered `duplicate` on the request (the ledger's
+    counted, a key's next value among them, whose row keeps the key's first `created_at`, or
+    when one left active, one answered `duplicate` on the request (the ledger's
     `duplicate_of` counts it), another agent's row under the key, a row of another session,
     a row written before the window, or a key a later write answered `duplicate` counts."""
-    call = _ledger_call
+    call, old = _ledger_call, "now() - INTERVAL 30 DAY"
     rows = [
         call("memory.set", "team/late", out_conflict_verdict="pending"),
         call("memory.set", "team/kept", out_conflict_verdict="pending"),
@@ -640,16 +642,18 @@ def test_a_pending_write_its_check_marked_a_duplicate_is_counted_once() -> None:
         call("memory.set", "team/revised", out_conflict_verdict="pending"),
         call("memory.set", "team/revised", out_duplicate_of="m-1"),
         call("memory.set", "team/old", out_conflict_verdict="pending"),
+        call("memory.set", "team/next", out_conflict_verdict="pending"),
         call("memory.set", "team/elsewhere", session="s-1", out_conflict_verdict="pending"),
         _memory_row("team/late", "duplicate"),
         _memory_row("team/late", "duplicate", agent="another"),
         _memory_row("team/kept", "active"),
         _memory_row("team/answered", "duplicate"),
         _memory_row("team/revised", "duplicate"),
-        _memory_row("team/old", "duplicate", created_at="now() - INTERVAL 30 DAY"),
+        _memory_row("team/old", "duplicate", created_at=old, updated_at=old),
+        _memory_row("team/next", "duplicate", created_at=old),
         _memory_row("team/elsewhere", "duplicate"),
     ]
-    assert asyncio.run(_ledger_reads(rows).late_duplicates()) == 1
+    assert asyncio.run(_ledger_reads(rows).late_duplicates()) == 2
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -998,7 +1002,7 @@ def test_profile_is_cached_per_agent_and_a_failure_is_remembered_briefly(
     assert len(calls) == 2  # and read again once it lapsed
 
 
-_READ_KEY = stored_advice.AdviceKey("o", "ns", m.KIND, "a", m.WINDOW_SECONDS_DEFAULT)
+_READ_KEY = stored_advice.AdviceKey("o", "ns", m.KIND, "a", m.WINDOW_SECONDS_DEFAULT, "")
 # The scope every reader of `ns` reads it under, which `_profile()` resolves to.
 _PLAIN = LabelScope(targets=("ns",))
 # Statements of the agent's read, not of the token's part.
@@ -1188,7 +1192,7 @@ def test_a_process_taking_up_a_stored_read_counts_the_hints_told_since(
     """Another process told `get_miss` after the read was stored: this one does not tell
     it again within the TTL."""
     ch = _wire(monkeypatch, {M_SHOWN: [{"codes": []}], **_store(_usage(memory__set=5), 1)})
-    read_key = ("o", "ns", "a", m.WINDOW_SECONDS_DEFAULT, ())
+    read_key = ("o", "ns", "a", m.WINDOW_SECONDS_DEFAULT, "")
     assert _profile() is not None
     first = m._reads.get(read_key)
     assert first is not None and first.shown == set()
@@ -1263,8 +1267,10 @@ def test_ttl_zero_turns_the_mentor_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # --- the caller's label scope ---------------------------------------------------
 
-# A removal entry the hidden readers do not hold, and the readers the scopes are for.
+# A removal entry the hidden readers do not hold, the scope that leaves it out for them, and
+# the readers the scopes are for.
 _ENTRY = "finance#0:default_label"
+_HIDDEN = LabelScope(targets=("ns",), unheld={"ns": (_ENTRY,)})
 HIDDEN_A, HIDDEN_B, PLAIN, BOT = (
     AuthInfo(subject=s, org="o", namespaces=("ns",), roles=(), is_service_account=False)
     for s in ("hidden-a@o.test", "hidden-b@o.test", "plain@o.test", "bot-of-p@o.test")
@@ -1364,7 +1370,7 @@ def _labels(
         auth = current_auth_var.get()
         seen.append(auth)
         if hides() if hides is not None else auth in (HIDDEN_A, HIDDEN_B):
-            scope = LabelScope(targets=targets, unheld={"ns": (_ENTRY,)})
+            scope = dataclasses.replace(_HIDDEN, targets=targets)
         else:
             scope = LabelScope(targets=targets, allowed=frozenset({"legal#0"}), org=org)
         return await load(scope) if load is not None else scope
@@ -1499,31 +1505,71 @@ def test_callers_share_the_agents_read_only_under_one_label_scope(
     assert seen == [HIDDEN_A, HIDDEN_B, PLAIN, None]
     # Two reads of the agent: the plain scopes' and the hidden readers'.
     scopes = [key[-1] for key in m._reads.keys_where(lambda key: True)]
-    assert len(scopes) == 2 and () in scopes and None not in scopes
+    assert len(scopes) == 2 and "" in scopes and None not in scopes
     assert set(ch.bound) == {None}
 
 
-@pytest.mark.parametrize("caller", ["hidden", "unresolved"])
-def test_only_a_read_under_a_plain_scope_is_stored_for_every_process(
-    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice, caller: str
+def test_a_read_is_stored_under_its_label_scope_for_every_process(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
 ) -> None:
-    """A read under a scope that leaves rows out, or under none, counts fewer rows than
-    another reader reads: it serves only the process that made it."""
-
-    async def unresolved(scope: LabelScope) -> LabelScope:
-        raise RuntimeError("label state unread")
-
-    _labels(monkeypatch, unresolved if caller == "unresolved" else None)
-    ch = _labelled_store(monkeypatch)
-    _profile_as(HIDDEN_A)
-    assert stored_reads.rows == {}
+    """Fails when a read under a scope that is not plain is left to the process that made
+    it, or is stored under a key another scope shares: another process takes up each
+    scope's read from the store, and each reader its own scope's."""
     _labels(monkeypatch)
-    _profile_as(PLAIN)
-    assert list(stored_reads.rows) == [_READ_KEY]
+    ch = _labelled_store(monkeypatch)
+    hidden, plain = _profile_as(HIDDEN_A), _profile_as(PLAIN)
+    assert hidden.facts != plain.facts
+    hidden_key = dataclasses.replace(_READ_KEY, scope=_HIDDEN.digest)
+    assert set(stored_reads.rows) == {_READ_KEY, hidden_key}
     m.reset_cache()  # another process
     n = len(ch.sqls)
-    assert _profile_as(PLAIN).facts["documents"] == 1
+    assert _profile_as(HIDDEN_B).facts == hidden.facts
+    assert _profile_as(PLAIN).facts == plain.facts
     assert not any(marker in sql for sql in ch.sqls[n:] for marker in _AGENT_READ)
+
+
+def test_a_reader_is_never_told_a_read_stored_under_another_scope(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice
+) -> None:
+    """Fails when a reader takes up a read counted under another label scope: a hidden
+    reader told the plain read counts rows it does not read, and a plain reader told a
+    hidden one misses rows it reads."""
+    _labels(monkeypatch)
+    _labelled_store(monkeypatch)
+    hidden, plain = _profile_as(HIDDEN_A).facts, _profile_as(PLAIN).facts
+    body, _ = _plain_read()
+    told = {**body, "facts": {**body["facts"], "documents": 99}}
+    m.reset_cache()  # another process, which finds every scope but its reader's stored
+    stored_reads.rows.clear()
+    for scope in ("", "x" * 64):
+        stored_reads.put(dataclasses.replace(_READ_KEY, scope=scope), 0, told)
+    assert _profile_as(HIDDEN_A).facts == hidden
+    m.reset_cache()
+    stored_reads.rows.clear()
+    stored_reads.put(dataclasses.replace(_READ_KEY, scope=_HIDDEN.digest), 0, told)
+    assert _profile_as(PLAIN).facts == plain
+
+
+@pytest.mark.parametrize("caller", ["unresolved", "removals_past_max"])
+def test_a_read_under_no_scope_or_past_the_removals_bound_is_not_stored(
+    monkeypatch: pytest.MonkeyPatch, stored_reads: StoredAdvice, caller: str
+) -> None:
+    """A read whose scope did not resolve counts no labelled row, and one under a scope
+    that leaves out every row carrying a removal (`summary_unread`) is read again within
+    `FAILURE_TTL_SECONDS`: either serves only the process that made it."""
+
+    async def load(scope: LabelScope) -> LabelScope:
+        if caller == "unresolved":
+            raise RuntimeError("label state unread")
+        return dataclasses.replace(scope, summary_unread=True)
+
+    _labels(monkeypatch, load)
+    _labelled_store(monkeypatch)
+    profile = _profile_as(PLAIN)
+    assert stored_reads.rows == {}
+    # Past the bound the scope resolved and its rows were counted.
+    unresolved = "namespace_rows: LabelScopeUnresolved" in profile.skipped
+    assert unresolved == (caller == "unresolved")
 
 
 @pytest.mark.parametrize(
@@ -1596,7 +1642,7 @@ def test_a_scope_the_request_memo_answers_after_an_unverified_grant_counts_no_la
     async def told() -> mentor_rules.MentorProfile | None:
         with request_work.bind(request_work.begin()):
             # Earlier in the request: the scope was resolved, and a grant was unverified.
-            key = ("o", ("ns",), label_scope.lets_in_per_item())
+            key = namespace_labels.scope_key("o", ("ns",))
             namespace_labels.scope_memo.set((PLAIN, {key: LabelScope(targets=("ns",))}))
             fail_closed.note_answered_unverified()
             with reach.bound(reach.for_token(PLAIN, "o")):

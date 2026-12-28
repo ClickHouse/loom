@@ -92,12 +92,16 @@ def _refuted_by_the_user(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
 
 
 U, D, L = "UPDATE", "DELETE", "LIGHTWEIGHT"
-# the index table's partitions, its staging table's first: a drop in every mode, never
-# a row delete. A user erasure writes a reset request before the drops and after them; a
-# namespace erasure deletes the namespace's index state after them, lightweight.
+# the partitions of each document graph table, its staging table's first: a drop in every
+# mode, never a row delete. A user erasure writes a reset request before the drops and
+# after them; a namespace erasure deletes the namespace's index state after them,
+# lightweight.
 _DROP = (
     ("DROP PARTITION", "loom.chunk_vectors_staging"),
     ("DROP PARTITION", "loom.chunk_vectors"),
+    ("DROP PARTITION", "loom.chunk_vectors_2"),
+    ("DROP PARTITION", "loom.chunk_vectors_3"),
+    ("DROP PARTITION", "loom.chunk_vectors_4"),
 )
 _CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), *_DROP, ("OTHER", "INSERT")))
 _CHUNK_VECTORS_NS = ("chunk_vectors.drop", (*_DROP, (L, "loom.chunk_vector_state")))
@@ -155,6 +159,18 @@ _MEMORY_CHUNK_VECTORS_USER = (
     (("OTHER", "INSERT"), *_MEMORY_CHUNK_DROP, ("OTHER", "INSERT")),
 )
 _MEMORY_CHUNK_VECTORS_NS = ("memory_chunk_vectors.drop", _MEMORY_CHUNK_DROP)
+# The memory coded copies and memory centroids, by lightweight delete: a user erasure
+# writes a reset request before the deletes and after them.
+_MEMORY_COPIES = (
+    (L, "loom.memory_ivf"),
+    (L, "loom.memory_chunk_ivf"),
+    (L, "loom.vector_centroids"),
+)
+_MEMORY_COPIES_USER = (
+    "memory_copies.delete",
+    (("OTHER", "INSERT"), *_MEMORY_COPIES, ("OTHER", "INSERT")),
+)
+_MEMORY_COPIES_NS = ("memory_copies.delete", _MEMORY_COPIES)
 # The spelling counts: once a refresh pass that may have read the erased rows has ended,
 # deleted with the other aggregates in a namespace erasure, rebuilt from the live rows of
 # the user's namespaces in a user erasure's `memory.retire`.
@@ -210,6 +226,10 @@ NS_BACKENDS = [
 # The stub backends (nothing configured under the unit defaults) and the
 # census (patched clean) issue no statements.
 _SILENT: tuple[tuple[str, str], ...] = ()
+
+# A consent the scope names, revoked already, goes with every version; then the older
+# versions that name the scope of one narrowed since.
+_CONSENTS = ("delegation_consents.delete", ((D, "loom.delegation_consents"),) * 2)
 
 # under the link worker's queue lease: taken first, released last
 _CODE_LINKS = (
@@ -358,6 +378,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_user_corrections"),
         ),
     ),
+    ("capture_inbox.delete", ((D, "loom.capture_inbox"),)),
     (
         "link_suggestions.delete",
         (
@@ -424,7 +445,9 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _CHUNK_TERMS,
     _chunk_ivf_ns(),
     ("vector_centroids.delete", ((L, "loom.vector_centroids"),)),
+    ("vector_access_sets.delete", ((L, "loom.vector_access_sets"),)),
     _CHUNK_VECTORS_NS,
+    _MEMORY_COPIES_NS,
     _MEMORY_CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
     (
@@ -447,13 +470,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
     *_ITEM_LINKS_NS,
-    # The namespaces' label sets, removal entries and mirrors' label items, then the named
-    # ones' label settings.
+    # The namespaces' label sets, removal entries, publication requests and mirrors' label
+    # items, then the named ones' label settings.
     (
         "label_state.delete",
         (
             (D, "loom.label_removals"),
             (D, "loom.label_sets"),
+            (D, "loom.publication_requests"),
             (D, "loom.label_item_sets"),
             (D, "loom.namespace_label_settings"),
         ),
@@ -486,6 +510,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.read_receipts_private"),
         ),
     ),
+    ("citation_credits.delete", ((L, "loom.citation_credits"),)),
     ("run_reads.delete", ((L, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     ("decision_strata.delete", ((L, "loom.decision_strata"),)),
@@ -651,6 +676,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_user_corrections"),
         ),
     ),
+    ("capture_inbox.delete", ((D, "loom.capture_inbox"),)),
     (
         "link_suggestions.delete",
         (
@@ -665,6 +691,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"), (L, "loom.memory_chunks"))),
     _MEMORY_CHUNK_VECTORS_USER,
+    _MEMORY_COPIES_USER,
     (
         "source_links.tombstone",
         (
@@ -803,8 +830,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
-    # No consent names the user: the step writes nothing.
-    ("delegation_consents.delete", _SILENT),
+    _CONSENTS,
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     # The checks and locks naming the user on any memory, then the versions they wrote of
@@ -838,10 +864,17 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         "entity.erase_person",
         (("OTHER", "INSERT"), (D, "loom.entity_pairs"), (D, "loom.entity_records")),
     ),
-    # The reminders and questions that name the user, then the lines kept for them.
+    # The reminders and questions that name the user, then the answers kept for them on
+    # others' questions, blanked in place, then the lines kept for them.
     (
         "tasks.person_delete",
-        (("OTHER", "INSERT"), (D, "loom.tasks"), (U, "loom.tasks"), (D, "loom._migration_lock")),
+        (
+            ("OTHER", "INSERT"),
+            (D, "loom.tasks"),
+            (U, "loom.tasks"),
+            (U, "loom.tasks"),
+            (D, "loom._migration_lock"),
+        ),
     ),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
     ("personal.retire", (("OTHER", "INSERT"),)),
@@ -893,6 +926,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.read_receipts_private"),
         ),
     ),
+    ("citation_credits.delete", ((L, "loom.citation_credits"),)),
     ("run_reads.delete", ((L, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     ("decision_strata.delete", ((L, "loom.decision_strata"),)),
@@ -968,8 +1002,16 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     _class_vectors_user("conversations"),
-    # The label sets that hold the user's person entry.
-    ("label_state.delete", ((D, "loom.label_sets"),)),
+    # The label sets that hold the user's person entry, then the publication requests
+    # naming the user as a holder or as their person.
+    (
+        "label_state.delete",
+        (
+            (D, "loom.label_sets"),
+            (D, "loom.publication_requests"),
+            (D, "loom.publication_requests"),
+        ),
+    ),
 ]
 
 
@@ -1095,8 +1137,7 @@ async def test_namespace_saga_trace(
         ("media_jobs.cut", _SILENT),
         _ARCHIVE_IMPORTS_NS,
         _push_delete(erased),
-        # No consent names the namespace: the step writes nothing.
-        ("delegation_consents.delete", _SILENT),
+        _CONSENTS,
         (
             "query_history_sources.delete",
             (

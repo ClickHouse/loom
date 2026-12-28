@@ -316,7 +316,7 @@ def add_parser(sub: Any) -> None:
     )
     verbs = source.add_subparsers(dest="source_cmd", required=True, parser_class=SecretParser)
     add = _verb(verbs, "add", "register or change a live source", _ADD_HELP)
-    add.add_argument("--engine", metavar="NAME", help="the database engine (default: the server's)")
+    add.add_argument("--engine", metavar="NAME", help="the source's engine (default: the server's)")
     add.add_argument(
         "--tier",
         choices=(*TIERS, INHERIT),
@@ -1241,7 +1241,7 @@ def _confirm_refused(args: argparse.Namespace, namespace: str, e: LoomError) -> 
     reason = e.detail.get("reason")
     if reason == NOT_HELD:
         if args.json:
-            print(json.dumps({"code": e.code, **e.detail}, indent=2, default=str))
+            print(cli_output.refusal_json(e))
         else:
             print(NOT_HELD_LINE.format(partition=partition_label(args.partition)))
         return EXIT_OK

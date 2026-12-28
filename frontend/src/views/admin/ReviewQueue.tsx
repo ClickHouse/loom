@@ -1,4 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { create } from "zustand";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -82,6 +93,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { Loading } from "../../components/ui/Loading";
 import { JOB_KEY_MISSING, RESOLVER_OFF, useHealthProblems } from "../../components/ProblemsBanner";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
@@ -89,13 +101,13 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { bringBack } from "../../lib/bringBack";
 import { focusViewHeading, keyedTarget } from "../../lib/place";
 import { ApiError } from "../../lib/errors";
+import { errorLine } from "../../lib/errorWords";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
-import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
-import { PAGE_OP_MIN_ROLE, callReason, needsLine, type GatedNamespaceOp } from "../../lib/callReason";
+import { useNamespaceRoleRead, type HeldRole } from "../../lib/namespaceRole";
+import { PAGE_OP_MIN_ROLE, callReason, canCallPage, needsLine, type GatedNamespaceOp } from "../../lib/callReason";
 import { useOpReason } from "../../lib/useOpReason";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
-import { canCall } from "../../lib/canCall";
 import { forgetShared, readAfterDecision, shared } from "../../lib/sharedReads";
 import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
@@ -115,8 +127,8 @@ import { PageContainer } from "../../layout/PageContainer";
 import { docsText } from "../../lib/docsText";
 import { learningSource } from "../../lib/learningWords";
 
-// The Meetings and chat tab's code loads when the tab first opens, with its rows' quotes and
-// review actions.
+// The Decisions tab's code loads when the tab first opens, with its rows' quotes and review
+// actions.
 /** The namespace's conflict counts (`countReview`), once per 25 s for every asker: the
  *  Conflicts tab reads them, and reads them again after each decision. `fresh` counts
  *  now instead of answering from the replica's cache, and drops the answer held; an asker
@@ -198,8 +210,10 @@ const LabelledOutputsPanel = lazy(() => import("./LabelledOutputs").then((m) => 
  *                  changed upstream, each settled by edge
  *   - Entity suggestions: the pairs of entity addresses that may name one entity, each
  *                  with its evidence, decided by a namespace admin after a dry run
- *   - Meetings and chat: the decisions of meetings and threads no person confirmed yet,
- *                  newest meeting first, and those marked wrong
+ *   - Decisions:   the decisions that wait for a person, from every origin (meetings, chats,
+ *                  email threads, issues and documents) and recorded ones with an owner no
+ *                  person confirmed, newest said first, the people who left with open
+ *                  decisions they own, and the decisions marked wrong
  *   - Link audits: samples of a source extractor's links, labelled correct or incorrect by
  *                  an admin until the extractor's links may be read as strong
  *   - Learnings:   the candidates the seeders proposed for promotion, with the curator's
@@ -270,7 +284,7 @@ function parentTab(view: QueueTab | null): QueueTab | null {
 
 const QUEUE_TABS: Record<QueueTab, string> = {
   conflicts: "Conflicts",
-  meetings_chat: "Meetings and chat",
+  meetings_chat: "Decisions",
   learnings: "Learnings",
   auto: "Auto-resolved",
   exceptions: "Exceptions",
@@ -390,9 +404,13 @@ function withEntitySuggestions(work: Work, admin: boolean, n: number | null | un
   };
 }
 
+/** The worklist kinds the Decisions tab counts, each once: a decision that waits for a
+ *  person, and a person who left with open decisions they own. */
+const DECISION_KINDS = ["discussion_decision", "decision_owner_inactive"];
 /** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
  *  which a caller below the settling role may still decide some of them (a writer its own
- *  session memories, an opener its correction, a participant a meeting's decisions). */
+ *  session memories, an opener its correction, a participant the decisions of an item they
+ *  took part in). */
 const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName; own?: GatedNamespaceOp }[] = [
   { tab: "conflicts", kinds: ["conflict"], icon: "warning" },
   { tab: "proposals", kinds: ["proposal"], icon: "question", own: "memory.proposal_decide" },
@@ -404,7 +422,7 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "reports", kinds: ["report", "correction", "answer_report"], icon: "flag" },
   { tab: "upstream", kinds: ["upstream_changed", "names_replaced"], icon: "tree-structure" },
   { tab: "entity_suggestions", kinds: [ENTITY_SUGGESTION_KIND], icon: "connect" },
-  { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: "decision.review" },
+  { tab: "meetings_chat", kinds: DECISION_KINDS, icon: "chat", own: "decision.review" },
   { tab: "learnings", kinds: ["learning", "curator_draft"], icon: "sparkle" },
   { tab: "link_audits", kinds: ["extractor_audit_due"], icon: "check-in-circle" },
   { tab: "labelled", kinds: [LABELLED_KIND], icon: "lock" },
@@ -614,7 +632,7 @@ function viewLabel(label: string, count: ReturnType<typeof tabWork>) {
 export function whoDecides(
   work: Work,
   kinds: readonly string[],
-  role: NamespaceRole | null,
+  role: HeldRole | null,
   namespace: string,
   own = false,
 ) {
@@ -663,8 +681,12 @@ export function ReviewQueue() {
   const memory = isMemoryNamespace(identity.namespace, myNamespaces);
   // The labelled outputs: counted by the sidebar's poll for a caller whose whoami says it
   // reviews some, and offered to it and to a namespace's admin, who reaches the targets it
-  // answers for from there.
+  // answers for from there. The publication requests naming the caller, which whoami
+  // counts, are offered there too; the tab counts them as the rail's badge does, from the
+  // last list Labelled outputs read, else from whoami.
   const declassifies = whoami?.declassifies === true;
+  const requestsWaiting = whoami?.publication_requests ?? 0;
+  const requestsCount = useStore((s) => s.requestsListed) ?? requestsWaiting;
   const labelledCount = useStore((s) => s.adminBadges?.labelled);
   // Count with each sidebar refresh and after each decision. Only an admin can see entities.
   const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
@@ -708,7 +730,7 @@ export function ReviewQueue() {
   );
   // The tab lists retirements and reads their Undo records (audit.list): shown to a role
   // known to reach both. A role known not to sees it only when the address asks for it.
-  const autoReadable = canCall("memory.auto_retirements", role, whoami) && canCall("audit.list", role, whoami);
+  const autoReadable = canCallPage("memory.auto_retirements", role) && canCallPage("audit.list", role);
   const autoReason =
     callReason("memory.auto_retirements", queueRole, whoami, identity.namespace) ??
     callReason("audit.list", queueRole, whoami, identity.namespace);
@@ -742,19 +764,19 @@ export function ReviewQueue() {
     meetings_chat: callReason("decision.review_queue", queueRole, whoami, identity.namespace) === null,
     link_audits: linkAuditsReason === null,
     entity_suggestions: entityAdmin,
-    labelled: wholeNamespace && (declassifies || role === "admin"),
+    labelled: wholeNamespace && (declassifies || requestsWaiting > 0 || role === "admin"),
   };
   // What the Labelled outputs tab holds, which the worklist's answer does not count: the
-  // sidebar's poll counts it for a caller whose whoami says it reviews some, and nothing
-  // waits for any other caller's review.
+  // sidebar's poll counts it for a caller whose whoami says it reviews some, with the
+  // publication requests naming the caller, and nothing else waits for a caller's review.
   const labelledWork: ReturnType<typeof tabWork> = !roleKnown
     ? null
     : !reads.labelled
       ? "hidden"
       : !declassifies
-        ? { n: 0, capped: false, settleRole: "" }
+        ? { n: requestsCount, capped: false, settleRole: "" }
         : typeof labelledCount === "number"
-          ? { n: labelledCount, capped: false, settleRole: "" }
+          ? { n: labelledCount + requestsCount, capped: false, settleRole: "" }
           : "unknown";
   const workOf = (kinds: readonly string[]) => (kinds.includes(LABELLED_KIND) ? labelledWork : tabWork(work, kinds));
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
@@ -771,7 +793,11 @@ export function ReviewQueue() {
   const [requested, setTab] = useState<QueueTab | null>(readTab);
   // A link into a code or tracker namespace can only open labelled outputs.
   // Check current access for an explicit link even if the initial lookup failed.
-  const view = memory ? requested : requested || (roleKnown && (declassifies || role === "admin")) ? "labelled" : null;
+  const view = memory
+    ? requested
+    : requested || (roleKnown && (declassifies || requestsWaiting > 0 || role === "admin"))
+      ? "labelled"
+      : null;
   const tab = parentTab(view);
   const [choose, setChoose] = useState(() => readTab() === null);
   // A link or browser history can change the tab without remounting the page. An address
@@ -813,7 +839,7 @@ export function ReviewQueue() {
     setMoved("");
     setAutoOpened(false);
     setAnswersFirst(null);
-    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor", "decisions_mode"])
+    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor", "decisions_mode", "kind"])
       setViewParam(key, null);
   }, [scopeKey]);
 
@@ -913,8 +939,8 @@ export function ReviewQueue() {
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab, group]);
 
-  // Meetings and chat picked under Browse, where nothing waits in it, opens on the decisions
-  // marked wrong; opened any other way, on those that wait.
+  // Decisions picked under Browse, where nothing waits in it, opens on the decisions marked
+  // wrong; opened any other way, on those that wait.
   const [markedFirst, setMarkedFirst] = useState(false);
   const pick = (t: QueueTab | null) => {
     setChoose(false);
@@ -924,12 +950,13 @@ export function ReviewQueue() {
     // Every pick is written: a reload keeps it.
     setViewParam("tab", t);
     // An item's key belongs to the two tabs that read it: Proposals opens the pending
-    // proposal under it and Reports lists the reports about it. On Meetings and chat the key
-    // names one decision, so it moves with no other tab.
+    // proposal under it and Reports lists the reports about it. On Decisions the key names
+    // one decision, so it moves with no other tab.
     if (tab === "meetings_chat" || (t !== "proposals" && t !== "reports")) setViewParam("key", null);
-    // The meeting or conversation the Meetings and chat tab is filtered to belongs to it, as
-    // do its Decisions mode and the shared collection whose sample that mode reads.
-    if (t !== "meetings_chat") for (const key of ["source_uri", "decisions_mode", "sample_of"]) setViewParam(key, null);
+    // The item and the review kind the Decisions tab is filtered to belong to it, as do its
+    // mode and the shared collection whose sample that mode reads.
+    if (t !== "meetings_chat")
+      for (const key of ["source_uri", "kind", "decisions_mode", "sample_of"]) setViewParam(key, null);
     if (t !== "reports") setViewParam("report", null);
     // The item a link marked on the Stewardship tab: a later return marks nothing.
     if (t !== "stewardship") for (const key of STEWARDSHIP_ITEM_KEYS) setViewParam(key, null);
@@ -940,6 +967,8 @@ export function ReviewQueue() {
     if (t !== "corrections") for (const key of ["correction", "for_report"]) setViewParam(key, null);
     // The name the differing definitions are filtered to belongs to Definitions.
     if (t !== "definitions") setViewParam("term", null);
+    // The Requests list asked for belongs to Labelled outputs.
+    if (t !== "labelled") setViewParam("labelled_view", null);
     // The states the checks are filtered to belong to Schema checks.
     if (t !== "schema_checks") setViewParam("check_state", null);
     // The upstream shown alone belongs to Upstream changes.
@@ -1405,16 +1434,17 @@ function laterRevision(row: ConflictRevision, previous?: ConflictRevision) {
 interface ConflictDecision {
   sequence: number;
   resolved?: ConflictVersions;
-  unseen?: Map<string, ConflictVersions>;
+  unseen?: Set<string>;
+  references?: Map<string, ConflictVersions>;
 }
 export const useConflictDecisions = create<Record<string, ConflictDecision[]>>(() => ({}));
-function conflictDecided(scope: string, resolved?: ConflictDecision["resolved"], unseen?: ConflictDecision["unseen"]) {
+function conflictDecided(scope: string, change: Omit<ConflictDecision, "sequence"> = {}) {
   reviewDecided();
   // Keep a page of decisions across visits. Removing an exception also
   // updates the list, but does not reopen previously settled versions.
   const recent = useConflictDecisions.getState()[scope] ?? [];
   const sequence = (recent.at(-1)?.sequence ?? 0) + 1;
-  const decision = { sequence, resolved, unseen };
+  const decision = { sequence, ...change };
   const history = [...recent.slice(1 - CONFLICT_PAGE), decision];
   useConflictDecisions.setState({ [scope]: history });
   return history;
@@ -1710,9 +1740,9 @@ function noUpdates(queued: QueuedConflict[], manual: Map<string, ManualReason>):
     else totals.individual++;
   }
   if (!pairs) return "None of the loaded memories flag each other. Review them one at a time.";
-  if (pairs === totals.missing)
-    return "The resolver has no saved comparisons for these pairs. Compare the two memories below.";
-  if (pairs === 1) return "Check both memories before deciding.";
+  // The comparison itself explains a single pair.
+  if (pairs === 1) return "";
+  if (pairs === totals.missing) return "The resolver has no saved comparisons for these pairs.";
   const parts = [
     totals.missing && `${fmtInt(totals.missing)} without a saved comparison`,
     totals.unchanged && `${fmtInt(totals.unchanged)} with no update to apply`,
@@ -1906,8 +1936,8 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
       for (const [key, version] of decision.resolved ?? []) {
         if (laterRevision(version, decidedAt.current.get(key))) decidedAt.current.set(key, version);
       }
-      for (const [key, links] of decision.unseen ?? []) {
-        earlierLinks.current.set(key, links);
+      for (const key of decision.unseen ?? []) {
+        earlierLinks.current.set(key, decision.references?.get(key) ?? new Map());
         for (const out of readsOut.current) out.add(key);
       }
     }
@@ -1995,10 +2025,12 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const handled = useRef<{ queueKey: string; sequence: number } | null>(null);
   const announceDecision = (gone: Set<string>, handledHere: boolean, affected?: Record<string, string>) => {
     const versions: ConflictVersions = new Map();
-    const unseen = new Map<string, ConflictVersions>();
+    const unseen = new Set<string>();
+    const references = new Map<string, ConflictVersions>();
     for (const id of gone) {
       const row = byId.get(id);
-      if (!row) unseen.set(decisionKey(id), new Map());
+      if (!row) unseen.add(decisionKey(id));
+      references.set(decisionKey(id), new Map());
       const exact = affected?.[id];
       if (exact)
         versions.set(decisionKey(id), {
@@ -2008,12 +2040,14 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
         });
       else if (row) versions.set(decisionKey(id), revision(row));
     }
-    if (unseen.size) {
-      for (const row of byId.values()) {
-        for (const id of row.conflict_with) unseen.get(decisionKey(id))?.set(decisionKey(row.memory_id), revision(row));
-      }
+    // A remaining row can still name a settled memory. Check the link
+    // again if the row changes or if we hadn't seen it at the decision.
+    for (const row of byId.values()) {
+      if (gone.has(row.memory_id)) continue;
+      for (const id of row.conflict_with)
+        references.get(decisionKey(id))?.set(decisionKey(row.memory_id), revision(row));
     }
-    const history = conflictDecided(queueKey, versions, unseen);
+    const history = conflictDecided(queueKey, { resolved: versions, unseen, references });
     rememberDecisions(history, handled.current?.queueKey === queueKey ? handled.current.sequence : 0);
     if (handledHere && queueNow.current === queueKey)
       handled.current = { queueKey, sequence: history[history.length - 1].sequence };
@@ -2622,7 +2656,18 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   const missingMemories = (total?.memories ?? 0) > rows.length;
   const missingConflicts = (total?.conflicts ?? 0) > queued.length;
+  // Both the count and the list can see A before B reaches the queue.
+  const needsCheck = (id: string) => {
+    if (cut || restate || id === note?.successorId || byId.has(id)) return false;
+    return !decisions?.some((decision) => {
+      const seen = decision.references?.get(decisionKey(id));
+      return seen && !newer(current, seen);
+    });
+  };
+  const absentPeer = !other && !!peerId && needsCheck(peerId);
   const missing = missingMemories || missingConflicts;
+  const absentReference = alsoWith.some(needsCheck);
+  const refreshBesideWarning = next === null && (absentPeer || absentReference || (unpaired && missingMemories));
   const held =
     missingMemories && !missingConflicts
       ? null
@@ -2977,11 +3022,21 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
               </>
             ) : missingMemories && next === null ? (
               "Some flagged memories are missing from this list. Use Refresh conflicts to check for the other side. A decision here covers all open conflicts involving A."
+            ) : absentPeer ? (
+              "Memory A links to B, but the queue has no matching flag from B. Refresh to check whether B has changed. A decision here covers all open conflicts involving A."
             ) : (
               "The queue has no matching pair for A. A decision here covers all open conflicts involving A."
             )}
           </p>
         )}
+        {multiple && refreshBesideWarning && (
+          <p className="m-0 mb-3 text-sm">
+            {absentPeer
+              ? "Memory A links to B, but the queue has no matching flag from B. Refresh to check whether B has changed."
+              : "A also names a memory outside this list. Refresh to check for other conflicts before deciding."}
+          </p>
+        )}
+        {!staleResults && refreshBesideWarning && <div className="mb-3">{refreshConflicts}</div>}
         {multiple && (
           <div className="mb-3 text-sm">
             <p className="m-0">
@@ -3039,6 +3094,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
             rows={rows}
             peerId={peerId}
             onRead={setPeerRead}
+            focusComparison={() => comparison.current?.focus({ preventScroll: true })}
             label={
               restate ? "B · the value that replaced it" : cut ? "B · a memory outside your read scope" : undefined
             }
@@ -3154,7 +3210,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
               ? `Flagged memories · ${rows.length} of ${total?.memories} loaded`
               : `${queued.length} loaded`
         }
-        actions={!staleResults && next === null && missing && refreshConflicts}
+        actions={!staleResults && next === null && missing && !refreshBesideWarning && refreshConflicts}
       />
       <div ref={queueBox}>
         <div ref={queueNav}>
@@ -3293,9 +3349,11 @@ function RevisionHint({
         </Link>
       )}
       {/* Mounted empty, so the answer is announced when it fills in. */}
-      <div ref={region} role="status" tabIndex={-1} className="outline-none">
+      <div ref={region} role="status" aria-label="Suggested decision" tabIndex={-1} className="outline-none">
         {hint === "gone" && "This conflict is no longer open."}
-        {Array.isArray(hint) && hint.length === 0 && "No suggestion for this conflict."}
+        {Array.isArray(hint) &&
+          hint.length === 0 &&
+          "Loom needs another readable memory to suggest a decision. Leave this conflict open until you can compare the claims."}
         {Array.isArray(hint) &&
           hint.map((s) =>
             s.decision === "allow" ? (
@@ -4404,24 +4462,62 @@ function PeerSide({
   beginLookup,
   peerId,
   onRead,
+  focusComparison,
   label = "B · conflicting peer",
 }: {
   rows: ConflictRow[];
   beginLookup: () => AbortSignal;
   peerId?: string;
+  focusComparison: () => void;
   onRead: (peer: { id: string; key: string }) => void;
   label?: string;
 }) {
   const identity = useIdentity();
   const listed = peerId ? rows.find((r) => r.memory_id === peerId) : undefined;
-  const fetched = useMemoryById(identity.org, listed ? undefined : peerId).row;
-  const read = fetched?.namespace === identity.namespace ? fetched : null;
+  const { row: fetched, error, retry } = useMemoryById(identity.org, listed ? undefined : peerId);
+  const read = fetched && fetched.namespace === identity.namespace && fetched.memory_id === peerId ? fetched : null;
   useEffect(() => {
     if (peerId && read) onRead({ id: peerId, key: read.memory_key });
   }, [peerId, read, onRead]);
   const peer = listed ?? read;
   if (!peer) {
-    return <Side beginLookup={beginLookup} label={label} memKey="—" value={null} peerId={peerId} />;
+    const unavailable =
+      peerId &&
+      (fetched === undefined ? (
+        <Loading key={peerId} layout="inline" label="Loading memory B" />
+      ) : (
+        <div role="status" aria-label="Memory B">
+          {error != null ? (
+            <>
+              <p className="m-0 [overflow-wrap:anywhere]">
+                Couldn’t load this memory. {errorLine(error, { read: true })}
+              </p>
+              <Link
+                component="button"
+                type="button"
+                size="sm"
+                onClick={() => {
+                  focusComparison();
+                  retry();
+                }}
+              >
+                Retry memory B
+              </Link>
+            </>
+          ) : (
+            "This memory is unavailable here. It may have changed or be outside your access."
+          )}
+        </div>
+      ));
+    return (
+      <Side
+        beginLookup={beginLookup}
+        label={label}
+        memKey={peerId ? `Memory ID ${peerId.slice(0, 12)}…` : "—"}
+        value={null}
+        unavailable={unavailable}
+      />
+    );
   }
   return (
     <Side
@@ -4528,7 +4624,7 @@ function Side({
   pinned,
   writtenAt,
   order,
-  peerId,
+  unavailable,
   sensitive,
 }: {
   beginLookup: () => AbortSignal;
@@ -4540,7 +4636,7 @@ function Side({
   /** When the memory was first written (`created_at`). */
   writtenAt?: string | null;
   order?: ConflictRow["claim_order"];
-  peerId?: string;
+  unavailable?: ReactNode;
   sensitive?: boolean;
 }) {
   // How many memories rest on this side, in view before a decision retires it.
@@ -4565,11 +4661,7 @@ function Side({
         {sensitive ? (
           <span className="text-text-muted">{SENSITIVE_READ_BY_KEY}</span>
         ) : value == null ? (
-          peerId && (
-            <span className="text-text-muted">
-              Peer: <span className="font-mono">{peerId.slice(0, 12)}…</span>
-            </span>
-          )
+          unavailable
         ) : (
           truncate(formatValue(value), 200)
         )}

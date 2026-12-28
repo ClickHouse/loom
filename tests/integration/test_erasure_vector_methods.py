@@ -8,18 +8,23 @@ its cluster holds now and the clusters only the erased user filled emptied; and 
 of each namespace ranks the other user's documents as before. A user erased while an
 `hnsw` build waits for its graphs in the staging table, or right before or after the
 build swaps its staging partition into the index table, leaves no row of the user in
-either table, and the build begun again is ready with the other user's chunks alone.
+either table, and the build begun again is ready with the other user's chunks alone. In
+memory namespaces whose scopes take `ivf`, the user's step deletes both memory copies
+and the memory centroids of every namespace a copy holds a row of the user in, and
+resets it, and leaves a namespace of the other user alone as it was.
 
 A defect these fail on: a statement ClickHouse refuses (the namespaces and clusters that
 hold the user's copy rows, the means of the rows left, the generations held, the
 deletes, the drops); a copy, staging or index row of the user left in a namespace of any
 method; a swap that moves the user's staged rows into the index table after the drop; a
 centroid that still counts an erased vector, or one moved off the mean of the rows its
-cluster holds; an older generation left stored; and a row of the other user deleted.
+cluster holds; an older generation left stored; a row of the other user deleted; and a
+memory copy row or memory centroid left in a namespace the user's rows reached, or one
+deleted in a namespace they did not.
 
-The documents are written in the test's process with their copy, under a model name of
-the test's own: no pass of a server beside the test walks, assigns or splits the copies
-of another model.
+The documents and the memory copy rows are written in the test's process, under a model
+name of the test's own: no pass of a server beside the test walks, assigns or splits the
+copies of another model.
 """
 
 from __future__ import annotations
@@ -34,16 +39,20 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now_seconds
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import ivf, methods, staging
+from server.core.vectors.index import ivf, methods, staging, vector_centroids
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.erasure.store import census
 from server.erasure.store import steps_memory as memory_steps
 from server.knowledge.app import ivf_routers, search, vector_index_read, vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids
+from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store import copy_writes
+from server.memory.store import vector_copy as memory_copy
 from tests.integration import _in_process, _mirrored_copy, _vector_index
 from tests.integration._resources import unique_org
 
@@ -54,6 +63,8 @@ EXACT, CODES_FIRST = "exact", "codes_first"
 METHODS = (EXACT, CODES_FIRST, vi.HNSW, vi.IVF)
 # What ranks each namespace's search while its method serves.
 RANKED_BY = {EXACT: vi.BRUTE_FORCE, CODES_FIRST: vi.BRUTE_FORCE, vi.HNSW: vi.HNSW, vi.IVF: vi.IVF}
+# The user step that deletes the memory copies of `ivf` scopes.
+MEMORY_COPIES_STEP = "memory_copies.delete"
 # The erased user writes of every subject, the other user of the first two: a cluster
 # that takes the third holds only rows the erasure deletes.
 SUBJECTS = ("herons", "granite", "barley")
@@ -364,3 +375,92 @@ async def test_a_swap_racing_a_user_erasure_leaves_no_row_of_the_user(
 
     assert await _residue(org) == {}
     await _rebuilt_without_the_user(org, model)
+
+
+# The memory namespaces whose copies a user erasure deletes: one holding both users'
+# rows, one holding only a chunk row of the erased user; and one of the other user's
+# alone, which keeps its copies.
+SHARED, CHUNKED, UNTOUCHED = "memory-both", "memory-chunk", "memory-kept"
+MEMORY_COPY_TABLES = (memory_copy.COPY_TABLE, memory_copy.CHUNK_COPY_TABLE)
+
+
+async def _memory_copies(org: str, namespace: str, users: tuple[str, ...], *, facts: bool) -> None:
+    """A chunk copy row of each of `users` in the namespace, a memory copy row of each
+    when `facts`, and a generation of centroids for each copy, as an `ivf` build of the
+    namespace leaves them."""
+    embedder = get_embedder()
+    model = embedder.model_name
+    vector = [float(x) for x in await embedder.embed(f"the notes kept in {namespace}")]
+    written = naive_utc_now_seconds()
+    of = {"org": org, "namespace": namespace, "embedding_model": model, "agent": "writer"}
+    if facts:
+        rows = [
+            {**of, "scope": "private", "user_id": user, "session_id": "-"}
+            | {"memory_key": f"k-{user}", "version": 1, "leg": "value", "embedding": vector}
+            | {"created_at": written}
+            for user in users
+        ]
+        await copy_writes.insert_copy_rows(memory_copy.COPY_TABLE, rows)
+    chunks = [
+        {**of, "user_id": user, "session_id": f"s-{user}", "chunk_index": 0}
+        | {"content_sha256": "a" * 64, "embedding": vector, "created_at": written}
+        for user in users
+    ]
+    await copy_writes.insert_copy_rows(memory_copy.CHUNK_COPY_TABLE, chunks)
+    for scope in ("", CHUNKS_SCOPE):
+        await vector_centroids.write_generation(
+            org,
+            namespace,
+            "memory",
+            scope,
+            model=model,
+            generation=1,
+            ids=[1],
+            matrix=np.asarray([vector], dtype=np.float32),
+            rows=[len(users)],
+            seed=1,
+        )
+
+
+async def _copied(org: str) -> dict[tuple[str, str], int]:
+    """The rows of each memory copy in each namespace of the org."""
+    out: dict[tuple[str, str], int] = {}
+    for table in MEMORY_COPY_TABLES:
+        rows = await get_client().query_all(
+            f"SELECT namespace, count() AS n FROM {table} WHERE org = {{org:String}} "
+            "GROUP BY namespace",
+            {"org": org},
+        )
+        out |= {(table, str(r["namespace"])): int(r["n"]) for r in rows}
+    return out
+
+
+async def test_a_user_erasure_deletes_the_memory_copies_and_centroids_it_reaches(
+    model: str,
+) -> None:
+    """Memory namespaces whose scopes take `ivf`: the user's step deletes both copies and
+    the memory centroids of every namespace where a copy holds a row of the user, the
+    other user's rows there too, which the build copies again from the rows the erasure
+    leaves, and resets each so its build begins again; a namespace of the other user
+    alone keeps its copies and centroids."""
+    org = unique_org("erase-memory-copies")
+    for namespace in (SHARED, CHUNKED, UNTOUCHED):
+        await index_state.write_method(MEMORY_INDEX, org, namespace, vi.IVF, actor=ACTOR)
+    await _memory_copies(org, SHARED, (ERASED, KEPT), facts=True)
+    await _memory_copies(org, CHUNKED, (ERASED,), facts=False)
+    await _memory_copies(org, UNTOUCHED, (KEPT,), facts=True)
+    assert set(MEMORY_COPY_TABLES) <= (await _residue(org)).keys()
+    assert MEMORY_COPIES_STEP in [name for name, _step in saga_steps.USER_STEPS]
+
+    await saga_steps._step_delete_memory_copies_by_user(org, ERASED, sleep=_no_wait)
+
+    assert await _residue(org) == {}
+    assert await _copied(org) == {(table, UNTOUCHED): 1 for table in MEMORY_COPY_TABLES}
+    for namespace in (SHARED, CHUNKED, UNTOUCHED):
+        kept = 1 if namespace == UNTOUCHED else 0
+        for scope in ("", CHUNKS_SCOPE):
+            held = await vector_centroids.latest_generation(org, namespace, "memory", scope)
+            assert held == kept, (namespace, scope)
+        # The namespace's `ivf` build reads the namespace-wide reset the step wrote.
+        state = await index_state.copy_state(MEMORY_INDEX, org, namespace)
+        assert (state.reset > 0, state.reset_pending) == (not kept, False), namespace

@@ -1,17 +1,29 @@
 // A person's review of a decision (decision.review): confirm it as written, edit and
-// confirm it, mark it wrong, or withdraw their own confirmation or mark. Mirrors
-// DecisionReviewInput and DecisionReviewOutput in server/memory/api/models_decision.py;
-// imported by path, so it rides in the memory drawer's chunk alone.
-import { post, type DecisionConfirmation } from "../api";
+// confirm it, mark it wrong, withdraw their own confirmation or mark, or accept or decline a
+// proposed revision. Mirrors DecisionReviewInput and DecisionReviewOutput in
+// server/memory/api/models_decision.py; imported by path, so it rides in the memory drawer's
+// chunk alone.
+import { post, type DecisionConfirmation, type DecisionPeople } from "../api";
 
 /** What a person does to a decision with decision.review. */
-export type ReviewAction = "confirm" | "correct" | "reject" | "withdraw";
+export type ReviewAction = "confirm" | "correct" | "reject" | "withdraw" | "accept" | "decline";
 
-/** The fields a correction changes: only those sent change. */
+/** The fields a correction changes: only those sent change, and '' clears a people field. */
 export interface CorrectedFields {
   outcome?: string;
   reasoning?: string;
   alternatives?: string[];
+  owner?: string;
+  /** `YYYY-MM-DD`, or '' to clear. */
+  due?: string;
+  decision_maker?: string;
+}
+
+/** The people fields a review stored, and which of them name no person: neither an email a
+ *  Loom account holds verified nor a person address the caller reads named them
+ *  (`DecisionPeopleAnswer`). */
+export interface ReviewedPeople extends DecisionPeople {
+  unlinked?: ("decision_maker" | "owner")[];
 }
 
 export interface ReviewResult {
@@ -33,18 +45,28 @@ export interface ReviewResult {
   reopened?: boolean;
   /** True when a namespace admin's withdraw undid another person's mark. */
   as_admin?: boolean;
+  /** After a confirm, a correction or an accept: the people fields as the decision's record
+   *  stores them. */
+  stored_people?: ReviewedPeople | null;
   degraded?: string[];
 }
 
 /** Review the decision `memoryId`: confirm it as written, correct it (`fields`, then
- *  confirmed) or mark it wrong (`reason`), at the content hash `ifMatch` the caller read;
- *  or withdraw the caller's own confirmation or mark (a namespace admin's withdraw also
- *  reopens another person's). A review of other content than `ifMatch` is refused with 409. */
+ *  confirmed), mark it wrong (`reason`) or accept a proposed revision (`proposedRevisionId`),
+ *  at the content hash `ifMatch` the caller read; withdraw the caller's own confirmation or
+ *  mark (a namespace admin's withdraw also reopens another person's); or decline a proposed
+ *  revision. A review of other content than `ifMatch` is refused with 409. */
 export async function reviewDecision(
   id: { org: string; namespace: string },
   memoryId: string,
   action: ReviewAction,
-  opts: { ifMatch?: string; note?: string; fields?: CorrectedFields; reason?: string } = {},
+  opts: {
+    ifMatch?: string;
+    note?: string;
+    fields?: CorrectedFields;
+    reason?: string;
+    proposedRevisionId?: string;
+  } = {},
 ): Promise<ReviewResult> {
   return post<ReviewResult>("/v1/decision.review", {
     org: id.org,
@@ -55,5 +77,6 @@ export async function reviewDecision(
     ...(opts.fields ? { fields: opts.fields } : {}),
     ...(opts.reason ? { reason: opts.reason } : {}),
     ...(opts.note ? { note: opts.note } : {}),
+    ...(opts.proposedRevisionId ? { proposed_revision_id: opts.proposedRevisionId } : {}),
   });
 }

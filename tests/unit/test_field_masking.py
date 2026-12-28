@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from server.auth import authz, field_access, reach, sharing
+from server.auth import authz, fail_closed, field_access, reach, sharing
 from server.core import label_scope
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.evidence import TextRange
@@ -25,7 +25,9 @@ from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis
 from server.knowledge.api.models_anchors import DraftOut
 from server.knowledge.api.models_citations import (
+    Citation,
     CitationAnswer,
+    CitationRef,
     KnowledgeCitationsCheckInput,
     KnowledgeCitationsCheckOutput,
 )
@@ -77,6 +79,7 @@ from server.live.domain.jsonrows import rows_sha256
 from server.live.domain.model import LegResult, ResultTable
 from server.memory.domain.corpus_synthesis import CorpusChunk
 from server.memory.domain.read_receipts import ReceiptedDocument
+from server.observability import sli
 from server.operations.base import Role
 from server.operations.content import content_names
 from server.operations.registry import ALL_OPERATIONS
@@ -838,6 +841,46 @@ async def test_the_graph_of_several_documents_masks_each_node_and_edge_by_its_ow
     assert one.title == f"{VALUE} escalation"  # a copy: a cache may share the node
 
 
+async def test_an_answer_of_several_items_is_masked_once_by_the_names_and_values_of_them_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edge that carries the text of two items, stored in namespaces that hide
+    different names, reads `masked` under each name and in the place of each item's value,
+    a value that holds the other item's among them, each cell and the one text counted
+    once; an item whose namespace hides no name adds nothing. With the values past one
+    read's bound the text reads `masked` whole."""
+    declared = [*DECLARED, Declaration("sales", "owner", "contact", "facet:deals/owner")]
+    world = classed_world(monkeypatch, declared)
+    world.value("t/1", "ACME")
+    world.value("d/1", "ACME-7", ns="sales", field="owner")
+    keys = [("support", "t/1"), ("sales", "d/1"), ("open", "x/1")]
+
+    def edge(attributes: dict[str, str]) -> GraphEdge:
+        return GraphEdge(
+            from_="d/1",
+            to="t/1",
+            relation="mentions",
+            direction="in",
+            authority="strong",
+            basis="stated",
+            asserters=["stated:text"],
+            attributes=attributes,
+            hop=1,
+        )
+
+    joint = edge({"customer": "c", "owner": "o", "note": "ACME-7 for ACME"})
+    await field_masking.mask_joint_answers(ORG, [(keys, joint)], "search")
+
+    masked = {"customer": MASKED, "owner": MASKED, "note": f"{MASKED} for {MASKED}"}
+    assert joint.attributes == masked
+    assert world.counted == [("contact", "search", 2), ("customer_id", "search", 2)]
+    assert [sorted(items) for items, _, _ in world.reads] == [sorted(keys[:2])]
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+    bounded = edge({"note": "nothing here names a value"})
+    await field_masking.mask_joint_answers(ORG, [(keys, bounded)], "search")
+    assert bounded.attributes == {"note": MASKED}
+
+
 def _derived_edge(to: str, values: list[str], end: tuple[str, str] | None) -> GraphEdge:
     edge = GraphEdge(
         from_="c/1",
@@ -1124,10 +1167,25 @@ async def test_a_live_run_whose_masking_cannot_be_read_serves_no_rows(
 # Every knowledge op a viewer or a writer calls that returns content either masks, refuses
 # where a class is hidden from the caller, or is named in the limits; so does each op of
 # another plane that serves knowledge items: the analysis of the documents table and of
-# document sets, and a file read's documents part.
-KNOWLEDGE_READS_ELSEWHERE = {"insights.query", "memory.for_file"}
+# document sets, a file read's documents part, the titles of the documents the labelled
+# lists and a declassification's dry run name, the knowledge entries of a stack and of a
+# context pack's, and the passages of a run's reliance record.
+KNOWLEDGE_READS_ELSEWHERE = {
+    "insights.query",
+    "memory.for_file",
+    "governance.labelled_list",
+    "governance.declassify",
+    "memory.stack",
+    "context.pack",
+    "run.reliance",
+}
 MASKING_OPS = {
     "memory.for_file",
+    "governance.labelled_list",
+    "governance.declassify",
+    "memory.stack",
+    "context.pack",
+    "run.reliance",
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",
@@ -1270,6 +1328,160 @@ async def test_each_field_class_refusal_names_the_grants_that_may_lack_the_class
         {"reason": "field_class_not_granted"},
         {"reason": "field_class_not_granted"},
     ]
+
+
+@pytest.mark.parametrize("op", sorted(REFUSING_READS))
+async def test_a_read_that_cannot_mask_answers_unavailable_where_a_role_could_not_be_read(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Where the class is hidden in a namespace whose classes were read while a role they
+    rest on could not be, each read that refuses answers 503 `field_classes_unavailable`
+    with its retry hint, in words that name neither the namespace nor the class."""
+    _live_items(monkeypatch)
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
+    body = declared.input_model.model_validate(
+        {"org": ORG, "namespace": "support", **REFUSING_READS[op]}
+    )
+    person = principal(
+        "admin", org=ORG, namespaces=("support",), subject="ci", service_account=False
+    )
+    with (
+        acting_as(person),
+        over_http(),
+        pytest.raises(field_masking.FieldClassesUnavailable) as refused,
+    ):
+        await declared.handler(body)
+    e = refused.value
+    assert (e.status_code, e.extra["reason"]) == (503, "field_classes_unavailable")
+    assert e.extra["retry_after_s"] == 5
+    assert "customer_id" not in e.message and "support" not in e.message
+
+
+async def test_each_refusing_helper_answers_unavailable_where_a_role_could_not_be_read(
+    world: ClassedWorld,
+) -> None:
+    """Each of the four answers 503 `field_classes_unavailable`, which the ledger files as
+    the server's, where the class is hidden only in a namespace whose classes were read
+    while a role they rest on could not be; the failed read is no note of the request's."""
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    with pytest.raises(field_masking.FieldClassesUnavailable) as hidden:
+        await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+    masking = await field_masking.masking_for(ORG, ["support"])
+    with pytest.raises(field_masking.FieldClassesUnavailable) as filtered:
+        field_masking.refuse_hidden_filters(
+            masking, [FacetPredicate(field="customer", values=(VALUE,))]
+        )
+    with pytest.raises(field_masking.FieldClassesUnavailable) as computed:
+        await field_masking.refuse_classed_items(ORG, [("support", "t/1")], "knowledge.query")
+    item = await field_masking.item_masking(ORG, ("support", "t/1"))
+    assert item is not None
+    refusals = [hidden.value, filtered.value, computed.value, field_masking.original_refused(item)]
+    for refused in refusals:
+        assert isinstance(refused, field_masking.FieldClassesUnavailable)
+        assert (refused.status_code, refused.extra["retry_after_s"]) == (503, 5)
+        assert refused.extra["reason"] == "field_classes_unavailable"
+        assert sli.status_class(False, refused.code, refused) == "server"
+    assert all(r.extra == refusals[0].extra for r in refusals)
+    assert "field" not in refusals[1].extra
+    assert not fail_closed.unreadable()
+
+
+async def test_a_class_hidden_with_every_role_read_refuses_whatever_else_could_not_be_read(
+    world: ClassedWorld,
+) -> None:
+    """A class hidden in a namespace whose roles were all read is a 403 that names that
+    namespace, field and class, whatever is hidden in a namespace read while a role could
+    not be: that one alone answers 503. A mirror and a shadow are marked by the namespace
+    that declares for them, and a namespace that hides no name is never marked."""
+    world.declared.append(Declaration("sales", "account", "contact", "facet:plans/account"))
+    world.unverified.add("sales")
+    world.value("t/1", VALUE)
+    world.value("s/1", "ACCT-9", ns="sales", field="account")
+    masking = await field_masking.masking_for(ORG, ["sales", "support"])
+    assert masking.unverified == frozenset({"sales"})
+
+    with pytest.raises(AuthInsufficientError) as hidden:
+        await field_masking.refuse_hidden(ORG, ["sales", "support"], "knowledge.inspect")
+    assert "'support'" in hidden.value.message and "'customer_id'" in hidden.value.message
+    assert "sales" not in hidden.value.message and "contact" not in hidden.value.message
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        await field_masking.refuse_hidden(ORG, ["sales"], "knowledge.inspect")
+
+    mirror, shadow = "acl-0123456789abcdef01234567", "sales~derived"
+    world.owners[(ORG, mirror)] = "sales"
+    copies = await field_masking.masking_for(ORG, [mirror, shadow, "support~derived"])
+    assert copies.unverified == frozenset({mirror, shadow})
+
+    both = [
+        FacetPredicate(field="account", values=("ACCT-9",)),
+        FacetPredicate(field="customer", values=(VALUE,)),
+    ]
+    with pytest.raises(AuthInsufficientError) as filtered:
+        field_masking.refuse_hidden_filters(masking, both)
+    assert filtered.value.extra == {"reason": "field_class_not_granted", "field": "customer"}
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        field_masking.refuse_hidden_filters(masking, both[:1])
+
+    items = [("sales", "s/1"), ("support", "t/1")]
+    with pytest.raises(AuthInsufficientError) as computed:
+        await field_masking.refuse_classed_items(ORG, items, "knowledge.query")
+    assert "'customer_id'" in computed.value.message and "contact" not in computed.value.message
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        await field_masking.refuse_classed_items(ORG, items[:1], "knowledge.query")
+
+    world.held["sales"] = EVERY
+    assert (await field_masking.masking_for(ORG, ["sales"])).unverified == frozenset()
+
+
+async def test_a_read_that_masks_is_served_where_a_role_could_not_be_read(
+    world: ClassedWorld,
+) -> None:
+    """A read that masks serves its items with the class masked and counted where the
+    namespace's classes were read while a role they rest on could not be, and the item's
+    masking carries the mark for a read that refuses."""
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    hit = _hit(f"Order for {VALUE}")
+    await field_masking.mask_search_hits(ORG, [hit])
+    assert hit.content == f"Order for {MASKED}"
+    assert world.counted == [("customer_id", "search", 1)]
+    item = await field_masking.item_masking(ORG, ("support", "t/1"))
+    assert item is not None and item.unverified
+    assert item.text(f"Call {VALUE}") == f"Call {MASKED}"
+    assert not fail_closed.unreadable()
+
+
+async def test_an_item_whose_values_meet_one_reads_bound_carries_the_mark_of_its_namespace(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an item whose values meet one read's bound loses the mark of a namespace
+    whose classes were read while a role they rest on could not be: its texts read masked
+    whole, and a read that refuses answers 503 for it as for an item under the bound."""
+    monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
+    world.value("t/1", VALUE)
+    world.unverified.add("support")
+    item = await field_masking.item_masking(ORG, ("support", "t/1"))
+    assert item is not None and item.unverified
+    assert item.text("Nothing here names a value") == MASKED
+    with pytest.raises(field_masking.FieldClassesUnavailable):
+        await field_masking.refuse_classed_items(ORG, [("support", "t/1")], "knowledge.query")
+    assert isinstance(field_masking.original_refused(item), field_masking.FieldClassesUnavailable)
+
+
+async def test_a_failure_noted_earlier_in_the_request_leaves_a_refusal_as_it_is(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a failed read the request noted before the class check (the gate's,
+    another check's) marks a namespace whose roles were all read, or is forgotten by the
+    check: the refusal is the 403 and the note stays."""
+    fail_closed.note_unreadable()
+    with pytest.raises(AuthInsufficientError) as refused:
+        await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+    assert refused.value.extra == {"reason": "field_class_not_granted"}
+    assert fail_closed.unreadable()
 
 
 async def test_a_read_that_masks_nothing_refuses_an_admin_whose_audience_lacks_a_class(
@@ -1500,9 +1712,13 @@ async def test_a_found_citations_discussion_is_masked_under_the_item_that_stores
 
     monkeypatch.setattr(citations, "check_citations", checked)
     monkeypatch.setattr(discussion_hits, "attach_discussion", attached)
+    # The op pairs each answer with its citation, and refuses a request with no citation or draft.
+    cited = [
+        Citation(ref=CitationRef(key=key), quote="Call with Jane Doe") for key in ("t/1", "t/2")
+    ]
     out = await citations.handle_knowledge_citations_check(
         KnowledgeCitationsCheckInput.model_construct(
-            org=ORG, namespace="support", citations=[], include_turns=True
+            org=ORG, namespace="support", citations=cited, include_turns=True
         )
     )
     discussion = out.citations[0].discussion

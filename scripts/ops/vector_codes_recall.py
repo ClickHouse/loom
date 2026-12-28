@@ -7,10 +7,10 @@ server sends (its fetch multiplier, raised to rescore at least
 `vector_search_quantized_min_shortlist` rows), with the LIMIT the read binds by default.
 By default the query vectors are cached query embeddings of the namespace's own org
 (`loom.embedding_cache`): a stored row as the query would find itself through the codes.
-The two reads that serve with a stored row's own vector as the query, its row left out,
-are probed with sampled stored rows and the same exclusion. A read passes when each of
-at least PROBES counting probes keeps MIN_RECALL of the exact top hits and their mean is
-at least MEAN_RECALL.
+The reads whose query is a memory's own vector, a write's or a stored row's, its key left
+out, are probed with sampled stored rows and the same exclusion. A read passes when each
+of at least PROBES counting probes keeps MIN_RECALL of the exact top hits and their mean
+is at least MEAN_RECALL.
 
     uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
     …  --cache-model <label> --org <org> --namespace <ns>     # one namespace
@@ -27,9 +27,12 @@ compatible or Bedrock embedder by its own label, not the rows' `embedding_model`
 Every statement goes through a raw client with its codes setting stated, so each read
 is measured exactly as it is named, whatever the deployment's codes switch says.
 
-Exit codes: 0 every read with a read set passed, 1 a read failed, 2 the run could not
-measure: not enough probes, a refused precondition, an error, or no read with a read
-set in the run's scope.
+A read the server sends nowhere under the settings in force is named `not sent`, with
+the reason, and not measured.
+
+Exit codes: 0 every read with a read set passed, or the one read named is not sent; 1 a
+read failed; 2 the run could not measure: not enough probes, a refused precondition, an
+error, or no read with a read set in the run's scope.
 """
 
 from __future__ import annotations
@@ -53,8 +56,12 @@ from server.core.ch_names import database
 from server.core.schema.vector_codec_ddl import codec_width
 from server.core.vectors import code_tables
 from server.core.vectors.codes_state import CODED_COLUMNS_SQL
+from server.core.vectors.index import budget, methods
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
+from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
 
 # not a setting: the gate's bar. A read set at or under a shortlist reads the same rows
@@ -75,9 +82,9 @@ CEILING_CAP = 1_000_000
 
 EXACT_SETTINGS: dict[str, Any] = {"vector_search_use_quantized_codes": 0}
 
-# How the census finds a site's table: a string literal, a module string constant, or the
-# rows label's chunk table (`code_vector_table`).
-Resolution = Literal["literal", "module constant", "code_vector_table"]
+# How the census found a site's table: a literal, a module constant, the rows label's
+# chunk table or a module-level record's field (tests/unit/test_vector_codes_recall.py::_tables).
+Resolution = Literal["literal", "module constant", "code_vector_table", "module record"]
 
 
 def coded_settings(multiplier: float) -> dict[str, Any]:
@@ -106,8 +113,10 @@ def meets_bar(recalls: list[float]) -> bool:
 
 @dataclass(frozen=True, kw_only=True)
 class Site:
-    """A call of `vector_search_settings(` under server/: its file, its enclosing
-    function, and the table and column it names."""
+    """A call of `vector_search_settings(` under server/: its file, the function that
+    makes it, and the table and column it names. Where a private function takes the
+    table as a parameter, a site is each of its callers and what that caller passes, one
+    site per record of a record's field."""
 
     name: str
     file: str
@@ -122,11 +131,13 @@ class Read(Site):
     """A codes-first read: `read_filter` is the site's live-row predicates with only
     {org}, {ns}, {model} and {dim} bound, so a read set is every row the read could
     reach in a namespace. `filter_from` names (`path:function`) the helpers the site
-    takes predicates from. A read that serves with a stored row's vector as its query
-    names the site's predicate that leaves that row out in `self_excluded`. `model` is
-    the label the read is probed under, the rows label when empty. `served_in` is a term
-    over the namespace column that a read set's namespace meets: the read serves only
-    those namespaces, every other one's rows holding no vector it ranks."""
+    takes predicates from. A read whose query is a memory's own vector names the
+    predicate that leaves that memory out in `self_excluded`: the site's, or, where its
+    caller drops the memory's key from the rows the statement returns, the probe's, and
+    `self_dropped_by` names that caller (`path:function`). `model` is the label the read
+    is probed under, the rows label when empty. `served_in` is a term over the org and
+    namespace columns that a read set meets: the server sends the read only to those
+    namespaces, or every other one's rows hold no vector it ranks."""
 
     final: bool
     limit: int
@@ -135,6 +146,7 @@ class Read(Site):
     alias: str = ""
     filter_from: tuple[str, ...] = ()
     self_excluded: str = ""
+    self_dropped_by: str = ""
     model: str = ""
     served_in: str = ""
 
@@ -179,6 +191,41 @@ _MEMORY = "vector_codes_first_multiplier_memory"
 _DOCUMENTS = "vector_codes_first_multiplier_documents"
 _CONVERSATIONS = "vector_codes_first_multiplier_conversations"
 _CODE = "vector_codes_first_multiplier_code"
+# The shortlist multiplier a memory copy's read is probed at. The server sends this one,
+# or, for a scope whose `ivf` build's recall check settled on a higher one, that one
+# (`memory_vector_leg._probes`): the probe measures the least multiplier the reads send.
+_IVF = "vector_ivf_codes_multiplier"
+
+
+def _ivf_served_in(scope: str, *, routed: bool) -> str:
+    """The term over (org, namespace) that holds where the memory scope's copy serves:
+    its `build` row is a `ready` row of an `ivf` build (`domain.clustered_reset`) and, for
+    a `routed` read, its `generation` row names centroids (`methods.generation_of`), a
+    copy read as one cluster sending no such read (`memory_vector_leg._peer_copy_rows`).
+    It reads no `method` or `reset` row: a namespace whose method left `ivf`, or whose
+    reset began a new build, counts until its `build` row changes. Nor does it read the
+    memory index budget: at `vector_index_memory_budget_bytes` 0 the server sends none of
+    the three copy reads, and `Probe.copy_reads` names each `not sent`. Its `build` and
+    `generation` rows are those the server reads for the scope's `ivf`
+    (`methods.build_scope`): the namespace-wide ones for a memory scope, whose one copy
+    build fills both scopes' rows, and the chunk build's own for `chunks`."""
+    of = methods.build_scope("memory", scope, vi.IVF)
+    build = methods.slot("build", "memory", of)
+    generation = methods.slot("generation", "memory", of)
+    held = [
+        f"countIf(slot = '{build}' AND value = '{vi.READY}'"
+        f" AND JSONExtractString(detail, 'method') = '{vi.IVF}') > 0"
+    ]
+    if routed:
+        held.append(
+            f"countIf(slot = '{generation}' AND toUInt64OrZero(splitByChar(':', value)[1]) > 0) > 0"
+        )
+    return (
+        f"(org, namespace) IN (SELECT org, namespace FROM {MEMORY_INDEX.state_table} FINAL"
+        f" WHERE slot IN ('{build}', '{generation}') GROUP BY org, namespace"
+        f" HAVING {' AND '.join(held)})"
+    )
+
 
 CODED_READS: tuple[Read, ...] = (
     Read(
@@ -338,6 +385,68 @@ CODED_READS: tuple[Read, ...] = (
             "org = {org:String} AND namespace = {ns:String}"
             " AND embedding_model = {model:String} AND set_id = 0 AND hidden = 0"
         ),
+    ),
+    Read(
+        name="memory_copy",
+        file="server/memory/store/vector_copy.py",
+        function="candidates",
+        table="loom.memory_ivf",
+        resolved="module record",
+        final=False,
+        # fact_leg's statement of 60 rows asks for 960 candidates (`_candidate_count`,
+        # `served_reads`), over both legs of every scope
+        limit=960,
+        multiplier=_IVF,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND set_id = 0"
+        ),
+        # the statement `candidates` sends, through the copy's record
+        filter_from=("server/memory/store/vector_copy.py:_fact_candidates",),
+        # a scope of one cluster is read whole
+        served_in=_ivf_served_in("private", routed=False),
+    ),
+    Read(
+        name="memory_copy_conflict",
+        file="server/memory/store/vector_copy.py",
+        function="value_rows",
+        table="loom.memory_ivf",
+        resolved="module constant",
+        final=False,
+        # a memory.set conflict read of memory_conflict_candidates_max candidates asks
+        # the clusters of the `private` scope for twice as many value rows
+        # (`memory_vector_leg._peer_count`, `served_reads`)
+        limit=100,
+        multiplier=_IVF,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND scope = 'private' AND set_id = 0"
+            " AND leg = 'value'"
+        ),
+        # the write's own vector is the query; its caller drops the write's key from the
+        # rows the read returns
+        self_excluded="memory_key != {self_key:String}",
+        self_dropped_by="server/memory/app/retrieval/memory_vector_leg.py:_peer_page",
+        served_in=_ivf_served_in("private", routed=True),
+    ),
+    Read(
+        name="memory_chunk_copy",
+        file="server/memory/store/vector_copy.py",
+        function="candidates",
+        table="loom.memory_chunk_ivf",
+        resolved="module record",
+        final=False,
+        # memory_chunk_leg's stage 1 of 30 rows asks for 240 candidates (`_chunk_count`,
+        # `served_reads`)
+        limit=240,
+        multiplier=_IVF,
+        read_filter=(
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND embedding_model = {model:String} AND set_id = 0"
+        ),
+        # the statement `candidates` sends, through the copy's record
+        filter_from=("server/memory/store/vector_copy.py:_chunk_candidates",),
+        served_in=_ivf_served_in(CHUNKS_SCOPE, routed=False),
     ),
     Read(
         name="conversation_search",
@@ -638,6 +747,7 @@ class Probe:
         self.coded: dict[tuple[str, str], str] = {}  # (table, column) -> codec
         self.alias_labels: list[str] = []  # served second labels over the rows' model
         self.cached: dict[str, list[list[float]]] = {}  # org -> cached query vectors
+        self.unsent: dict[str, str] = {}  # read -> why the server sends it nowhere
 
     def say(self, line: str) -> None:
         print(line, flush=True)
@@ -751,8 +861,51 @@ class Probe:
                 limit=int(settings.memory_conflict_candidates_max),
             )
         ]
+        self.copy_reads(reads)
         reads["code_chunks"] += self.alias_reads(reads["code_chunks"][0])
         return [r for name, rs in reads.items() if self.args.read in ("", name) for r in rs]
+
+    def copy_reads(self, reads: dict[str, list[Read]]) -> None:
+        """The memory copies' reads at the rows the server asks them for under the settings
+        in force: for fact_leg's statement (`_candidate_count`), for memory_chunk_leg's
+        stage 1 (`_chunk_count`) and for a write's conflict check of
+        memory_conflict_candidates_max candidates (`_peer_count`). Where the server scans
+        instead and sends no copy read, the read is left out and `unsent` says why: each
+        of the three while the indexes are switched off (`budget.switched_off`)."""
+        from server.memory.app.retrieval.memory_vector_leg import (
+            _candidate_count,
+            _chunk_count,
+            _peer_count,
+        )
+
+        off = budget.switched_off()
+        budget_reason = "vector_index_memory_budget_bytes 0 turns every index off"
+        ceiling = f"vector_index_candidate_ceiling {int(settings.vector_index_candidate_ceiling)}"
+        facts = reads["fact_leg"][0].limit
+        chunks = reads["memory_chunk_leg"][0].limit
+        conflict = int(settings.memory_conflict_candidates_max)
+        for name, rows, reason in (
+            (
+                "memory_copy",
+                _candidate_count(facts),
+                f"fact_leg's {facts} rows pass half {ceiling}",
+            ),
+            (
+                "memory_chunk_copy",
+                _chunk_count(chunks),
+                f"memory_chunk_leg's {chunks} rows pass {ceiling}",
+            ),
+            (
+                "memory_copy_conflict",
+                _peer_count(conflict, clustered=True),
+                f"memory_conflict_candidates_max {conflict} passes half {ceiling}",
+            ),
+        ):
+            if off or rows is None:
+                reads[name] = []
+                self.unsent[name] = budget_reason if off else reason
+            else:
+                reads[name] = [dataclasses.replace(reads[name][0], limit=rows)]
 
     def alias_reads(self, code_chunks: Read) -> list[Read]:
         """code_chunks under each served alias label, at the LIMIT that label's served
@@ -966,12 +1119,18 @@ class Probe:
             self.say(f"not probed {site.name}: {site.reason}")
         for column, reason in UNRANKED.items():
             self.say(f"not ranked {column}: {reason}")
+        for name, reason in self.unsent.items():
+            if self.args.read in ("", name):
+                self.say(f"not sent {name}: {reason}")
         if "FAIL" in verdicts:
             self.say("verdict FAIL")
             return 1
         if "NOT ENOUGH" in verdicts:
             self.say("verdict NOT ENOUGH")
             return 2
+        if self.args.read in self.unsent:
+            self.say("verdict NOT SENT")
+            return 0
         if "PASS" not in verdicts:
             self.say("verdict NO READ SET")
             return 2

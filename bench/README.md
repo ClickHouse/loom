@@ -116,10 +116,10 @@ built from it is right.
   when the spec names one, verifies the claims it supports first, and a blind
   verifier decides the rest with `loom_search`, `loom_fetch` and `loom_query`
   alone, each decision standing only on an excerpt of a result it read. Below
-  its threshold the verifier passes a claim to a second model family, which
-  may leave it undecided. `run` (paid) writes the judgments, `gate` compares
-  two arms, `toolset` prints the digest a judge spec pins
-  ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
+  its threshold the verifier passes a claim to a second model family when the
+  spec names one; a claim no tier decides is undecided. `run` (paid) writes
+  the judgments, `gate` compares two arms, `toolset` prints the digest a judge
+  spec pins ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
 - **`memoryagentbench.py`** — MemoryAgentBench: accurate retrieval,
   test-time learning, long-range understanding and conflict resolution under
   the incremental protocol. `--memorize knowledge|extract`,
@@ -181,6 +181,11 @@ built from it is right.
   `--fetch` pulls one small dataset (checked against its published MD5) into
   `bench/datasets/beir/`; `--param KEY=VALUE` sets a ranking knob as for
   `knowledge_retrieval.py`, except section collapse; `--op search.query` as there.
+  `--prefix-dims DIMS`, on this harness and on `knowledge_retrieval.py`, asks no server:
+  `prefix_dims.py` ranks the corpus's windows by an exact scan at the embedder's full
+  width and at its renormalised DIMS-prefix, writes both reports and judges the prefix as
+  `retrieval_gate.py --arm-field dims` does. It embeds the corpus once and keeps the
+  vectors under `bench/datasets/vectors/`.
 - **`retrieval_gate.py`** — the paired verdict on a document-search ranking
   change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
   one measurement that differs in one arm (`--arm-field`, a request knob both reports
@@ -1110,6 +1115,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Does the right memory stay on top as noise is added?                           | `memory_degradation.py` (free with a local embedder; `--small`: 12 facts)     |
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
+| Does document search at a vector's prefix match its full width?                | `beir_knowledge.py --prefix-dims 1024` (no Loom server; embeds once)          |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |
 | Are Loom's results as relevant as a baseline search system's, by a judge?      | `baseline_replay.py --judge` (paid; a human audit sample for a gate)          |
 | Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |

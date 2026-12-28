@@ -93,6 +93,7 @@ class _Page:
     read_bytes: int = 0  # the text of the documents its batches read
     hit_bytes: int = 0  # of that, the text of the hit rows
     statements: int = 0
+    heads_read: bool = False  # a text was checked against its source's head (`served`)
 
     def spent(self) -> str:
         """Why the page may start no more batches ('' while it may)."""
@@ -186,6 +187,11 @@ async def run_grep(req: GrepRequest) -> KnowledgeGrepOutput:
     page = _Page(req, await copy_freshness.withheld(req.org, req.namespaces), time.monotonic())
     with own_write_reads(), traced("knowledge.grep.page") as span:
         stop, stopped_by = await _scan_page(page)
+        if pg.enabled() and not page.heads_read:
+            # A page that checked no text against a head (no document, or none whose text
+            # holds a match) rests on the heads as a full one does: a grep that cannot
+            # reach them answers 503 POSTGRES_UNAVAILABLE, never a page with no line.
+            await pg_documents.heads_answer(req.org)
         lines = page.found[: req.limit]
         if span is not None:
             for name, value in (
@@ -347,7 +353,7 @@ async def _scan_batch(
             # Q-G3's dict stays unnamed: `served` may answer a copy, and a name would hold
             # every text of the sub-batch through its scan and the next fetch.
             texts = await served(
-                req.org, await document_grep.grep_texts(req.org, hits, bytes_max=bytes_max)
+                page, await document_grep.grep_texts(req.org, hits, bytes_max=bytes_max)
             )
             _note_read(sub, texts)
         scan = partial(
@@ -397,12 +403,16 @@ def _sub_batches(rows: Sequence[GrepRow]) -> Iterator[Sequence[GrepRow]]:
         yield rows[start:]
 
 
-async def served(org: str, texts: dict[GrepKey, tuple[int, str]]) -> dict[GrepKey, tuple[int, str]]:
+async def served(
+    page: _Page, texts: dict[GrepKey, tuple[int, str]]
+) -> dict[GrepKey, tuple[int, str]]:
     """The texts their sources' heads serve (`serves_document`) by the revision Q-G3 read;
-    all of them without the Postgres authority. One Postgres read a sub-batch."""
+    all of them without the Postgres authority. One Postgres read a sub-batch, noted on
+    `page`."""
     if not pg.enabled() or not texts:
         return texts
-    heads = await pg_documents.serving(org, list(texts))
+    page.heads_read = True
+    heads = await pg_documents.serving(page.req.org, list(texts))
     return {k: v for k, v in texts.items() if serves_document(heads.get(k), v[0])}
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -10,8 +11,9 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import ReaderIdentity
-from server.core import per_item_scope, request_work
-from server.knowledge.app import coverage_tally
+from server.core import label_scope, per_item_scope, request_work
+from server.core.label_scope import ItemRef, ItemsChecked
+from server.knowledge.app import coverage_tally, item_check
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.group_cap import CAP_GROUP
@@ -772,6 +774,18 @@ async def test_a_copy_search_would_not_show_is_never_counted_stale(world, access
     assert tally.counts() == counted
 
 
+async def test_a_failed_stale_count_fails_the_plan_and_counts_nothing(world):
+    """Fails when a failed read of a stale listing's copies leaves a partial count or a
+    plan that serves on."""
+    world["reader"].return_value = DOMAIN_READER
+    world["listings"].return_value[0]["started_at"] = NOW - timedelta(hours=2)
+    with coverage_tally.collect() as tally:
+        plan = await app.prepare("acme", ["docs"], keeps_stale=True)
+        world["metadata"].side_effect = RuntimeError("private row")
+        await plan.count_stale([candidate()], chunks=True)
+    assert plan.failed and tally.counts() == {}
+
+
 def _scope(items: per_item_scope.Items, *, counts: bool) -> per_item_scope.PerItemScope:
     return per_item_scope.PerItemScope(items, per_item_scope.Rows.NONE, counts=counts)
 
@@ -810,6 +824,54 @@ async def test_a_counting_scope_binds_what_it_would_serve_and_serves_none_of_it(
     assert not world["bag"].mirror_marked
 
 
+async def test_an_item_check_for_a_count_admits_by_the_list_and_marks_no_mirror_read(
+    world, monkeypatch
+):
+    """`item_check.check` for a count (`label_scope.counting_items`, a rendered plan's)
+    admits an item its list admits through a plan that serves no copy, and leaves the
+    request unmarked; the same check for a read that serves items marks it. Fails when a
+    count flags the answer and the session of a caller who read no mirror."""
+    item = ItemRef(MIRROR, URI)
+    owners = AsyncMock(return_value={("acme", MIRROR): "docs"})
+    monkeypatch.setattr(item_check.mirrors_repo, "owners_of", owners)
+    monkeypatch.setattr(item_check.authz, "row_reach", AsyncMock(return_value=True))
+    with label_scope.counting_items():
+        assert await item_check.check("acme", [item]) == ItemsChecked(frozenset({item}))
+    assert not world["bag"].mirror_marked
+    serves = per_item_scope.PerItemScope(
+        per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED
+    )
+    with per_item_scope.bound(serves):
+        assert await item_check.check("acme", [item]) == ItemsChecked(frozenset({item}))
+    assert world["bag"].mirror_marked
+
+
+@pytest.mark.parametrize(("recheck_after_s", "counted"), [(60, False), (600, True)])
+async def test_an_item_check_for_a_count_admits_no_copy_past_its_recheck_age(
+    world, monkeypatch, recheck_after_s, counted
+):
+    """A count asks no source live, so a copy whose source's listing is older than the
+    source's recheck age, which only a live recheck serves, is not admitted, after the
+    plan's scope refresh as before it. Fails when a count admits an item every serving
+    read of it would refuse."""
+    item = ItemRef(MIRROR, URI)
+    world["sources"].return_value = [
+        {"namespace": "docs", "source_id": SID, "recheck_after_s": recheck_after_s}
+    ]
+    world["listings"].return_value = [
+        {"namespace": MIRROR, "source_id": SID, "started_at": NOW - timedelta(seconds=120)}
+    ]
+    asked = AsyncMock(side_effect=AssertionError("a count asks no source"))
+    monkeypatch.setattr(app.documents, "page_documents", asked)
+    owners = AsyncMock(return_value={("acme", MIRROR): "docs"})
+    monkeypatch.setattr(item_check.mirrors_repo, "owners_of", owners)
+    monkeypatch.setattr(item_check.authz, "row_reach", AsyncMock(return_value=True))
+    with label_scope.counting_items():
+        found = await item_check.check("acme", [item])
+    assert found == ItemsChecked(frozenset({item}) if counted else frozenset())
+    asked.assert_not_awaited()
+
+
 async def test_a_left_out_copy_the_reader_cannot_read_is_not_counted(world):
     world["doc"]["access_json"] = to_json(AccessList(emails=("other@example.com",)))
     with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
@@ -818,14 +880,16 @@ async def test_a_left_out_copy_the_reader_cannot_read_is_not_counted(world):
     assert not plan.failed
 
 
-async def test_a_failed_left_out_check_fails_the_plan_and_leaves_no_mirror_unread(world):
-    """The count it fed names no number (`source_search.count_left_out`)."""
+async def test_a_failed_left_out_check_raises_and_leaves_the_plan_as_it_was(world):
+    """The count it fed names no number and decides what the plan loses
+    (`source_search.count_left_out`); a failed stale count still fails the plan."""
     with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
         plan = await app.prepare("acme", ["docs"], counts_left_out=True)
         assert len(await plan.check_left_out([candidate(chunk_idx=0)], chunks=True)) == 1
         world["metadata"].side_effect = RuntimeError("private row")
-        assert await plan.check_left_out([candidate(chunk_idx=1)], chunks=True) == []
-    assert plan.failed and not plan.unread and not world["bag"].mirror_marked
+        with pytest.raises(RuntimeError):
+            await plan.check_left_out([candidate(chunk_idx=1)], chunks=True)
+    assert not (plan.failed or plan.unread or world["bag"].mirror_marked)
 
 
 async def test_a_failed_prepare_under_no_item_binds_nothing_and_names_no_count(world):
@@ -882,11 +946,299 @@ async def test_a_plan_marks_the_count_when_its_read_starts(world):
     assert entry is not None and entry.left_out is None
 
 
+@pytest.mark.parametrize("state", ["failed", "unread"])
+async def test_a_plan_that_follows_a_failed_or_unread_one_serves_no_copy_and_names_0_or_no_count(
+    world, state
+):
+    """A read that continues an earlier read of its request whose plan failed or could
+    not be read: its plan is failed and its check admits nothing. The count of what the
+    per-item scope leaves out names no number where the scope leaves a source out, and
+    0 where it leaves none out."""
+    earlier = app.ReadPlan("acme", **{state: True})
+    with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert plan.marked and len(await plan.check([candidate()], chunks=True)) == 1
+        plan.left_out_sources = {(MIRROR, "left-out"): "docs"}
+        plan.follow([app.ReadPlan("acme"), earlier])
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+        assert await plan.check([candidate()], chunks=True) == []
+    assert plan.failed and not plan.unread
+    assert entry is not None and entry.left_out is None
+    with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert plan.marked and not plan.left_out_sources
+        plan.follow([earlier])
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+    assert plan.failed and not plan.unread
+    assert entry is not None and entry.left_out == 0
+
+
+async def test_a_plan_that_follows_read_plans_or_reads_no_mirror_stays_as_prepared(world):
+    """A plan that follows plans that were read serves and counts as prepared, and a
+    plan that reads no mirror stays as prepared whatever the earlier plans' state."""
+    with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        plan.left_out_sources = {(MIRROR, "left-out"): "docs"}
+        plan.follow([app.ReadPlan("acme"), app.ReadPlan("acme")])
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+        assert len(await plan.check([candidate()], chunks=True)) == 1
+    assert not (plan.failed or plan.unread)
+    assert entry is not None and entry.left_out == 0
+    unmarked = app.ReadPlan("acme")
+    unmarked.follow([app.ReadPlan("acme", failed=True), app.ReadPlan("acme", unread=True)])
+    assert not (unmarked.failed or unmarked.unread)
+
+
 async def test_a_scope_that_admits_items_serves_the_copy(world):
     with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=False)):
         plan = await app.prepare("acme", ["docs"])
     assert plan.left_out_sources == {} and plan.marked
     assert len(await plan.check([candidate()], chunks=True)) == 1
+
+
+async def test_a_scope_that_checks_rows_items_alone_checks_the_copy_and_marks_nothing(world):
+    """Fails when the item check of a profile render at `own` flags the call as one that
+    served a mirrored copy (`profile._checked_scope`): it reads the copy's list alone."""
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.ADMITTED, per_item_scope.Rows.OWN, checks_rows=True
+    )
+    with per_item_scope.bound(scope):
+        plan = await app.prepare("acme", ["docs"], clamps=False)
+        assert len(await plan.check([candidate()], chunks=True)) == 1
+    assert plan.sources and not plan.marked and not world["bag"].mirror_marked
+
+
+def _clamped(caller_kind: per_item_scope.CallerKind = "other") -> per_item_scope.PerItemScope:
+    """A recall read's scope that asks for per-item content: the recall limit clamps it."""
+    facts = per_item_scope.RequestFacts(op="context.pack", transport="mcp", caller_kind=caller_kind)
+    return per_item_scope.resolve(per_item_scope.CensusClass.RECALL, True, facts)
+
+
+def _limits(monkeypatch, stored) -> AsyncMock:
+    read = (
+        AsyncMock(return_value=stored)
+        if isinstance(stored, dict)
+        else AsyncMock(side_effect=stored)
+    )
+    monkeypatch.setattr(app.per_item_limits.namespaces_repo, "per_item_limits", read)
+    monkeypatch.setattr(app.settings, "knowledge_recall_per_item_default", "any")
+    return read
+
+
+async def test_a_limit_that_refuses_the_caller_leaves_its_collection_out_and_names_itself(
+    world, monkeypatch
+):
+    read = _limits(monkeypatch, {"docs": {"recall_per_item": "people", "bulk_per_item": ""}})
+    with per_item_scope.bound(_clamped()):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert plan.sources == {} and plan.discovery_sources == {}
+        assert plan.left_out_sources == {(MIRROR, SID): "docs"}
+        assert await plan.check([candidate()], chunks=True) == []
+        with plan.counting():
+            admitted = await plan.check_left_out([candidate()], chunks=True)
+        entry = per_item_scope.applied_entry()
+    read.assert_awaited_once_with("acme", ["docs"])
+    # The copy the reader may open is what a count would name.
+    assert [item.namespace for item in admitted] == ["docs"]
+    assert entry is not None and (entry.reason, entry.setting) == ("clamped", "recall_per_item")
+
+
+@pytest.mark.parametrize(
+    ("caller_kind", "stored", "default"),
+    [
+        ("people", {"recall_per_item": "people"}, "off"),
+        ("other", {"recall_per_item": ""}, "any"),
+        ("other", {}, "any"),
+    ],
+    ids=["people-admitted", "deployment-default", "no-row"],
+)
+async def test_a_limit_that_admits_the_caller_serves_the_copy(
+    world, monkeypatch, caller_kind, stored, default
+):
+    _limits(monkeypatch, {"docs": stored} if stored else {})
+    monkeypatch.setattr(app.settings, "knowledge_recall_per_item_default", default)
+    with per_item_scope.bound(_clamped(caller_kind)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert plan.left_out_sources == {} and plan.marked
+        assert len(await plan.check([candidate()], chunks=True)) == 1
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+    assert entry is not None and (entry.reason, entry.setting, entry.left_out) == (
+        "left_out",
+        None,
+        0,
+    )
+
+
+async def test_the_deployment_default_binds_a_collection_that_sets_none(world, monkeypatch):
+    _limits(monkeypatch, {"docs": {"recall_per_item": "", "bulk_per_item": ""}})
+    monkeypatch.setattr(app.settings, "knowledge_recall_per_item_default", "off")
+    with per_item_scope.bound(_clamped("people")):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+    assert plan.sources == {} and plan.left_out_sources == {(MIRROR, SID): "docs"}
+
+
+async def test_a_read_that_counts_nothing_drops_a_refused_collection_and_names_no_entry(
+    world, monkeypatch
+):
+    """A plan prepared without the count (`memory.stack`'s, a repository's document
+    search) serves a refused collection's copies to no one and binds none of its sources
+    to count, so its answer is the same as under a limit that admits the caller: no
+    entry. Fails when the clamp leaves sources for such a read to count."""
+    _limits(monkeypatch, {"docs": {"recall_per_item": "off"}})
+    with per_item_scope.bound(_clamped()):
+        plan = await app.prepare("acme", ["docs"])
+        assert plan.sources == plan.discovery_sources == plan.left_out_sources == {}
+        assert await plan.check([candidate()], chunks=True) == []
+        with plan.counting():
+            pass
+        assert per_item_scope.applied_entry() is None
+        per_item_scope.note_left_out()  # another read of the request counts
+        entry = per_item_scope.applied_entry()
+    assert entry is not None and (entry.reason, entry.setting, entry.left_out) == (
+        "left_out",
+        None,
+        0,
+    )
+
+
+async def test_a_clamp_answers_alike_whether_or_not_a_hidden_copy_matched(world, monkeypatch):
+    """Decided by the collection's limit, never by the copies a query found."""
+    _limits(monkeypatch, {"docs": {"recall_per_item": "off"}})
+    world["doc"]["access_json"] = to_json(AccessList(emails=("other@example.com",)))
+    entries = []
+    for candidates in ([candidate()], []):
+        with per_item_scope.bound(_clamped()):
+            plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+            with plan.counting():
+                assert await plan.check_left_out(candidates, chunks=True) == []
+            entries.append(per_item_scope.applied_entry())
+    assert entries[0] == entries[1]
+    assert entries[0] is not None and (entries[0].setting, entries[0].left_out) == (
+        "recall_per_item",
+        0,
+    )
+
+
+async def test_a_dashboard_session_is_never_clamped(world, monkeypatch):
+    read = _limits(monkeypatch, {"docs": {"recall_per_item": "off"}})
+    with per_item_scope.bound(_clamped("dashboard")):
+        plan = await app.prepare("acme", ["docs"])
+    assert plan.left_out_sources == {} and plan.sources == {(MIRROR, SID): "docs"}
+    read.assert_not_awaited()
+
+
+async def test_a_failed_limits_read_serves_no_copy_and_names_no_count(world, monkeypatch):
+    """Fails when a read that never learned which collections a limit refuses answers a
+    count of 0, which would read as exact."""
+    _limits(monkeypatch, RuntimeError("private row"))
+    degradations.begin()
+    with per_item_scope.bound(_clamped()):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert await plan.check([candidate()], chunks=True) == []
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+    assert plan.unread and degradations.current() == ["knowledge: mirror_unread"]
+    assert entry is not None and entry.left_out is None
+
+
+async def test_a_refused_collections_stale_sources_are_dropped(world, monkeypatch):
+    _limits(monkeypatch, {"docs": {"recall_per_item": "off"}})
+    world["listings"].return_value[0]["started_at"] = NOW - timedelta(seconds=3601)
+    with per_item_scope.bound(_clamped()):
+        plan = await app.prepare("acme", ["docs"], keeps_stale=True)
+    assert plan.stale_sources == {} and plan.sources == {}
+
+
+async def test_a_request_reads_each_collections_limits_once(world, monkeypatch):
+    """Every plan of a request takes its one read of a collection's limits, and the next
+    request reads again, so a limit an administrator narrowed binds it. Fails when each
+    plan reads the limits, or when a read outlives its request."""
+    read = _limits(monkeypatch, {"docs": {"recall_per_item": "off"}})
+    # Each request binds its own scope, as the transport does; a block a request binds
+    # inside it (`per_item_scope.bound`) shares the request's read.
+    per_item_scope.bind(_clamped())
+    plans = await asyncio.gather(*(app.prepare("acme", ["docs"]) for _ in range(2)))
+    plans.append(await app.prepare("acme", ["docs"]))
+    assert read.await_count == 1
+    assert all(plan.sources == {} for plan in plans)
+    per_item_scope.bind(_clamped())
+    await app.prepare("acme", ["docs"])
+    assert read.await_count == 2
+
+
+async def test_a_failed_limits_read_fails_every_plan_of_the_request(world, monkeypatch):
+    read = _limits(monkeypatch, RuntimeError("private row"))
+    degradations.begin()
+    with per_item_scope.bound(_clamped()):
+        plans = [await app.prepare("acme", ["docs"]) for _ in range(2)]
+    read.assert_awaited_once()
+    assert all(plan.unread for plan in plans)
+    assert [await plan.check([candidate()], chunks=True) for plan in plans] == [[], []]
+
+
+async def test_a_cancelled_plan_leaves_the_shared_limits_read_to_the_others(world, monkeypatch):
+    """A plan cancelled while it waits on the request's read of a collection's limits (a
+    section past its deadline) leaves that read running for every other plan. Fails when
+    the cancel reaches the shared read, which then fails each later plan with
+    `CancelledError`, past its fail-closed handler."""
+    release = asyncio.Event()
+
+    async def stored(org, collections):
+        await release.wait()
+        return {"docs": {"recall_per_item": "off"}}
+
+    read = _limits(monkeypatch, stored)
+    limits_for = app.per_item_limits.limits_for
+    with per_item_scope.bound(_clamped()):
+        first = asyncio.ensure_future(limits_for("acme", ["docs"]))
+        second = asyncio.ensure_future(limits_for("acme", ["docs"]))
+        await asyncio.sleep(0)
+        first.cancel()
+        release.set()
+        assert (await second)["docs"]["recall_per_item"] == "off"
+        assert first.cancelled() and read.await_count == 1
+
+
+async def test_a_read_no_plan_awaits_any_more_fails_unlogged(monkeypatch):
+    """A request's read of a collection's limits whose every plan was cancelled while it
+    waited, and that fails after, leaves no failure for the loop to log as never
+    retrieved. Fails when only `asyncio.shield` watches the read: it stops once its
+    awaiter is cancelled."""
+    release = asyncio.Event()
+
+    async def stored(org, collections):
+        await release.wait()
+        raise RuntimeError("private row")
+
+    _limits(monkeypatch, stored)
+    loop = asyncio.get_running_loop()
+    previous, reported = loop.get_exception_handler(), []
+    loop.set_exception_handler(lambda _loop, context: reported.append(context))
+    try:
+        with per_item_scope.bound(_clamped()):
+            plan = asyncio.ensure_future(app.per_item_limits.limits_for("acme", ["docs"]))
+            await asyncio.sleep(0)
+            plan.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await plan
+            reads = list(per_item_scope.limits_read().values())
+            release.set()
+            await asyncio.wait(reads)
+        # The cancelled plan's frame holds the read too.
+        del plan, reads
+        gc.collect()
+    finally:
+        loop.set_exception_handler(previous)
+    assert reported == []
 
 
 def _member_row(group: str, **changes):

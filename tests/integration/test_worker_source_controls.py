@@ -26,6 +26,7 @@ from tests.integration._resources import (
     GRANT_COLUMNS,
     grant_rows,
     in_postgres,
+    mirrored_sources_on,
     seed_namespaces,
     unique_org,
 )
@@ -716,7 +717,7 @@ def channel(monkeypatch: pytest.MonkeyPatch) -> _Channel:
     monkeypatch.setattr(connected_accounts.aliases, "verified_spellings", spellings)
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
-    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    mirrored_sources_on(monkeypatch)
     monkeypatch.setattr(settings, "knowledge_source_worker_copy_concurrency", 1)
     return worker
 

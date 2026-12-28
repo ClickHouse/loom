@@ -6,10 +6,11 @@ searchable memory row under the same key, and causal edges to what led to it.
 within a category. `decision.outcome` records what actually happened and credits
 the memories the deciding run used. `decision.review` is a person's
 confirmation, correction or mark of a decision, or its withdrawal;
-`decision.review_queue` lists the decisions mined from a meeting, a chat, an email
-thread or an issue thread that wait for one, and the decisions marked wrong. Handlers:
-server/memory/app/decision.py, server/memory/app/decision_review.py for decision.review
-and server/memory/app/review_queue.py for decision.review_queue.
+`decision.review_queue` lists the decisions that wait for one, from every source the
+extractor mines and recorded ones whose owner no person confirmed, and the decisions marked
+wrong. Handlers: server/memory/app/decision.py,
+server/memory/app/decision_review.py for decision.review and
+server/memory/app/review_queue.py for decision.review_queue.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from server.memory.api.models_trust import (
     Confirmation,
     DecisionPeopleOut,
     DecisionTrustOut,
+    ProposedRevisionOut,
     QuoteOut,
 )
 from server.memory.api.models_upstream import NotLive, SettledNote
@@ -102,22 +104,15 @@ class DecisionRecordInput(PerItemInput, AudienceInput):
     # "Decided ...", and its row is tagged `decision:proposed`; recording it again as
     # "decided", or recording its outcome with decision.outcome, drops both.
     stage: Stage = "decided"
-    # Who decided, a person or an agent; "" records the calling `agent`. An email of
-    # someone with a Loom account, or a person's address, links the person; other text is
-    # kept as a name and is not linked. The server sets how it is known
-    # (`people.decision_maker_basis`): a decision maker left out or equal to the caller is
-    # `self`.
+    # Who decided: an agent, or a person's name, email or address; "" records the calling
+    # `agent`. The answer's `people` says which values link the person.
     decision_maker: str = Field(default="", max_length=200)
-    # Who carries the decision out; "" records none. An email of someone with a Loom
-    # account, or a person's address, links the person; other text is kept as a name and
-    # is not linked.
+    # Who carries the decision out: a person's name, email or address; "" records none.
     owner: str = Field(default="", max_length=200)
     # The date the owner committed to; null records none.
     due: date | None = None
     # Stored meeting or chat turns that state the decision maker, the owner or the due
-    # date, at most 10: the only way a field is stored as `stated`. Each field is checked
-    # against the turns you can read; one they do not state is stored as `asserted`. A
-    # person signed in to their own session needs none: their fields are `reviewed`.
+    # date, at most 10: the only way a field is stored as `stated`.
     evidence: list[EvidenceRef] = Field(default_factory=list, max_length=10)
     # What prompted the decision; never flagged. Each key becomes a `caused` edge
     # (memory.link) with this call as its evidence. Direction: cause → this decision.
@@ -226,8 +221,12 @@ class DecisionRecordOutput(AudienceEcho):
     resting_documents_total: int = 0
     # The people fields as stored, each with the basis the server set and each person's
     # address for you; a field not stored is left out, and `unlinked` names the persons
-    # stored as a name alone. A basis sent in the request is never stored and is named in
-    # `ignored_args`.
+    # stored as a name alone. An email a Loom account holds verified, or a person address
+    # you can read, links the person, stored as sent; any other text is a name alone. A
+    # decision maker left out or naming the caller is `self`; a field a person sends from
+    # their own session is `reviewed`, one the `evidence` turns you can read state is
+    # `stated`, any other `asserted`. A basis sent in the request is never stored and is
+    # named in `ignored_args`.
     people: DecisionPeopleOut = Field(default_factory=DecisionPeopleOut)
     # Request fields not applied: `answered_via` when it was not stored as sent, and
     # `decision_maker_basis`, `owner_basis` or `due_basis`, which the server sets.
@@ -245,9 +244,10 @@ class DecisionRow(DecisionTrustOut):
     memory_key: str
     # The namespace the decision is recorded in.
     namespace: str = ""
-    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
-    # one whose row, or with no row its record, stores no class Loom knows, whose text MCP
-    # fences as data; '' otherwise, and on a row read for `decision.pr_block`
+    # `imported` or `external` for a decision whose row or record was copied from outside
+    # Loom, `imported` too for one whose row stores no class Loom knows, whose record
+    # stores one Loom does not know or, with no row, stores none, whose text MCP fences
+    # as data; '' otherwise, and on a row read for `decision.pr_block`
     # (`decisions_at_keys`), which is not served.
     source_class: str = ""
     # The live row's id, content hash and version: feed memory.get_by_id without another
@@ -375,23 +375,34 @@ class CorrectFields(BaseModel):
     category: str | None = Field(default=None, max_length=120)
     # Must equal the current scenario, as `category` (refused: key_change).
     scenario: str | None = Field(default=None, max_length=2000)
+    # Who carries the decision out, stored as confirmed by you. An email a Loom account
+    # holds verified, or a person address you can read, links the person; other text is
+    # kept as a name and is not linked. '' clears it, unset keeps it.
+    owner: str | None = Field(default=None, max_length=200)
+    # The date the owner committed to, stored as confirmed by you; '' clears it, unset
+    # keeps it.
+    due: date | Literal[""] | None = None
+    # Who decided, as `owner`; '' clears it, unset keeps it.
+    decision_maker: str | None = Field(default=None, max_length=200)
 
 
-class DecisionReviewInput(BaseModel):
+class DecisionReviewInput(PerItemInput, AudienceInput):
     org: str
     # The namespace the caller works in; the decision's own namespace is found from its id.
     namespace: str
     # The decision row's memory_id (memory.get_by_id, decision.precedents).
     memory_id: str = Field(min_length=1, max_length=64)
     # confirm: you confirm the decision as written (for a decision mined from a meeting, a
-    # chat, an email thread or an issue thread: that the discussion decided it, not that
-    # you agree); correct: edit the outcome, reasoning or alternatives and confirm; reject:
-    # mark it wrong (it leaves search and is not mined again from this quote); withdraw:
-    # undo your own confirmation or mark (a namespace admin also reopens a decision another
-    # person marked wrong).
-    action: Literal["confirm", "correct", "reject", "withdraw"]
-    # The content_sha256 you read (64 hex); required for confirm, correct and reject,
-    # ignored for withdraw.
+    # chat conversation, an email thread or an issue: that its discussion decided it, not
+    # that you agree), its owner and decision maker included; correct: edit the outcome,
+    # reasoning, alternatives, owner, due date or decision maker and confirm; reject: mark
+    # it wrong (it leaves search and is not mined again from this quote); withdraw: undo
+    # your own confirmation or mark (a namespace admin also reopens a decision another
+    # person marked wrong); accept: make its proposed revision the current version,
+    # confirmed as written; decline: leave the decision as it is and drop the revision.
+    action: Literal["confirm", "correct", "reject", "withdraw", "accept", "decline"]
+    # The content_sha256 you read (64 hex); required for confirm, correct, reject and
+    # accept, ignored for withdraw and decline.
     if_match_sha256: str = ""
     # correct only (refused with another action: fields): the fields you changed.
     fields: Annotated[CorrectFields | None, LEDGER_WITHHELD] = None
@@ -403,9 +414,12 @@ class DecisionReviewInput(BaseModel):
     # A note kept with the review (at most 500 characters), shown to writers of the
     # namespace.
     note: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=MAX_NOTE_CHARS)
+    # accept and decline only, and required there (refused otherwise:
+    # proposed_revision_id): the `proposed_revision_id` of the decision's pending revision.
+    proposed_revision_id: str = Field(default="", max_length=64)
 
 
-class DecisionReviewOutput(BaseModel):
+class DecisionReviewOutput(AudienceEcho):
     # False when no review record was written: a repeat of the same action by the same
     # caller (a confirm at the same content, the rejecter's or the withdrawer's retry),
     # which still finishes any write an earlier attempt left undone.
@@ -413,6 +427,11 @@ class DecisionReviewOutput(BaseModel):
     memory_id: str
     # The decision's namespace (the audit row is filed under it).
     namespace: str
+    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
+    # one whose row stores no class Loom knows, so the prompt fence reads its people as it
+    # reads them on the decision; '' otherwise. Beside `stored_people`, the class of the
+    # record that stores them counts as the row's does.
+    source_class: str = ""
     # The row's version and content hash after the action.
     version: int
     content_sha256: str
@@ -420,53 +439,75 @@ class DecisionReviewOutput(BaseModel):
     status: str
     # The decision's confirmation after the action.
     confirmation: Confirmation
-    # The review record written, or for a repeat the record that stands; '' when none.
+    # The review record written, or for a repeat the record that stands; '' when none (a
+    # decline, which writes none).
     review_id: str = ""
     # Who that record names: `human:<subject>` for a person, `process:<subject>` for a
     # service account, whose confirm is recorded as a process's check.
     actor: str = ""
     # How many open check flags this confirm or correction marked as checked.
     check_flags_reviewed: int = 0
-    # The content_sha256 the action was taken on (the hash you sent; for withdraw, the
-    # row's hash when it was read).
+    # The content_sha256 the action was taken on (the hash you sent; for withdraw and
+    # decline, the row's hash when it was read).
     sha256_before: str = ""
-    # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people of the chat, email thread or issue thread.
+    # True when you took part in the item the decision was mined from: one of your
+    # verified emails or verified aliases is among its people's recorded emails, or one of
+    # your person keys among theirs or its speaker's.
     participant: bool = False
     # True when this withdraw reopened a decision marked wrong.
     reopened: bool = False
     # True when a namespace admin's withdraw undid another person's mark.
     as_admin: bool = False
+    # After confirm, correct and accept: the decision's people fields as its record now
+    # stores them, each with its basis, and which of them name no person (`unlinked`); null
+    # otherwise. Wherever the prompt fence runs on this answer, a person a source gave
+    # (`stated`, `field`, or no basis) is fenced, as on every read of the decision; MCP
+    # does not serve this op.
+    stored_people: DecisionPeopleOut | None = None
+
+
+# What a reviewer settles on a decision (decision.review_queue's `kind`).
+ReviewKind = Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]
 
 
 class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
-    # meeting, chat, email or issue; unset lists every one of them (with marked_wrong,
-    # every origin).
-    origin: Literal["meeting", "chat", "email", "issue"] | None = None
+    # Only decisions mined from that kind of source: meeting, chat, email, issue or
+    # document. Unset lists every one and also the recorded decisions whose owner or
+    # decision maker no person confirmed (with marked_wrong, every origin).
+    origin: Literal["meeting", "chat", "email", "issue", "document"] | None = None
+    # Only decisions that wait for this: proposed_revision (a change a later statement made
+    # to a confirmed decision), unconfirmed (a mined decision no person confirmed),
+    # people_lead (an owner or decision maker no person confirmed) or owner_inactive (an
+    # open decision whose owner's account was deactivated or removed, at any date, listed
+    # to a writer of the namespace: below it 403 writer_required). Unset lists the first
+    # three; a decision that waits only for a new owner is listed only under its own kind.
+    kind: ReviewKind | None = None
     # Only decisions mined from this source's documents (its name); '' lists every source.
     source: str = Field(default="", max_length=200)
     # true: only decisions with check flags not yet checked; false: only those with none.
     has_check_flags: bool | None = None
     # true: only decisions a steward asked evidence for; false: only those without.
     needs_evidence: bool | None = None
-    # Only decisions from meetings, chats, email threads and issue threads whose recorded
-    # emails of the people in them include one of your verified emails.
+    # Only decisions mined from an item you took part in (matched by your verified emails
+    # and verified aliases, or by your person keys), those whose owner or decision maker is
+    # linked to you, and those you confirmed or corrected and did not withdraw.
     participant_mine: bool = False
-    # Days back from now by the meeting's or conversation's time (0 lists every one;
-    # default 30).
+    # Days back from now by when each decision was said: an unconfirmed decision's item
+    # time, a proposed revision's statement, a people lead's version (0 lists every one;
+    # default 30). Decisions whose owner left are listed at every date.
     window_days: int = Field(default=30, ge=0, le=3650)
-    # Only decisions mined from the document at this address (a meeting's, a chat's, an
-    # email thread's or an issue thread's source_uri); '' lists every one.
+    # Only decisions mined from the document at this address (a meeting's, a
+    # conversation's, a thread's or a document's source_uri); '' lists every one.
     source_uri: str = Field(default="", max_length=2048)
     # Only the decision under this memory_key (its one row; send window_days 0 to find it
     # at any date); '' lists every one.
     memory_key: str = Field(default="", max_length=512)
     # true: the decisions marked wrong whose mark stands, newest mark first, from every
-    # origin (meetings, chats, email and issue threads, documents, recorded decisions),
-    # instead of those waiting for review; only `origin`, `memory_key`, `include_quotes`,
-    # `limit` and `cursor` apply, and no date window.
+    # origin (every mined source and recorded decisions), instead of those waiting for
+    # review; only `origin`, `memory_key`, `include_quotes`, `limit` and `cursor` apply,
+    # and no date window.
     marked_wrong: bool = False
     # Also answer up to 5 other supporting quotes of each decision.
     include_quotes: bool = False
@@ -477,7 +518,8 @@ class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
 
 
 class QueueItem(BaseModel):
-    # The meeting's or conversation's title; '' when its document cannot be read.
+    # The title of the item the decision was mined from; '' when its document cannot be
+    # read, or for a recorded decision.
     title: str
     # The meeting's topic as its store names it; '' when unknown.
     topic: Annotated[str, CONTENT] = ""
@@ -510,8 +552,9 @@ class QueueRow(DecisionTrustOut):
     namespace: str
     # The decision's key; sent as memory_key, it lists this decision alone.
     memory_key: str
-    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
-    # one whose row stores no class Loom knows, whose text MCP fences as data; '' otherwise.
+    # `imported` or `external` for a decision whose row or record was copied from outside
+    # Loom, `imported` too for one whose row stores no class Loom knows or whose record
+    # stores one Loom does not know, whose text MCP fences as data; '' otherwise.
     source_class: str = ""
     # '' | low | medium | high. A high decision's content_sha256, outcome, scenario and
     # decision_maker are '', its other people fields are left out, its check_flags and
@@ -531,7 +574,7 @@ class QueueRow(DecisionTrustOut):
     # The situation the decision applies to; '' when no record stands or for a decision
     # whose sensitivity is high.
     scenario: Annotated[str, CONTENT]
-    # The meeting or conversation the decision was mined from.
+    # The item the decision was mined from; empty for a recorded decision.
     item: QueueItem
     # The outcome quote with its turn, check-flag spans and the turns around it; null for
     # a recorded decision.
@@ -549,8 +592,9 @@ class QueueRow(DecisionTrustOut):
     # and for where the decision came from. Names your own verified email when the refusal
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] = Field(default_factory=dict)
-    # True when one of your verified emails is among the recorded emails of the meeting's
-    # attendees or of the people of the chat, email thread or issue thread.
+    # True when you took part in the item the decision was mined from: one of your
+    # verified emails or verified aliases is among its people's recorded emails, or one of
+    # your person keys among theirs or its speaker's.
     caller_participant: bool = False
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
@@ -558,16 +602,28 @@ class QueueRow(DecisionTrustOut):
     # How to use the decision: follow, validate as a lead or recheck its source, with the
     # reasons. Set on every row; absent from an earlier server.
     use_guidance: UseGuidance | None = None
+    # What the decision waits for, the first of `kinds`; '' with marked_wrong.
+    kind: str = ""
+    # Every kind the decision waits for, whatever `kind` listed it, in the order
+    # proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the
+    # namespace alone); [] with marked_wrong.
+    kinds: list[str] = Field(default_factory=list)
+    # The pending revision a later statement proposed, while `kinds` holds
+    # proposed_revision. A decision whose sensitivity is high names the changed fields with
+    # `current` and `proposed` '' and quotes with text '', and refuses accept with reason
+    # `sensitive`: its read by id serves the words.
+    proposed_revision: ProposedRevisionOut | None = None
 
 
 class DecisionReviewQueueOutput(AudienceEcho):
-    # Newest meeting or conversation first; with marked_wrong, newest mark first.
+    # Newest said first; with marked_wrong, newest mark first.
     rows: list[QueueRow]
     # About how many decisions the filters select, all pages: an upper bound, since a
     # page drops the rows it finds confirmed or changed since the count was read.
     total: int
-    # Of `total`, those from meetings, chats, email threads and issue threads you took part
-    # in (matched by your verified emails); 0 with marked_wrong.
+    # Of `total`, those participant_mine keeps: mined from items you took part in (matched
+    # by your verified emails and verified aliases, or by your person keys), owned or
+    # decided by you, or confirmed by you; 0 with marked_wrong.
     participant_items: int
     # When a window is set and the first page holds nothing: about how many decisions the
     # same filters select outside the window (window_days 0 lists them); 0 otherwise.

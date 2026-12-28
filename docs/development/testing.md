@@ -162,10 +162,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   Loom route through httpx carries `X-Loom-Session-Protection: v1`, and a `loom` command a
   test starts reads `LOOM_SESSION_PROTECTION=v1`. An application that serves a
   session-content op in the test process is the server's `HTTPApplication`
-  (`server/transport/request_scope.py`), which binds the declaration to the request; a bare
-  `FastAPI` binds none. A client whose requests do not leave the test process through httpx
-  declares itself: one in a process a test starts sends `DECLARED` as its headers, and a
-  call of a transport's function with no request around it runs inside
+  (`server/transport/request_scope.py`), which binds the declaration to the request; a
+  bare `FastAPI` binds none. A client whose requests the test process does not send
+  through httpx declares itself: one in a process a test starts sends `DECLARED` as its
+  headers, and a call of a transport's function with no request around it runs inside
   `declared_request()`. Once a mirror exists the deployment refuses every undeclared
   session-content call ([the session
   rule](../architecture/document-sources.md#the-session-rule)), and any test may run after
@@ -663,6 +663,17 @@ removes the framework again.
 each extra allows. Python 3.11 installs every direct requirement, including the extra,
 at its lower bound. A Haystack release inside `haystack-ai>=3.5,<4` is installed on
 the next run. The extras are not in `uv.lock`.
+
+The `autogen` extra cannot go into `.venv`: `autogen-core` pins a `protobuf` below the one
+the server needs. AutoGen's case in `tests/integration/test_sdk_per_item_recall.py` runs
+the client in an interpreter whose path holds a private target of the extra and the
+standard library alone, and skips unless `LOOM_AUTOGEN_CLIENT` names that target:
+
+```bash
+target="$(mktemp -d)"
+uv pip install --python .venv/bin/python --target "$target" './sdk/python[autogen]'
+LOOM_AUTOGEN_CLIENT="$target" pytest tests/integration/test_sdk_per_item_recall.py -k autogen
+```
 
 ## How tests skip
 

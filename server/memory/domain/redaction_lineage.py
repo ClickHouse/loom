@@ -34,7 +34,8 @@ SOURCE_REMOVAL_SCRUB_REASON: Final = "source removal"
 # The reasons of the scrubs that judged each record of a decision by its own texts: their
 # replay after a restore purges only the records stating the version's text (`stated_only`
 # in `records_of_versions`), as the scrub did. A caller of `memory.redact` may send none
-# of them (`caller_redaction_reason`), so no other redaction is replayed by that rule.
+# of them (`caller_redaction_reason`); a caller's redaction stored with one by an earlier
+# build, whose `memory.redact` took them, is replayed by that rule too.
 STATED_ONLY_REASONS: Final = (ERASURE_SCRUB_REASON, SOURCE_REMOVAL_SCRUB_REASON)
 
 
@@ -48,6 +49,7 @@ def caller_redaction_reason(reason: str) -> str:
 class Version(NamedTuple):
     version: int
     content_sha256: str
+    actor: str = ""  # who wrote it; '' where the read takes none
 
 
 def later_copies(history: Sequence[Version], version: int, *, live: int | None) -> list[int]:

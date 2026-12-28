@@ -7,7 +7,8 @@ renders a removal test on `reach_removed`, and one whose removal summary could n
 versions. These cases drive the cases that read memory rows again under each form, with
 the loader answering `label_scope.scope` and a leg driven alone reading the same scope
 (`_common.NARROWING`), so the analyzer resolves the label columns in every place a
-statement puts them.
+statement puts them. A read under a scope an open publication request widens renders the
+requested version's term (`label.requested`).
 """
 
 from __future__ import annotations
@@ -17,10 +18,11 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, naming, per_item_scope
 from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from tests.analyzer.cases import legs, planes, search
-from tests.analyzer.cases._common import NARROWING, NS, ORG, label_for
+from tests.analyzer.cases._common import NARROWING, NS, ORG, label_for, rows_by_substring
 from tests.analyzer.corpus import Case, Drive, RecordingCH
 
 FORMS = ("unheld", "unread")
@@ -43,9 +45,12 @@ _BASES = (
     "chunk_leg",
     "lexical_fallback",
     "key_match",
+    "key_match.category",
+    "named_key",
     "replaced_facts",
     "anchor_pool.tag_filters",
     "digest_descent",
+    "digest_descent.category",
     "memory_repo.reads",
     "memory_repo.related",
     "memory_repo.past_time",
@@ -98,16 +103,31 @@ def _under_forms(drive: Drive) -> Drive:
 
 async def _health_and_profile(ch: RecordingCH, c: dict[str, Any]) -> None:
     """memory.health's scan of the live rows and the profile render: no handler case
-    drives either."""
+    drives either. The render runs again under a request that serves no document and
+    counts, in a namespace whose shadow holds a label set that carries items, which first
+    reads the label sets the shadow's sections carry."""
+    from server.auth import namespace_labels
+    from server.auth.namespace_labels import ShadowSet, ShadowSets
     from server.memory.api.models_admin import MemoryHealthInput
     from server.memory.api.models_profile import ProfileRenderInput
     from server.memory.app import health
     from server.memory.app.profile import handle_profile_render
 
+    async def carrying(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets((ShadowSet(1, ("ops#1",), 1, 1),)) for s in shadows}
+
     await health._live_rows(
         MemoryHealthInput(org=ORG, namespace=NS), datetime(2026, 1, 1, tzinfo=UTC).date()
     )
-    await handle_profile_render(ProfileRenderInput(org=ORG, namespace=NS, agent="bot"))
+    render = ProfileRenderInput(org=ORG, namespace=NS, agent="bot")
+    await handle_profile_render(render)
+    loaded = namespace_labels.shadow_sets
+    namespace_labels.shadow_sets = carrying
+    try:
+        with per_item_scope.bound(PerItemScope(Items.NONE, Rows.OWN, counts=True)):
+            await handle_profile_render(render)
+    finally:
+        namespace_labels.shadow_sets = loaded
 
 
 async def _keys_and_decision_tally(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -134,6 +154,79 @@ async def _by_id(ch: RecordingCH, c: dict[str, Any]) -> None:
     await conflicts.ids_in_scope(ch, ORG, NS, ids, WHOLE_NAMESPACE)
     await reads.live_heads(ORG, ids, [NS], strong=True, ch=ch)
     await reads.live_heads(ORG, ids, strong=True, ch=ch)
+
+
+async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The writer and key of each active record a record read asks, whose memory row it
+    judges the record by, then that row's label columns: read only under a scope that
+    leaves rows out, which no handler case drives the record reads under. A read by id
+    alone, and one keyed by the records' schema and keys."""
+    from server.memory.store import record_query
+
+    await record_query.hidden_records(ORG, NS, [_RECORD_ID], ch=ch)
+    await record_query.hidden_records(
+        ORG, NS, [_RECORD_ID], schema_name="vendor", memory_keys=["k1"], ch=ch
+    )
+
+
+_RECORD_ID = "00000000-0000-4000-8000-000000000002"
+# One active record with a key, so its writer's row is read.
+_RECORD_WRITERS = rows_by_substring(
+    {
+        "identity_agent AS agent, user_id": [
+            {
+                "rid": _RECORD_ID,
+                "org": ORG,
+                "namespace": NS,
+                "agent": "bot",
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+            }
+        ]
+    }
+)
+
+
+# An open publication request naming the reader: the version of a kept row its reads admit.
+_REQUESTED = label_scope.RequestedRow("00000000-0000-0000-0000-000000000001", 7, "a" * 64, NS)
+_REQUEST_ROWS = rows_by_substring(
+    {
+        # The org's open requests by holder, so the holder's count is above 0.
+        "ARRAY JOIN holders": [{"holder": "h@acme.example", "ids": ["r1"]}],
+        # A read by id's first phase: the row's key, which the second reads under FINAL.
+        "SELECT created_at, memory_key": [
+            {"created_at": datetime(2026, 1, 1, tzinfo=UTC), "memory_key": "k1"}
+        ],
+    }
+)
+
+
+async def _requested(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A holder's reads of a requested row: the open requests naming it, a row's requests,
+    one request by id and a person's declined ones, then a read by id and the live heads
+    under a scope whose shadow admits the requested version by its memory id, label set and
+    content hash."""
+    from server.auth import namespace_labels
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import publication_requests, reads
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        shadows = {naming.shadow_of(t): (_REQUESTED,) for t in key or (NS,)}
+        return LabelScope(targets=key, requested=shadows)
+
+    await namespace_labels.open_requests_for(ORG, "h@acme.example")
+    await publication_requests.of_row(ORG, _REQUESTED.memory_id)
+    await publication_requests.by_id(ORG, "r1")
+    await publication_requests.declined_for(ORG, ["x@acme.example"], 10)
+    previous = label_scope._loader
+    label_scope.install(load)
+    try:
+        await reads.get_by_id(_REQUESTED.memory_id, scope=WHOLE_NAMESPACE, org=ORG, namespace=NS)
+        await reads.live_heads(ORG, [_REQUESTED.memory_id], [NS], strong=True, ch=ch)
+    finally:
+        label_scope._loader = previous
 
 
 def cases() -> list[Case]:
@@ -169,4 +262,14 @@ def cases() -> list[Case]:
     out.append(
         Case("label.by_id", "server.memory.store.reads", _under_forms(_by_id), {"label": FORMS})
     )
+    out.append(
+        Case(
+            "label.record_writers",
+            "server.memory.store.record_query",
+            _under_forms(_record_writers),
+            {"label": FORMS},
+            _RECORD_WRITERS,
+        )
+    )
+    out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     return out

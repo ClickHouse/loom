@@ -169,6 +169,7 @@ def test_coding_roster_is_the_six_memory_verbs_plus_the_code_tools():
         "assistant",
         "all",
         "context",
+        "recall",
     )
     assert CURATED_TOOLSETS == {"core", "coding", "atomic", "tasks", "tracker", "context"}
 

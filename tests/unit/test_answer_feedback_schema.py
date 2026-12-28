@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from server.assistant.app import answer_judge
 from server.assistant.domain.feedback import AnswerRecord, CitedItem, FinishedAnswer
 from server.assistant.store import feedback as feedback_store
 from server.core import ch
 from server.core.naming import RESERVED_NAME_PATTERN
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import ddl
 
 ROOT = Path(__file__).resolve().parents[2]
 [MIGRATION] = (ROOT / "schemas/migrations").glob("*_answer_feedback.sql")
@@ -92,25 +92,23 @@ _NOT_HELD = {
 
 
 def _judge_row() -> dict[str, object]:
-    item = answer_judge.QueuedAnswer(
-        org="acme",
-        namespace="support",
-        namespaces_read=("support", "policies"),
-        carried=frozenset(),
-        run_id=ANSWER.run_id,
-        answered_at=datetime(2026, 3, 1),
-        answer_sha256="a" * 64,
-        user_id="ada@example.com",
-        question="",
-        answer="",
-        evidence=(),
-    )
-    return answer_judge._judge_row(
-        item,
-        "correct",
-        {"grounded": "pass"},
-        stored={"ts": datetime(2026, 3, 1), "retention_days": 90},
-        judge="f" * 16,
+    stored = {
+        "answered_at": datetime(2026, 3, 1),
+        "ts": datetime(2026, 3, 1),
+        "namespace": "support",
+        "run_id": ANSWER.run_id,
+        "answer_sha256": "a" * 64,
+        "namespaces_read": ["support", "policies"],
+        "user_id": "ada@example.com",
+        "retention_days": 90,
+    }
+    return feedback_store.judge_row(
+        "acme",
+        stored,
+        label="correct",
+        verdicts={"grounded": "pass"},
+        fingerprint="f" * 16,
+        actor="process:answer-judge",
     )
 
 
@@ -153,11 +151,12 @@ def test_the_table_indexes_the_run_lookup_and_refuses_every_reserved_namespace()
     assert re.findall(r"^    INDEX .*$", DDL, re.M) == [
         "    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,"
     ]
+    # The dumped table's: a migration after the table's own replaces the check.
     assert re.search(
         r"CONSTRAINT ordinary_namespaces_only\s+CHECK NOT match\(namespace, '"
         + re.escape(RESERVED_NAME_PATTERN)
         + r"'\)",
-        DDL,
+        ddl("answer_feedback"),
     )
     assert "non_replicated_deduplication_window = 1000" in DDL
     assert "closed_by" not in COLUMNS
@@ -184,14 +183,27 @@ def test_every_read_keeps_a_row_within_both_retention_bounds() -> None:
 
 
 def test_a_prewhere_names_only_sort_key_columns() -> None:
-    """Fails when a statement's PREWHERE holds a column outside the sort key. PREWHERE is
-    read before FINAL merges, so a condition on a column the versions of a row differ in,
-    such as a close's `closed_at`, would let through the version a newer one replaces."""
+    """Fails when any statement of the store holds a column outside the sort key in its
+    PREWHERE, whatever compares it. PREWHERE is read before FINAL merges, so a condition on
+    a column the versions of a row differ in, such as a close's `closed_at`, would let
+    through the version a newer one replaces."""
     [key] = re.findall(r"^ORDER BY \(([^)]*)\)", DDL, re.M)
     sort_key = {c.strip() for c in key.split(",")}
-    for sql in (feedback_store._OPEN_REPORTS_FROM, feedback_store._PAGE_SELECT):
-        [prewhere] = re.findall(r"^PREWHERE (.*)$", sql, re.M)
-        columns = set(re.findall(r"\b(\w+) (?:=|IN) ", prewhere))
+    statements = [v for v in vars(feedback_store).values() if isinstance(v, str)]
+    prewheres = {
+        clause
+        for sql in statements
+        for clause in re.findall(
+            r"\bPREWHERE\s+(.*?)(?=\s+(?:WHERE|GROUP BY|ORDER BY|LIMIT|SETTINGS)\b|\Z)",
+            sql,
+            re.S,
+        )
+    }
+    assert prewheres
+    for prewhere in prewheres:
+        bare = re.sub(r"'[^']*'", "", re.sub(r"\{\w+:[^}]*\}", "", prewhere))
+        names = set(re.findall(r"\b([A-Za-z_]\w*)\b(?!\s*\()", bare))
+        columns = {n for n in names if n.upper() not in {"AND", "OR", "NOT", "IN", "IS", "NULL"}}
         assert columns and columns <= sort_key, prewhere
 
 

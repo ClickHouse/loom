@@ -30,6 +30,7 @@ import {
   matchNoteLine,
   notIndexedLine,
   opensConversation,
+  ownSectionsLine,
   ownsMcpEntry,
   PRIMER_BUNDLE_MAX,
   PRIMER_BUNDLE_MIN,
@@ -1282,6 +1283,7 @@ test("SessionStart asks for collections only on eligible endpoint rosters and mo
     ["toolset=coding", true, true],
     ["toolset=readonly", true, false],
     ["toolset=assistant", false, false],
+    ["toolset=recall", false, false],
     ["toolset=unknown", true, true],
     ["toolset=coding&mode=code", false, false],
   ]) {
@@ -1617,6 +1619,75 @@ test("a paused compaction start prints the primer without stored text", async (t
   } = loom.headers["context.pack"];
   assert.deepEqual([trigger, run], ["session_start", "cc-s2"]);
   assert.deepEqual(repos.split(",").sort(), [XY_REPO, `repo:${repoIdentity(upstream).id}`].sort());
+});
+
+/** A start pack's answer whose `include_per_item` entry names `own` as own sections. */
+const owning = (own) => ({
+  applied: [
+    { field: "probes", requested: 3, served: 2 },
+    {
+      field: "include_per_item",
+      requested: "own",
+      served: { items: "none", rows: "own", ...(own && { own_sections: own }) },
+    },
+  ],
+});
+
+test("the own-sections line names the pack's own sections with per-item entries, quoted, and no item", () => {
+  assert.equal(
+    ownSectionsLine(owning(["persona"]), { ownEntry: true }),
+    '# Loom: your profile section "persona" carries restricted items: loading it is a per-item read, ' +
+      "so this session's writes carry those items too, and readers the items' access lists leave out " +
+      "cannot read those writes. To end that, set automatic_per_item to false " +
+      "(and include_per_item=false in server_url) or delete the section, and start a new session; " +
+      "the writes of a session that does not load it stop carrying those items once the server's " +
+      "per-item read window has passed since it was last loaded.",
+  );
+  // Only the plugin's own entry has a server_url option: any other client names its MCP entry's URL.
+  assert.ok(
+    ownSectionsLine(owning(["persona"])).includes(
+      "set automatic_per_item to false (and include_per_item=false in the MCP server's URL) or delete",
+    ),
+  );
+  const two = ownSectionsLine(owning(["persona", 'say "hi"']));
+  assert.ok(
+    two.startsWith('# Loom: your profile sections "persona", "say \\"hi\\"" carry restricted items: loading them is'),
+  );
+  assert.ok(two.includes("or delete the sections, and start a new session; the writes of a session"));
+  assert.ok(
+    two.endsWith(
+      "does not load them stop carrying those items once the server's per-item read window " +
+        "has passed since they were last loaded.",
+    ),
+  );
+  // Names too long to list are counted, with the verb and pronouns of that count.
+  const long = ownSectionsLine(owning(["x".repeat(3000)]));
+  assert.ok(long.startsWith("# Loom: 1 of your profile sections carries restricted items: loading it is"), long);
+  assert.ok(long.includes("or delete the section, and start"), long);
+  assert.ok(
+    ownSectionsLine(owning(["x".repeat(3000), "y"])).startsWith(
+      "# Loom: 2 of your profile sections carry restricted items: loading them is",
+    ),
+  );
+  for (const result of [owning(null), owning([]), owning([7, ""]), {}, null, undefined, { applied: "x" }]) {
+    assert.equal(ownSectionsLine(result), "");
+  }
+});
+
+test("the primer names the own sections with per-item entries the start pack served", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom({
+    pack: () => ({ rendered: '<section label="persona">answer in English</section>', ...owning(["persona"]) }),
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { env: PLUGIN });
+  const primer = out.startsWith("{") ? JSON.parse(out).hookSpecificOutput.additionalContext : out;
+  assert.ok(primer.includes(ownSectionsLine(owning(["persona"]), { ownEntry: true })));
+  assert.equal(loom.packs[0].include_per_item, "own");
+  // Codex has no server_url option: its line names the MCP server's URL.
+  const codex = await startSession(loom.url, dir, home, { client: "codex", env: PLUGIN });
+  assert.ok(codex.includes(ownSectionsLine(owning(["persona"]))), codex);
+  assert.ok(!codex.includes("server_url"), codex);
 });
 
 test("the holdout says so once, to the person, and the start reads no stored text", async (t) => {
@@ -2461,7 +2532,7 @@ test("flusher cache does not hide notices: an entry with the switch alone is ask
   writeRecording(loom.url, "o", "code-x", false, { tmp: home });
   const out = JSON.parse(await startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) }));
   assert.match(out.systemMessage, TOKEN_NOTICE);
-  assert.deepEqual(loom.bodies["namespace.get"], { org: "o", namespace: "code-x" });
+  assert.deepEqual(loom.bodies["namespace.get"], { org: "o", namespace: "code-x", include_per_item: "own" });
   // The hook's own entry holds the ownership: the next start asks no more.
   await startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
   assert.equal(loom.ops.filter((op) => op === "namespace.get").length, 1);
@@ -2656,7 +2727,12 @@ test("conflicts: the slot-5 line weekly unless the count rose, and the review no
     ),
     first.hookSpecificOutput.additionalContext,
   );
-  assert.deepEqual(loom.bodies["conflicts.list"], { org: "o", namespace: "code-x", count_only: true });
+  assert.deepEqual(loom.bodies["conflicts.list"], {
+    org: "o",
+    namespace: "code-x",
+    count_only: true,
+    include_per_item: "own",
+  });
   assert.doesNotMatch(await start(), /systemMessage|needs attention/, "the same count is not told again");
   total = 0;
   assert.doesNotMatch(await start(), /systemMessage|needs attention/);
@@ -2732,7 +2808,12 @@ test("user corrections: the counting notice once, the offer's line and trailer i
   const { home, dir } = checkout(t);
   const start = () => startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
   const first = JSON.parse(await start());
-  assert.deepEqual(loom.bodies["memory.user_corrections.list"], { org: "o", namespace: "code-x", offers_only: true });
+  assert.deepEqual(loom.bodies["memory.user_corrections.list"], {
+    org: "o",
+    namespace: "code-x",
+    offers_only: true,
+    include_per_item: "own",
+  });
   assert.match(first.systemMessage, /^Loom counts user corrections in code-x: /);
   assert.ok(
     first.hookSpecificOutput.additionalContext.endsWith(
@@ -3035,6 +3116,7 @@ test("with capture review on, a session start in an own namespace counts what wa
     count_only: true,
     mine: true,
     consumer: "capture-review-start",
+    include_per_item: "own",
   });
   const entries = JSON.parse(fs.readFileSync(path.join(home, ".loom", "capture-review.json"), "utf8"));
   assert.equal(entries[`${loom.url}|o|code-x`].own, true);
@@ -4092,6 +4174,11 @@ test("a new session on a branch with exactly one workstream gets the pointer", a
     }),
   });
   assert.equal(prefixed.items[0]?.person, POINTER);
+  // And an answer from a server that reads the filters but not the automatic read's field.
+  const fieldOnly = await pointer(dir, home, {
+    answer: (now) => ({ briefs: [workItem("ledger-move", 2 * DAY, now)], ignored_args: ["include_per_item"] }),
+  });
+  assert.equal(fieldOnly.items[0]?.person, POINTER);
 
   // The hook as the host runs it: the agent's line in the attention section, the person's notice.
   let saved = "ledger-move";
@@ -4124,6 +4211,10 @@ test("no pointer when the branch brief is newer, when two match, on the default 
     ["none matches", () => ({ briefs: [] })],
     ["no branch filter applied", (now) => ({ briefs: [{ ...one(now), branch_saved_at: null }] })],
     ["an older server", (now) => ({ briefs: [one(now)], ignored_args: ["branch", "state"] })],
+    [
+      "a server that ignores one filter",
+      (now) => ({ briefs: [one(now)], ignored_args: ["include_per_item", "saved_within_days"] }),
+    ],
     ["a failed request", null],
   ]) {
     const { items, sent } = await pointer(dir, home, { answer });

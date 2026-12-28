@@ -49,6 +49,17 @@ Strands' `add`, in Python; LangGraph.js's `put`, Mastra's `LoomMemoryStorage` an
 that names a namespace the run read, or the target's `label_person_writes` setting,
 raises.
 
+Attribution follows the run, the session and the token: a write carries the per-item items
+that its run, its MCP session's run and its token or sign-in session read, the last within
+[`LOOM_LABELS_TOKEN_RUN_WINDOW_S`](../../reference/configuration.md)
+([per-item reads and attribution](../../architecture/labels.md#per-item-reads-and-attribution)).
+So when a client reads through its agent's token and saves through another, its saves
+that share no run or agent session with those reads fall outside the technical guarantee:
+Loom cannot tie them to those reads, and they carry none of the items the agent read
+([what per-item protection covers](../../architecture/security.md#what-per-item-protection-covers)).
+A client that saves through its agent's own token keeps those saves attributed within that
+window, or within a run or MCP session they share.
+
 Any other framework that can call an HTTP endpoint or an MCP server uses Loom directly:
 see [agent integration](../../guides/agent-integration.md) and
 [MCP clients](./mcp-clients.md).
@@ -188,6 +199,184 @@ governed definition. They count toward `max_result_chars`, and `omitted` counts 
 out. `abstain` judges the team's memories alone, so a private note can come with
 `abstain: true`. When nothing was found, `searched` says where the search looked.
 
+## Per-item content in automatic reads
+
+A per-item document is one Loom serves through its own access list, as each copy of a
+mirrored source ([which reads serve per-item
+content](../../architecture/access-lists.md#which-reads-serve-per-item-content)). The
+recall callbacks and knowledge readers of the adapters in the table below read on the
+application's behalf, not at a model's or a person's choice, so they read through
+`Agent.automatic_read` (`agent.automaticRead` in TypeScript): each read sends
+`include_per_item` set to the client's `automatic_per_item` and the header
+`X-Loom-Read: automatic`, with the body the SDK's own search method would send. The
+framework stores, sessions and chat memories read their own rows the same way
+([below](#stores-sessions-and-chat-memories)).
+
+| `automatic_per_item` | What a knowledge reader serves                                                                                                                                                                |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"own"` (default)    | no per-item document                                                                                                                                                                          |
+| `False`              | no per-item document                                                                                                                                                                          |
+| `True`               | every per-item document the caller's per-item check admits, within the collection's `recall_per_item` limit ([per-item limits](../namespaces-and-sharing.md#per-item-limits-of-a-collection)) |
+
+The memory recalls send the same value and mark. A memory row drawn from per-item
+documents, one Loom kept for a person or labelled for the readers of its documents, is
+served as the table below says; a row that holds no per-item content comes back at every
+setting.
+
+| `automatic_per_item` | What a memory recall serves of the rows drawn from per-item documents                                                                    |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `"own"` (default)    | the ones the caller wrote (its `actor`) whose documents the caller's per-item check admits                                               |
+| `False`              | none                                                                                                                                     |
+| `True`               | every one the caller's per-item check admits, within each collection's `recall_per_item` limit; the caller's own ones past the limit too |
+
+A personal agent's token writes and reads as its own writer, not as its person: at
+`"own"` its recall serves the rows the agent wrote, and not those its person wrote from
+another client. A search the application sends itself (`agent.memory.search`) is no
+automatic read: it serves every such row the caller's check admits, and takes no
+collection limit.
+
+Set it where the client is built: `Agent(..., automatic_per_item=True)` (also
+`SyncAgent`, `Datapack` and `Transport`), `new LoomClient({ automaticPerItem: true })` or
+an `Agent`'s options in TypeScript, and `LoomClient.builder().automaticPerItem(...)` in
+Java. Haystack's `LoomDocumentStore` builds its own clients, so it takes
+`automatic_per_item` itself and keeps it in `to_dict`; it governs the store's list of its
+documents and the search of its `LoomRetriever`.
+
+| Adapter                           | Reads it makes on its own                                                                                                                         |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| LangChain and LangChain.js        | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                                                            |
+| LlamaIndex                        | `LoomRetriever` (`knowledge.search`), `LoomMemoryBlock` (`memory.search`)                                                                         |
+| Haystack                          | `LoomRetriever` (`knowledge.search`)                                                                                                              |
+| DSPy                              | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                                                            |
+| CrewAI                            | `LoomCrewMemory.recall` (`memory.search`)                                                                                                         |
+| AutoGen                           | `LoomMemory.update_context` (`memory.search`); a direct `query` is a deliberate read unless its caller owns automatic work (`family.automatic()`) |
+| AG2                               | `LoomRecallPolicy` (`memory.search`)                                                                                                              |
+| Microsoft Agent Framework         | `LoomContextProvider` before each run (`memory.search`)                                                                                           |
+| Google ADK, Python and TypeScript | `LoomMemoryService.search_memory` (`searchMemory` in TypeScript; `memory.search`, then `knowledge.search`)                                        |
+| Pipecat                           | the recall processor (`memory.search`)                                                                                                            |
+
+A retriever handed to the model as a tool, such as through LangChain's
+`create_retriever_tool` or DSPy's `as_tool()`, keeps the mark: it still reads as the
+client's setting says. A model's own tool calls (`loom_recall` and the other
+[toolset tools](#a-server-toolset-as-the-models-tools)) are deliberate reads and send no
+mark.
+
+When a knowledge reader's answer left out per-item documents the caller may read
+(`applied`'s `include_per_item` entry counts them), the reader warns once per process
+for each reader class, naming the count and `automatic_per_item`. Python issues a
+`loom.LoomPerItemWarning`, a `UserWarning` that names the reader's own line in the SDK:
+a framework calls the reader from no fixed depth below your code, so filter it by
+category (`warnings.filterwarnings("ignore", category=loom.LoomPerItemWarning)`).
+TypeScript emits a process warning of type `LoomPerItemWarning`, or logs one where there
+is no `process`. A caller whose access admits none of the documents left out is counted
+0 and not warned.
+
+### Stores, sessions and chat memories
+
+A framework store, session or chat memory reads back the rows it saved. Its reads of
+them are automatic reads as well: each sends `include_per_item` set to the client's
+`automatic_per_item` and the header `X-Loom-Read: automatic`. A row that holds no
+per-item content comes back at every setting. A row that does, one Loom kept for a
+person or labelled for the readers of its documents ([which reads serve per-item
+content](../../architecture/access-lists.md#which-reads-serve-per-item-content)), comes
+back at `True` when the token's per-item check admits each of its documents, within
+each collection's limit. At `"own"` a memory row comes back when the token's writer
+saved it and the check admits each of its documents, and every other such row is left
+out, as is a transcript turn that carries per-item content, which comes back only at
+`True`; at `False` the reads leave out every such row, the ones the token saved
+included. The reads behind a store's clear, pop and update take the setting too, but for
+Haystack's (below), so at `"own"` they reach only the token's own such rows and at
+`False` none: a cleared session keeps the rest, and they come back at `True`. A store's
+delete of one key sends `memory.delete` with no read first (the LangGraph stores'
+`delete`, Agno's `delete_user_memory`), which removes the token's kept row of the key at
+every setting (below). At `False`, and at `"own"` for a memory another writer saved,
+Agno's upsert of a kept memory's id writes it as asked with a new `created_at`.
+Haystack's `LoomDocumentStore` lists its documents (`knowledge.list`) with the setting,
+then gets each one by its URI (`knowledge.get`) unmarked and with no `include_per_item`,
+as it does before a write or a delete: the SDK raises when a server a release behind
+leaves that field of a `knowledge.get` unapplied. That get serves every document the
+token's per-item check admits at every setting, its kept documents among them, so
+`FAIL`, `SKIP` and the default `NONE` never write over a kept document and
+`delete_documents` finds one.
+
+| Adapter                              | Reads of its own rows                                                                |
+| ------------------------------------ | ------------------------------------------------------------------------------------ |
+| LangGraph and LangGraph.js           | `LoomStore` (`memory.get`, `memory.list`, `memory.bulk_get`, `memory.search`)        |
+| OpenAI Agents, Python and TypeScript | `LoomSession` (`memory.list`, `memory.get`)                                          |
+| Strands, Python and TypeScript       | `LoomMemoryStore.search` (`memory.search`)                                           |
+| Agno                                 | `LoomMemoryDb` (`memory.list`, `memory.get`)                                         |
+| Haystack                             | `LoomDocumentStore` (`knowledge.list`)                                               |
+| Mastra                               | `LoomMemoryStorage` (`memory.list`, `memory.get`)                                    |
+| `Session`, Python and TypeScript     | `resume()` (`context.pack`, `conversation.get`) and `history()` (`conversation.get`) |
+| Spring AI and LangChain4j            | the chat memory's conversation window (`conversation.get`, `conversation.threads`)   |
+| n8n                                  | Loom Chat Memory (`memory.list`, `memory.get`), as its Per-Item Content option says  |
+
+A save that drew on per-item content can be kept in another namespace, or under another
+user, than the store reads; the write's answer then names where in its
+`withheld.kept_in`. A new row Loom keeps for a person is stored under that person's
+`user_id`, so an erasure of that user reaches it. An automatic `memory.get`,
+`memory.list` or `memory.bulk_get` at `"own"` or `True` by a token that reads as a
+person also reads the rows that token kept for the person in the namespace, whatever
+user it names. A key held both by the user it names and in a row kept for the person
+answers once, with the named user's row: `memory.get` serves that row whenever it finds
+one, and `memory.list` lists and counts the key once. A `memory.delete` of the key by
+that token, automatic or not, removes the token's kept row of the key under the same
+agent and session as well as the named user's row. So the LangGraph stores, which read
+under no user (`-`), the OpenAI Agents sessions, Agno and n8n read such a row back at
+`"own"` and `True`. A delete of one key with no read first (the LangGraph stores'
+`delete`, Agno's `delete_user_memory`) removes it at every setting. The OpenAI Agents
+sessions' pop and clear, Agno's clear and the n8n chat memory's clear delete only the
+rows their reads serve, so they remove it at `"own"` and `True`, not at `False`. At
+`"own"` and `True` these stores' kept warnings compare the namespace alone. Those reads
+need a server of the SDK's release or later: an older server reads a kept row only under
+the person's user, and against it these stores at `"own"` or `True` neither read such a
+save back nor warn of it. The stores of an earlier release, which send neither the mark
+nor the setting, read such a row back the same way from a server of the SDK's release. A
+reader that recalls under one user reads back at `"own"` and `True` only the rows kept
+under that user: the TypeScript Strands store searches under its scope's `userId` when
+it names one, `Session`'s `resume()` packs a flush's memories under the session's user
+when it names one, and Mastra reads only the rows of its resource's user, so it reads
+back a save kept for the person when its `resourceId` is the person's user. The Python
+Strands store compares the namespace alone. A kept row carries the items it was drawn
+from, so no read at `False` serves it, under any user, and every store and session but
+Haystack warns at `False` of each save Loom kept. Haystack reads a document back by its
+URI, which serves its kept documents at every setting, so it compares the namespace
+alone. A store warns of a save kept in another namespace, or under another user than it
+compares, naming how many rows were kept, each namespace and user they were kept under,
+and the ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
+`UserWarning` that names the first line outside the SDK that led to the save: yours, or
+the framework's where the framework calls the store. A `SyncAgent` call runs on the
+agent's own thread, so the thread that made the call raises the warning once it returns.
+The default `warnings` filter shows it once for each message and line. TypeScript emits
+a process warning of type `LoomKeptWriteWarning` at each such save, or logs one where
+there is no `process`. The n8n node writes it to the execution's memory log and the n8n
+log. At `"own"` and `True` a row kept where the store reads is not warned of: the store
+reads it back, as above. A session's transcript turns and the Java conversation window's
+turns (`conversation.append`) are stored in their thread, where `history()` and the
+window read them, so they warn of nothing.
+
+Once an answer carries `mirrored`, which Loom sets on the answer of a request that read
+a mirror (documents served through their own access lists), a session's later automatic
+reads and writes stop with `AutomaticCaptureSuppressed`
+([session protection](../../reference/python-sdk.md#session-protection)). A store's
+read at `True`, and Haystack's get of a document by its URI at every setting, checks a
+row's per-item entries against the mirrors that hold its documents, so its answer can
+carry `mirrored`. At `"own"` a read checks those documents only to serve the rows the
+token wrote, and at `False` its answer serves none of those rows, though a `memory.list`
+that counts what it leaves out checks them at either setting: none of those checks sets
+the mark. At `True` a `memory.get`, `memory.list` or `memory.bulk_get` that serves a row
+another principal kept or labelled from such documents marks its answer as well; at
+`"own"` and `False` a store's reads serve no such row. The n8n Loom Chat Memory keeps the
+same state for each conversation, in the workflow's static data: once an answer to it, or
+to a Loom node that names the same Session ID and User ID, carries `mirrored`, it neither
+reads nor saves any more turns of that conversation, and loads an empty history in their
+place. It records a protected conversation's use (a refused read or turn, or such an
+answer) at most once a day and forgets the conversation 30 days after the use it last
+recorded. n8n saves an active workflow's static data whole when an execution that changed
+it ends, so of two executions that overlap, the one that ends last decides what is kept: a
+conversation the other protected in the meantime saves its turns again until an answer
+marks it once more.
+
 ## LangChain
 
 `LoomKnowledgeRetriever` searches the namespace's documents (`knowledge.search`) and
@@ -242,16 +431,16 @@ before relying on the chunk
 The LangChain.js, LlamaIndex and DSPy retrievers and the Python Google ADK memory service
 carry it too.
 
-| Field                                         | Retriever | Default                                   | Effect                                                                               |
-| --------------------------------------------- | --------- | ----------------------------------------- | ------------------------------------------------------------------------------------ |
-| `k`                                           | both      | 4                                         | documents per query                                                                  |
-| `search_tags`                                 | both      | none                                      | only rows carrying at least one of these Loom tags (`tags` is LangChain's own field) |
-| `uri_prefix`                                  | knowledge | none                                      | only documents whose `source_uri` starts with one of these                           |
-| `namespace_scope`                             | knowledge | `this`                                    | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap        |
-| `search_kwargs`                               | knowledge | none                                      | further `knowledge.search` fields, such as `search_mode` or `rerank`                 |
-| `memory_type`                                 | memory    | every searchable type except `reflection` | only memories of this type                                                           |
-| `user_id`, `session_id`, `run_id`, `agent_id` | memory    | none                                      | only that user's, session's, run's or agent's memories                               |
-| `honour_abstain`                              | memory    | `True`                                    | leave out memories below Loom's floor; no documents when Loom abstains               |
+| Field                                         | Retriever | Default                                   | Effect                                                                                 |
+| --------------------------------------------- | --------- | ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| `k`                                           | both      | 4                                         | documents per query                                                                    |
+| `search_tags`                                 | both      | none                                      | only rows carrying at least one of these Loom tags (`tags` is LangChain's own field)   |
+| `uri_prefix`                                  | knowledge | none                                      | only documents whose `source_uri` starts with one of these                             |
+| `namespace_scope`                             | knowledge | `this`                                    | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap          |
+| `search_kwargs`                               | knowledge | none                                      | further `KnowledgeClient.search` arguments, such as `since`, `search_mode` or `rerank` |
+| `memory_type`                                 | memory    | every searchable type except `reflection` | only memories of this type                                                             |
+| `user_id`, `session_id`, `run_id`, `agent_id` | memory    | none                                      | only that user's, session's, run's or agent's memories                                 |
+| `honour_abstain`                              | memory    | `True`                                    | leave out memories below Loom's floor; no documents when Loom abstains                 |
 
 A LangChain agent built with `create_agent` runs on LangGraph: pass `LoomStore` (below)
 as its `store` for long-term memory.
@@ -324,13 +513,13 @@ the chunk has one), `namespace`, `tags` and the [stale signal](#langchain). Of t
 the model; the stale signal is not embedded. A query engine takes the retriever with
 `RetrieverQueryEngine.from_args(LoomRetriever(agent), llm=...)` and the LLM you use.
 
-| `LoomRetriever` argument | Default | Effect                                                                        |
-| ------------------------ | ------- | ----------------------------------------------------------------------------- |
-| `similarity_top_k`       | 4       | nodes per query                                                               |
-| `tags`                   | none    | only chunks carrying any of these Loom tags                                   |
-| `uri_prefix`             | none    | only documents whose `source_uri` starts with one of these                    |
-| `namespace_scope`        | `this`  | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap |
-| `search_kwargs`          | none    | further `knowledge.search` fields, such as `search_mode` or `rerank`          |
+| `LoomRetriever` argument | Default | Effect                                                                                 |
+| ------------------------ | ------- | -------------------------------------------------------------------------------------- |
+| `similarity_top_k`       | 4       | nodes per query                                                                        |
+| `tags`                   | none    | only chunks carrying any of these Loom tags                                            |
+| `uri_prefix`             | none    | only documents whose `source_uri` starts with one of these                             |
+| `namespace_scope`        | `this`  | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap          |
+| `search_kwargs`          | none    | further `KnowledgeClient.search` arguments, such as `since`, `search_mode` or `rerank` |
 
 To let LlamaIndex manage the short-term window, add the block to your native `Memory`
 instance. Configure its chat store explicitly: `Memory.from_defaults()` can open a
@@ -415,8 +604,12 @@ Set `LOOM_BASE_URL` and `LOOM_API_KEY` for the deployment. The token is a Haysta
 `Secret` referencing the environment by default, so `to_dict` and pipeline exports
 carry the variable name. A token supplied with `Secret.from_token` works at runtime
 but Haystack refuses to serialize it. The store accepts `base_url=`, `api_key=`,
-`agent=` (default `haystack`) and `store=` (default `default`). Explicit endpoint URLs
-cannot contain credentials, query strings or fragments.
+`agent=` (default `haystack`), `store=` (default `default`) and
+[`automatic_per_item=`](#per-item-content-in-automatic-reads) (default `"own"`, kept
+in `to_dict`), which applies to the store's list of its documents and the search of a
+`LoomRetriever` over the store, and not to its get of a document by its URI, among them
+the retriever's get of each hit. Explicit endpoint URLs cannot contain credentials, query
+strings or fragments.
 
 Each store maps a document id to a hashed URI under its own `haystack://` prefix and
 marks its rows with a store tag. Native document serialization preserves ids,
@@ -828,12 +1021,12 @@ async with Agent(org="acme", namespace="support", session_protection=protection)
     result = await assistant.run(task="Which seat should I book?")
 ```
 
-| AutoGen          | Loom                                                                                                                                                                                                                                                                        |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `add`            | one `memory.set` under `autogen/<first 20 hex of sha256(text)>` of the stripped text; text and JSON content, not bytes or images; `metadata` and `mime_type` are not kept                                                                                                   |
-| `query`          | `memory.search` of the namespace it writes to; with `honour_abstain`, leaves out memories below Loom's floor and returns nothing when Loom abstains; each result's metadata carries `memory_key`, `memory_type`, `similarity`, `source` and `valid_at` when the row has one |
-| `update_context` | once per turn, before the agent's first model call: `query` with the latest user message (its text parts when multimodal), the matches added as one system message                                                                                                          |
-| `clear`          | raises: Loom deletes a memory when its key is named (`memory.delete`) or through [erasure](../memory/retention-and-erasure.md)                                                                                                                                              |
+| AutoGen          | Loom                                                                                                                                                                                                                                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `add`            | one `memory.set` under `autogen/<first 20 hex of sha256(text)>` of the stripped text; text and JSON content, not bytes or images; `metadata` and `mime_type` are not kept                                                                                                                                                                                           |
+| `query`          | `memory.search` of the namespace it writes to; with `honour_abstain`, leaves out memories below Loom's floor and returns nothing when Loom abstains; each result's metadata carries `memory_key`, `memory_type`, `similarity`, `source` and `valid_at` when the row has one; inside `family.automatic()`, an [automatic read](#per-item-content-in-automatic-reads) |
+| `update_context` | once per turn, before the agent's first model call: the search `query` makes, as an [automatic read](#per-item-content-in-automatic-reads), with the latest user message (its text parts when multimodal), the matches added as one system message                                                                                                                  |
+| `clear`          | raises: Loom deletes a memory when its key is named (`memory.delete`) or through [erasure](../memory/retention-and-erasure.md)                                                                                                                                                                                                                                      |
 
 | `LoomMemory` argument | Default   | Effect                                                                                    |
 | --------------------- | --------- | ----------------------------------------------------------------------------------------- |
@@ -1410,6 +1603,9 @@ goes on.
 `make test-sdk-mastra-memory` runs the native tests with a fake Loom SDK transport.
 `make test-sdk-mastra-memory-live` uses `LOOM_BASE_URL` and `LOOM_API_KEY`, with optional
 `LOOM_ORG` and `LOOM_NAMESPACE`, to run the native memory lifecycle on a test deployment.
+`make test-sdk-stores-live` takes the same variables, with a token that administers the
+namespace, and checks that the TypeScript stores read back their own rows marked at each
+`automaticPerItem` setting.
 
 ## AI SDK
 
@@ -1454,10 +1650,13 @@ Create a Loom API credential with the server URL and a namespace-scoped writer t
 Set Organization, Namespace, Agent Name and User ID on each node. Connect Loom Chat
 Memory to the AI Agent's Memory input and set Session ID to the conversation identifier
 (such as the Chat Trigger's session ID). The workflow, user and session identify the
-history. Context Window Length limits the interactions sent to the agent; older
-messages stay in Loom until cleared. Remember stores durable facts separately from
-conversation history. Use separate namespaces and restricted tokens for mutually
-untrusted users.
+history. Context Window Length limits the interactions sent to the agent; older messages
+stay in Loom until cleared. The history's reads are
+[automatic reads](#stores-sessions-and-chat-memories) that send Per-Item Content (Own
+Only, the default; None; All Readable), and a turn drawn from per-item content comes
+back under All Readable, and under Own Only when the history's token saved it. Remember
+stores durable facts separately from conversation history. Use separate namespaces and
+restricted tokens for mutually untrusted users.
 
 Without a community package, n8n's MCP Client Tool node can connect to Loom's MCP URL
 with `?toolset=core` and a bearer token, and expose `loom_memory_set` and `loom_search`
@@ -1666,11 +1865,12 @@ await agent.invoke("Which seat should I pick for my trip?");
   `<key_prefix>/<first 20 hex of sha256(content)>`, so the same fact added twice is one
   row and the server's supersession handles near-duplicates. Metadata values under `kind`,
   `source`, `topic` and `category` (strings up to 64 characters) become `key:value` tags.
-- **`search`** runs `memory.search` limited to the store's tags and memory type. When Loom
-  **abstains** (no hit above its calibrated floor), the store returns nothing rather than
-  a weak match, so the Memory Manager adds no context at all; a hit below the floor
-  in a response that does not abstain is left out too. Each entry's metadata carries
-  `memory_key`, `memory_type`, `similarity`, `source` and `valid_at`.
+- **`search`** runs `memory.search` over the agent's namespace, limited to the store's
+  tags and memory type. When Loom **abstains** (no hit above its calibrated floor), the
+  store returns nothing rather than a weak match, so the Memory Manager adds no context at
+  all; a hit below the floor in a response that does not abstain is left out too. Each
+  entry's metadata carries `memory_key`, `memory_type`, `similarity`, `source` and
+  `valid_at`.
 
 | Option (Python / TypeScript)              | Default    | Effect                                                        |
 | ----------------------------------------- | ---------- | ------------------------------------------------------------- |

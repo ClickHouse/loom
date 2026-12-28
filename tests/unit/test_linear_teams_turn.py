@@ -21,7 +21,7 @@ import pytest
 from server.auth.directory import ClassificationUnavailable
 from server.clients import linear
 from server.code.app.index.pass_budget import PassBudget
-from server.core import background
+from server.core import background, instances
 from server.core.errors import ChecksRequiredError, LegalHoldError, ValidationError
 from server.core.fresh import Fresh, FreshUnavailable
 from server.core.hashing import sha256_text
@@ -44,7 +44,12 @@ from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import linear as kind
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, mirror_uri
+from server.knowledge.domain.sources import (
+    ISSUE_EVENTS_MIGRATION,
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    mirror_uri,
+)
 from server.knowledge.store import source_rules as rules_store
 from server.live.app import broker, fresh
 from server.memory.domain.provenance import pipeline_actor
@@ -205,6 +210,198 @@ def test_a_comment_that_leaves_its_issue_s_time_writes_the_issue_again(
     tracker.requests.clear()
     assert _sync().changed == 0
     assert tracker.ops("IssueComments") == []
+
+
+def test_a_changed_issue_s_history_is_read_once_and_written_after_its_comments(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.issue(2, eng, updated=11)
+    tracker.comment(1, 1, updated=11, body="Seen on the main branch too.")
+    tracker.change(1, minute=12, fromState={"name": "Todo"}, toState={"name": "In Progress"})
+    tracker.change(1, minute=13, by=2, toAssignee={"displayName": "Bo"}, toTitle="Renamed")
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    # The newest history page comes with the first comment page: one query an issue.
+    assert sorted(v["id"] for v in _history_asked(tracker)) == [uid(1), uid(2)]
+    assert tracker.ops("IssueHistory") == []
+    content = world.docs[_uri(1)]["content"]
+    # The default fields: the title change is not shown.
+    assert content.endswith(
+        "History\n\n"
+        "Person 1 changed status at 2026-01-01T00:12:00Z: Todo → In Progress\n\n"
+        "Person 2 changed assignee at 2026-01-01T00:13:00Z: (none) → Bo"
+    )
+    turns = world.turn_maps[_uri(1)].turns
+    assert [t.turn_kind for t in turns] == ["", "", "event", "event"]
+    assert f"uid:linear:{uid(502)}" in world.turn_maps[_uri(1)].speaker_keys()
+    # Only a changed issue's history is read again.
+    tracker.requests.clear()
+    tracker.issues[uid(2)]["updatedAt"] = at(30)
+    _sync()
+    assert [v["id"] for v in _history_asked(tracker)] == [uid(2)]
+
+
+def _history_asked(tracker: FakeTracker) -> list[dict[str, Any]]:
+    """The comment pages that asked for their issue's newest history page."""
+    return [v for v in tracker.ops("IssueComments") if v.get("history")]
+
+
+def test_a_long_history_is_read_a_page_of_ids_at_a_time(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_issue_events_max", 500)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(600):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    # The first 50 with the comments, then 250 a query.
+    assert len(_history_asked(tracker)) == 1
+    assert [v["after"] for v in tracker.ops("IssueHistory")] == ["50", "300", "550"]
+    assert tracker.ops("IssueHistoryOldest") == []
+    content = world.docs[_uri(1)]["content"]
+    assert "→ S0\n\n100 changes between 2026-01-01 and 2026-01-01 are not included." in content
+    assert content.count(" changed status at ") == 500
+
+
+def test_a_history_past_its_read_bound_reads_its_oldest_page_once_and_says_more_than(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(linear, "HISTORY_NODES_MAX", 500)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(850):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    # The last page before the bound asks only the nodes left under it.
+    assert [v["first"] for v in tracker.ops("IssueHistory")] == [linear.ID_PAGE_SIZE, 200]
+    assert [v["last"] for v in tracker.ops("IssueHistoryOldest")] == [linear.ID_PAGE_SIZE]
+    content = world.docs[_uri(1)]["content"]
+    # The first change leads, then the latest 499: of the 750 read, 250 are left out, and
+    # the 100 between the pages were never read.
+    assert content.split("History\n\n", 1)[1].startswith(
+        "Person 1 changed status at 2026-01-01T00:20:00Z: (none) → S0\n\n"
+        "More than 250 changes between 2026-01-01 and 2026-01-01 are not included."
+    )
+
+
+def test_an_oldest_page_that_reaches_the_newest_read_counts_the_history_whole(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(linear, "HISTORY_NODES_MAX", 500)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(700):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    assert len(tracker.ops("IssueHistoryOldest")) == 1
+    content = world.docs[_uri(1)]["content"]
+    # The newest 500 and the oldest 250 share 50 nodes: all 700 were read and counted.
+    assert "→ S0\n\n200 changes between 2026-01-01 and 2026-01-01 are not included." in content
+
+
+def test_folded_changes_are_counted_once_their_issue_is_written(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write that failed adds its issue's folded changes to their metric, which
+    the write that succeeds on a later turn adds again."""
+    folded: list[int] = []
+    monkeypatch.setattr(source_sync_linear_teams, "record_issue_events_folded", folded.append)
+    monkeypatch.setattr(settings, "knowledge_issue_events_max", 10)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(12):
+        tracker.change(1, minute=20 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+
+    async def _waits(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        raise RuntimeError("the store did not answer")
+
+    with monkeypatch.context() as m:
+        m.setattr(source_sync_linear_teams.native_write, "write_native", _waits)
+        _sync()
+    assert folded == [] and _uri(1) not in world.docs
+    _sync()
+    assert folded == [2]
+
+
+@pytest.mark.parametrize("off", ["gate", "no_fields"])
+def test_no_history_is_read_before_the_gate_or_for_no_fields(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch, off: str
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.change(1, minute=12, toState={"name": "Done"})
+    source = _teams_source(_team(eng))
+    if off == "gate":
+        fleet_at = instances.fleet_at_cached
+
+        async def below(migration: int) -> bool:
+            return migration != ISSUE_EVENTS_MIGRATION and await fleet_at(migration)
+
+        monkeypatch.setattr(instances, "fleet_at_cached", below)
+    else:
+        source = dataclasses.replace(source, kind_options={"issue_event_fields": []})
+    world.sources = [source]
+    _sync()
+    assert _history_asked(tracker) == [] and tracker.ops("IssueHistory") == []
+    assert "History" not in world.docs[_uri(1)]["content"]
+
+
+def test_a_rate_limited_history_writes_nothing_of_the_issue_and_retires_nothing(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    for n in range(60):
+        tracker.change(1, minute=12 + n, toState={"name": f"S{n}"})
+    world.sources = [_teams_source(_team(eng))]
+    _once(tracker, "IssueHistory", lambda v: True, _limited())
+    result = _sync()
+    assert result.changed == 0 and _detail(world)["status"] == "rate_limited"
+    assert world.docs == {}
+    tracker.answers.clear()
+    assert _sync().changed == 1
+    assert "→ S0" in world.docs[_uri(1)]["content"]
+
+
+def test_a_changed_list_of_history_fields_writes_each_unchanged_issue_again(
+    world: _World, tracker: FakeTracker
+) -> None:
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.change(1, minute=12, fromState={"name": "Todo"}, toState={"name": "Done"})
+    tracker.change(1, minute=13, toTitle="Renamed")
+    source = _teams_source(_team(eng))
+    world.sources = [source]
+    _sync()
+    assert world.docs[_uri(1)]["metadata"]["source_revision"] == at(10)
+    assert "changed title" not in world.docs[_uri(1)]["content"]
+    # The list changes and the issue does not: the next turn lists every id and writes it.
+    fields = ["status", "title"]
+    digest = kind.history_digest(fields)
+    world.sources = [dataclasses.replace(source, kind_options={"issue_event_fields": fields})]
+    tracker.requests.clear()
+    assert _sync().changed == 1
+    assert tracker.ops("IssueIds")
+    doc = world.docs[_uri(1)]
+    assert doc["metadata"]["source_revision"] == f"{at(10)}#{digest}"
+    assert "Person 1 changed title at 2026-01-01T00:13:00Z: (none) → Renamed" in doc["content"]
+    assert _detail(world)[source_sync_linear_teams.HISTORY_DIGEST] == digest
+    # Recorded once listed whole: the turn after lists nothing again.
+    tracker.requests.clear()
+    assert _sync().changed == 0
+    assert tracker.ops("IssueIds") == [] and tracker.ops("IssueComments") == []
+    # Back to the default, the issue is written under its plain revision.
+    world.sources = [source]
+    assert _sync().changed == 1
+    assert world.docs[_uri(1)]["metadata"]["source_revision"] == at(10)
+    assert _detail(world)[source_sync_linear_teams.HISTORY_DIGEST] == ""
 
 
 def test_a_team_turned_private_has_its_copies_removed_for_privacy(
@@ -1927,6 +2124,28 @@ def test_a_copy_whose_issue_moved_into_a_private_team_and_was_not_written_is_rem
     assert result.kind_state[kind.TEAMS_STATE][eng]["documents"] == "0"
     _turn(world)  # the revision is skipped from here on, and no copy is left to widen
     assert _bound(1) not in world.docs and len(removals) == 1
+
+
+def test_a_write_that_meets_mirror_readiness_not_green_ends_the_turn(
+    world: _World, tracker: FakeTracker, lists: _Lists, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readiness that turns not green in a connected source's commit guard
+    (`connected_accounts.NotServing`, a ValidationError) is no refusal of the issue: the
+    turn ends on it, which the pass reads as a wait (`source_sync._sync_turn`), with
+    nothing given up."""
+    from server.knowledge.app import connected_accounts
+
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    world.sources = [_mirrored(_team(eng))]
+
+    async def _not_serving(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        raise connected_accounts.NotServing()
+
+    monkeypatch.setattr(source_sync_linear_teams.native_write, "write_native", _not_serving)
+    with pytest.raises(connected_accounts.NotServing):
+        _turn(world)
+    assert _bound(1) not in world.docs
 
 
 def test_a_moved_issue_whose_write_waits_is_removed_and_the_retry_writes_it_back(

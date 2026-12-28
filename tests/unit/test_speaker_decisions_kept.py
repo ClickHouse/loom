@@ -273,7 +273,7 @@ async def test_a_scope_stored_without_person_keys_fails_stale_before_any_read(
     with pytest.raises(PreconditionFailedError) as e:
         await speaker_saga.step_decisions(run)
     assert e.value.extra.get("reason") == "preview_stale"
-    assert e.value.message == speaker_saga._CONFIRMED_IN_UPGRADE
+    assert e.value.message == speaker_saga._CONFIRMED_ON_EARLIER_BUILD
     assert world.calls == [] and world.item_store == {} and world.purged_keys == []
     assert "decisions_started_at" not in run.detail
 

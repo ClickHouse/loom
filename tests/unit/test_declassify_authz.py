@@ -41,6 +41,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(declassify.authz, "row_reach", row_reach)
     monkeypatch.setattr(declassify.namespace_labels, "facts", facts)
+    monkeypatch.setattr(declassify.namespace_labels, "settings_of", facts)
     monkeypatch.setattr(sharing, "groups_of", groups_of)
     monkeypatch.setattr(declassify, "current_auth", lambda: SimpleNamespace(subject="ana"))
     monkeypatch.setattr(declassify.run_reads, "claims_of", lambda auth: None)

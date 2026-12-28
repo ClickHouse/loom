@@ -265,12 +265,13 @@ CALL_STATUSES: Final = frozenset(
 def _live_query_measures(result: Any) -> dict[str, str]:
     """`out_calls`, the number of call results of a `live.query` answer;
     `out_upstream_calls`, the statements or requests its calls sent upstream (each call's
-    `stats.upstream_calls`, 0 for a cached answer, a page of a stored result or a refused
-    call); and `out_format`, the sorted distinct formats of the calls that returned rows
-    joined by `,` ('' when none did). A call's format is read from the shape of its rows:
-    one text is csv, a list of arrays is table and a list of objects is objects. Nothing
-    when `calls` is not a list of at most `_LIVE_CALLS_MAX` results. An answer with a
-    composite call adds the measurements of its parts (`_composite_measures`)."""
+    `stats.upstream_calls`: 0 for a cached answer, a page of a stored result or a call
+    refused before it sent anything, and what the run of a call refused for the reply
+    budget sent); and `out_format`, the sorted distinct formats of the calls that returned
+    rows joined by `,` ('' when none did). A call's format is read from the shape of its
+    rows: one text is csv, a list of arrays is table and a list of objects is objects.
+    Nothing when `calls` is not a list of at most `_LIVE_CALLS_MAX` results. An answer with
+    a composite call adds the measurements of its parts (`_composite_measures`)."""
     calls = _read(result, "calls")
     if not isinstance(calls, list) or len(calls) > _LIVE_CALLS_MAX:
         return {}
@@ -685,18 +686,21 @@ def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:
     """The request's own work bag — ClickHouse rows and bytes from every statement's
     response summary, identifier injection counts, legs skipped under schema skew, the
     pooled Postgres statements and wait, and observed ask or code stages when the result
-    carries no partition of its own. A row emitted inside a step the request left after its
-    answer (`request_work.begin_step`) takes the step's provider wait. A row whose
-    arguments are `withheld` keeps only the closed columns (`private_work_columns`): a
-    section, a cut or an answer fact can name the labelled row its request touched."""
+    carries no partition of its own; and the MCP revision the request spoke, from the HTTP
+    request's owner bag. A row emitted inside a step the request left after its answer
+    (`request_work.begin_step`) takes the step's provider wait. A row whose arguments are
+    `withheld` keeps only the closed columns (`private_work_columns`): a section, a cut or
+    an answer fact can name the labelled row its request touched."""
     try:
         from server.core import request_work as _request_work
         from server.observability.event_args import (
+            mcp_request_columns,
             private_work_columns,
             request_work_columns,
             request_work_stage_columns,
         )
 
+        args.update(mcp_request_columns(_request_work.owner_work()))
         _bag = _request_work.current()
         if _bag is not None and withheld:
             args.update(private_work_columns(request_work_columns(_bag)))

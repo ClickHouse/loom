@@ -2,13 +2,16 @@
  * Users → Bots: each registered bot with its ceiling (the namespaces and roles it is
  * registered with), its flags as the server words them, its use, whether it answered people
  * it could not match to a Loom account, and in its detail what it acts as, its audience
- * groups, key, quota, what it reads as and its delegations. An org admin reads its own org's
- * bots and a platform admin every org's. The server cuts the mappings, use, unmapped answers
+ * groups, key, quota, what it reads as and its delegations. A public client (a client on a
+ * person's device that holds no key) shows its client ID URL as text: the dashboard never
+ * requests a third-party URL. An org admin reads its own org's bots and a platform admin
+ * every org's. The server cuts the mappings, use, unmapped answers
  * and delegations to every reader's view, and the roles to an org admin's (a platform
  * admin's list every role the bot is registered with), with no mark of what it leaves out,
  * so the column of use reads "Use within your view" for every reader. Only a platform admin
- * sets a quota or disables a bot, and counts, for each source that maps one of its identity
- * labels, the principals it maps to and how many of the source's copies each admits.
+ * sets a quota, disables a bot, sets whether it keeps contexts apart, and counts, for each
+ * source that maps one of its identity labels, the principals it maps to and how many of the
+ * source's copies each admits.
  */
 import { Fragment, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -31,12 +34,14 @@ import { useStore } from "../../lib/state";
 import { usd } from "../../lib/usd";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { CopyButton } from "../../components/CopyButton";
 import { TableSkeleton } from "../../components/Skeleton";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ExternalLink } from "../../components/ui/ExternalLink";
 import { ListState } from "../../components/ui/ListState";
 import { TipTarget } from "../../components/ui/TipTarget";
 import { docsUrl } from "../../lib/docsLinks";
+import { KeepsContextsApart } from "./BotContexts";
 import { BotDelegations } from "./BotDelegations";
 import { BotGroupConsents } from "./BotGroupConsents";
 import { BotQuotaCell } from "./BotQuota";
@@ -205,6 +210,11 @@ function BotRows({
         <td>
           <div className="font-mono text-sm">{bot.name}</div>
           {platform && <div className="text-xs text-text-muted">{bot.org}</div>}
+          {bot.public_client === true && (
+            <div className="pt-1">
+              <Badge text="Public client" state="neutral" size="sm" />
+            </div>
+          )}
           {bot.answers_unmapped === true && <AnswersUnmapped />}
         </td>
         <td>
@@ -307,6 +317,20 @@ function BotDetail({
       <dd>{groups === undefined ? DASH : groups.length ? groups.join(", ") : "none"}</dd>
       <dt className="text-text-muted">Key</dt>
       <dd>{bot.key ? "Key" : bot.issuer ? `Issuer ${bot.issuer}` : "No key"}</dd>
+      {bot.public_client === true && bot.client_id_url && (
+        <>
+          <dt className="text-text-muted">Client ID URL</dt>
+          <dd className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs break-all">{bot.client_id_url}</span>
+            <CopyButton
+              text={bot.client_id_url}
+              label="Copy"
+              ariaLabel={`Copy the client ID URL of ${bot.name}`}
+              className="shrink-0"
+            />
+          </dd>
+        </>
+      )}
       <dt className="text-text-muted">Quota</dt>
       <dd>
         {bot.quota ? (
@@ -319,6 +343,14 @@ function BotDetail({
       <dd>
         <ReadsAs bot={bot} page={page} platform={platform} />
       </dd>
+      {platform && bot.active && (
+        <>
+          <dt className="text-text-muted">Contexts</dt>
+          <dd>
+            <KeepsContextsApart bot={bot} onChanged={onChanged} />
+          </dd>
+        </>
+      )}
       <dt className="text-text-muted">Delegations</dt>
       <dd>
         <BotDelegations org={bot.org} bot={bot.name} />

@@ -24,6 +24,7 @@ from pydantic import BaseModel
 import server.auth.bearer as bearer_mod
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
+from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo, TokenError
 from server.code.domain.index import repos
 from server.operations.base import Operation, Role
@@ -482,6 +483,35 @@ def test_an_unreadable_or_unindexed_branch_is_refused_before_the_gate_on_both(
     assert probe["ledger"] == [("http", "UNKNOWN_BRANCH"), ("mcp", "UNKNOWN_BRANCH")] * 2
 
 
+def test_a_grants_only_bots_branch_name_is_refused_as_given_on_both(
+    probe: dict[str, Any],
+) -> None:
+    """Fails when either transport resolves a branch name for a grants-only bot: the gate
+    refuses the call on the name as given, so an indexed branch answers as one that is
+    not."""
+    probe["tokens"]["courier"] = AuthInfo(
+        subject="sa:courier",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        bot_flags=BotFlags(grants_only=True),
+    )
+    answers = []
+    for name in ("kj@26.7", "kj@26.9"):
+        r = _http(probe, "courier", name)
+        detail = r.json()["detail"]
+        assert r.status_code == 403 and detail["code"] == "AUTH_INSUFFICIENT", r.text
+        out = _mcp(probe, "courier", name)
+        said = out["structuredContent"]
+        assert out["isError"] and said["code"] == "AUTH_INSUFFICIENT"
+        # The bot's refusal, not an index's: its reason on both transports.
+        assert detail["reason"] == said["reason"] == "grants_only"
+        answers.append((r.json(), out))
+    assert answers[0] == answers[1]
+    assert probe["authz"] == [] and probe["ran"] == []
+
+
 def test_a_check_that_could_not_run_is_refused_as_the_servers_failure_on_both(
     probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -680,6 +710,36 @@ def test_the_mcp_screen_refuses_a_check_that_could_not_run_as_the_servers_failur
     assert refused is not None
     assert refused["result"]["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
     assert args["namespace"] == "kj@26.7" and faults == [True]
+
+
+@pytest.mark.parametrize(
+    "tool", ["loom_knowledge_vector_search_status", "loom_knowledge_vector_search_set"]
+)
+def test_the_mcp_screen_refuses_a_vector_search_tools_unchecked_branch_with_the_gates_code(
+    monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """The branch form is the code plane's on every tool that reads it. Fails when the
+    screen answers a check that could not run with another code than HTTP answers the
+    gate's refusal of the same call with, or files it as the caller's."""
+    from server.transport import mcp_auth
+
+    ledgered: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        mcp_auth,
+        "_ledger_refusal",
+        lambda *a, **k: ledgered.append((k["error_code"], k.get("server_fault", False))),
+    )
+    refused, args, _ = _screen(monkeypatch, tool, "kj@26.7", set(), {"code-kj-26-7"})
+    assert refused is not None
+    body = refused["result"]["structuredContent"]
+    assert (body["code"], body.get("reason")) == (gates.ROLE_REFUSAL_CODE, "NO_REPO_ACCESS")
+    assert body["retry"] is False  # the plane's refusal, whether or not the check ran
+    assert args["namespace"] == "kj@26.7" and ledgered == [(gates.ROLE_REFUSAL_CODE, True)]
+    # The refusal HTTP answers with that code (`http._resolve_branch_name`).
+    op = mcp_call.TOOLS_BY_NAME[tool]
+    with pytest.raises(PermissionError) as unchecked:
+        asyncio.run(gates.with_branch_name(op, {"org": ORG, "namespace": "kj@26.7"}, _AUTH))
+    assert getattr(unchecked.value, "unverified", False) is True
 
 
 def test_the_mcp_screen_answers_a_refused_subject_on_a_branch_name_as_the_op_gate(

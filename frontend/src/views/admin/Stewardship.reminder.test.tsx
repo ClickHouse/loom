@@ -12,6 +12,7 @@ import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { phoneLayout } from "../../test/phone";
+import { NamespaceReminderInbox } from "../../flows/NamespaceReminderInbox";
 import { StewardshipPanel } from "./Stewardship";
 
 // The register below the line: an empty namespace, read once.
@@ -78,8 +79,10 @@ const inbox = (name: string, over: Partial<Inbox> = {}): Inbox => ({
 // reads the body the server would receive. `stored` is what namespace.get answers (null
 // fails the read) and `owned` what inbox.list answers (null fails it). `register` answers a
 // namespace.register; the default stores the inbox it was sent, as the server's row would.
+// `mine` answers a namespace.list_mine, which is sent only where the store holds no rows.
 let stored: Partial<NamespaceInfo> | null;
 let owned: Inbox[] | null;
+let mine: Promise<Response> | null;
 type Register = (body: Record<string, unknown>) => Response | Promise<Response>;
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const keeps: Register = (body) => {
@@ -91,6 +94,7 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   if (path === "/v1/namespace.get")
     return stored ? answer({ found: true, ...stored }) : answer({ detail: "no answer" }, 503);
   if (path === "/v1/inbox.list") return owned ? answer({ inboxes: owned }) : answer({ detail: "no answer" }, 503);
+  if (path === "/v1/namespace.list_mine" && mine) return mine;
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);
   return register(JSON.parse(init.body) as Record<string, unknown>);
 });
@@ -159,6 +163,7 @@ async function pick(option: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   register = keeps;
+  mine = null;
   resetNamespaceRoleCache();
   window.history.replaceState(null, "", "/admin/review_queue?tab=stewardship");
   vi.stubGlobal("fetch", fetchMock);
@@ -457,5 +462,136 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(registered()).toHaveLength(3);
     expect(screen.getByText("Weekly reminder: ops")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails if the line reads list_mine's raw `token_role`: a role the gate answered as none
+  // would read as one the server decides. The tab reads no register for that role and draws
+  // no line, so the line is rendered alone.
+  it("the line tells a token the gate answered with no role there that it holds none", async () => {
+    stored = { ...base, reminder_inbox: "ops" };
+    owned = [inbox("ops")];
+    const noRole: MyNamespaceEntry = {
+      namespace: "team",
+      role: "admin",
+      status: "active",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      token_role: null,
+    };
+    act(() => {
+      useStore.setState({
+        identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+        whoami: { ...person, roles: [], ns_roles: { team: "viewer" } },
+        myNamespaces: Object.assign([noRole], { token_roles_read: true }),
+      });
+    });
+    render(<NamespaceReminderInbox org="acme" namespace="team" phone={false} />);
+    await screen.findByText("Weekly reminder: ops", undefined, WAIT);
+    await settle();
+    const line =
+      "Needs admin on team. This token holds no role there: its own role, and any grant it acts within there, limit it.";
+    expect(selector()).toBeDisabled();
+    expect(selector()).toHaveAccessibleDescription(line);
+    expect(save()).toHaveAccessibleDescription(line);
+  });
+
+  // The line alone on the repository code-shop. `rows` is what the store holds of list_mine;
+  // with null the line reads it itself, and `mine` answers.
+  async function repositoryLine(whoami: WhoAmI, rows: MyNamespaceEntry[] | null) {
+    stored = { ...base, namespace: "code-shop", kind: "code", reminder_inbox: "ops" };
+    owned = [inbox("ops"), inbox("alerts")];
+    act(() => {
+      useStore.setState({
+        identity: { org: "acme", namespace: "code-shop", agent: "loom-ui" },
+        whoami,
+        myNamespaces: rows,
+      });
+    });
+    render(<NamespaceReminderInbox org="acme" namespace="code-shop" phone={false} />);
+    await screen.findByText("Weekly reminder: ops", undefined, WAIT);
+    await settle();
+  }
+  // The selector, Save and Turn off are unavailable with `line`, and a press sends nothing.
+  async function unavailable(line: string) {
+    expect(selector()).toBeDisabled();
+    expect(selector()).toHaveAccessibleDescription(line);
+    for (const button of [save(), turnOff() as HTMLElement]) {
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(line);
+      await userEvent.click(button);
+    }
+    await settle();
+    expect(registered()).toHaveLength(0);
+  }
+
+  // The caller's grant row on the repository, read with the token's roles.
+  const granted = (role: "viewer" | "admin") =>
+    Object.assign(
+      [
+        {
+          namespace: "code-shop",
+          role,
+          status: "active",
+          visibility: "private",
+          description: "",
+          joined_at: null,
+          is_new: false,
+          kind: "code",
+        } satisfies MyNamespaceEntry,
+      ],
+      { token_roles_read: true },
+    );
+
+  // Fails if the line reads an org admin's claim as a role on a repository: its own reach
+  // covers none, and the server refuses the register a reader sends.
+  it("an org admin who is a reader by grant on a repository is not offered the save", async () => {
+    await repositoryLine({ ...person, roles: ["ORG_ADMIN"], namespaces: [], reads_org: true }, granted("viewer"));
+    await unavailable("Needs maintainer on code-shop. A maintainer of it can grant that.");
+  });
+
+  // Pins the other side: the repository's maintainer by grant turns its reminder off.
+  it("a repository's maintainer by grant is offered the save", async () => {
+    await repositoryLine({ ...person, namespaces: ["code-shop"] }, granted("admin"));
+    expect(selector()).toBeEnabled();
+    await userEvent.click(turnOff() as HTMLElement);
+    await settle();
+    expect(registered()).toHaveLength(1);
+    expect(registered()[0]).toMatchObject({ namespace: "code-shop", reminder_inbox: "" });
+  });
+
+  // Fails if a repository's line goes by the rule of any other namespace, which offers the
+  // save while the caller's role is unread: only a grant row says who its maintainer is, and
+  // the server refuses the register of anyone else.
+  it("a repository's maintainer by grant is not offered the save while list_mine is out, or once it failed", async () => {
+    let fail: (r: Response) => void = () => undefined;
+    mine = new Promise<Response>((resolve) => void (fail = resolve));
+    // A flat token with no admin claim: its maintainer grant shows in list_mine alone.
+    await repositoryLine({ ...person, namespaces: ["code-shop"] }, null);
+    await unavailable("Your role on this namespace is still loading.");
+    await act(async () => fail(answer({ detail: "no answer" }, 503)));
+    await settle();
+    await unavailable("Couldn't check your access to code-shop.");
+  });
+
+  // Fails if a list that did not read a scoped token's roles counts as maintainer on a
+  // repository, as it counts as admin on any other namespace: the server decides there.
+  it("a scoped token whose roles the list did not read is not offered the save on a repository", async () => {
+    const maintainer: MyNamespaceEntry = {
+      namespace: "code-shop",
+      role: "admin",
+      status: "active",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      kind: "code",
+    };
+    await repositoryLine(
+      { ...person, roles: [], namespaces: ["code-shop"], ns_roles: { "code-shop": "admin" } },
+      Object.assign([maintainer], { token_roles_read: false }),
+    );
+    await unavailable("The server decides this token's access to code-shop; it does not show here.");
   });
 });

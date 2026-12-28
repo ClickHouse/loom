@@ -19,6 +19,7 @@ from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.labels import ItemKind
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_HIDDEN
 from server.operations.reply_shape import ReplyResume
 
 # The most items, tags and namespaces one call names.
@@ -116,7 +117,9 @@ class GovernanceDeclassifyInput(PerItemInput, AudienceInput):
         default=None, description="The rows this run wrote; '' for rows written in no run."
     )
     filter: DeclassifyFilter | None = Field(default=None, description="The rows that match.")
-    drop_namespaces: list[NamespaceName] = Field(
+    # The call's ledger row is filed under the target, whose admin may read none of
+    # these, so the row and its digest keep nothing of them.
+    drop_namespaces: Annotated[list[NamespaceName], LEDGER_HIDDEN] = Field(
         default_factory=list,
         max_length=DROP_MAX,
         description=(
@@ -221,10 +224,40 @@ class LabelView(BaseModel):
         description="Removals that no longer hold, of namespaces you read: the row is hidden "
         "from readers without them.",
     )
+    can_disclose: bool = Field(
+        default=False,
+        description="You may publish this row's restricted items to the readers of "
+        "`disclosure_target` from the dashboard: you hold the declassify role on each item's "
+        "collection, every item's list admits you, its sources allow disclosure and you "
+        "write the target.",
+    )
+    disclosure_target: str | None = Field(
+        default=None,
+        description="The namespace this row is published to, set exactly when "
+        "`can_disclose` is true: where the row is written, never one a call picks.",
+    )
+    can_share: bool = Field(
+        default=False,
+        description="This row is kept for you and you may share it with the readers of its "
+        "target whom its items' lists admit: `memory.update_by_id` with "
+        "`per_item_outcome: labelled` shares it.",
+    )
+    can_request_publication: bool = Field(
+        default=False,
+        description="This row is kept for you and you cannot publish it yourself: you may ask "
+        "the people who could to publish it to a target (`memory.publish_request`).",
+    )
 
 
 LabelledView = Literal[
-    "namespaces", "rows", "removal_lapsed", "target_counts", "declared_complete", "external_content"
+    "namespaces",
+    "rows",
+    "removal_lapsed",
+    "target_counts",
+    "declared_complete",
+    "external_content",
+    "disclosures",
+    "requests",
 ]
 
 
@@ -233,15 +266,17 @@ class GovernanceLabelledListInput(ReplyResume, PerItemInput, AudienceInput):
     holds and the targets it answers for (`namespaces`), a label namespace's labelled rows
     (`rows`) and rows whose removal lapsed (`removal_lapsed`), and of one target the counts
     of rows the caller does not read (`target_counts`), its Declared complete writes
-    (`declared_complete`) and its writes of external content (`external_content`). A
-    person's review, not served on MCP."""
+    (`declared_complete`), its writes of external content (`external_content`) and the
+    disclosures published to it (`disclosures`); and, in every namespace, the open
+    publication requests naming the caller (`requests`). A person's review, not served on
+    MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: NamespaceName = Field(
         ...,
         description=(
-            "rows, removal_lapsed: the label namespace; namespaces: the page's namespace; "
-            "the others: the target."
+            "rows, removal_lapsed: the label namespace; namespaces, requests: the page's "
+            "namespace; the others: the target."
         ),
     )
     view: LabelledView = Field(..., description="What to list.")
@@ -280,7 +315,11 @@ class LabelledRow(BaseModel):
     )
     target: str = Field(..., description="The target the row belongs to.")
     title: Annotated[str | None, CONTENT] = Field(
-        default=None, description="The row's title; null unless you read every label namespace."
+        default=None,
+        description=(
+            "The row's title; null unless your label scope of its target admits the row, its "
+            "removals included, and, for a document, a read serves its address."
+        ),
     )
     label_namespaces: list[str] = Field(
         default_factory=list, description="The label namespaces you read."
@@ -334,6 +373,58 @@ class DeclaredRow(BaseModel):
     )
 
 
+class DisclosedItem(BaseModel):
+    id: str = Field(..., description="The item, as `derived_from` names it.")
+    title: Annotated[str, CONTENT] = Field(default="", description="Its document's title.")
+
+
+class DisclosedSource(BaseModel):
+    source: str = Field(
+        ...,
+        description="The source the items came from; '' for items whose source cannot be "
+        "named: erased, no longer served, from a source no longer registered, or unread "
+        "(`degraded`).",
+    )
+    count: int = Field(..., description="How many of the disclosure's items came from it.")
+
+
+class DisclosureRow(BaseModel):
+    memory_id: str = Field(..., description="The row the target's readers now read.")
+    from_memory_id: str = Field(
+        default="", description="The kept or labelled row it was published from; '' for a write."
+    )
+    op: str = Field(..., description="The op that published it.")
+    person: str = Field(..., description="The person who published it.")
+    disclosed_at: datetime = Field(..., description="When.")
+    item_count: int = Field(..., description="How many restricted items it published.")
+    items: list[DisclosedItem] | None = Field(
+        default=None,
+        description="Each item with its title, only when every item's list admits you; else "
+        "null, and `sources` counts them.",
+    )
+    sources: list[DisclosedSource] = Field(
+        default_factory=list,
+        description="When `items` is null: the items' sources by name, each with a count.",
+    )
+
+
+class PublicationRequestRow(BaseModel):
+    request_id: str = Field(..., description="The request, as memory.publish_decline takes it.")
+    memory_id: str = Field(..., description="The kept row asked to be published.")
+    title: Annotated[str, CONTENT] = Field(..., description="The row's key.")
+    target: str = Field(..., description="Where its person asks it to be published.")
+    requester: str = Field(..., description="The row's person, who asked.")
+    opened_at: datetime = Field(..., description="When.")
+    items: list[str] = Field(
+        default_factory=list,
+        description="The restricted items it draws on, as derived_from names them.",
+    )
+    keeps: list[str] = Field(
+        default_factory=list,
+        description="The namespaces its label also names, which publishing keeps.",
+    )
+
+
 class ExternalCount(BaseModel):
     writer: str = Field(..., description="The writer.")
     day: date = Field(..., description="The day (UTC).")
@@ -367,6 +458,12 @@ class GovernanceLabelledListOutput(AudienceEcho):
         description="declared_complete, and external_content's drill-down.",
     )
     external: list[ExternalCount] = Field(default_factory=list, description="external_content.")
+    disclosures: list[DisclosureRow] = Field(default_factory=list, description="disclosures.")
+    requests: list[PublicationRequestRow] = Field(
+        default_factory=list,
+        description="requests: the open requests naming you, newest first, each one you can "
+        "still publish.",
+    )
     next_cursor: str | None = Field(default=None, description="Send as cursor for the next page.")
 
 
@@ -376,6 +473,9 @@ __all__ = [
     "DeclassifyItem",
     "DeclassifyTitle",
     "DerivedItem",
+    "DisclosedItem",
+    "DisclosedSource",
+    "DisclosureRow",
     "ExternalCount",
     "GovernanceDeclassifyInput",
     "GovernanceDeclassifyOutput",
@@ -387,5 +487,6 @@ __all__ = [
     "LabelledRow",
     "LabelledView",
     "LapsedEntry",
+    "PublicationRequestRow",
     "UnreadableGroup",
 ]

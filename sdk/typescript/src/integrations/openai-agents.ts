@@ -21,6 +21,7 @@ import { type AgentInputItem, type FunctionTool, type Session, tool } from "@ope
 import type { Agent, Scope } from "../agent.js";
 import { Capabilities } from "../capabilities.js";
 import { LoomError } from "../errors.js";
+import { warnKept } from "../per-item.js";
 import {
   boundProtection,
   requireAutomaticAllowed,
@@ -84,6 +85,14 @@ type ItemRow = { memory_key: string; value?: unknown; value_truncated?: boolean 
  * items by their writer-generated keys. Every process whose Loom agent has the same
  * name reads the same TypeScript history for the same id and user. Python sessions
  * have a separate history because their item formats differ.
+ *
+ * Every read of the items is one the client makes on its own (`Agent.automaticRead`), which
+ * sends the client's `automaticPerItem` (`per-item.ts`): an item that carries per-item
+ * content, one Loom kept or labelled, comes back at `true`, and at `"own"` when the
+ * client's token wrote it. So do the reads behind `popItem` and `clearSession`, which at
+ * `"own"` pop or clear only the token's own such items and at `false` none. An addition
+ * Loom kept where the session does not read it back, in another namespace or anywhere at
+ * `false`, warns with a `LoomKeptWriteWarning`.
  */
 export class LoomSession implements Session {
   private readonly prefix: string;
@@ -157,7 +166,7 @@ export class LoomSession implements Session {
     const seen = new Set<string>();
     let offset = 0;
     for (;;) {
-      const page = await this.agent.call(
+      const page = await this.agent.automaticRead(
         "memory.list",
         {
           prefix: this.prefix,
@@ -188,7 +197,7 @@ export class LoomSession implements Session {
   /** A row's item: the listed value, or the whole one by key when the list cut it (or sent none). */
   private async value(row: ItemRow, automatic = true): Promise<AgentInputItem> {
     if (row.value_truncated || row.value === undefined || row.value === null) {
-      const full = await this.agent.call(
+      const full = await this.agent.automaticRead(
         "memory.get",
         { memory_key: row.memory_key },
         await this.scope(),
@@ -237,8 +246,10 @@ export class LoomSession implements Session {
       throw new LoomError("LoomSession needs a server serving memory.append_batch with the Postgres memory authority");
     }
     // Keep one payload and the transport's idempotency key across retries; never fall back to point writes.
-    await this.agent.call("memory.append_batch", { entries }, scope, this.control(true));
+    const answer = await this.agent.call("memory.append_batch", { entries }, scope, this.control(true));
     await this.requireAllowed();
+    const { automaticPerItem, log } = this.agent.client.transport;
+    warnKept(this, answer, this.agent.namespace, automaticPerItem, log);
   }
 
   async popItem(): Promise<AgentInputItem | undefined> {

@@ -187,7 +187,7 @@
           "maximum": 32000,
           "minimum": 0,
           "type": "integer",
-          "description": "Characters of the namespace guide in a corpus answer's system block, its heading and fence included, cut at a line break with a note when longer; 0, or a bound too small to hold the heading and the fence, leaves the guide out."
+          "description": "Characters of the guides of a corpus answer's namespaces in its system block, headings and fences included: guides over it share it, each cut at a line break with a note; 0, or a bound too small to hold the heading and a fence, leaves the guides out."
         },
         "assistant_history_share": {
           "default": 0.3,
@@ -623,6 +623,18 @@
           "minimum": 1,
           "type": "integer",
           "description": "Rows a capacity count reads before it reports at_least; 1..1M, not a write quota."
+        },
+        "capture_sweep_grace_seconds": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a capture inbox entry waits before the capture sweep lands it; until then it is left to the landing its own request runs after the answer."
+        },
+        "capture_sweep_interval_seconds": {
+          "default": 15.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds between passes of the capture sweep (ClickHouse authority only), which lands the captures loom.capture_inbox still holds in loom.memory."
         },
         "catalog_lint_agent_phrases": {
           "default": "you must,agents must,ignore previous,call <op>,run <tool>",
@@ -4313,6 +4325,16 @@
           "type": "integer",
           "description": "The boards a github source reads at most, 1 to 500, selected on its repository items; an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past the room selection leaves are counted, not listed."
         },
+        "knowledge_bulk_per_item_default": {
+          "default": "any",
+          "enum": [
+            "any",
+            "people",
+            "off"
+          ],
+          "type": "string",
+          "description": "As knowledge_recall_per_item_default, for the bulk reads (memory.list, memory.keys, memory.bulk_get, memory.export_evidence, namespace.snapshot) where bulk_per_item is ''."
+        },
         "knowledge_change_alias_commits_max": {
           "default": 50,
           "maximum": 5000,
@@ -4401,6 +4423,66 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s)."
+        },
+        "knowledge_content_lexical_candidates": {
+          "default": 200,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Chunk versions the lexical leg on a content shard keeps, its best by BM25 (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_postings_per_term": {
+          "default": 1024,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postings the lexical leg on a content shard reads of a query term in a namespace, heaviest first: about this many, up to twice as many (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_widen_below_share": {
+          "default": 0.3,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "The share of a content namespace a caller can read below which its lexical leg reads more postings a term: this share over the caller's times as many, at most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_widen_max": {
+          "default": 8.0,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "number",
+          "description": "The most times a narrow caller's lexical leg on a content shard widens its read (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_recount_behind_interval_seconds": {
+          "default": 600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds before the next recount pass when a pass runs out of time in a namespace's first walk (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_interval_seconds": {
+          "default": 86400,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds between passes of the recount that corrects the term counts of each content namespace marked after a retried or lost count write (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_pass_seconds": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 900,
+          "type": "integer",
+          "description": "Seconds one recount pass may run. A step's statements get half of what is left after the settle wait, and a term read in slices is read within one step: at about 2M postings a second, the default's 1,650 s read the corpus postings of a namespace of some 3 billion chunks (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_range_postings": {
+          "default": 50000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postings one statement of the recount reads, about: a namespace with more is recounted in that many term ranges, over as many passes as it takes, and a term with more is read in that many document-key slices. A statement's time grows with it: on 8 threads, one over 15M postings took 7 s and peaked at 1 GB, about 2M postings a second. Each range's statement also reads the namespace's live heads, so fewer, larger ranges read fewer heads (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_settle_s": {
+          "default": 300.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "type": "number",
+          "description": "Seconds the recount waits after a step's reads before it writes their corrections: longer than a content writer's batch takes from its first row insert until its head insert is acknowledged. A step is read again later when a document's head changed since this long before its first read, and the keys such a document holds are held back until then. At most 600, so the wait fits in a pass (LOOM_KNOWLEDGE_CONTENT_RECOUNT_PASS_SECONDS, at least 900) (docs/architecture/content-shards.md#the-daily-recount)."
         },
         "knowledge_corrections_scan_cap": {
           "default": 20000,
@@ -4555,7 +4637,7 @@
           "maximum": 20000,
           "minimum": 64,
           "type": "integer",
-          "description": "The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the items of the rest are left out, and coverage names leg `facet_counts` partial."
+          "description": "The distinct access lists of mirrored items one facet count holds, 64 to 20,000: the largest that admit the reader; the items of the other lists that admit the reader are left out, and coverage names leg `facet_counts` partial."
         },
         "knowledge_facet_count_max_fields": {
           "default": 8,
@@ -4724,6 +4806,13 @@
           "type": "integer",
           "description": "Seconds one pass, which runs one job, may take before it is cancelled: the extractor's timeout plus embedding the largest source. A job cut off runs again from its start and counts toward its attempts."
         },
+        "knowledge_issue_events_max": {
+          "default": 500,
+          "maximum": 5000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "The field changes, 10 to 5000, one issue document of a code host or tracker source, or an issue thread a worker or a push sends, keeps as History turns: the first and the latest, one line counting the others. A change applies at each issue's next write."
+        },
         "knowledge_links_expand_max": {
           "default": 10,
           "maximum": 100,
@@ -4831,10 +4920,29 @@
           "type": "integer",
           "description": "Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it."
         },
+        "knowledge_mine_decisions_default_origins": {
+          "default": "",
+          "type": "string",
+          "description": "Origins (meeting, chat, email, issue, document; comma-separated) whose new sources mine decisions when their add or first assignment sends no switch; \"\" mines none by default."
+        },
+        "knowledge_mining_queue_alert_days": {
+          "default": 3,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a source's oldest document queued for its spent mining budget may wait before LoomDecisionMiningBudgetSpent fires."
+        },
+        "knowledge_mining_quiet_period_seconds": {
+          "default": 21600,
+          "maximum": 604800,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds a chat, issue or email thread waits after its last message before it is mined; 0 mines at once. A source's mining options may set its own (`quiet_period_s`). A thread already waiting keeps its time."
+        },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Require protected automatic session capture and persist deployment privacy state. Off does not lift protection while the deployment latch remains set."
+          "description": "Require protected automatic session capture and persist deployment privacy state. Off does not lift protection while the deployment latch remains set. Mirrored sources serve while it is on and mirror readiness is green (`loom doctor`)."
         },
         "knowledge_mode_advice_cache_repeat_share": {
           "default": 0.3,
@@ -4972,6 +5080,16 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days of finished SELECT query history a turn groups."
+        },
+        "knowledge_recall_per_item_default": {
+          "default": "any",
+          "enum": [
+            "any",
+            "people",
+            "off"
+          ],
+          "type": "string",
+          "description": "Per-item content recall and automatic reads serve agents, bots, tokens and CLI logins where a collection's recall_per_item is '': any caller, people (a person's own calls) or off (none)."
         },
         "knowledge_recording_account_max_users": {
           "default": 10000,
@@ -5182,6 +5300,13 @@
           "type": "integer",
           "description": "Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. No upper bound: a sync turn's reads of a source's stored copies are linear in them. `settings.set` refuses a value above 200,000 until every live process runs this release, and until then a repository's documents read such a value as 50,000. A repository's checked-in documents and a source assigned to a worker stay at most 200,000 whatever the value."
         },
+        "knowledge_source_mining_daily_budget_usd": {
+          "default": 25.0,
+          "maximum": 100000.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "USD a source's decision mining may spend in a UTC day, unless the source sets its own; a spent budget queues its documents for the next day, and 0 pauses mining."
+        },
         "knowledge_source_mirror_documents_per_pass": {
           "default": 40,
           "minimum": 1,
@@ -5280,7 +5405,7 @@
           "exclusiveMinimum": 0.0,
           "maximum": 1.0,
           "type": "number",
-          "description": "The share of a namespace's daily LLM cost cap the sync may spend mining changed documents for decisions, counted over its own calls; the rest stays for requests."
+          "description": "The share of a namespace's daily LLM cost cap the decision mining worker may spend mining sources' documents, counted over its own calls; the rest stays for requests."
         },
         "knowledge_source_sync_concurrency": {
           "default": 4,
@@ -5293,7 +5418,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents one sync turn fetches, writes or retires, at most (unchanged listed documents do not count); the turn then ends with cut_reason `documents` and its next turn goes on. Every turn has its own, and so has a pass's retirement of removed sources and its decision mining. Also the documents the turns sync requests start may handle in one sync interval, all of them together."
+          "description": "Documents one sync turn fetches, writes or retires, at most (unchanged listed documents do not count); the turn then ends with cut_reason `documents` and its next turn goes on. Every turn has its own, and so has a pass's retirement of removed sources. Also the documents the turns sync requests start may handle in one sync interval, all of them together."
         },
         "knowledge_source_sync_enabled": {
           "default": false,
@@ -5335,7 +5460,7 @@
           "default": 600,
           "minimum": 180,
           "type": "integer",
-          "description": "Seconds one sync pass may run before it is cancelled; it stops starting sources at three quarters of it. At least 180: 90 for the sync, then 60 of read time for one document's extraction and 30 for its writes before the deadline."
+          "description": "Seconds one sync pass, and one decision mining pass, may run before it is cancelled; the sync stops starting sources at three quarters of it. At least 180: a mining pass's scans may take half of it, which leaves 60 of read time for one document's extraction and 30 for its writes before the deadline."
         },
         "knowledge_source_sync_request_gap_seconds": {
           "default": 120,
@@ -5951,7 +6076,7 @@
           "default": 1024,
           "minimum": 0,
           "type": "integer",
-          "description": "Held calls in flight: task.watch, assistant answers, knowledge.download and task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no limit."
+          "description": "Held calls in flight: task.watch, assistant answers, knowledge.download, task.pull / task.updates long-polls and MCP subscriptions/listen streams, which hold one until their last frame (up to 10 minutes). Past it a long-poll waits as a request and a listen stream gets 429. 0 = no limit."
         },
         "max_in_flight_requests": {
           "default": 512,
@@ -5989,7 +6114,7 @@
             "open"
           ],
           "type": "string",
-          "description": "MCP transport auth mode (the endpoint exposes one tool per wire op, so an anonymous prober could otherwise enumerate every tool): \"required\"        — every JSON-RPC method requires a bearer. \"discovery_only\"  — initialize/tools/list/ping open; tools/call needs auth. \"open\"            — no auth on any method; a non-loopback bind refuses it. Any other value fails at load: a mistyped mode must not boot as some mode."
+          "description": "MCP transport auth mode (the endpoint exposes one tool per wire op, so an anonymous prober could otherwise enumerate every tool): \"required\"        — every JSON-RPC method requires a bearer. \"discovery_only\"  — initialize/tools/list/ping open; tools/call and subscriptions/listen need auth. \"open\"            — no auth on any method; a non-loopback bind refuses it. Any other value fails at load: a mistyped mode must not boot as some mode."
         },
         "mcp_code_tools": {
           "default": false,
@@ -6059,6 +6184,11 @@
           "type": "number",
           "description": "Seconds loom_search's tracker leg (similar issues and PRs) may take before the answer goes without it."
         },
+        "mcp_protocol_versions": {
+          "default": "",
+          "type": "string",
+          "description": "MCP revisions served, comma-separated; empty serves all this build speaks. Leaving out 2025-11-25 refuses the coding-agent plugins and the SDK toolset helper."
+        },
         "mcp_ratelimit_retry_max_wait_s": {
           "default": 2.0,
           "type": "number",
@@ -6101,7 +6231,7 @@
         "mcp_toolset": {
           "default": "core",
           "type": "string",
-          "description": "Which tools `tools/list` shows when a connection names no `?toolset=` (a request that names one gets that one instead). Rosters are the frozensets in server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on \"assistant\", nor where \"coding\" lists the code tools alone); on every toolset but \"assistant\" this is visibility only and every op stays callable by name over MCP and /v1/*, except that loom_op on \"readonly\" and \"context\" routes read ops only, and \"context\" refuses a direct call of any other op too. \"core\"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). \"coding\"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with `?toolset=coding`. A connection bound to a repository lists the code tools alone when its URL carries `schema_profile=compact`. \"tracker\", \"tasks\" — the tracker plane and the task inbox rosters. \"atomic\"    — CRUD + scratchpad + run ledger (_MCP_ATOMIC_OPS), policy-shaped descriptions. \"readonly\"  — the \"all\" listing without the tools whose readOnlyHint is false; loom_op routes read ops only. \"context\"   — the typed read tools loom_search, loom_fetch and loom_query, each with its fixed set of options, and loom_op, which routes read ops only. It joins any curated roster: \"core+context\" and \"coding+context\" keep their other part's tools and route writes by role. \"assistant\" — MCP_ASSISTANT_OPS only, and only those are callable on a connection that resolves to it. Not a server-wide read-only switch: a request naming another toolset gets it, and the token is the boundary. \"all\"       — the stable ops plus the experimental ops the core or atomic roster lists; the other experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the two upload ops under mcp_code_upload_tools aside. An unknown value is \"core\"."
+          "description": "Which tools `tools/list` shows when a connection names no `?toolset=` (a request that names one gets that one instead). See server/operations/toolsets.py for the rosters. \"assistant\" and \"recall\" limit calls to their own reads. Both list loom_search from the registry and omit loom_activate and loom_op. \"readonly\" and \"context\" route reads only through loom_op. \"context\" also refuses direct calls to other ops. The toolset does not affect /v1/*. \"core\"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). \"coding\"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with `?toolset=coding`. A connection bound to a repository lists the code tools alone when its URL carries `schema_profile=compact`. \"tracker\", \"tasks\" — the tracker plane and the task inbox rosters. \"atomic\"    — CRUD + scratchpad + run ledger (_MCP_ATOMIC_OPS), policy-shaped descriptions. \"readonly\"  — the \"all\" listing without the tools whose readOnlyHint is false; loom_op routes read ops only. \"context\"   — the typed read tools loom_search, loom_fetch and loom_query, each with its fixed set of options, and loom_op, which routes read ops only. It joins any curated roster: \"core+context\" and \"coding+context\" keep their other part's tools and route writes by role. \"recall\"    — only loom_memory_get and loom_search. No startup memories or profile. \"assistant\" — MCP_ASSISTANT_OPS only, and only those are callable on a connection that resolves to it. Not a server-wide read-only switch: a request naming another toolset gets it, and the token is the boundary. \"all\"       — the stable ops plus the experimental ops the core or atomic roster lists; the other experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the two upload ops under mcp_code_upload_tools aside. An unknown value is \"core\". A 2026-07-28 connection's listen stream says when the change reaches its listing."
         },
         "memory_ask_aggregational_window": {
           "default": 40,
@@ -6272,7 +6402,7 @@
         "memory_ask_exclude_unverified_external": {
           "default": true,
           "type": "boolean",
-          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), and the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool. Off = they are synthesized and counted like any other row."
+          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool, and the raw conversation turns stored or queued as external out of synthesis. Off = they are synthesized and counted like any other row."
         },
         "memory_ask_facet_completion_max": {
           "default": 60,
@@ -6387,7 +6517,7 @@
         "memory_ask_precedents": {
           "default": false,
           "type": "boolean",
-          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one, nor does an ask that shows source passages while memory_ask_exclude_unverified_external is on. A per-request precedents field overrides."
+          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one, nor does an ask that shows source passages, and an ask that read a raw session turn stores none. A per-request precedents field overrides."
         },
         "memory_ask_precedents_fast_max_age_hours": {
           "default": 1,
@@ -7092,7 +7222,7 @@
           "default": 10000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad."
+          "description": "Rows of loom.memory one locate statement of memory.instructions_sync or memory.instructions_plan may read; past it the statement finds nothing and the answer notes locate_too_broad, or restricted_too_broad for the rules the plan names in restricted."
         },
         "memory_link_suggestions_cap_share": {
           "default": 0.25,
@@ -7667,7 +7797,7 @@
         "memory_search_tier_stop_similarity": {
           "default": 0.4,
           "type": "number",
-          "description": "Tier waterfall stop: a per-tier best similarity at or above this stops the search before lower-priority tiers. A control cutoff, not a return filter (memory_search_min_similarity still gates rows); keep it above the noise band (~0.10-0.25) or a middling hit hides a stronger one."
+          "description": "Tier waterfall stop: a per-tier best similarity at or above this stops the vector search of the question before lower-priority tiers; the legs that read every namespace go on. A control cutoff, not a return filter (memory_search_min_similarity still gates rows); keep it above the noise band (~0.10-0.25) or a middling hit hides a stronger one."
         },
         "memory_search_top_k_ceiling_viewer": {
           "default": 0,
@@ -7731,7 +7861,7 @@
           "default": 64,
           "minimum": 0,
           "type": "integer",
-          "description": "How many writes of new keys a process may have answered, or be storing, before their verdict under ClickHouse alone: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits."
+          "description": "How many `memory.set` writes a process may have answered, or be storing, before their verdict: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits."
         },
         "memory_shared_definitions_max": {
           "default": 500,
@@ -7931,7 +8061,7 @@
         "mentor_ttl_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds an (org, namespace, agent) mentor read serves before the agent is read again. A read under a plain label scope is made once for the deployment and stored, and the old one serves meanwhile, up to twice that age; one under another scope is cached per process. The profile as each token is told it for one audience is kept at most the TTL (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
+          "description": "Seconds an (org, namespace, agent) mentor read serves before the agent is read again. A read is made once for the deployment and stored per label scope, and the old one serves meanwhile, up to twice that age; one whose scope did not resolve, or in an org past `label_removals_max`, is each process's own and kept as briefly as a failed read. The profile as each token is told it for one audience is kept at most the TTL (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief)."
         },
         "migrate_mutation_wait_s": {
           "default": 600,
@@ -8115,6 +8245,25 @@
           "minimum": 60,
           "type": "integer",
           "description": "Lifetime of an OAuth access token, in seconds; at most a day, which bounds access after the IdP deactivates someone (only a refresh asks it)."
+        },
+        "oauth_client_metadata_fetch_timeout_s": {
+          "default": 5.0,
+          "maximum": 30.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Seconds a fetch of a public client's metadata document may take, its whole answer read included; past it the registration or the authorization is refused."
+        },
+        "oauth_client_metadata_max_age_s": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Longest a fetched public client's metadata document is kept, in seconds: its Cache-Control max-age is cut to this, and an answer with none is kept a minute."
+        },
+        "oauth_client_metadata_private_hosts": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated hostnames or IP literals, no port (exact, any case; an IDN in either spelling) whose public client metadata documents may be fetched although they resolve to a private, loopback or link-local address; each must be in outbound_hosts_allowlist too. \"\" = none."
         },
         "oauth_device_starts_per_window": {
           "default": 500000,
@@ -8445,7 +8594,7 @@
         "orphan_vector_reconcile_grace_seconds": {
           "default": 600,
           "type": "integer",
-          "description": "Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves alone a younger memory whose key holds no embedding row, or one of other text (not a failed write)."
+          "description": "Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves alone a younger memory whose key holds no embedding row, or one of other text (not a failed write). A `memory.set` answered `pending` over a key's live value holds its search document's stub from the embedding worker for as long, so after its step fails or is cancelled no search serves the key until then."
         },
         "orphan_vector_reconcile_interval_seconds": {
           "default": 600,
@@ -9156,7 +9305,7 @@
         "retention_chunks_days": {
           "default": 0,
           "type": "integer",
-          "description": "Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and `loom.chunk_vectors`) are kept; 0 = forever. Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps."
+          "description": "Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and the document index tables) are kept; 0 = forever. Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps."
         },
         "retention_conversations_days": {
           "default": 0,
@@ -9207,7 +9356,7 @@
           "maximum": 3650,
           "minimum": 90,
           "type": "integer",
-          "description": "Days both receipt tables keep a receipt, for every namespace; 90 (a copy rule's longest `served_to` window) to 3,650. Applied by the retention pass."
+          "description": "Days both receipt tables, and the citation credits read against them, keep a row, for every namespace; 90 (a copy rule's longest `served_to` window) to 3,650. Applied by the retention pass."
         },
         "retention_reconcile_enabled": {
           "default": true,
@@ -9810,7 +9959,7 @@
           "default": 256,
           "minimum": 0,
           "type": "integer",
-          "description": "Held calls (task.watch, knowledge.download, assistant answers and moved task.pull / task.updates long-polls) one org may have in flight at once, deployment-wide; each process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream gets 429 RATE_LIMITED. 0 = no cap."
+          "description": "Held calls one org may have in flight at once, deployment-wide: task.watch, knowledge.download, assistant answers, moved task.pull / task.updates long-polls and MCP subscriptions/listen streams, which hold one until their last frame (up to 10 minutes). Each process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream gets 429 (RATE_LIMITED, or JSON-RPC -32000 on a listen stream). 0 = no cap."
         },
         "tenant_max_concurrent_requests": {
           "default": 256,
@@ -10536,6 +10685,13 @@
           "type": "integer",
           "description": "Rows of loom.memory_usage_totals' sort key one step of the usage reconcile walk reads."
         },
+        "vector_access_set_fallback_share": {
+          "default": 0.25,
+          "maximum": 1.0,
+          "minimum": 0.01,
+          "type": "number",
+          "description": "Share of an access mirror's coded copy, 0.01 to 1, past which a search reads the whole mirror instead of the key ranges of the reader's access sets."
+        },
         "vector_codec_required": {
           "default": false,
           "type": "boolean",
@@ -10616,6 +10772,15 @@
           "type": "number",
           "description": "Share of a namespace's graph rows, above 0 and at most 1, that a search's filters and the label removals it does not hold must leave for the graph to serve it; a smaller share is ranked by the namespace's scan."
         },
+        "vector_graph_fallback": {
+          "default": "copy",
+          "enum": [
+            "copy",
+            "exact"
+          ],
+          "type": "string",
+          "description": "What ranks a document namespace whose graph is asked for, set to `hnsw` or built by default, while that graph cannot serve a search: `copy`, its coded copy (through its clusters once they are verified), or `exact`, a full-precision scan. A namespace's own choice (`knowledge.vector_search_set`) wins."
+        },
         "vector_hnsw_ef_search": {
           "default": 256,
           "maximum": 10000,
@@ -10635,7 +10800,7 @@
           "maximum": 32,
           "minimum": 1,
           "type": "integer",
-          "description": "Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot."
+          "description": "Builds of a vector index that has never been ready, or of a coded copy's clusters, running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot."
         },
         "vector_index_builds_in_flight_per_org": {
           "default": 1,
@@ -10676,14 +10841,28 @@
           "maximum": 10000,
           "minimum": 10,
           "type": "integer",
-          "description": "Active parts one vector index or coded copy table may take, 10 to 10,000; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. A clustered copy gets partitions of its own only within it."
+          "description": "Active parts one vector index or coded copy table may take, 10 to 10,000, and at most half the table's max_parts_in_total: the rest is room for the parts inserts make before merges, so no insert meets ClickHouse's part limit. A new documents graph is held while every table is at it; a clustered copy gets partitions of its own only within it."
+        },
+        "vector_index_parts_per_org_max": {
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.01,
+          "type": "number",
+          "description": "Share, 0.01 to 1.0, of vector_index_part_budget one org's graph partitions may hold in a documents graph table before its new documents builds are held; 1.0 = no share."
         },
         "vector_index_read_timeout_ms": {
           "default": 1000,
           "maximum": 5000,
           "minimum": 100,
           "type": "integer",
-          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is answered by the scan, and that namespace scans for 30 seconds in this process."
+          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read is answered by the scan, and that namespace reads its fallback for 30 seconds in this process (`vector_graph_fallback`)."
+        },
+        "vector_index_tables_per_class": {
+          "default": 4,
+          "maximum": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "How many of a vector class's graph tables, 1 to 4, new graph builds are placed in: the class's first tables. A namespace placed in a table stays there."
         },
         "vector_ivf_codes_multiplier": {
           "default": 50,
@@ -10752,10 +10931,11 @@
           "enum": [
             "exact",
             "codes_first",
-            "hnsw"
+            "hnsw",
+            "ivf"
           ],
           "type": "string",
-          "description": "The default vector search method of memories: `exact`, `codes_first` (exact on a table without a codec) or `hnsw` (`hnsw` once every live process serves it). A memory search and the write-time conflict check's candidate read rank a scope with no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace whose `method` row says `hnsw`. The main fact leg reads codes first unless it is `exact`."
+          "description": "The default vector search method of memories: `exact`, `codes_first` (exact on a table without a codec), `hnsw` or `ivf` (`hnsw` and `ivf` once every live process serves them). A memory search and the write-time conflict check's candidate read rank a scope with no `method` row by it, and `hnsw` or `ivf` by the scan: a graph or clusters are built only for a scope whose own `method/memory/<scope>` row names them, or, with none, the namespace-wide `method` row. The main fact leg reads codes first unless it is `exact`."
         },
         "vector_method_default_other": {
           "default": "codes_first",
@@ -10796,7 +10976,7 @@
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it; also the most rows of the coded copies one search reads whole."
+          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its coded copy is clustered, set to `ivf` or with its graph asked for (set to `hnsw` or built by default), and a graph that did not serve when its first clusters build was queued serves only once they pass their recall check; an `ivf` read's probes are cut to it, and it is the most rows of the coded copies one search reads whole."
         },
         "vector_method_threshold_entities": {
           "default": 1070000,
@@ -10810,7 +10990,7 @@
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of memories, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy of memories or of memory chunks is clustered and an `ivf` read's probes are cut to it."
         },
         "vector_method_threshold_other": {
           "default": 1070000,

@@ -25,7 +25,8 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from types import MappingProxyType
+from typing import Any, Final, NamedTuple
 
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.vectors.index import staging
@@ -38,8 +39,9 @@ from server.core.vectors.index.domain import (
     count_columns,
 )
 from server.memory.domain.chunk_vector_index import COPIED_COLUMNS, Key, index_rows, partition
+from server.memory.domain.vector_copy import CHUNK_COPY_TABLE, chunk_copy_rows
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
-from server.memory.store import index_store
+from server.memory.store import copy_writes, index_store
 
 _INDEX = MEMORY_CHUNK_INDEX.index_table
 _STAGING = MEMORY_CHUNK_INDEX.staging_table
@@ -59,7 +61,8 @@ _KEY_TYPE = "Tuple(String, UInt32, String, UInt32)"
 _CURSOR = "(session_id, chunk_index, toString(content_sha256))"
 _CURSOR_TYPE = "Tuple(String, UInt32, String)"
 _AFTER = f"{_CURSOR} > {{after:{_CURSOR_TYPE}}}"
-_RANGE = f"{_AFTER} AND {_CURSOR} <= {{upto:{_CURSOR_TYPE}}}"
+# A batch's range of the walk, which the chunk copy's back-fill walks too (`vector_copy`).
+RANGE = f"{_AFTER} AND {_CURSOR} <= {{upto:{_CURSOR_TYPE}}}"
 # A chunk row the index serves: no tombstone, of the build's model; and one it takes a row
 # of, whose vector has the build's width too.
 _SERVABLE = "tombstoned_at IS NULL AND embedding_model = {model:String}"
@@ -82,8 +85,8 @@ def _missing_rows(table: str) -> str:
     """The rows of a range's servable chunks that `table` lacks: one read of the source
     under FINAL, one row per chunk, and one set of the rows `table` holds."""
     return (
-        f"FROM {_SOURCE} AND {_RANGE} AND {_INDEXABLE} "
-        f"AND ({_ROW}) NOT IN (SELECT {_ROW} FROM {table} WHERE {_OF_INDEX} AND {_RANGE})"
+        f"FROM {_SOURCE} AND {RANGE} AND {_INDEXABLE} "
+        f"AND ({_ROW}) NOT IN (SELECT {_ROW} FROM {table} WHERE {_OF_INDEX} AND {RANGE})"
     )
 
 
@@ -115,7 +118,7 @@ def _counts(span: str) -> str:
 
 
 # A walk's count of one batch of the cursor, and of every cursor past the last.
-COUNTS, COUNTS_TAIL = _counts(_RANGE), _counts(_AFTER)
+COUNTS, COUNTS_TAIL = _counts(RANGE), _counts(_AFTER)
 
 
 def _partition_ids(table: str) -> str:
@@ -236,22 +239,33 @@ INDEX_ROWS = f"SELECT count() AS n FROM {_INDEX} WHERE {_OF_INDEX} {_COUNT_SETTI
 # `hnsw` prices the memory graphs by them and the memory index's (`vector_index_build`).
 GRAPH_ROWS = f"SELECT count() AS n FROM {_SOURCE} AND {_INDEXABLE}"
 
-_INDEX_READS: Final = staging.BuildReads(_INDEX, MISSING, FILL, PARTITION_IDS, SAMPLE_ONE)
-_STAGING_READS: Final = staging.BuildReads(
-    _STAGING, MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
-)
+# The build's statements that read or fill one table, the index table or its staging
+# table, by table.
+_BUILD_READS: Final = {
+    _INDEX: staging.BuildReads(_INDEX, MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
+    _STAGING: staging.BuildReads(
+        _STAGING, MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
+    ),
+}
 
 
-def _reads(staged: bool) -> staging.BuildReads:
-    return _STAGING_READS if staged else _INDEX_READS
+def _reads(table: str) -> staging.BuildReads:
+    """The build's statements on `table`; raises ValueError for a table the store has
+    none of, before any statement names it."""
+    reads = _BUILD_READS.get(table)
+    if reads is None:
+        raise ValueError(f"no build statements on {table}")
+    return reads
 
 
 # Every namespace that holds a row of the index table, each with whether a `method` row
-# names it: the chunk index follows the namespace-wide memory method.
+# it reads names it: the namespace's or a memory scope's, which the chunk index follows
+# (`MEMORY_CHUNK_INDEX.follows`).
 INDEXED_NAMED = (
     "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace FROM "
-    f"loom.memory_vector_state FINAL WHERE slot = '{METHOD}') AS named FROM "
-    f"(SELECT org, namespace FROM {_INDEX} GROUP BY org, namespace) "
+    "loom.memory_vector_state FINAL "
+    f"WHERE {index_state.slot_is(index_state.unit_slots(MEMORY_CHUNK_INDEX, METHOD))}) AS named "
+    f"FROM (SELECT org, namespace FROM {_INDEX} GROUP BY org, namespace) "
     "ORDER BY org, namespace"
 )
 
@@ -264,32 +278,61 @@ async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None 
     await index_store.insert(_INDEX, rows, partition, ch)
 
 
-# The model and width each namespace of an org takes index rows of, by org.
-Targets = dict[str, dict[str, tuple[str, int]]]
+class Targets(NamedTuple):
+    """Where a batch's index rows go: the model and width each namespace of an org takes
+    index rows of, by org, and the (org, namespace) pairs whose `chunks` scope takes
+    `ivf`, whose rows the coded copy `loom.memory_chunk_ivf` holds, each with the band
+    they take there (`copy_bands`)."""
+
+    orgs: dict[str, dict[str, tuple[str, int]]]
+    copy_bands: Mapping[tuple[str, str], int] = MappingProxyType({})
 
 
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
-    """The index targets of the orgs of a batch of `loom.memory_chunks` rows, from each
-    org's cached state (`index_state.index_targets`), the orgs read concurrently. An org
-    whose state cannot be read takes none: the build's walk copies its rows. With the
-    index turned off for the deployment no statement is sent."""
+    """The index and copy targets of the orgs of a batch of `loom.memory_chunks` rows,
+    from each org's cached state of the chunk index (`index_state.index_targets`) and of
+    the memory index (`copy_writes.ivf_bands`: the chunk copy follows the memory scopes'
+    methods, `IndexSpec.follows`), every read concurrent. An org whose state cannot be read
+    takes none: the build's walk, and the `ivf` build's audit, copy its rows. With the
+    index turned off for the deployment the copies' targets alone are read."""
+    orgs = sorted({str(r["org"]) for r in rows})
+    copy_bands, targets = await asyncio.gather(
+        copy_writes.ivf_bands(rows, MEMORY_CHUNK_INDEX, band_slot=copy_writes.CHUNK_BAND_SLOT),
+        _index_targets(orgs),
+    )
+    return Targets(targets, copy_bands)
+
+
+async def _index_targets(orgs: Sequence[str]) -> dict[str, dict[str, tuple[str, int]]]:
+    """The chunk index's targets of each of `orgs` that takes rows; none, and no read,
+    with the index turned off for the deployment."""
     if switched_off():
         return {}
-    orgs = sorted({str(r["org"]) for r in rows})
     found = await asyncio.gather(
         *(index_state.index_targets(MEMORY_CHUNK_INDEX, org) for org in orgs)
     )
-    return {org: of_org for org, of_org in zip(orgs, found, strict=True) if of_org}
+    # One build unit a namespace, of scope '', which no namespace-wide build precedes.
+    return {
+        org: {ns: target for (ns, _), target in of_org.own.items()}
+        for org, of_org in zip(orgs, found, strict=True)
+        if of_org is not None
+    }
 
 
 async def write_index_rows(
     rows: Sequence[Mapping[str, Any]], targets: Targets, *, ch: _CHClient | None = None
 ) -> None:
-    """The index rows of a batch of `loom.memory_chunks` rows, sent before the batch
-    itself: one for every row with no tombstone, of a namespace `targets` names, whose
-    vector is of the model and width it names (`chunk_vector_index.index_rows`)."""
+    """The copy and index rows of a batch of `loom.memory_chunks` rows, sent before the
+    batch itself: one for every row with no tombstone, of a namespace `targets` names,
+    whose vector is of the model and width it names (`chunk_vector_index.index_rows`),
+    and one in the fresh tier of its copy, under the namespace's band, for every such row
+    with a vector of a namespace whose `chunks` scope is `ivf`
+    (`vector_copy.chunk_copy_rows`)."""
+    if targets.copy_bands:
+        copies = chunk_copy_rows(rows, bands=targets.copy_bands)
+        await copy_writes.insert_copy_rows(CHUNK_COPY_TABLE, copies, ch=ch)
     out: list[dict[str, Any]] = []
-    for org, of_org in targets.items():
+    for org, of_org in targets.orgs.items():
         out += index_rows((r for r in rows if r["org"] == org), targets=of_org)
     if out:
         await insert_index_rows(out, ch=ch)
@@ -298,7 +341,7 @@ async def write_index_rows(
 # --- The index build ---
 
 
-def _cursor(raw: str) -> tuple[str, int, str]:
+def parse_cursor(raw: str) -> tuple[str, int, str]:
     """A walk's cursor as the statements bind it; the start for ''."""
     if not raw:
         return ("", 0, "")
@@ -311,7 +354,7 @@ async def batch_end(
 ) -> tuple[str, bool]:
     """The cursor a batch of about `rows` chunk rows after `after` ends at, and whether
     it is the namespace's last. ('', True) when no row follows `after`."""
-    params = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
+    params = {"org": org, "ns": namespace, "model": model, "after": parse_cursor(after)}
     return await index_store.batch_end(BATCH_END, params, rows, ch)
 
 
@@ -323,8 +366,8 @@ def _range_params(
         "ns": namespace,
         "model": model,
         "dim": dim,
-        "after": _cursor(after),
-        "upto": _cursor(upto),
+        "after": parse_cursor(after),
+        "upto": parse_cursor(upto),
     }
 
 
@@ -336,14 +379,15 @@ async def missing(
     dim: int,
     after: str,
     upto: str,
-    staged: bool = False,
+    table: str,
     days: int = 0,
     ch: _CHClient | None = None,
 ) -> int:
-    """The index rows a range lacks, or rows of the staging table with `staged`: one for
-    each servable chunk row of the width. `days` is always 0: no chunk row expires."""
+    """The index rows a range lacks in `table`, the index table or its staging table: one
+    for each servable chunk row of the width. `days` is always 0: no chunk row
+    expires."""
     params = _range_params(org, namespace, model, dim, after, upto)
-    return await index_store.source_count(_reads(staged).missing, params, ch)
+    return await index_store.source_count(_reads(table).missing, params, ch)
 
 
 async def fill(
@@ -355,15 +399,14 @@ async def fill(
     after: str,
     upto: str,
     rows: int,
-    staged: bool = False,
+    table: str,
     days: int = 0,
     ch: _CHClient | None = None,
 ) -> None:
-    """Copy at most `rows` of those index rows into the index table, or the staging
-    table with `staged`, inside ClickHouse, at the `background` traffic class's
-    priority."""
+    """Copy at most `rows` of those index rows into `table`, the index table or its
+    staging table, inside ClickHouse, at the `background` traffic class's priority."""
     params = _range_params(org, namespace, model, dim, after, upto)
-    await index_store.fill(_reads(staged).fill, {**params, "rows": rows}, ch)
+    await index_store.fill(_reads(table).fill, {**params, "rows": rows}, ch)
 
 
 async def counts(
@@ -375,24 +418,30 @@ async def counts(
     upto: str | None,
     days: int = 0,
     grace_s: int = 0,
+    table: str,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """The index rows of the cursors after `after` up to `upto`, or of every cursor
-    after `after` for None: how many (`n`), their distinct keys (`keys`) and the dead
-    rows among them (`dead`). None expires (`expired` is 0)."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
+    """The rows of the index table `table` of the cursors after `after` up to `upto`,
+    or of every cursor after `after` for None: how many (`n`), their distinct keys
+    (`keys`) and the dead rows among them (`dead`). None expires (`expired` is 0)."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "model": model,
+        "after": parse_cursor(after),
+    }
     if upto is not None:
-        params["upto"] = _cursor(upto)
+        params["upto"] = parse_cursor(upto)
+    MEMORY_CHUNK_INDEX.checked_table(table)
     return await index_store.walk_counts(COUNTS_TAIL if upto is None else COUNTS, params, ch)
 
 
 async def partition_ids(
-    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
+    org: str, namespace: str, *, model: str, table: str, ch: _CHClient | None = None
 ) -> list[str]:
-    """The ids of the namespace's partitions of `model` in the index table, or the
-    staging table with `staged`, checked to be hexadecimal before they name a
-    partition."""
-    reads = _reads(staged)
+    """The ids of the namespace's partitions of `model` in `table`, the index table or
+    its staging table, checked to be hexadecimal before they name a partition."""
+    reads = _reads(table)
     rows = await (ch or _default_client()).query_all(
         reads.partition_ids, params={"org": org, "ns": namespace, "model": model}
     )
@@ -400,14 +449,16 @@ async def partition_ids(
 
 
 async def parts(
-    org: str, namespace: str, *, model: str, ch: _CHClient | None = None
+    org: str, namespace: str, *, model: str, table: str, ch: _CHClient | None = None
 ) -> dict[str, Any]:
     """The index's active parts on the replica that answers: how many (`parts`), their
     rows (`n`), the rescoring estimate (`estimate`), their bytes on disk (`disk_bytes`)
     and each part's rows (`part_rows`)."""
     ch = ch or _default_client()
     out: dict[str, Any] = {"parts": 0, "n": 0, "estimate": 0, "disk_bytes": 0, "part_rows": []}
-    ids = await partition_ids(org, namespace, model=model, ch=ch)
+    ids = await partition_ids(
+        org, namespace, model=model, table=MEMORY_CHUNK_INDEX.checked_table(table), ch=ch
+    )
     if not ids:
         return out
     row = await ch.query_one(
@@ -435,12 +486,12 @@ def _key(row: Mapping[str, Any]) -> Key:
 
 
 async def stored_key(
-    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
+    org: str, namespace: str, *, model: str, table: str, ch: _CHClient | None = None
 ) -> Key | None:
-    """The key of one stored vector of the index, or of the staging table with
-    `staged`; None when it holds none."""
+    """The key of one stored vector of the namespace in `table`, the index table or its
+    staging table; None when it holds none."""
     params = {"org": org, "ns": namespace, "model": model}
-    return await index_store.first_key(_reads(staged).sample_one, params, _key, ch)
+    return await index_store.first_key(_reads(table).sample_one, params, _key, ch)
 
 
 async def staging_sample(
@@ -482,11 +533,13 @@ async def warm(
     count: int,
     candidate_list: int,
     seconds: int,
+    table: str,
     ch: _CHClient | None = None,
 ) -> dict[str, float]:
-    """Load the namespace's graph on every replica with a candidate read of the stored
-    vector of the key `of`; each replica that returned candidates, with its clock's time
-    then. The read has `seconds`."""
+    """Load the namespace's graph in the index table `table` on every replica with a
+    candidate read of the stored vector of the key `of`; each replica that returned
+    candidates, with its clock's time then. The read has `seconds`."""
+    MEMORY_CHUNK_INDEX.checked_table(table)
     return await index_store.warm(
         WARM_EACH,
         {**_stored_params(org, namespace, model, of), "c": count},
@@ -628,7 +681,8 @@ async def staging_exact_neighbours(
     return await index_store.exact_read(EXACT_NEIGHBOURS_STAGING, params, _key, ch)
 
 
-async def indexed(*, ch: _CHClient | None = None) -> dict[tuple[str, str], bool]:
-    """Every (org, namespace) that holds a row of the index table, in order, and whether
-    a `method` row names it."""
-    return await index_store.indexed(INDEXED_NAMED, ch)
+async def indexed(*, ch: _CHClient | None = None) -> list[tuple[str, str, str, bool]]:
+    """Each (index table, org, namespace) where the index table holds a row of the
+    namespace, and whether a `method` row names it: a method written before the read
+    keeps its namespace's partitions. The chunk index has one graph table."""
+    return await index_store.indexed(INDEXED_NAMED, _INDEX, ch)

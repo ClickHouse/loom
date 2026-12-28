@@ -96,7 +96,7 @@ def _keyed(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             "context": uri,
             "tags": [],
             "chunk_metadata": json.dumps({"revision": revision}),
-            "ingested_at": None,
+            "ingested_at": datetime(2026, 1, 1),
             "agent": "-",
             "session_id": "-",
             "source_class": "asserted",

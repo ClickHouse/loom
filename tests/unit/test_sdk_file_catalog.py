@@ -127,9 +127,57 @@ def test_overloads_on_one_file_and_conflicting_owners():
 
 
 @pytest.mark.parametrize(
+    ("path", "name"),
+    [
+        ("reader.go", "/.stream::Reader::Read"),
+        ("src/stream-reader.ts", "src.stream-reader::Read"),
+        ("io-core/Reader.java", "io-core.Reader::Reader.Read"),
+    ],
+)
+def test_stored_package_spelling_needs_one_file_at_the_expected_commit(path, name):
+    row = _symbol("Read", name, kind="method")
+    file = _file(path, row, {**row, "tier": "scip"})
+    catalog = _catalog(file)
+    assert catalog.shortlist(name, expected_commit=_HEAD) == (path,)
+    assert not catalog.shortlist(name, expected_commit="b" * 40)
+    assert not catalog.shortlist(name.lower(), expected_commit=_HEAD)
+    assert not _catalog(file, _file("other.go", row)).shortlist(name, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("key", ["Item::Read", "Item.Read"])
+def test_quoted_method_in_another_file_can_share_the_stored_name(key):
+    scope = "src.io-core::Store::"
+    name = scope + "Item::Read"
+    nested = _file("src/io-core.ts", _symbol("Read", name, kind="method"))
+    quoted = _file("src/io-core.js", _symbol(key, scope + key, kind="method"))
+    for files in ((nested, quoted), (quoted, nested)):
+        assert not _catalog(*files).shortlist(name, expected_commit=_HEAD)
+
+
+def test_stored_package_never_guesses_a_suffix_or_another_separator():
+    name = "src.io-core::Reader.Read"
+    catalog = _catalog(_file("io.ts", _symbol("Read", name)))
+    for query in ("io-core::Reader.Read", "src.io-core::Reader::Read", "src.io-core::Read"):
+        assert not catalog.shortlist(query, expected_commit=_HEAD)
+    rival = _file("rival.ts", _symbol("Read", "src.io-core::Reader::Read"))
+    both = _catalog(_file("io.ts", _symbol("Read", name)), rival)
+    assert not both.shortlist(name, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "name", ["../io-core::Read", "/.bad path::Read", "src.io-core::(A, B)::Read"]
+)
+def test_unstructured_text_does_not_gain_a_package_match(name):
+    catalog = _catalog(_file("io.ts", _symbol("Read", name)))
+    assert not catalog.shortlist(name, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
     "question",
     [
         "Where is read_frame defined?",
+        "`read_frame`",
+        "`ReadFrame`",
         "Where is read_frame() declared?",
         "Which file defines read_frame?",
         "What file implements ReadFrame?",
@@ -153,6 +201,228 @@ def test_definition_questions_keep_the_qualified_name_and_case():
     assert not catalog.shortlist("Where is pkg.reader.Read_frame defined?", expected_commit=_HEAD)
     question = "Which file declares pkg.reader::read_frame?"
     assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/reader.py",)
+
+
+def test_independent_definitions_keep_request_order_and_exact_spelling() -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("Resize", "img.layout::Resize")),
+        _file("img/axes.py", _symbol("Rotate", "img.axes::Rotate")),
+        _file(
+            "img/filters.ts", _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface")
+        ),
+    )
+    pair = "Where is Rotate defined? Show the implementation of `Resize()`."
+    assert catalog.shortlist(pair, expected_commit=_HEAD) == ("img/axes.py", "img/layout.py")
+    triple = pair + " Which file declares PixelFilter?"
+    assert catalog.shortlist(triple, expected_commit=_HEAD) == (
+        "img/axes.py",
+        "img/layout.py",
+        "img/filters.ts",
+    )
+    assert not catalog.shortlist(triple, expected_commit="b" * 40)
+    assert not catalog.shortlist(triple.replace("Rotate", "ROtate"), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "followup",
+    [
+        "Where is PixelFilter implemented?",
+        "Which file implements PixelFilter.applyMask?",
+        "Where is flip_axis defined? Which file declares Missing?",
+        "Where is flip_axis defined? Which file defines rotate?",
+        "Where is flip_axis defined? Show the declaration of Resize. Which file defines Missing?",
+        "Where is flip_axis defined for overlays?",
+        "Why does flip_axis run?",
+        "Which file declares Resize?",
+        "\nWhere is flip_axis defined?",
+    ],
+)
+def test_independent_definitions_need_a_distinct_owner_for_every_request(followup: str) -> None:
+    catalog = _catalog(
+        _file(
+            "img/layout.py",
+            _symbol("resize_image", "img.layout::resize_image"),
+            _symbol("Resize", "img.layout::Resize"),
+        ),
+        _file("img/axes.py", _symbol("flip_axis", "img.axes::flip_axis")),
+        _file("img/rotate.py", _symbol("rotate", "img.rotate::rotate")),
+        _file(
+            "img/filters.ts",
+            _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface"),
+            _symbol("applyMask", "img.filters::PixelFilter::applyMask"),
+        ),
+    )
+    query = "Where is resize_image defined? " + followup
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+
+
+def test_independent_definitions_disambiguate_only_the_qualified_name() -> None:
+    catalog = _catalog(
+        _file("img/axes.py", _symbol("Rotate", "img.axes::Rotate")),
+        _file("img/scene.py", _symbol("Rotate", "img.scene::Rotate")),
+        _file("img/layout.py", _symbol("Resize", "img.layout::Resize")),
+    )
+    query = "Find the definition of img.axes::Rotate. Which file defines Resize?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("img/axes.py", "img/layout.py")
+    assert not catalog.shortlist(query.replace("img.axes::", ""), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("opening", "end"), [("Please show", "."), ("Can you show", "?"), ("Can you show me", "?")]
+)
+@pytest.mark.parametrize(
+    ("requests", "expected"),
+    [
+        (
+            ("implementation of Resize", "declaration of PixelFilter"),
+            ("img/layout.py", "img/filters.ts"),
+        ),
+        (("definition of resize_image", "implementation of PixelFilter"), ()),
+        (("definition of resize_image", "definition of flip_axis", "definition of rotate"), ()),
+        (
+            (
+                "definition of resize_image for overlays",
+                "implementation of PixelFilter for overlays",
+            ),
+            (),
+        ),
+    ],
+)
+def test_independent_definitions_keep_each_prefaced_request(
+    opening: str, end: str, requests: tuple[str, ...], expected: tuple[str, ...]
+) -> None:
+    catalog = _catalog(
+        _file(
+            "img/layout.py",
+            _symbol("Resize", "img.layout::Resize"),
+            _symbol("resize_image", "img.layout::resize_image"),
+        ),
+        _file(
+            "img/axes.py",
+            _symbol("flip_axis", "img.axes::flip_axis"),
+            _symbol("rotate", "img.axes::rotate"),
+        ),
+        _file("img/scene.py", _symbol("rotate", "img.scene::rotate")),
+        _file(
+            "img/filters.ts", _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface")
+        ),
+    )
+    query = " ".join(f"{opening} the {request}{end}" for request in requests)
+    assert catalog.shortlist(query, expected_commit=_HEAD) == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where is resize_image defined for overlays? Where is PixelFilter implemented for overlays?",
+        "Where is resize_image defined, assuming overlays? Where is PixelFilter implemented, assuming overlays?",
+        "Which file defines resize_image(data)? Which file implements PixelFilter(image)?",
+        "Where is resize_image(data) defined? Where is PixelFilter(image) implemented?",
+        "Where is `resize_image(data)` defined? Where is `PixelFilter(image)` implemented?",
+        "Which file defines `resize_image(data)`? Which file implements `PixelFilter(image)`?",
+        "Which file defines `resize_image(data)`? Which file defines `flip_axis(data)`? "
+        "Which file defines `Missing(x)`?",
+        "For overlays, where is resize_image defined? For overlays, where is PixelFilter implemented?",
+        "Please, show me the definition of resize_image. Please, show me the implementation of PixelFilter.",
+        "First: which file defines Missing(x)? Next: which file defines resize_image? "
+        "Last: which file declares flip_axis?",
+        "Step 1: which file defines resize_image(data)? Step 2: which file implements PixelFilter(image)?",
+        "What module defines resize_image? Which class implements PixelFilter?",
+        "What is the definition of resize_image? What is the implementation of PixelFilter?",
+        "Locate resize_image in the editor. For overlays, give me the implementation of PixelFilter.",
+        "I saw resize_image and PixelFilter defined together. Where are they implemented?",
+        "Definition of resize_image. Implementation of PixelFilter.",
+        "I want the definition of resize_image. I need the implementation of PixelFilter.",
+        "Where does resize_image run? Implementation of PixelFilter.",
+        "Where is resize_image defined and where is PixelFilter implemented?",
+        "The module declares resize_image and flip_axis. Which file defines Missing(data)?",
+        "Definition of Missing(x). Definition of resize_image. Definition of flip_axis.",
+    ],
+)
+def test_definition_requests_with_extra_conditions_cannot_use_names_alone(query: str) -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("resize_image", "img.layout::resize_image")),
+        _file("img/axes.py", _symbol("flip_axis", "img.axes::flip_axis")),
+        _file(
+            "img/filters.ts", _symbol("PixelFilter", "img.filters::PixelFilter", kind="interface")
+        ),
+    )
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "I saw resize_image and flip_axis defined together. Where are they implemented?",
+        "The definition of resize_image changed. Where does flip_axis run?",
+        "Where does resize_image run? Where does flip_axis run?",
+    ],
+)
+def test_a_report_or_prose_question_can_still_name_both_endpoints(query: str) -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("resize_image", "img.layout::resize_image")),
+        _file("img/axes.py", _symbol("flip_axis", "img.axes::flip_axis")),
+    )
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("img/layout.py", "img/axes.py")
+
+
+@pytest.mark.parametrize("member", ["Query.where", "Query.find", "Query::where"])
+def test_a_qualified_member_in_a_report_is_not_a_request(member: str) -> None:
+    catalog = _catalog(
+        _file(
+            "pkg/query.py",
+            _symbol("where", "pkg.query::Query::where", kind="method"),
+            _symbol("find", "pkg.query::Query::find", kind="method"),
+        ),
+        _file("pkg/items.py", _symbol("select_items", "pkg.items::select_items")),
+        _file("pkg/types.ts", _symbol("RowFilter", "pkg.types::RowFilter", kind="interface")),
+    )
+    query = f"The definition of {member} changed. Where does select_items run?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("pkg/query.py", "pkg/items.py")
+    query = f"The implementation of {member} changed. Where are {member} and RowFilter declared?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("pkg/query.py", "pkg/types.ts")
+    pair = f"Where is {member} defined? Where is RowFilter declared?"
+    assert catalog.shortlist(pair, expected_commit=_HEAD) == ("pkg/query.py", "pkg/types.ts")
+    assert not catalog.shortlist(pair.replace("declared", "implemented"), expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where are resize_image and implementation.PixelFilter declared?",
+        "Where does resize_image run? Where does implementation.PixelFilter run?",
+        "The implementation of resize_image changed. Where are resize_image and PixelFilter declared?",
+    ],
+)
+def test_an_implementation_mention_outside_the_request_keeps_the_declaration(query: str) -> None:
+    catalog = _catalog(
+        _file("img/layout.py", _symbol("resize_image", "img.layout::resize_image")),
+        _file(
+            "img/filters.ts",
+            _symbol("PixelFilter", "implementation::PixelFilter", kind="interface"),
+        ),
+    )
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("img/layout.py", "img/filters.ts")
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "How does Synth.play change pitch? Locate the player call and bend_note implementation.",
+        "For a PitchWheel with the bend_note option, find the controller and the implementation "
+        "that shifts the tone.",
+    ],
+)
+def test_an_implementation_can_describe_only_one_end_of_a_call(query: str) -> None:
+    catalog = _catalog(
+        _file(
+            "music/synth.py",
+            _symbol("play", "music.synth::Synth::play", kind="method"),
+            _symbol("PitchWheel", "music.synth::PitchWheel", kind="class"),
+        ),
+        _file("music/notes.py", _symbol("bend_note", "music.notes::bend_note")),
+    )
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("music/synth.py", "music/notes.py")
 
 
 @pytest.mark.parametrize(
@@ -200,6 +470,8 @@ def test_a_module_and_its_declarations_must_agree_on_a_topic():
         "Which module validates a batch and stores its digest in the current ledger?",
         "What decodes a record and scans its header for ledger entries?",
         "Find the processor that normalizes records then sends them to the ledger.",
+        "Find the reconciliation process that checks each ledger for duplicates.",
+        "Locate the high-priority dispatch which sends records to a ledger.",
         "Which component prepares the output or appends it into an existing ledger?",
     ],
 )
@@ -216,6 +488,7 @@ def test_a_destination_alone_cannot_establish_the_module(question: str) -> None:
         "Which module validates a batch and updates the ledger in place?",
         "How do I write records to the ledger?",
         "Ledger and event handling",
+        "Find the ledger formatter that accepts a payment.",
         "Which file declares Ledger?",
     ],
 )
@@ -223,6 +496,32 @@ def test_a_direct_mention_can_still_identify_the_module(question: str) -> None:
     ledger = _file("pkg/ledger.py", _symbol("Ledger", "pkg.ledger::Ledger", kind="class"))
     catalog = _catalog(ledger, _file("pkg/writer.py", _symbol("process")))
     assert catalog.shortlist(question, expected_commit=_HEAD) == ("pkg/ledger.py",)
+
+
+def test_a_declaration_can_support_the_subject_even_if_the_filename_comes_later():
+    module = _file("pkg/ledger.py", _symbol("ledger"), _symbol("reconciliation"))
+    query = "Find the reconciliation process that checks each ledger for duplicates."
+    assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("pkg/ledger.py",)
+
+
+@pytest.mark.parametrize(
+    ("name", "others", "expected"),
+    [
+        ("gallery", ("resize_thumbnails",), ()),
+        ("gallery", ("resizeCachedThumbnails",), ()),
+        ("gallery", ("resize", "thumbnails"), ("pkg/gallery.py",)),
+        ("gallery", ("resize_resize",), ("pkg/gallery.py",)),
+        ("gallery", ("where_resize",), ("pkg/gallery.py",)),
+        ("gallery", ("does_resize",), ("pkg/gallery.py",)),
+        ("gallery_cache", ("resize_thumbnails",), ("pkg/gallery.py",)),
+    ],
+)
+def test_one_rival_declaration_can_explain_the_action(name, others, expected) -> None:
+    subject = _file("pkg/gallery.py", _symbol(name))
+    worker = _file("pkg/worker.py", *(_symbol(other) for other in others))
+    question = "Where does the gallery resize thumbnails in the cache?"
+    for files in ((subject, worker), (worker, subject)):
+        assert _catalog(*files).shortlist(question, expected_commit=_HEAD) == expected
 
 
 def test_another_filename_or_directory_can_be_the_more_specific_topic():
@@ -712,7 +1011,296 @@ def test_a_declaration_cannot_settle_which_file_implements_a_contract(kind):
         assert catalog.shortlist(query, expected_commit=_HEAD) == ()
 
 
+@pytest.mark.parametrize("suffix", ["ts", "tsx", "mts", "cts"])
+@pytest.mark.parametrize("tier", ["treesitter", "scip"])
+def test_interface_signatures_cannot_supply_an_implementation_file(suffix: str, tier: str):
+    path = f"src/api.{suffix}"
+    api = _file(
+        path,
+        _symbol("readFrame", "src.api::IO::Reader::readFrame", tier=tier),
+        _symbol("Reader", "src.api::IO::Reader", kind="interface"),
+    )
+    catalog = _catalog(api)
+    for name in ("readFrame", "Reader.readFrame", "src.api::IO::Reader::readFrame"):
+        assert catalog.shortlist(f"Where is {name} implemented?", expected_commit=_HEAD) == ()
+        assert catalog.shortlist(f"Which file declares {name}?", expected_commit=_HEAD) == (path,)
+        assert catalog.shortlist(name, expected_commit=_HEAD) == (path,)
+    assert (
+        catalog.shortlist("Show the implementation of Reader.readFrame", expected_commit=_HEAD)
+        == ()
+    )
+
+
+def test_a_lowercase_implementation_request_checks_the_declarations_before_the_filename():
+    contract = _file(
+        "src/types/constructor.ts", _symbol("constructor", "types::constructor", kind="type")
+    )
+    first = _file("src/open.ts", _symbol("constructor", "open::Channel::constructor"))
+    second = _file("src/io.ts", _symbol("constructor", "io::Reader::constructor"))
+    catalog = _catalog(contract, first, second)
+    assert not catalog.shortlist("Which file implements constructor?", expected_commit=_HEAD)
+    assert not catalog.shortlist("Where is constructor implemented?", expected_commit=_HEAD)
+    assert catalog.shortlist(
+        "Where is Channel.constructor implemented?", expected_commit=_HEAD
+    ) == ("src/open.ts",)
+
+
+def test_a_folded_filename_does_not_implement_the_interface_it_declares():
+    reader = _file("src/reader.ts", _symbol("Reader", "src.reader::Reader", kind="interface"))
+    catalog = _catalog(reader)
+    assert catalog.shortlist("Where is reader implemented?", expected_commit=_HEAD) == ()
+    assert catalog.shortlist("Where is Reader defined?", expected_commit=_HEAD) == (
+        "src/reader.ts",
+    )
+
+
+def test_a_lowercase_topic_can_still_refer_to_a_concrete_type():
+    catalog = _catalog(_file("src/buffer.go", _symbol("buffer", "src::buffer", kind="struct")))
+    assert catalog.shortlist("Where is buffer implemented?", expected_commit=_HEAD) == (
+        "src/buffer.go",
+    )
+
+
+def test_a_contract_blocks_only_its_own_methods_at_the_same_path():
+    contract = _symbol("Reader", "api::Reader", kind="interface")
+    other = _symbol("readFrame", "binary::Reader::readFrame")
+    query = "Which file implements Reader.readFrame?"
+    together = _catalog(_file("api.ts", contract, other))
+    apart = _catalog(
+        _file("api.ts", contract),
+        _file("binary.ts", _symbol("readFrame", "api::Reader::readFrame")),
+    )
+    assert together.shortlist(query, expected_commit=_HEAD) == ("api.ts",)
+    assert apart.shortlist(query, expected_commit=_HEAD) == ("binary.ts",)
+
+
 def test_implementation_in_a_qualified_name_does_not_change_a_definition_request():
     api = _file("src/api.ts", _symbol("Reader", "implementation::Reader", kind="interface"))
     query = "Which file declares implementation.Reader?"
     assert _catalog(api).shortlist(query, expected_commit=_HEAD) == ("src/api.ts",)
+
+
+def _script(path="lib.ts"):
+    return {
+        **_file(path, _symbol("factory", "lib::factory")),
+        "local_functions": {"total": 1, "spans": [[0, "readFrame", 3, 5]]},
+    }
+
+
+def _scoped(*files):
+    catalog = from_files("org", "code-a", _reply(*files), include_links=True)
+    assert catalog
+    return catalog
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "factory.readFrame",
+        "lib::factory::readFrame",
+        "factory::readFrame",
+        "Which file defines factory.readFrame?",
+        "Where is factory.readFrame implemented?",
+    ],
+)
+def test_nested_function_requires_a_qualified_name_and_an_explicit_link_request(query):
+    script = _script()
+    catalog = _scoped(script)
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("lib.ts",)
+    assert not catalog.shortlist(query, expected_commit="b" * 40)
+    assert not _catalog(script).shortlist(query, expected_commit=_HEAD)
+    assert "readFrame" not in catalog._owners
+    assert not catalog._links
+    for other in (
+        "readFrame",
+        "Where is readFrame implemented?",
+        "other.readFrame",
+        "factory.readframe",
+    ):
+        assert not catalog.shortlist(other, expected_commit=_HEAD)
+
+
+def test_returned_method_keeps_its_place_and_a_competing_address_has_no_winner():
+    script = {**_script(), "local_functions": {"total": 1, "spans": [[0, "open::readFrame", 3, 5]]}}
+    catalog = _scoped(script)
+    assert catalog.shortlist("factory.open.readFrame", expected_commit=_HEAD) == ("lib.ts",)
+    assert not catalog.shortlist("factory.readFrame", expected_commit=_HEAD)
+    quoted = _file("adapter.ts", _symbol("open::readFrame", "adapter::factory::open::readFrame"))
+    assert not _scoped(script, quoted).shortlist("factory.open.readFrame", expected_commit=_HEAD)
+    script["local_functions"]["total"] = 2
+    other = {**_script("lib.js"), "local_functions": script["local_functions"]}
+    catalog = _scoped(script, other)
+    assert len(catalog._locals) == 2
+    assert not catalog.shortlist("factory.open.readFrame", expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        "cut",
+        [[0, "x"]],
+        [[True, "readFrame", 3, 5]],
+        [[1, "readFrame", 3, 5]],
+        [[0, "readFrame", True, 5]],
+        [[0, "readFrame", 1, 5]],
+        [[0, "readFrame", 3, 7]],
+        [[0, "readFrame", 4, 3]],
+        [[0, "readFrame", 3, 4]] * 2,
+        [[0, "a::", 3, 4]],
+        [[0, "x" * 2050, 3, 4]],
+        [[0, "readFrame", 3, 4]] * 8192,
+    ],
+)
+def test_incomplete_or_invalid_scope_lists_cannot_leave_an_apparent_unique_match(bad):
+    script = _script()
+    count = 1 + (len(bad) if isinstance(bad, list) else 1)
+    script["local_functions"]["total"] = count
+    other = {**_script("lib.js"), "local_functions": {"total": count, "spans": bad}}
+    catalog = _scoped(script, other)
+    assert not catalog.shortlist("factory.readFrame", expected_commit=_HEAD)
+    assert "factory" in catalog._owners
+
+
+@pytest.mark.parametrize("change", ["missing", "tier", "key", "kind", "script", "overload"])
+def test_unusable_scope_metadata_preserves_ordinary_owners(change):
+    file = _script()
+    owner = file["declarations"][0]
+    if change == "missing":
+        file.pop("local_functions")
+    elif change == "tier":
+        owner["tier"] = "scip"
+    elif change == "key":
+        owner["name"] = "another"
+    elif change == "kind":
+        owner["kind"] = "interface"
+    elif change == "script":
+        file["path"] = "lib.py"
+    elif change == "overload":
+        file["declarations"].append({**owner, "start_line": 1})
+    catalog = _scoped(file)
+    assert not catalog.shortlist("factory.readFrame", expected_commit=_HEAD)
+    assert owner["name"] in catalog._owners
+
+
+@pytest.mark.parametrize(
+    "change", ["missing", "partial", "conflict", "negative", "bool", "malformed"]
+)
+def test_sparse_scope_counts_cover_all_returned_files(change):
+    script = _script()
+    script["local_functions"]["total"] = 2
+    other = _script("other.ts")
+    other["local_functions"] = {"total": 2, "spans": [[0, "writeFrame", 3, 5]]}
+    assert _scoped(script, other).shortlist("factory.readFrame", expected_commit=_HEAD) == (
+        "lib.ts",
+    )
+    if change == "missing":
+        other.pop("local_functions")
+    elif change == "partial":
+        other["local_functions"].pop("spans")
+    elif change == "malformed":
+        other["local_functions"] = None
+    else:
+        other["local_functions"]["total"] = {"conflict": 3, "negative": -1, "bool": True}[change]
+    assert not _scoped(script, other)._locals
+
+
+@pytest.mark.parametrize("extension", [".vue", ".svelte", ".astro"])
+def test_component_and_script_scopes_share_the_same_count(extension):
+    script = _script()
+    script["local_functions"]["total"] = 2
+    component = _script("component" + extension)
+    component["local_functions"] = {"total": 2, "spans": [[0, "paintFrame", 3, 5]]}
+    component["declarations"][0]["qualified_name"] = "component::factory"
+    catalog = _scoped(script, component)
+    assert catalog.shortlist("factory.readFrame", expected_commit=_HEAD) == ("lib.ts",)
+    assert catalog.shortlist("factory.paintFrame", expected_commit=_HEAD) == (component["path"],)
+    component["local_functions"]["spans"][0][1] = "readFrame"
+    both = _scoped(script, component)
+    assert not both.shortlist("factory.readFrame", expected_commit=_HEAD)
+    assert both.shortlist("component::factory::readFrame", expected_commit=_HEAD) == (
+        component["path"],
+    )
+
+
+def test_partial_scopes_cannot_make_an_ordinary_qualified_match_unique():
+    script = _script()
+    public = _file(
+        "other.ts",
+        _symbol("readFrame", "other::factory::readFrame"),
+        _symbol("sendFrame", "other::sendFrame"),
+    )
+    query = "factory.readFrame"
+    assert _scoped(public).shortlist(query, expected_commit=_HEAD) == ("other.ts",)
+    assert not _scoped(public, script).shortlist(query, expected_commit=_HEAD)
+    script["local_functions"]["total"] = 2
+    incomplete = _scoped(public, script)
+    assert not incomplete.shortlist(query, expected_commit=_HEAD)
+    assert not incomplete.shortlist("Which file defines factory.readFrame?", expected_commit=_HEAD)
+    assert incomplete.shortlist("sendFrame", expected_commit=_HEAD) == ("other.ts",)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What code puts a space between the channel and the payload?",
+        "Which routine separates the channel from the payload?",
+        "How do we select the channel or the payload?",
+        "How is the payload split into a channel and a header?",
+        "Where does it read the channel then decode the payload?",
+        "How do we open a channel with a payload?",
+        "How does it convert the channel to a payload?",
+        "How are the channel and the payload stored? I saw two entries.",
+    ],
+)
+def test_a_method_suffix_cannot_supply_a_second_subject(query: str) -> None:
+    members = _file(
+        "lib/transit.py",
+        _symbol("channel", "lib.transit::Pipe::channel"),
+        _symbol("raw_channel", "lib.transit::Pipe::raw_channel"),
+    )
+    assert not _catalog(members).shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "How are channels opened?",
+        "How to open channels?",
+        "I selected an entry and got a channel. Where is its identifier assigned?",
+    ],
+)
+def test_a_single_topic_can_still_use_a_related_method(query: str) -> None:
+    members = _file(
+        "lib/transit.py",
+        _symbol("channel", "lib.transit::Pipe::channel"),
+        _symbol("raw_channel", "lib.transit::Pipe::raw_channel"),
+    )
+    assert _catalog(members).shortlist(query, expected_commit=_HEAD) == ("lib/transit.py",)
+
+
+@pytest.mark.parametrize("verb", ["channel", "register"])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "Where to {}?",
+        "Show me how to {}.",
+        "Where is the code to {}?",
+        "Find the function to {}.",
+        "What is the function to {}?",
+        "Which method is used to {}?",
+        "Where can I find the code to {}?",
+        "Is there a way to {}?",
+        "Can you tell me where to {}?",
+        "Where does the code decide to {}?",
+    ],
+)
+def test_an_infinitive_can_ask_about_a_single_operation(verb: str, pattern: str) -> None:
+    member = f"lib.transit::Pipe::{verb}"
+    related = "_do_" + verb
+    module = _file(
+        "lib/transit.py", _symbol(verb, member), _symbol(related, f"lib.transit::Pipe::{related}")
+    )
+    action = "open channels" if verb == "channel" else verb
+    query = pattern.format(action)
+    assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("lib/transit.py",)

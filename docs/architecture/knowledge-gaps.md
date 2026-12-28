@@ -125,17 +125,27 @@ without the column reads 0. The gap build, `knowledge.gaps.list` and
 namespace with a mirrored source it counts a person only through a marked row
 ([questions in a mirrored namespace](curator.md#questions-in-a-mirrored-namespace)).
 
-**The erasure fence.** A miss is inserted after the response, so a user erasure could run
+**The erasure fence.** A miss is inserted after the response, so an erasure could run
 between the search and the insert. The recording reads `ledger_reads.unfinished_reaching`
 before the insert and records nothing when an erasure that reaches the miss (the
-namespace's, or a user's one of whose spellings is the asker or `user_id`) was unfinished
-when the search answered, less the ledger's clock margin, or has finished since. It
-inserts the miss under its own id, then reads the ledger again and deletes the row when an
-erasure now reaches it. An unreadable ledger or directory counts as reaching.
+namespace's, a user's one of whose spellings is the asker or `user_id`, or a person
+erasure of the namespace, `scopes.may_cover_read_records`, whoever it names) was
+unfinished when the search answered, less the ledger's clock margin, or has finished
+since. It inserts the miss under its own id, then reads the ledger again and deletes the
+row when an erasure now reaches it. An unreadable ledger or directory counts as reaching.
+A person erasure counts whoever it names because the row is stamped when it lands: a miss
+whose search started before the erasure was recorded and whose insert lands after its step
+ran is stamped after the recorded second, so its census would not count it, and a
+completed saga runs its step no more. So a person erasure of the namespace keeps only the
+misses of searches answered after it finished, and so after it was recorded: later reads,
+which its census does not count ([read receipts](read-receipts.md#a-person-erasure)).
 
 **Lifetime.** `loom.search_misses` has a 16-day TTL: it is a trace, not memory. A pass
 reads the last 7 days and a build lives 7 days, so a miss outlives every build that
-counted it and a user erasure always finds the namespaces it must clear.
+counted it and a user erasure always finds the namespaces it must clear. A person
+erasure deletes the misses in its namespaces that name the person by an address or chat
+member id that is no Loom account, with the builds of the namespaces they are in
+([read receipts](read-receipts.md#a-person-erasure)).
 
 ## Grouping
 
@@ -227,17 +237,21 @@ try it again, since a retry would embed every head again.
 
 **The pass's erasure fence.** A pass whose read raced an erasure's delete could write
 erased rows back. After writing its gaps and before the marker, the worker reads the
-erasure ledger; when the namespace's erasure, or any user's in the org, was unfinished
-when the pass read or has finished since, it deletes the build, waiting for the delete,
-and writes no marker, so the list serves the previous build. A namespace erasure whose
-verify census runs between the pass's insert and that delete counts the build's rows and
-fails, and its resume clears them; a user erasure's census does not count this table. Any
-user's counts because a group holds at most `knowledge_gaps_max_askers_per_group` of its
-askers, so the pass cannot tell whether the erased user was among the rest. An admin who
-sees a namespace's gaps go when a user's erasure deletes its builds learns that the user
-asked there in the last 7 days; the threshold does not hide that. A `held` row holds no
-query, asker or count, so it is written without the fence; a namespace erasure's census that
-counts it fails the same way, and its resume clears it.
+erasure ledger; when the namespace's erasure, any user's in the org, or a person erasure
+of the namespace (one of its namespaces, a mirror it includes or any mirror's name,
+`scopes.may_cover_read_records`) was unfinished when the pass read or has finished since,
+it deletes the build, waiting for the delete, and writes no marker, so the list serves the
+previous build. A namespace erasure whose verify census runs between the pass's insert and
+that delete counts the build's rows and fails, and its resume clears them; a user or
+person erasure's census does not count this table. Any user's erasure and any person
+erasure of the namespace count because a group holds at most
+`knowledge_gaps_max_askers_per_group` of its askers, so the pass cannot tell whether the
+erased person was among the rest. A draft built from the gaps reads the ledger the same
+way (`gap_drafts.validity`). An admin who sees a namespace's gaps go when a user's erasure
+deletes its builds learns that the user asked there in the last 7 days; the threshold does
+not hide that. A `held` row holds no query, asker or count, so it is written without the
+fence; a namespace erasure's census that counts it fails the same way, and its resume
+clears it.
 
 ## The list and the dashboard
 
@@ -290,16 +304,21 @@ that reaches the floor only with its other misses.
 
 ## Erasure
 
-- `loom.search_misses` has a namespace step and a user step. The user step deletes every
-  miss whose asker or `user_id` is one of the spellings the directory ties to the named
-  subject (`spellings` in `server/auth/aliases.py`), all compared lower-cased (the asker
-  is stored that way, `user_id` is lower-cased with `lowerUTF8`), and fails closed when
-  the directory cannot be read. Its census row counts the same predicate over the same
-  spellings, so a miss the step left fails the saga's verify.
+- `loom.search_misses` has a namespace step, a user step and a person erasure's step
+  (`speaker.receipts`, which deletes the misses in its namespaces whose asker or `user_id`
+  names the person by an address or chat member id that is no Loom account, and its census
+  counts those left up to the second the erasure was recorded in). The user step deletes
+  every miss whose asker or `user_id` is one of the user's spellings (`folded_spellings`
+  in `server/erasure/app/saga_steps.py`: those the directory ties to the named subject
+  that name no other account), all compared lower-cased (the asker is stored that way,
+  `user_id` is lower-cased with `lowerUTF8`), and fails closed when the directory cannot
+  be read. Its census row counts the same predicate over the same spellings, so a miss the
+  step left fails the saga's verify.
 - `loom.knowledge_gaps` keeps counts, not askers, so no op or page names who asked. It has
   a namespace step, and the user's miss step, before it deletes the misses, deletes the
-  builds of every namespace the user has misses in; the next daily pass rebuilds them
-  without the user. The census counts it in the namespace scope only.
+  builds of every namespace the user has misses in, as the person erasure's step does for
+  the person's; the next daily pass rebuilds them without that asker. The census counts
+  it in the namespace scope only.
 
 ## Rolling upgrades
 

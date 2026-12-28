@@ -24,6 +24,7 @@ from server.knowledge.domain.source_controls import (
     StateDelta,
     StoredControls,
 )
+from server.knowledge.domain.sources import WORKER_KIND
 
 SID = "11111111-2222-4333-8444-555555555555"
 NOW = datetime(2026, 12, 13, 13, 2, tzinfo=UTC)
@@ -44,6 +45,7 @@ def _row(**over: Any) -> dict[str, Any]:
         "bot_threads_keep_channels": [],
         "bot_threads_keep_authors": [],
         "backfill_days": None,
+        "disclosure": "",
         "version": 7,
         **over,
     }
@@ -98,6 +100,7 @@ class TestDecodeControls:
             ("gdrive", {"secret_allow_patterns": "acme-.*"}),
             ("gdrive", {"secret_allow_patterns": ["x" * 201]}),
             ("gdrive", {"secret_allow_patterns": ["a"] * 51}),
+            ("gdrive", {"disclosure": "everyone"}),
         ],
     )
     def test_a_value_this_build_does_not_write_is_unreadable(
@@ -115,6 +118,24 @@ class TestDecodeControls:
         row = _row(retention_days=365, retention_scope="all")
         got = sc.decode_controls(row, kind="github", source_id=SID).controls
         assert (got.retention_days, got.retention_scope) == (365, "all")
+
+    # Fails when a stored `off` reads as the default, or the default as anything but the
+    # declassify role.
+    def test_a_disclosure_option_decodes(self) -> None:
+        stored = sc.decode_controls(_row(), kind="gdrive", source_id=SID).controls
+        assert (stored.disclosure, stored.discloses) == ("declassify_role", True)
+        off = sc.decode_controls(_row(disclosure="off"), kind="gdrive", source_id=SID).controls
+        assert (off.disclosure, off.discloses) == ("off", False)
+
+    # Fails when a row of another source, or a value this build does not write, allows
+    # disclosure by mistake.
+    def test_disclosure_of_reads_the_sources_own_row(self) -> None:
+        assert sc.disclosure_of(None, SID) == "declassify_role"
+        assert sc.disclosure_of(_row(disclosure="off"), SID) == "off"
+        assert sc.disclosure_of(_row(disclosure="off", source_id="other"), SID) == (
+            "declassify_role"
+        )
+        assert sc.disclosure_of(_row(disclosure="everyone"), SID) == "off"
 
     def test_slack_decodes_its_retention_and_its_reaction(self) -> None:
         assert "slack" in sc.RETENTION_KINDS and sc.REACTION_KINDS == {"slack"}
@@ -193,7 +214,7 @@ class TestBackfillWindow:
 
     def test_an_assigned_source_takes_retention(self) -> None:
         """Fails when retention on an assigned source reads as unreadable, which blocks it."""
-        assert sc.ASSIGNED_KIND in sc.RETENTION_KINDS
+        assert WORKER_KIND in sc.RETENTION_KINDS
         got = sc.decode_controls(_row(retention_days=90), kind="mcp", source_id=SID).controls
         assert got.retention_days == 90
 

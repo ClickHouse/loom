@@ -107,6 +107,23 @@ def no_blacklisted_values(monkeypatch):
     monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", no_refusal)
 
 
+@pytest.fixture
+def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An evidence export's caller reads every row its chunks and links name: the reads of
+    the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none, and no live row
+    holds a key they are asked about."""
+    import server.memory.store as memory_repo
+
+    async def no_keys(*_a: Any, **_k: Any) -> memory_repo.HiddenKeys:
+        return memory_repo.HiddenKeys(set(), set())
+
+    async def no_writers(*_a: Any, **_k: Any) -> set[Any]:
+        return set()
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", no_keys)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", no_writers)
+
+
 @pytest.fixture(autouse=True)
 def auth_account_lifecycle(monkeypatch):
     """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""
@@ -2322,6 +2339,20 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
     namespace_labels._unread_at.clear()
     namespace_labels._sets_unread_at.clear()
     label_scope._loader, namespace_labels._bot_of = loader, bot_of
+
+
+@pytest.fixture(autouse=True)
+def _mirror_readiness_green() -> Iterator[None]:
+    """Mirror readiness reads the census, the fleet and the label migrations, which unit
+    fakes do not hold: each test starts with readiness kept green, so the mirrored sources
+    switch alone decides what it serves. `test_mirror_readiness` starts from none kept.
+    (Set by hand, not through `monkeypatch`, as the fixtures above.)"""
+    from server.knowledge.app import mirror_readiness
+
+    kept = mirror_readiness._kept
+    mirror_readiness._kept = (math.inf, True)
+    yield
+    mirror_readiness._kept = kept
 
 
 @pytest.fixture(autouse=True)

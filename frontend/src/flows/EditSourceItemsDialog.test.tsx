@@ -365,10 +365,6 @@ describe("EditSourceItemsDialog", () => {
     const days = screen.getByRole("spinbutton", { name: "Rolling window (days)" });
     expect(days).toHaveAttribute("max", "30");
     expect(screen.getByText(/^2 to 30 days\./)).toBeInTheDocument();
-    // A rolling source is not mined: its switch stays off.
-    const mining = screen.getByRole("switch", { name: /decisions/i });
-    expect(mining).toBeDisabled();
-    expect(screen.getByText("Off: rolling sources are not mined")).toBeInTheDocument();
     fireEvent.input(days, { target: { value: "31" } });
     expect(screen.getByText(/Rolling window: 2 to 30 days\./)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
@@ -438,6 +434,27 @@ describe("EditSourceItemsDialog", () => {
     // Another kind, and a server that does not answer the bound, have no field.
     open({ ...pages, kind_options: { author_tags: null } });
     expect(screen.queryByRole("spinbutton", { name: "Unshare bound (hours)" })).toBeNull();
+  });
+
+  // Fails when the dialog offers a second mining switch beside the card's Decision mining
+  // block, which is the one switch for every source kind that mines.
+  it("offers no mining switch, for any source that mines", () => {
+    const shared = {
+      ...SOURCE,
+      credential_mode: "shared" as const,
+      access: "namespace" as const,
+      owned_by_caller: false,
+    };
+    for (const source of [
+      { ...shared, kind: "notion", mine_decisions: true },
+      { ...shared, kind: "linear", mine_decisions: false },
+      { ...shared, mine_decisions: false },
+    ]) {
+      open(source);
+      expect(screen.queryByRole("switch", { name: /decisions/i })).toBeNull();
+      expect(screen.queryByText(/decision mining/i)).toBeNull();
+      cleanup();
+    }
   });
 
   it("keeps the dialog open while an incremental save is pending", async () => {
@@ -714,6 +731,26 @@ describe("a GitHub source's edit", () => {
       await userEvent.click(await screen.findByRole("button", { name: "Save changes" }));
       await waitFor(() => expect(onClose).toHaveBeenCalled());
       expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ add_items: [{ ...item, pulls: true }] });
+    });
+
+    it("ticks the history fields the entry answers and sends them once changed", async () => {
+      const { onClose } = open({ ...GITHUB, kind_options: { issue_event_fields: ["status", "assignee"] } });
+      expect(screen.getByRole("checkbox", { name: "Status" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "Resolution" })).not.toBeChecked();
+      await userEvent.click(screen.getByRole("checkbox", { name: "Title" }));
+      await userEvent.click(screen.getByRole("checkbox", { name: "Status" }));
+      await review();
+      expect(await screen.findByText(/history fields set to assignee, title/)).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+        kind_options: { issue_event_fields: ["assignee", "title"] },
+      });
+    });
+
+    it("shows no history fields where the entry answers none", () => {
+      open(GITHUB);
+      expect(screen.queryByRole("group", { name: "History fields" })).toBeNull();
     });
 
     it("sends changed board rules in the kind options", async () => {

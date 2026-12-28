@@ -86,8 +86,10 @@ the recorded UUID, which any exchange changes.
 
 `--plain` moves `loom.chunks.embedding` off the codec, the other way, and is valid
 only with `--table chunks --columns embedding`. Every other document chunk's vector
-is in `loom.chunk_ivf`, and a coded column would store a placeholder as large as a
-vector in its place:
+of the copy's width, of a model the copies are for
+(`server/knowledge/domain/vector_copy.py`), is in `loom.chunk_ivf`, no search reads
+the rest, and a coded column would store a placeholder as large as a vector in its
+place:
 
     …  --table chunks --columns embedding --plain --dry-run
     …  --table chunks --columns embedding --plain --yes
@@ -100,8 +102,9 @@ partition a statement. The consistency gate hashes the source's vectors as the t
 stores them, so it compares each kept vector bit for bit, and there is no recall gate:
 the twin holds no codes. Besides the preconditions above, the run refuses unless the
 migration ledger records `chunk_vectors_in_copy.sql`, before which the runner completed
-every copy, and every live server process of every deployment runs that release: an
-older one reads the chunks' vectors. Without `--plain`, a rebuild of `chunks` exits 2.
+every copy no back-fill had (`vector_copy` says when one is), and every live server
+process of every deployment runs that release: an older one reads the chunks' vectors.
+Without `--plain`, a rebuild of `chunks` exits 2.
 
 Exit codes (shared with table_rebuild): 0 done or nothing to do, 2 aborted,
 3 refused (widths among them), 4 needs `--yes`, 5 a gate failed (consistency,
@@ -206,6 +209,12 @@ PLAIN_ONLY = "only chunks moves off the codec: its vectors are in chunk_ivf"
 CHUNKS_STAY_PLAIN = "chunks keeps a plain vector column; use --plain"
 PLAIN_FLEET = "every replica must run this release before chunks gives up its vectors"
 _PARTITION = re.compile(r"[\w-]+")
+# The partitions of table `{t}` that hold an active part, from the parts' metadata: a
+# read of the rows' `_partition_id` would open every part of the table.
+PARTITIONS_SQL = (
+    "SELECT DISTINCT partition_id FROM system.parts "
+    "WHERE database = currentDatabase() AND table = {t:String} AND active"
+)
 
 
 def pad(dim: int) -> str:
@@ -929,8 +938,9 @@ class VectorRebuild:
     def plain_refusal(self) -> str:
         """Why `--plain` cannot empty the chunks' vectors yet, or ''. The migration ledger
         records `chunk_vectors_in_copy.sql` only once its runner completed every document
-        copy, and every chunk write since stores its copy row first; an older server
-        process still reads the chunks' vectors."""
+        copy no back-fill had (`vector_copy` says when one is), and every chunk write since
+        stores its copy row first; an older server process still reads the chunks'
+        vectors."""
         if not int(self.q(VECTORS_IN_COPY_RECORDED)[0][0]):
             return (
                 "the migration ledger does not record chunk_vectors_in_copy.sql: run "
@@ -1362,10 +1372,10 @@ class VectorRebuild:
     def copy_parts(self) -> list[str]:
         """The WHERE of each copy statement: one for the whole table, or under `--plain`
         one per partition of the live table, oldest first, so the abort file stops the
-        copy between two partitions."""
+        copy between two partitions. The partitions are read from the parts' metadata."""
         if not self.plain:
             return [""]
-        parts = [str(p) for (p,) in self.q(f"SELECT DISTINCT _partition_id FROM loom.{self.t}")]
+        parts = [str(p) for (p,) in self.q(PARTITIONS_SQL, {"t": self.t})]
         wheres = []
         for part in sorted(parts):
             if not _PARTITION.fullmatch(part):

@@ -58,6 +58,8 @@ export function queueRow(over: Partial<QueueRow> = {}): QueueRow {
     review_refusal_text: {},
     caller_participant: true,
     caller_review: "",
+    kind: "unconfirmed",
+    kinds: ["unconfirmed"],
     ...over,
   };
 }

@@ -138,6 +138,17 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
         frozenset({"loom.conversation_threads"}),
         "the twin a thread projection's rebuild fills and exchanges for it",
     ),
+    ("server/knowledge/store/vector_index.py", "insert_index_rows"): (
+        frozenset(
+            {
+                "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
+            }
+        ),
+        "a chunk batch's index rows, in the graph table the namespace's index is placed in",
+    ),
     ("server/llm/cache.py", "_bg"): (
         frozenset(),
         "the model response cache, whose table a setting names",
@@ -153,6 +164,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
     ("server/memory/app/search/telemetry.py", "_bg"): (
         frozenset({"loom.search_trace_log", "loom.query_nodes"}),
         "a search's trace and query nodes",
+    ),
+    ("server/memory/store/copy_writes.py", "insert_copy_rows"): (
+        frozenset({"loom.memory_ivf", "loom.memory_chunk_ivf"}),
+        "a batch's rows in a memory coded copy, of a namespace whose method is `ivf`",
     ),
     ("server/memory/store/entity_repair.py", "insert_rederived"): (
         frozenset(
@@ -212,8 +227,8 @@ CONTENT_TABLES = label_scope.LABELLED_TABLES | label_scope.DEPENDENT_TABLES
 # under the name it is assigned to.
 CONTENT_SITES: dict[tuple[str, str], str] = {
     ("server/core/schema/prechecks.py", "FILL_COPY"): (
-        "carry:the copy rows an upgrade writes for the chunk rows a store from before the "
-        "copy holds, selected from those rows with their label columns"
+        "carry:the copy rows an upgrade writes for the chunk rows that lack one, selected "
+        "from those rows with their label columns"
     ),
     ("server/identity/store/skills.py", "insert_rows"): (
         "store:the skill rows of skill.save, skill.fork, skill.decide and skill.delete; the "

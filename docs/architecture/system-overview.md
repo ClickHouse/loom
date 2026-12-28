@@ -130,7 +130,7 @@ from the injected success response do not transfer to an error response.
 | Session protection   | `gates.session_content`                                                         | On an op, or a call that fills a field, that carries session content: 409 `SESSION_PROTECTION_REQUIRED` or 503 `BACKEND_UNAVAILABLE` ([the session rule](document-sources.md#the-session-rule)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Check body           | `_checked_body`                                                                 | 422 `VALIDATION_FAILED` for a body that is no JSON object, naming an identity field that holds a lone surrogate or a name past its bound, for an argument nested more than 100 deep, or when the unread argument names cannot all be listed; 422 `PAST_TIME_UNSUPPORTED` for an `as_of`, `known_as_of` or `as_of_basis` the op has no field for; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields, or is `dry_run`, `preview_sha256` or a memory update's `pinned`.                                                                                                                                                                                                                                            |
 | Fill identity        | `gates.with_single_user_identity`                                               | None. On a single-user server, for a call with no token: the install's org on every op but `code.*`, unless another key names an org, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Resolve branch       | `_resolve_branch_name` → `gates.with_branch_name`                               | 404 `UNKNOWN_BRANCH` when a code op names `<repository>@<branch>` and the caller can read no such branch; 403 `AUTH_INSUFFICIENT` when that read check could not run, or the subject a trusted caller acts for is refused; a 503 when a read the check needs does not answer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Resolve branch       | `_resolve_branch_name` → `gates.with_branch_name`                               | 404 `UNKNOWN_BRANCH` when a code op, `knowledge.vector_search_set` or `knowledge.vector_search_status` names `<repository>@<branch>` and the caller can read no such branch; 403 `AUTH_INSUFFICIENT` when that read check could not run, or the subject a trusted caller acts for is refused; a 503 when a read the check needs does not answer.                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Resolve org          | `gates.with_resolved_org`                                                       | None. A blank or `"-"` org is the org the call acts in, and so is a required one the body leaves out unless another key names an org (`arg_check.names_an_org`). A blank or `"-"` namespace is left out, so Validate refuses an op that requires one as missing on both transports.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Private note         | `_address_private`                                                              | On a `memory.set` or `memory.pin` with `private: true`, which it addresses to the person's own namespace ([private notes](security.md#private-notes)): 503 `OVERLOADED` until every live server keeps a note private (reason `rollout_incomplete`), or while that namespace is being created; 403 `PRIVATE_UNAVAILABLE` when the token is not a person's, does not reach that namespace, or the server has no sign-in.                                                                                                                                                                                                                                                                                                                           |
 | Validate             | `_validate_payload`                                                             | 422 `VALIDATION_FAILED` naming the fields of up to its first 20 errors.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -292,32 +292,35 @@ Every ClickHouse statement of the request carries `log_comment = "<op> <request_
 ### MCP
 
 `POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_dispatch_request`). It serves the
-protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `initialize`
-echoes the client's version when supported and the latest otherwise. There are no
-server-initiated events. A message with no `id` member is a notification whatever its
-method: it runs nothing and gets no answer (`_gate_and_observe`), alone or as a batch
-entry.
+protocol revisions this build speaks (`server/core/mcp_revisions.py`), narrowed by the
+live setting `mcp_protocol_versions`. On a session-based revision, `initialize` echoes the
+client's version when served and the newest served one otherwise. A `2026-07-28` request
+is stateless (`server/transport/mcp_modern.py`): it names its revision and client in
+`params._meta`, repeats its method in standard headers, opens no session and is
+dispatched through the same chain as a session request. The one server-initiated event
+is a `2026-07-28` listen stream's list-changed notice (`mcp_listen.py`). A message with
+no `id` member is a notification whatever its method: it runs nothing and gets no answer
+(`_gate_and_observe`), alone or as a batch entry.
 
-| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                       | Negotiates the version and returns `instructions` with the primer and profile. On `core`, `atomic`, `readonly` and `all`, it adds the default namespace’s pins and recent memories the caller may read. Toolsets without `coding` except `assistant` shorten the rules. The `loom` prompt and `loom://primer` give the full primer alone. `loom_activate` can add [guides and pins](../features/integrations/mcp-clients.md). |
-| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                               |
-| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                   |
-| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                             |
+| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                       | Negotiates the version and returns `instructions` with the primer and profile. On `core`, `atomic`, `readonly` and `all`, it adds the default namespace’s pins and recent memories the caller may read. On `recall` the instructions cover case reads and omit the profile. Other toolsets without `coding` except `assistant` shorten the rules. The `loom` prompt and `loom://primer` give the full primer alone. `loom_activate` can add [guides and pins](../features/integrations/mcp-clients.md). |
+| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
 but the `notifications/…` ones, whether or not the message carries an `id`),
-`discovery_only` (only `tools/call`) or `open`. A refusal carries a `WWW-Authenticate`
+`discovery_only` (`tools/call` and `subscriptions/listen`) or `open`. A refusal carries a `WWW-Authenticate`
 challenge pointing at the protected-resource metadata, so a native connector can find the
 OAuth server (`mcp_auth.py`).
 
 `tools/list` shows the roster chosen by `LOOM_MCP_TOOLSET` (default `core`) or `?toolset=`
 (`server/operations/toolsets.py`). The byte size of each listing is in the
-[tool-schema footprint](../reference/mcp.md#tool-schema-footprint). A roster is visibility
-only: every op stays callable by name, except the ops in `_MCP_HIDDEN_OPS`, which MCP
-neither lists nor calls (HTTP still
-serves them; `LOOM_MCP_CODE_UPLOAD_TOOLS` serves the two compiler-tier upload ops over MCP
-as well). The toolsets are in the [MCP reference](../reference/mcp.md). Three tools
+[tool-schema footprint](../reference/mcp.md#tool-schema-footprint). Most rosters leave
+unlisted operations callable by name. `assistant` and `recall` accept only their own
+reads. `context` alone accepts only reads. The [MCP reference](../reference/mcp.md)
+lists each roster and the operations hidden from MCP. Three tools
 have hand-written descriptors: `loom_search` (the `search.query` op, rendered as a text
 summary plus the lean sections), `loom_op` (calls any op by name through the same path;
 `op: "help"` lists them, `server/transport/mcp_op.py`) and `loom_activate` (the primer,
@@ -330,17 +333,19 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 
 - **Discover by task.** Curated rosters list common tools; `loom_op` help discovers
   other reachable operations without loading every schema. Instructions name tools
-  the connection can use. The assistant toolset has only its listed read tools.
+  the connection can use. The `assistant` and `recall` toolsets serve only their
+  listed reads.
   Coding instructions distinguish issue investigation, known-definition reads and
   literal searches. Code-linked project knowledge explains what retrieval adds to
   a source-file read; argument descriptions carry the inputs for each workflow.
 - **Offer an entrypoint.** The `coding` toolset requests upfront schema loading
   for the pre-edit read, literal search and, outside the compact profile, the
-  definition lookup. Every other toolset, a union such as `coding+tracker`
-  included, requests it for general and code search, the definition lookup,
-  literal search and operation discovery where listed. Other tools can be
-  discovered when needed. The loading
-  setting applies to registry operations and synthetic tools. Clearing it leaves
+  definition lookup. With automatic loading, `recall` asks the client to load
+  only `loom_memory_get` up front. Other toolsets, including a union such as
+  `coding+tracker`, request general and code search, the definition lookup,
+  literal search and operation discovery where listed. The client can discover
+  the rest when needed. The loading setting applies to registry operations and
+  synthetic tools. Clearing it leaves
   loading to the client. A loading hint never invokes a tool or widens its roster.
 - **Keep one contract.** The operation registry supplies schemas and handlers for
   every transport. Descriptions explain when to call, inputs, and useful results.
@@ -423,13 +428,16 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 8. **Idempotency key.** A tool whose op is not read-only and not declared `replays=False`
    takes `_idempotency_key` (or `idempotency_key`) in its arguments, popped before
    validation; the replay gate ignores the key on any other op.
-9. **Arguments** (`_named_input`, `_validated_input`). A code op's `<repository>@<branch>`
-   namespace is resolved first: `UNKNOWN_BRANCH`, and `AUTH_INSUFFICIENT` when the read
-   check could not run, are `isError` results; a read the check needs that does not answer
-   is a JSON-RPC error. Then the misspelled-argument refusal, then validation. A failure
-   is an `isError` result with the field errors, the likely intended field for each
-   unknown key, the op's arguments and an example call (`arg_feedback.py`), in which a
-   credential argument's string, array or object reads `…`
+9. **Arguments** (`_named_input`, `_validated_input`). The `<repository>@<branch>`
+   namespace of a code op, of `knowledge.vector_search_set` or of
+   `knowledge.vector_search_status` is resolved first: `UNKNOWN_BRANCH`, and
+   `AUTH_INSUFFICIENT` when the read check could not run, are `isError` results; a read
+   the check needs that does not answer is a JSON-RPC error. A token's call is resolved
+   before these phases, by the screen (`_screen_tool_call`, `mcp_auth.py`), which answers
+   the same. Then the misspelled-argument refusal, then validation. A failure is an
+   `isError` result with the field errors, the likely intended field for each unknown key,
+   the op's arguments and an example call (`arg_feedback.py`), in which a credential
+   argument's string, array or object reads `…`
    ([wrong arguments](../reference/mcp.md#errors)).
 10. **Audience** (`_call_reach`). The shared gate resolves the call's `audience` argument,
     else the token's claim

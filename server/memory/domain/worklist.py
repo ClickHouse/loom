@@ -94,6 +94,13 @@ ANSWER_REPORT = "answer_report"
 # a run and target. Its target kind is `labelled_rows` or `declared_complete`, its target
 # key the target and its ref the run.
 LABELLED_OUTPUT = "labelled_output"
+# The kinds of the publication requests of kept rows, listed by
+# `server.memory.app.publish_requests`: one entry a request, its target kind
+# `publication_request`, its target key the row's memory id and its ref the request. A
+# holder's open requests to the namespace (`publication_requested`), and a person's
+# declined requests of rows kept in it (`publication_declined`).
+PUBLICATION_REQUESTED = "publication_requested"
+PUBLICATION_DECLINED = "publication_declined"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -275,11 +282,13 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=DISCUSSION_DECISION,
         reason=(
-            "A decision mined from a meeting or a chat conversation in the last 30 days waits "
-            "for a person: readers are served it as unconfirmed. A writer of the namespace "
-            "confirms it, corrects it or marks it wrong, and a person who took part in the "
-            "conversation confirms it with read access. The count can hold a decision a "
-            "review confirmed moments ago."
+            "A decision of the last 30 days waits for a person: a later statement proposed a "
+            "revision of it, it was mined from a source and no person confirmed it (readers "
+            "are served it as unconfirmed), or no person confirmed its owner or decision "
+            "maker. A writer of the namespace confirms it, corrects it, marks it wrong or "
+            "accepts or declines its revision, and a person who took part in the item it "
+            "was mined from confirms it with read access. The count can hold a decision a "
+            "review settled moments ago."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.
@@ -512,6 +521,29 @@ KINDS: tuple[Kind, ...] = (
             "a declared-complete run reviewed."
         ),
         settle_op="governance.declassify",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=PUBLICATION_REQUESTED,
+        reason=(
+            "A person whose memory was kept for them asks you to publish it to this "
+            "namespace, which you could. Open the memory to preview and publish it, or "
+            "decline the request."
+        ),
+        settle_op="memory.publish_decline",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=PUBLICATION_DECLINED,
+        reason=(
+            "A request to publish a memory kept for you was declined. Ask again, to the same "
+            "namespace or another, from the memory's drawer."
+        ),
+        settle_op="memory.publish_request",
         settle_role="viewer",
         row=False,
         listing_role="viewer",

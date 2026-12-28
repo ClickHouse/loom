@@ -133,6 +133,17 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "no_content",
             "recounts the label removal summary, an estimate beside the rows",
         ),
+        "record_relabel": (
+            "carries",
+            "publishes a record head again at its version with the label columns of its "
+            "writer's memory row, which every Postgres read of the head judges it by",
+        ),
+        "capture_sweep": (
+            "carries",
+            "lands the captures observe.record accepted into the capture inbox: each entry "
+            "holds the memory row its request built, written with that row's label columns "
+            "as the op's own write stores them",
+        ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),
         "org_backfill": ("no_content", _DIRECTORY),
@@ -223,6 +234,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "extracts memories from a session's observations, which observe.record stores "
             "with no label yet, into the namespace with no label",
         ),
+        "capture_sweep": (
+            "unlabelled",
+            "lands the captures observe.record left in loom.capture_inbox: the tool call its "
+            "caller sent, stored as that op stores it, with no label yet",
+        ),
         "extraction_queue": (
             "unlabelled",
             "replays a queued memory.set_from_messages request: the messages its caller sent, "
@@ -268,10 +284,20 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "tombstones a removed document still live, keeping its label columns, then "
             "deletes its versions",
         ),
+        "content_recount": (
+            "no_content",
+            "writes a content shard's term counts and clears its recount marks, no labelled table",
+        ),
         "knowledge_source_governance": (
             "carries",
             "retires documents past retention and retags copies in versions that keep their "
             "label columns",
+        ),
+        "decision_mining": (
+            "union",
+            "mines decisions from a source's documents, each labelled with the label derived "
+            "from its document's served row and the decisions its placement read "
+            "(labels.derive_label); a mirrored source is never mined",
         ),
         "decision_cascade": (
             "carries",
@@ -353,7 +379,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "writes a source's items again from their stored rows, each keeping its row's "
             "label columns",
         ),
-        "link_target_check": ("no_content", _GRAPH),
+        "link_target_check": (
+            "union",
+            "a check row carries its link row's removals; reserved namespaces, shadows "
+            "included, are never visited",
+        ),
         "knowledge_source_probes": ("no_content", "probes failed sources and stores their state"),
     }
 )
@@ -381,6 +411,15 @@ DERIVATION_LEGS: Final[tuple[DerivationLeg, ...]] = (
         "skips_mirror_documents",
         "a decision mined from a mirrored document would be served to every reader of its "
         "namespace, past the document's own access list, so no mirror's document is mined",
+    ),
+    DerivationLeg(
+        "decision_mining",
+        "server.knowledge.app.decision_mining",
+        "_mine_one",
+        "labels",
+        "mines one document through `decision_extract.extract_document`, which labels each "
+        "decision it writes from the document's served row and the decisions its placement "
+        "showed the model (`labels.derive_label`)",
     ),
     DerivationLeg(
         "copy_rule_runs",
@@ -425,5 +464,13 @@ DERIVATION_LEGS: Final[tuple[DerivationLeg, ...]] = (
         "run_distillation",
         "skips_shadow",
         "distils reflections from session digests whose every source is a plain row",
+    ),
+    DerivationLeg(
+        "link_target_check",
+        "server.knowledge.app.link_checks",
+        "_new_links",
+        "carries",
+        "a check row copies its one link row's removals through labels.removals_of, with "
+        "label set 0",
     ),
 )

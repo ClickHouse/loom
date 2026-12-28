@@ -374,7 +374,6 @@ server/memory/app/observe.py::_OUTPUT_LIMIT
 server/memory/app/ops.py::_EDGE_EVIDENCE_ITEM_LIMIT
 server/memory/app/procedure_evolve.py::MAX_AGENTS_TRACKED
 server/memory/app/procedure_evolve.py::MAX_REJECTED_KEPT
-server/memory/app/procedure_evolve.py::MAX_REVISIONS_KEPT
 server/memory/app/runs_manifest.py::_MAX_FILES
 server/memory/app/search/query_spelling.py::_BACKOFF_AFTER
 server/memory/app/search/query_spelling.py::_CACHE_HIT_GRACE_S
@@ -400,10 +399,7 @@ server/memory/domain/okf_bundle.py::MAX_DESCRIPTION
 server/memory/domain/okf_bundle.py::MAX_LINKS_PER_CONCEPT
 server/memory/domain/passage_trim.py::_DEFAULT_BUDGET_TOKENS
 server/memory/domain/procedure_graph.py::MAX_ATTR
-server/memory/domain/procedure_graph.py::MAX_EDGES
-server/memory/domain/procedure_graph.py::MAX_NODES
 server/memory/domain/procedure_graph.py::MAX_PATH
-server/memory/domain/procedure_graph.py::MAX_RUNS_KEPT
 server/memory/domain/procedure_graph.py::SPRT_MAX_RUNS
 server/memory/domain/query_spelling.py::MAX_CANDIDATES
 server/memory/domain/query_spelling.py::MIN_ROWS

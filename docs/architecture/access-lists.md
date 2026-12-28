@@ -211,12 +211,13 @@ in the check search makes before it reads a hit's text and the one a listing mak
 it sends a page, so a source that turns the switch off during a request hides the copy
 there too. No count moves with a copy it leaves out: a hidden copy is not counted
 `acl_stale`, and an access set whose copies it hides does not admit the reader to a
-catalogue card's counts (`ReadPlan.admits`). A read by address (`knowledge.get` and every read that names its
-document) asks only the read check, so a reader who holds the link still opens the
-document. A source profile's dry run (`knowledge.source.update` with `dry_run`) draws
-copies its caller did not name, so it keeps a mirrored copy of its sample under the same
-filter, once, at the check that admits the copy: the proof it retains renews the read
-check before the answer is sent, not this filter.
+catalogue card's counts or to a search's facet counts, whose access-list bound counts
+only the sets that admit the reader (`ReadPlan.admits`). A read by address
+(`knowledge.get` and every read that names its document) asks only the read check, so a
+reader who holds the link still opens the document. A source profile's dry run
+(`knowledge.source.update` with `dry_run`) takes its sample of a mirrored source from the
+listing's selection, which applies this filter where it admits each copy: the proof the
+dry run retains renews the read check before the answer is sent, not this filter.
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
@@ -241,8 +242,9 @@ checks is one it draws: the other end of a link, the item that asserts a link or
 a search hit that `expand.links` reads and a candidate of `not_linked`. It keeps such a
 copy under the same filter, once, at the check that admits the copy
 (`item_links_read.visible`), after the read check and before any source is asked about the
-copy, so no `recheck_unavailable` is counted for a copy it leaves out. That check is the
-one behind `knowledge.get` with `links`, the links a derived rule computes, a search's
+copy, so no `recheck_unavailable` is counted for a copy it leaves out. The candidate bound
+of `not_linked` counts the copies that check keeps. That check is the one behind
+`knowledge.get` with `links`, the links a derived rule computes, a search's
 `expand.links`, `linked_to` and `not_linked`, a tracker read's edges, the code plane's
 closure, the bisect's read of an issue's causes, an entity suggestion's example, the dry
 run of an entity decision and a link audit's sample. A link whose asserter or other end
@@ -253,6 +255,12 @@ other item's node, and the copy's own node reads it only where the read's `direc
 covers the copy's end and the link names the copy by its address or by an alias the copy
 asserts. The proof an answer retains renews the read check before the answer is sent, not
 this filter.
+
+A mirror's discovery statements keep the candidates whose coarse access keys meet the
+reader's (`ReadPlan.discovery_keys`, the bucket keys included). A semantic leg with no
+filter reads them as key ranges of the mirror's coded copy, one for each access set whose
+keys meet the reader's ([access mirrors](vector-index-methods.md#access-mirrors)). Both
+only prune: the read check of each candidate decides.
 
 A report names the address of the copy it is about. `knowledge.reports.list` and
 `knowledge.reports.get` show that address to a caller whom the copy's list admits now,
@@ -283,15 +291,97 @@ read scope, from the op's class, the field, the client's build and the automatic
 and binds the answer for the request (`server/core/per_item_scope.py`); every read takes
 it from there and never reads the field. A mirrored copy follows the answer's items in
 the read plan (`source_access.prepare`), on every document read and in the knowledge
-section and the memory stack of `context.pack`. The resolved `rows` say which
-rows carrying per-item entries a read serves; no stored row carries any yet, so none is
-left out.
+section and the memory stack of `context.pack`. So does the check of a row's per-item
+entries ([labels](labels.md#per-item-entries)), with one exception: under `none` items
+it admits no item, so the call serves no row that carries one, but a call whose rows are
+`own` and items `none` checks the items as a call that serves them, and reads each set
+the check admits on the caller's own rows alone (`LabelScope.own_only`). It checks only
+the sets that hold a row the caller wrote, so a call whose caller wrote none checks no
+item. A collection limit leaves out more of them ([collection limits](#collection-limits)).
+The resolved `rows` bound every label scope render of the request
+(`per_item_scope.rows_served`): under `admitted` a read serves each row the check admits,
+under `own` only those the caller wrote, and under `none` none, where the loader checks
+no item. So an earlier release's client, whose keyed read resolves to every item and its
+own rows, is served no row another writer labelled with an item. Under `own`, a read of a
+table that names its writer binds the caller's writer to that column: the reads of
+`memory.get`, `memory.bulk_get`, `memory.list`, `memory.keys`, `memory.for_file`,
+`memory.proposals` (its counts, listing and previews) and the pinned and recent sections
+of the memory stack name it. The ranked legs of
+`memory.search`, which read embeddings and chunks that name no writer, let in a document
+whose memory row of such a set the caller wrote, by the row's key
+(`label_scope.OWN_ACTOR_KEYS`): a chunk in either spelling of an anonymous user or
+session, and a key's point-write chunk by its agent, user and key alone. A read whose
+statement names neither serves none of the caller's own labelled rows: a read by key and
+a search at another time are among them, and their vector leg lets none in either
+([past-time reads](../features/memory/past-time-reads.md)). The profile reads its
+sections under a scope bound for its statement that serves every row the check admits
+with no collection limit, and a snapshot reads its memories under one that admits every
+item too; each then serves them as the call's `rows` and limits say and counts the rest.
+So does `memory.list` under `own` or `false` (`server/memory/app/rows_left_out.py`): it
+reads its count, or at another time its page, under `per_item_scope.checking_rows`. Such
+a scope checks the items of every set it reads as a call that serves them, marks no
+mirror read where the call serves no document, and notes none of its sets that carry
+items on the run's read record; the read notes each row it serves with its own set, so a
+write after it draws on no item of a set whose rows the call did not serve. Today's list
+counts its total again under that scope, its filters with it, and counts the rows that
+total holds beyond its own. A list at another time leaves out, of the rows it reads,
+those its rows do not serve, so it lists the caller's own under `own`, counts those of
+the keys its page covers, and counts no gap of a key it leaves out in its coverage. The
+list counts the rows it leaves out, where the profile and a snapshot count the documents
+of theirs. A list of a namespace whose label scope under that scope reads no set that
+carries items counts nothing and answers no entry, and a count that fails names no
+number while the list still answers. Under `false`, `memory.list`, `memory.bulk_get`,
+`memory.keys` and `memory.export_evidence` serve no row that carries items, the caller's
+own included. A person's export (`erasure.export`) reads no shadow for a `user_id` scope,
+and for a `speaker` scope serves the per-item rows of `derived_rows`, `decisions` and
+`added_rows` only when its `rows` are `admitted`.
 
-The document search of `knowledge.search`, `search.query` and `context.pack`, and the
-knowledge passages of the pack's memory stack, count what the call leaves out, and the
-answer carries one `applied` entry, `{field: "include_per_item", requested, served,
-reason: "left_out", left_out}`. `served` is `{items, rows}`, the answer's items (`none`,
-`admitted`) and rows (`none`, `own`, `admitted`). `left_out` counts the left-out copies
+A request that serves the caller's own rows of the items its check admits, the keyed read
+of an earlier release's client, leaves out the other writers' rows of those sets, and
+each read that takes its scope counts their items (`LabelScope.left_out`,
+`namespace_labels._note_taken`). Each item counts once, under the key a left-out document
+is counted by (`per_item_scope.left_out_key`), so a document counts once whether its copy
+or a memory that carries it was left out. The count follows the sets, never the rows a
+read finds, so the answer is the same whether or not a row matched. Under `none` items the
+check admits no item, so a call at `false`, or a recall read that does not send the
+field, reads no set that carries one and counts none of its rows; the loader checks no
+item there, so no bound or failure of the check marks its count incomplete. A call at
+`"own"`, or a bulk read that does not send the field, checks the sets that hold its
+caller's rows and reads them on those rows alone, and its label scope counts none of the
+other writers' rows of them. A profile render, a snapshot and `memory.list` check the
+items of the rows they read apart (above and below).
+Under `admitted` items, a set the loader refuses unchecked (past `SHADOW_IDS_BOUND_MAX` in
+its shadow, past the request's `LABEL_ITEM_ROWS_LOADED_MAX` item rows, or in a shadow whose
+sets one read could not load whole), a failed check and a failed read of a set's items
+leave rows out that no count holds, so the answer names no count.
+
+A label scope counts toward the answer of a read that counts the rows it leaves out,
+`memory.list` and `context.pack` (`per_item_scope.counting_rows`), and of any other read
+of the call that counts, such as a search's document count, which then holds the memories
+its memory legs left out. The first two answer the entry with `left_out: null` when the
+scope's load left rows out unchecked, even where it counted none. A read that counts
+nothing, such as `knowledge.get`, answers no entry for what its label scope leaves out.
+
+A content op that serves a mirrored copy makes a per-item read of it, whatever the call
+sent and whichever client made it: the request's record takes the copy as an item read,
+so a write the reader makes after it is kept or labelled for that copy ([per-item
+reads](labels.md#per-item-reads-and-attribution)). A search hit and a knowledge passage of
+a pack or a stack name the copy by its original's namespace and address and are recorded
+by the mirror row that stores it; `knowledge.get`, `knowledge.outline` and
+`knowledge.synthesize` record the copy they read. A search records each copy it ranked
+for its page, before the page is cut, so the record holds every copy the answer serves
+and may hold one it leaves out. So an SDK's automatic read at `true`, or a previous
+release's read, records each copy it is served; a read under `"own"` or `false` serves no
+copy and records none. `GET /v1/knowledge.download` is not an op and records no read, a
+copy's or a namespace's: a write after a download is not attributed to the copy it served.
+
+The document search of `knowledge.search`, `search.query` and `context.pack`, the
+knowledge passages of the pack's memory stack and the profile render count what the call
+leaves out, and the answer carries one `applied` entry, `{field: "include_per_item",
+requested, served, reason: "left_out", left_out}`. `served` is `{items, rows}`, the
+answer's items (`none`, `admitted`) and rows (`none`, `own`, `admitted`), with
+`own_sections` when the call served profile sections the caller wrote whose labels carry
+items. `left_out` counts the left-out copies
 a search that served them would gather before the page is cut
 (`source_search.count_left_out`): on each leg, the first ones its statement ranks that
 the caller's per-item check admits and search would show, as many as a served leg takes,
@@ -335,17 +425,60 @@ Two request headers change how a call resolves:
 
 - `X-Loom-Read: automatic` marks a read a client makes on its own, as a plugin hook or
   an SDK recall callback does. A marked call that sends `true` takes the `recall`
-  collection limit and counts, as a `recall` call does.
-- `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
-  above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
-  serves these defaults. Over HTTP, a call that names no such build (an absent or
-  malformed header, a client the map does not name, an earlier version) and sends no
-  `include_per_item` on one of the reads an earlier release's stores and hooks make on
-  their own (`client_build.EARLIER_AUTOMATIC_READS`: `memory.get`, `memory.search`,
+  collection limit and counts, as a `recall` call does. The SDKs send it from
+  `automatic_read` (`automaticRead` in TypeScript and Java), with `include_per_item` set
+  to the client's `automatic_per_item`, `"own"` by default. The recall callbacks and
+  knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy, CrewAI, AutoGen, AG2,
+  Microsoft Agent Framework, Google ADK and Pipecat adapters read through it ([the
+  list](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)),
+  which `tests/unit/test_sdk_automatic_reads.py` checks in their sources. So does every
+  read a framework store, session or chat memory makes of its own rows, which
+  `tests/unit/test_store_own_scope_reads.py` checks in the sources and
+  `tests/integration/test_framework_stores_per_item.py` over HTTP. Under `"own"` those
+  reads serve each row that carries per-item content which the token's writer kept or
+  labelled and the check admits, and leave out every other one; under `false` they leave
+  out every such row; under `true` they serve each one the check admits.
+  `tests/integration/test_sdk_per_item_recall.py` checks the memory recalls the same
+  way. A store warns of a save the answer kept where its reads leave it out: under
+  `false`, which serves no kept row, every one, and under `"own"` and `true` one in
+  another namespace, or, for a store whose reads keep to one user, one under another
+  user. A `memory.get`, `memory.list` or `memory.bulk_get` takes the token's own kept
+  rows under any user (below). The Haystack store's get of a document by its URI is the
+  one read of a store's own rows that sends neither the header nor `include_per_item`:
+  `knowledge.get` is an op with a contract, so the SDKs raise when a server a release
+  behind names its `include_per_item` in `ignored_args`. Sent with neither, a
+  `knowledge.get` serves every row the caller's per-item check admits, its own kept rows
+  among them, so that store warns as under `true` whatever its setting.
+- `X-Loom-SDK: <client>/<version>` names a first-party client's build: the Python,
+  TypeScript, Go, Ruby, Rust, Java and .NET SDKs (`loom-py`, `loom-ts`, `loom-go`,
+  `loom-ruby`, `loom-rust`, `loom-java`, `loom-dotnet`), the Claude Code and Codex
+  plugins and the code hook package (`loom-claude-code-plugin`, `loom-codex-plugin`,
+  `loom-code-hook`), the Hermes provider (`loom-hermes`), the n8n nodes (`loom-n8n`),
+  the dashboard (`loom-dashboard`) and the server package's `loom` command (`loom-cli`),
+  the last two with the server's version. A build at or above its client's entry in
+  `client_build.PER_ITEM_RELEASE` is of the release that serves these defaults. Over
+  HTTP, a call that names no such build (an absent or malformed header, a client the map
+  does not name, an earlier version) and sends no `include_per_item` on one of the reads
+  an earlier release's stores and hooks make on their own that can serve a labelled row
+  (`client_build.EARLIER_AUTOMATIC_READS`: `memory.get`, `memory.search`,
   `memory.proposals`, `memory.user_corrections.list`, `session.brief_list`,
   `knowledge.search`, `knowledge.list`, `knowledge.get`, `conversation.get`,
   `conversation.threads`) is served every item its check admits and only its own rows,
-  and counts what that left out.
+  and counts what that left out. The list also holds the code reads that carry lessons
+  (`code.search`, `code.symbol`, `code.outline`, `code.read`, `code.grep`,
+  `code.callers`, `code.callees`, `code.enclosing`, `code.edit_context`, `code.impact`),
+  `namespace.validate` and the reads that serve a tracker record
+  (`tracker.duplicate_check`, `code.bisect_candidates`). These read their labelled rows
+  on no table that names its writer and count nothing, so such a call is served none of
+  those rows, its own included, and no `include_per_item` entry
+  (`tests/unit/test_per_item_census.py`). Over HTTP, a `memory.get`, `memory.list` or
+  `memory.bulk_get` that names no such build and sends no `include_per_item`, as an
+  earlier release's stores read (`client_build.EARLIER_STORE_READS`), takes the token's
+  own kept rows under any user as an automatic read at `"own"` does (below), unless a
+  dashboard session sends it: no store reads through one. No other op takes them that
+  way, the reads built on those three (`procedure.list`, a procedure's value) included.
+  The same read that sends `"own"` is served as this release's clients send it: it takes
+  those rows only when it is marked automatic.
 
 An MCP tool call reads neither header: a model chose to make it, so it is never
 automatic and never an earlier client's read.
@@ -354,13 +487,116 @@ Each entry is the first version of its client past every release tag: the next m
 above the highest version any tag gives it (`tests/fixtures/previous_release.json`,
 written by hand with `make previous-release`). The Go, Ruby and Rust SDKs keep their
 version across server releases and carry their entry in the tree. The Python and
-TypeScript SDKs carry the server's version, which only the release pull request sets, so
-`scripts/release/prepare.py` refuses a release below their entry, in its `bump` and in
-the tag run's `check`; until that release a build from `main` names the release already
-out and is served as an earlier client, which serves less.
+TypeScript SDKs, the dashboard and the `loom` command carry the server's version, which
+only the release pull request sets, so `scripts/release/prepare.py` refuses a release
+below their entry, in its `bump` and in the tag run's `check`; until that release a build
+from `main` names the release already out and is served as an earlier client, which
+serves less. A client whose released builds sent no header (the plugins, the code hook
+package, the Java and .NET SDKs, the Hermes provider and the n8n nodes) takes the version
+at which it first sends one. `tests/unit/test_client_build_headers.py` fails on a client
+directory that neither names its build nor says how its requests reach the server.
+
+A profile render (`profile.render`, the profile section of `context.pack`, the profile
+layer of `memory.stack`, and so of the pack's memory stack, and the profile the MCP
+session primer inlines) reads every section the caller's per-item check admits, serves a
+section whose label carries items as the answer's rows say (under `"own"` only one the
+caller wrote, under `none` none, and under a limit that refuses the caller none another
+writer wrote whose set carries a refused document) and counts the sections it leaves out
+in the same entry by the documents their label sets carry, under a limit only those it
+refuses (`profile._left_out_keys`), each once however many sections, memories or copies
+of the request carry it; a failed read of the sets' items names no count. Under a scope
+that serves no document and counts (`"own"`, `none`), a check under that scope would admit
+no item, or under `"own"` only those of the caller's own rows, so the render would not
+read the sections it counts. When the namespace's shadow holds a label set that carries items, the render first
+reads the label sets the namespace's profile sections carry, and checks the items of those
+sets alone under a scope bound for that (`PerItemScope.checks_rows`); when they carry more
+sets than one shadow's term binds (`SHADOW_IDS_BOUND_MAX`), it checks every set, as any
+read does. That scope serves no copy, so the answer is not marked `mirrored: true` ([session
+rule](../features/integrations/claude-code.md#per-item-content-in-automatic-reads)), and
+the request's record of its reads takes the sets of the sections the render served, not
+every set the check admits. A `namespace.snapshot` under `"own"` or `false` checks the
+items of every row it reads under such a scope too, and is not marked either. The entry's
+`served` names the caller's own such sections it served (`own_sections`). A `memory.stack`
+answer carries no `applied`, so a direct call that sends `false` or `"own"` leaves such
+sections out without a count.
+
+The profile the MCP session primer inlines is a read the server makes on its own, in every
+surface that serves the primer (`initialize` and `server/discover` instructions, the
+`loom` prompt, `loom://primer` and `loom_activate`). Its render binds its own scope
+(`per_item_scope.primer_scope`): a `recall` read under the connection's
+`?include_per_item=` (`per_item_scope.connection`), or under `"own"` when the URL names
+none. So `true` takes the `recall_per_item` limit, and the documents of the sections the
+scope left out are counted in one line that ends the profile, which points at
+`profile.render`. A tool call on the connection reads its own field.
+
+An `assistant.ask` answer's tool calls are requests of their own on the in-process MCP
+connection of the assistant toolset. Each call of an op that takes `include_per_item`
+carries the value the answer's scope was resolved from, whatever the model sent, as the
+answer's other forced arguments do (`Tools.forced`), and so does the body of each read
+the answer makes for itself, such as its catalogue.
+
+A write kept for its person is filed under the person's user, so an erasure of that user
+reaches it, and a framework store reads under the user it names, or under none. So an
+automatic `memory.get`, `memory.bulk_get` or `memory.list` at `"own"` or `true` by a
+caller that reads as a person (`run_reads.person_read_as`) also serves the rows of the
+namespace's derived shadow its writer actor wrote whose label holds that person's kept
+entry, whatever user it names (`per_item_scope.OwnKept`, `sql.user_sql`). So does one of
+those reads that an earlier release's client sends over HTTP with no `include_per_item`
+and no build at or above its client's entry, as that release's stores read, which mark
+none: they read their kept saves back as this release's do. A kept row's label carries the
+items it was drawn from, so only a read that serves the caller's own per-item rows can
+serve one: at `"own"` each set the check admits is read on the caller's own rows alone
+(`LabelScope.own_only`), which the kept term's writer is, and a read at `false` takes no
+such term. The term is added only where a label set the caller reads of that shadow holds
+the entry, or the shadow is capped (`sql.own_kept_read`,
+`LabelScope.kept_person_entries`), so a read with no kept row to find reads what it read
+before. A set whose items' lists admit the caller but a collection limit refuses it, such
+as `recall_per_item: off` on an automatic read, is read on the caller's own rows alone,
+and its kept rows are the caller's own, so they are read back too. Where it is added, the
+read reads every row its agent holds in that shadow, of every user: the term matches a row
+by its label, not by a sort key column, so its cost grows with the agent's shadow rather
+than with the caller's kept rows. That bounds it: the shadow holds only labelled rows, and
+the namespace's own rows are still read by the sort key under the user the read names, as
+the term's condition on the shadow is false for them. Each store's read at `"own"`, the
+default, by a person whose writes kept a row there pays it. A key held both by the user it
+names and in a kept row answers once, with that user's row: `memory.get` looks the kept
+row up only after its reads of the user's row under the agent and under any agent miss,
+and `memory.list` picks one row of each key under an agent and session and counts the keys
+(`one_per_key`, `KEYS_COUNTED`). A `memory.delete` of a key by such a token, automatic or
+not, also removes the caller's own kept row of the key under the same agent and session,
+after both rows pass the lock, ownership and protection checks, so a store deletes what it
+reads back. A delete Loom makes in process, such as the forget step of
+`memory.set_from_messages`, reaches no kept row. That get and that delete look the kept
+row up alone (`get_by_key`'s `own_kept_only`), so a row of the user they name never hides
+it. The term adds only rows the caller wrote, filed under its own person, inside the label
+scope and the token's read scope, so it crosses no tenant or user boundary, and it stores
+nothing: a build without it reads and deletes such a row only under the person's user. A
+store at `"own"` or `true` against such a build neither reads such a save back under
+another user nor warns of it. During a rolling upgrade, a store's delete that such a build
+serves leaves the kept row, so the store reads the row back from a replica that runs the
+term until it deletes the key again.
+
+A `memory.get`, `memory.list` or `memory.bulk_get`, of the present or of another time,
+that serves a row of a derived shadow written by another principal, whose label set
+carries items or whose label holds a person's kept entry, marks its answer `mirrored` as
+a read of a mirror does (`label_scope.foreign_per_item`, `per_item_marks.served`,
+`past_time.served_answers`), so a client's session protection stops its automatic
+capture; where no request holds the mark, those rows are left out. Only a read that
+serves every row the check admits (`Rows.ADMITTED`, such as one at `true`) serves such a
+row: one at `"own"` serves the caller's own per-item rows alone and one at `false` none,
+so neither is marked by this rule. A read at `true` that checks a row's per-item entries
+against the mirrors that hold its items is marked by that check, whoever wrote the row;
+this rule ties the mark to the row served, and marks nothing for a principal's own kept
+or labelled rows. A read that serves the caller's own per-item rows alone, at `"own"` or
+as an earlier client's read that serves items and only its own rows, checks the items of
+the label sets holding them without marking its answer (`PerItemScope.checks_rows`); a
+mirrored copy it serves marks it as any read of a mirror does. Each entry of those reads
+carries its row's `label`, as `memory.get` answers it
+([labelled outputs](labels.md#labelled-outputs)).
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
-resources and prompts, a worker), a read serves no per-item content and counts nothing.
+resources and prompts apart from the profile they inline, a worker), a read serves no
+per-item content and counts nothing.
 `GET /v1/knowledge.download` binds the `read` class beside its read scope, from the same
 caller facts the op endpoint resolves, so a mirrored copy is downloaded under its list,
 as `knowledge.get` reads it.
@@ -372,6 +608,125 @@ token minted from another does not inherit it. The claim says how a token was mi
 which program holds it: a program given such a token, or a person's password to mint one,
 reads as that person's dashboard. A token without it, from a CLI login, a service account,
 an agent, a delegation or an earlier server, is no dashboard session.
+
+### The census
+
+`server/operations/per_item_census.py` classifies every surface beside the ops under the
+same rules. A bulk or export read serves no item unless asked, and of the rows that carry
+one at most the caller's own; any other read serves what the caller's per-item check
+admits; a surface whose readers Loom cannot check one by one serves no row that carries a
+per-item item:
+
+- The SQL views: each `sql_v1_*` view either emits memory rows, versions, conversation
+  turns or memory keys, and every row policy of it leaves out the mirrors and the derived
+  shadows (`naming.not_reserved_sql()`), or carries none of them (`sql_v1_runs`,
+  `sql_v1_usage_daily`).
+- The commands that publish what they read: `loom export` and the Repairs page's snapshot
+  download, whose reads are bulk reads sent `include_per_item: false`, and
+  `loom pr decisions` and the plugins' `loom-pr-decisions` and `loom-instructions`, which
+  read rendered blocks. Any other op of the census such a command's source posts says why
+  none of its rows reaches what the command publishes (`Command.unpublished`): the
+  export's namespace listing gives the bundle only the namespaces' names. The plugins'
+  `loom-brief`, `loom-memories-waiting` and `loom-runs` publish nothing: each shows what
+  it reads only to the person who runs it (`CALLER_COMMANDS`).
+- The operator commands: `loom entity-export` writes the entity graph, which takes nothing
+  from a row a label set names (`graph_holders.derives_graph`).
+- The webhooks: a change in a derived shadow raises no memory event, and the task inbox
+  webhook sends no labelled line.
+- The recall reads the server makes on its own: the profile the MCP primer inlines binds a
+  recall read's scope (`per_item_scope.primer_scope`), the caller's own sections unless
+  the connection sends `include_per_item=false`.
+
+`tests/unit/test_census_classes.py` fails on a content op without a class
+(`per_item_census.complete()`). `tests/unit/test_publication_commands.py` fails on a
+command of the scanned sources that names an op of the census and is in neither table,
+and on a publication command's read that is neither a bulk read sent `false` nor a
+rendered block and gives no reason. `tests/unit/test_per_item_census.py` fails on a view
+left unclassified or a row policy of a view that emits rows without the predicate, a
+surface beside the ops that names no function keeping its rule, and a read earlier clients
+make on their own that can serve a labelled row and is not in `EARLIER_AUTOMATIC_READS`.
+The earlier clients' reads are `reads` in `tests/fixtures/previous_release.json`: the ops
+the newest release tag's sources name, directly or through an SDK method that posts one
+(the TypeScript agent's `recall` posts `memory.search`), and those any build of the
+coding-agent plugin below its entry named, since the plugins install from the default
+branch rather than from a tag. A new plugin entry fails the test until
+`make previous-release` reads the builds below it. The reads that serve no such row as
+those clients call them, such as `collection.list`, `task.counts` or a count-only
+`conflicts.list`, say why in `EARLIER_READS_WITHOUT_ROWS`.
+`tests/unit/test_per_item_scope.py` fails on a primer profile that binds another scope
+than a recall read's.
+
+### Collection limits
+
+A call that sends `true` takes a clamp: the `recall_per_item` limit on a `recall` op or
+an automatic read, and the `bulk_per_item` limit on a `bulk` op, both on an automatic
+`bulk` read. A dashboard session and a person's export take none. Each collection sets
+its own in its directory row (`loom.namespaces`, under the Postgres authority its head),
+and '' reads the deployment's `knowledge_recall_per_item_default` or
+`knowledge_bulk_per_item_default` (`per_item_limits.limits_for`). `any` admits every
+caller, `people` a caller with a person behind its credential (`person_behind`: a
+sign-in, a token that reads as its creator, even one an agent holds, or a root token that
+is no service account and acts for nobody else), and `off` none; a value the build does
+not know reads as `off` (`per_item_scope.served_limit`). A `read` op called without the
+automatic mark, such as an agent's own `knowledge.search`, takes neither limit. No `bulk`
+op plans mirrored sources, so `bulk_per_item` binds only the rows that carry per-item
+entries a bulk read serves, which only a bulk call that sends `true` serves.
+
+The read plan applies the clamp after it maps the sources (`source_access._clamp`): each
+source whose registering collection sets a limit that refuses the caller is served to no
+one, and a stale one is dropped. A read that counts what it leaves out (`counts_left_out`)
+binds those sources to `left_out_sources` and notes the limit
+(`per_item_scope.note_clamped`), and its entry then answers `reason: "clamped"` with the
+limit in `setting`, the recall limit first. Any other read, such as `memory.stack` or a
+repository's document search, drops them and notes nothing, so it counts nothing and
+answers no entry whether or not a limit refused a collection. It is decided by the sources
+the plan binds, never by a copy, so the answer is the same whether or not a copy matched;
+the count of the left-out sources is the same count as above, of copies the caller's own
+check admits. The limits are read once a request, from a replica that has every change
+of the row, and every plan of the request takes that read (`per_item_scope.limits_read`);
+nothing keeps it past the request, so a narrowed limit binds from the next one. A failed
+read serves no copy, notes `mirror_unread` and names no count. The memory stack of
+`context.pack` counts the left-out copies of a plan it serves from, as the document search
+does. A failed count answers `left_out: null` and fails only a plan that serves no copy:
+a plan that serves the admitted collections' copies keeps serving them, each checked by
+the served pass's own reads, which fail closed.
+
+A row whose label carries per-item entries takes the clamp through the check of its items
+([labels](labels.md#per-item-entries)): `item_check.check` checks the items' lists through
+a plan that takes no limit (`source_access.prepare` with `clamps=False`), then answers
+apart each admitted item whose collection sets a limit that refuses the caller
+(`source_access.refused_collections`). A row that carries such an item is left out of the
+read unless the caller wrote it: its set is read on the reader's own rows alone
+(`LabelScope.own_only`), on the reads whose statement names the memory table's writer
+column: `memory.get`, `memory.bulk_get`, `memory.list` of the present in either order
+with its count, `memory.keys`, `memory.for_file`, `memory.proposals` with its counts,
+and the pinned and recent sections of the memory stack (`memory.stack`, and
+`context.pack`'s stack). The reads among them that serve rows select each row's label
+columns, so the run's record holds the set of each row they serve
+([recording the labelled rows a run read](labels.md#recording-the-labelled-rows-a-run-read)),
+and a write drawn from them carries those rows' items. A search leg reads embeddings or
+chunks, which name no writer, so it serves no such row, the caller's own neither. The
+profile render and `namespace.snapshot` load their label scope with no limit, read every
+writer's rows of such a set and leave out another writer's themselves, by the sets whose
+items the limit refuses (`profile._refused_sets`, `snapshot_rows.read_namespace`).
+
+Each read that takes a scope holding such a set counts what the limit took out of it
+(`namespace_labels._note_taken`): the items of those sets that the limit refuses
+(`LabelScope.left_out`), each of which the caller's own check admits, under the key a
+left-out document is counted by (`per_item_scope.left_out_key`), so an item counts once
+whether its rows or its copies were left out, and it names the limits that refuse them
+(`LabelScope.clamped`, `note_clamped`). The profile render counts the refused documents
+of the sections it leaves out and a snapshot those of the sets it reads, under the same
+key; each names the limit the same way. The answer of `memory.list`,
+`context.pack`, `profile.render` and `namespace.snapshot`, which count what they leave
+out, then carries `reason: "clamped"` with the limit in `setting`, and so does the answer
+of a call whose other read counts, such as a search's; a call whose reads count nothing,
+such as `knowledge.get`, answers no entry. It is decided by the sets the scope reads,
+never by the rows a read finds, so the answer is the same whether or not a row matched,
+and the count holds such an item even when the caller's own rows of it were served. A
+scope that holds no such set counts nothing. A failed read of the limits admits no item
+and marks the answer the server's, as an unverified item check does; it, and a failed read
+of a set's items, name no count.
 
 ## The fleet gate
 
@@ -426,6 +781,18 @@ names it in `ignored_args` and answers no `include_per_item` entry. No row carri
 per-item entries yet, so a mixed fleet serves no more per-item content than either build.
 From the deploy on, neither the knowledge section nor the memory stack of `context.pack`
 serves a mirrored passage to a call that does not send `include_per_item: true`.
+
+A previous build reads no collection limit, so it serves per-item content to a clamped
+call as `any` would. A collection's limit changes only once every live process runs
+`per_item_scope.LIMITS_MIGRATION` (503 `OVERLOADED`, `reason: rollout_incomplete`, retry
+after 30 s), and a deployment default narrower than `any` is refused at save until then
+(409 `fleet_not_ready`, `setting_gates.FLEET_GATED`). A previous build names either limit
+in `ignored_args` of `collection.settings_set`, which the SDKs and the dashboard report as
+not applied; a call that sends only the limits sends no setting it knows, so it refuses
+the call with a 422 and stores nothing. A rollback leaves the columns, which the
+previous build neither reads nor enforces; its writes of a collection's row keep them,
+since each rewrites the whole row it read, so the stored limits bind again once the
+current build serves, with no step for an administrator.
 
 Search and listing hide `org` and `link` copies from the deploy on, without waiting for
 the gate, since the class of a list stored without one is derived on read; a previous
@@ -513,6 +880,10 @@ stored as sent: an upload is kept out only where an erasure removed the same doc
 the namespace whole, read from the namespace's entries under the document's namespace
 address, as the exclusion list names it. Removing the source, or erasing the namespace,
 removes its copies.
+
+A mirror's access sets hold each access key as its hash, the set id of that key alone, so
+a set row names no one and a user erasure has nothing to take from it; a namespace
+erasure deletes the mirror's sets (`vector_access_sets.delete`).
 
 ## What a namespace admin is shown
 

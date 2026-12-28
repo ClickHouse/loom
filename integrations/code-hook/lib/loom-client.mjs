@@ -24,6 +24,8 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { automaticPerItemSetting, automaticRead, opOfUrl } from "./automatic-reads.mjs";
+
 // --- bounds -------------------------------------------------------------------
 // The request bound comes from the round trip SessionStart measured against
 // this server (5× rtt, clamped to 3,000–8,000 ms; lib/hook-bounds.mjs), so a
@@ -40,10 +42,12 @@ import { readStdinText } from "./hook-stdin.mjs";
 import { escaped, hostAnswer } from "./host-text.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, parseToolset } from "./mcp-endpoint.mjs";
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
+import { pluginBuild } from "./server-version.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
-import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
+import { armSendGate, holdProtected, sendBlocked } from "./off-record-gate.mjs";
+import { armProtection, envProtected, envRootName, keepFlag } from "./session-protection.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
 import { typedText } from "./session-switches.mjs";
@@ -1220,6 +1224,33 @@ const _hookScript = new AsyncLocalStorage();
 // Set in asHookScript: the requests serve no hook call.
 const _noCall = new AsyncLocalStorage();
 const hookCall = () => (_noCall.getStore() ? NO_CALL : _hookCall);
+// Set by the MCP headers helper, which the host runs for the agent's connection.
+let _hostRun = false;
+// Set by a bin/ script a hook starts for its session (SessionStart's offer refresh).
+let _hookRun = false;
+// Whether this process serves a session's hooks, whose sends the session rule
+// holds: a process started from hooks/ (a hook, a flusher), one that read a
+// hook's payload, a hook script its host runs in its own process, or a bin/
+// script a hook starts.
+const servesHooks = () =>
+  Boolean(_hookCall.payload || _hookScript.getStore() || _hookRun || Object.keys(_hookEntryHeaders).length);
+// Whether this process's requests are made without the agent choosing them: one
+// that serves a session's hooks, or the MCP headers helper. A script the agent
+// runs from its shell is neither (lib/automatic-reads.mjs).
+const automaticCall = () => _hostRun || servesHooks();
+
+/** Marks the MCP headers helper's requests as the plugin's own. The session rule
+ *  does not hold them: its lookup serves the agent's connection, whose calls go
+ *  on in a flagged session. */
+export function hostRunsThisProcess() {
+  _hostRun = true;
+}
+
+/** Marks the requests of a bin/ script a hook starts for its session as the
+ *  plugin's own, held by the session rule as the hook's are. */
+export function hookRunsThisProcess() {
+  _hookRun = true;
+}
 // Each payload's checkout and line of work, by its session and directory: the
 // checkout (checkoutAt) is looked up when the hook or a request first needs
 // it, and the line on the first request, so a hook that sends nothing runs no
@@ -1347,24 +1378,39 @@ export async function requestJson(
   url,
   { method = "POST", body, token = "", timeoutMs = requestTimeoutMs(), headers = {}, fetchImpl = httpFetch } = {},
 ) {
+  const automatic = automaticCall();
+  const held = servesHooks();
+  // The hook call this request serves, as it starts: a host's process may attribute
+  // another before the answer arrives.
+  const call = hookCall();
+  // A session the session rule flagged since this process armed its gate, here
+  // or in another process of the session, sends only its ledger mark from now on.
+  if (held && envProtected()) holdProtected();
   // A session off the record sends only its ledger mark (lib/off-record-gate.mjs).
   const blocked = sendBlocked(url, body);
   if (blocked) return blocked;
+  // A read made on the client's own asks for per-item content as its setting says.
+  const asked = automatic
+    ? automaticRead(opOfUrl(url), body, automaticPerItemSetting(process.env, loomConfig()).value)
+    : { body, headers: {} };
   // Only past the gate: a blocked request spawns no git for its line.
   const line = hookLineHeaders();
+  const build = pluginBuild();
   try {
     const res = await fetchImpl(url, {
       method,
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
-        ...hookCall().headers,
+        ...(build ? { "x-loom-sdk": build } : {}),
+        ...call.headers,
         ...toolsetHeaders(),
+        ...asked.headers,
         ...hookNameHeaders(_hookScript.getStore()),
         ...line,
         ...headers,
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(asked.body === undefined ? {} : { body: JSON.stringify(asked.body) }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     let parsed = null;
@@ -1373,12 +1419,31 @@ export async function requestJson(
     } catch {
       /* an error body may not be JSON */
     }
+    // An answer that served per-item content flags the session before its caller
+    // reads it: in an automatic process, which holds its sends from then on where it
+    // serves the session's hooks, and in a script the agent runs from a shell that
+    // names the session's root, whose output the transcript keeps. One whose flag
+    // could not be kept is withheld, as an answer whose outcome is unknown: the
+    // server did the work.
+    if (parsed?.mirrored === true && (automatic || envRootName())) {
+      const kept = keepFlag(call.payload);
+      if (held) holdProtected();
+      if (!kept)
+        return { status: 0, body: null, error: "the session rule's flag could not be kept", code: "PROTECTION_UNKEPT" };
+    }
     return { status: res.status, body: parsed };
   } catch (e) {
     // A host whose every address refused fails with an error that has no message: its causes are in `errors`.
     const cause = e?.message || e?.errors?.map((one) => one.message).join(", ");
     return { status: 0, body: null, error: String(cause || e), code: failureCode(e) };
   }
+}
+
+/** The session rule (armProtection in lib/session-protection.mjs) for a hook that
+ *  reads its payload without attributeHook (the launcher of hooks/loom-record.mjs),
+ *  holding this process's sends where a flag could not be kept. */
+export function applySessionRule(payload) {
+  if (armProtection(payload, { hostProcess: _hostProcess })) holdProtected();
 }
 
 /** The op's URL on `serverUrl`, else on the hooks' server. Under Claude Code's
@@ -1953,14 +2018,17 @@ export function parsePayload(raw) {
  *  that this process's requests carry from here on, outside asHookScript,
  *  from a hook payload's `session_id`, `prompt_id` or `turn_id`,
  *  `tool_use_id` and `hook_event_name`, and the line of work of its `cwd`. A
- *  value that would be redacted is not sent. */
+ *  value that would be redacted is not sent. Then applies the session rule
+ *  (armProtection) and arms the send gate. */
 export function attributeHook(payload) {
   const candidate = { ..._hookEntryHeaders, ...promptHeaders(payload) };
   _hookCall = {
     payload,
     headers: Object.fromEntries(Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value)),
   };
+  const unkept = armProtection(payload, { hostProcess: _hostProcess });
   armSendGate(payload);
+  if (unkept) holdProtected();
   // The status check compares Codex's tool hold with the Loom tool calls that
   // ran, and its start hook with the first prompt of a session with no record.
   noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());

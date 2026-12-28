@@ -448,10 +448,26 @@ async def test_oauth_state_is_read_and_written_in_postgres(
         "connection_id": "",
         "connection_issuer": "",
     }
-    postgres.answers["WHERE record_type = 'session_refresh' AND id = $1"] = grant
+    read = "WHERE record_type IN ('session_refresh', 'public_delegation_refresh') AND id = $1"
+    postgres.answers[read] = grant
     got = await store.refresh_grant("rid-1")
     assert got is not None
     assert (got["org"], got["upstream_refresh"], got["generation"]) == ("acme", "idp-token", 2)
+    assert "kind" not in got and "consent_id" not in got
+    # A public client's grant: its own record type, and the consent it reads under.
+    postgres.answers[read] = {
+        **grant,
+        "record_type": "public_delegation_refresh",
+        "upstream_refresh": seal(oauth_store.UPSTREAM_PURPOSE, ""),
+        "verified_email": "",
+        "consent_id": "c-1",
+    }
+    got = await store.refresh_grant("rid-2")
+    assert got is not None and (got["kind"], got["consent_id"]) == ("delegation", "c-1")
+    await store._save_refresh_grant("rid-2", got)
+    sql, args = postgres.sent[-1]
+    assert "VALUES ($1, $2, $3," in sql and args[:2] == ("acme", "public_delegation_refresh")
+    assert args[3 + pg_oauth_store._GRANT_COLUMNS.index("consent_id")] == "c-1"
     await store.owe_revocation("fam-1", "replay")
     sql, args = postgres.sent[-1]
     assert "VALUES ('', 'revocation_owed', $1, $2, $3, (SELECT seq FROM s))" in sql
@@ -593,7 +609,12 @@ async def test_the_copy_pages_read_live_rows_in_key_order() -> None:
     assert "record_type > {rt:String} OR (record_type = {rt:String} AND id > {id:String})" in (
         oauth_page
     )
-    assert ch.params[2]["expiring"] == ["session_refresh", "revocation_owed"]
+    assert ch.params[2]["expiring"] == [
+        "session_refresh",
+        "public_delegation_refresh",
+        "revocation_owed",
+    ]
+    assert "connection_issuer, consent_id FROM" in oauth_page
     drop = _Recorder(strict=False)
     await oauth_store._drop_refresh_partition(drop)
     assert drop.statements == [oauth_store.DROP_REFRESH_PARTITION]
@@ -659,6 +680,7 @@ async def test_the_oauth_state_copy_keeps_clients_and_owed_under_no_org() -> Non
             "verified_email": "",
             "connection_id": "",
             "connection_issuer": "",
+            "consent_id": "",
             **r,
         }
 
@@ -667,15 +689,18 @@ async def test_the_oauth_state_copy_keeps_clients_and_owed_under_no_org() -> Non
         row("revocation_owed", "fam-1", expires_at=2_000_000_000),
         row("session_refresh", "rid-1", namespaces=["docs"], expires_at=2_000_000_000),
         row("session_refresh", "rid-2", subject="bad\x00"),
+        row("public_delegation_refresh", "rid-3", expires_at=2_000_000_000, consent_id="c-1"),
     ]
     conn = _Conn()
-    assert await pg_oauth_store.copy_rows(conn, page) == 3
+    assert await pg_oauth_store.copy_rows(conn, page) == 4
     ((kept,),) = conn.inserted
     assert [(r["org"], r["record_type"], r["id"]) for r in kept] == [
         ("", "client", "loom-a"),
         ("", "revocation_owed", "fam-1"),
         ("acme", "session_refresh", "rid-1"),
+        ("acme", "public_delegation_refresh", "rid-3"),
     ]
+    assert kept[-1]["consent_id"] == "c-1"
     # Sent as JSON, so an array's quotes and backslashes need no escaping of their own.
     assert kept[0]["redirect_uris"] == ['http://x/"cb"', "app:\\cb"]
     assert kept[0]["created_at"] == "2026-01-01T00:00:00+00:00"

@@ -689,6 +689,7 @@ export function RegisterTrackerSourceDialog({
             onTouch={(k) => setTouched((t) => ({ ...t, [k]: true }))}
           />
           <StoreSpecFields
+            org={org}
             read={read}
             onRead={setRead}
             filled={checked?.result.store_spec ?? null}
@@ -1913,12 +1914,14 @@ type EditedSpec = Partial<Record<StoreSpecAdvancedField, string>>;
  *  the person edits is kept as typed in `edited` and sent, an untouched one only as the
  *  tracker keeps it (`keptSpecFields`). */
 function StoreSpecFields({
+  org,
   read,
   onRead,
   filled,
   edited,
   onEdited,
 }: {
+  org: string;
   read: string[];
   onRead: (v: string[]) => void;
   filled: TrackerStoreSpec | null;
@@ -1927,7 +1930,7 @@ function StoreSpecFields({
 }) {
   const whoami = useStore((st) => st.whoami);
   const mine = useStore((st) => st.myNamespaces);
-  const choices = readNamespaceChoices(whoami, mine, read);
+  const choices = readNamespaceChoices(whoami, mine, read, org);
   const [advanced, setAdvanced] = useState(false);
   return (
     <div className="space-y-3">
@@ -2113,6 +2116,7 @@ export function EditStoreDialog({
           />
           {target === "loom" && (
             <StoreSpecFields
+              org={org}
               read={read}
               onRead={setRead}
               filled={checked?.result.store_spec ?? source.store_spec ?? null}

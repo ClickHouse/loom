@@ -179,6 +179,7 @@ reproduction command.
 | [Design decisions from design documents](#design-decisions-from-design-documents)     | Answer why questions, make change requests whose obvious move a design document rejected, answer questions on reversed or unrecorded decisions, and explain how a feature works, given different design knowledge per arm.                                                                                             | Private set: 5 design documents (4 revised once), 10 why, 15 change, 10 supersession or abstention and 13 feature tasks, 3 samples each.                                                                                                                                                                                                                                                                                                                                       | Nothing, `knowledge.get`, knowledge hits of `loom_search`, gold rows or extracted rows through `memory.for_file` and `loom_search`, or extracted rows with the knowledge hits.                                                                                                                                                                                                                   | `gpt-6-luna`-judged argument and feature-fact precision/recall, rejected-option avoidance, constraint satisfaction, stale statements and failed abstentions; paired against arm 0, the gold rows, and, for arm 6, the knowledge hits and the extracted rows alone.                                                                                                                                                           |
 | [Document parsing](#document-parsing)                                                 | Read a PDF, DOCX or PPTX into text, headings, tables and page locators without losing content; then serve `knowledge.search` hits cited by page and quotes decision extraction can ground.                                                                                                                             | Committed corpus of 54 files (6 public-domain PEPs, the rest synthetic), split dev and held-out by a fixed alternation within each category recorded in `gold.jsonl`; parse scores on the held-out 27; 212 search queries and 12 mined documents from both splits.                                                                                                                                                                                                             | The reference extractor reading a PDF's text layer, and with its layout reader and OCR, and a layout-model baseline, through one normalizer; artifacts ingested through a stub extractor, fake n-gram embedder; `knowledge.search` top 5 within each document; decision extraction with `gpt-6-luna`, dry run.                                                                                   | Parse fidelity against gold labels from the specs the files were rendered from (text recall and precision, heading F1 and level, table cell F1, locators, silent loss) and efficiency (time and memory); retrieval (search found and cited at 1 and 5) and extraction quote match. Paired against the text layer with 95% bootstrap intervals over files.                                                                    |
 | [Document search reranking](#document-search-with-and-without-a-model-reranker)       | Find the passages that answer a question about a small document corpus, from the fused order of the search and from that order with its first hits reordered by a model.                                                                                                                                               | Committed synthetic fixture: 21 documents in 97 chunks; 81 queries, 76 scored in 5 kinds and 36 clusters and 5 with no answer in the corpus; two baseline passes and three rerank passes on one ingest.                                                                                                                                                                                                                                                                        | `knowledge.search`, hybrid, the fixture's namespace alone, top 10; `rerank` `none` against `builtin:openai`, which reorders the first 30 fused hits with `gpt-6-luna`; `text-embedding-3-large`.                                                                                                                                                                                                 | Hit@1, hit@5 and hit@10 (a hit from the gold document that holds the gold text), all-gold@10, MRR and passage-level nDCG@10; mean of the rerank passes minus the baseline per query, with a 95% paired bootstrap interval over clusters; no reader or judge model; retrieval, not answer quality.                                                                                                                            |
+| [Document search lexical weight](#document-search-weight-of-the-lexical-leg)          | Find the passages that answer a question, ranked by the search's fusion of its vector and BM25 legs at several weights of the BM25 leg, and by the vector leg alone.                                                                                                                                                   | The committed synthetic fixture: 76 scored queries in 36 clusters, 14 of them identifier queries; BEIR NFCorpus (3,633 passages, 323 queries), SciFact (5,183, 300) and ArguAna (8,674, 1,406), every test query with a judgement; one ingest and one pass per arm, and a second pass of the baseline on the fixture, NFCorpus and SciFact.                                                                                                                                    | `knowledge.search`, the set's namespace alone, `rerank` `none`; hybrid at `lexical_weight` 1.0, 0.75, 0.5 and 0.25, and `semantic`; top 10 on the fixture, top 100 with `collapse_sections` false on BEIR; `text-embedding-3-large`.                                                                                                                                                             | nDCG@10 of each weight minus 1.0 per query, with a 95% paired bootstrap interval (over clusters on the fixture) and a bar set before the run; hit@10 on the fixture and recall@100 on BEIR; no reader or judge model; retrieval, not answer quality.                                                                                                                                                                         |
 | [Memory at scale](#memory-at-scale)                                                   | Load synthetic memories straight into the stores, then run the memory ops through one server under each authority.                                                                                                                                                                                                     | Synthetic, offline: one namespace of 250,000 and 500,000 keys, and 200,000 keys Zipf-sized over 10,000 namespaces in 1,000 orgs; 2.4 versions per key.                                                                                                                                                                                                                                                                                                                         | `memory.get`, `memory.set` and `memory.search` (top 10), 400 calls each, and 40 `memory.bulk_set` calls of 20 entries, at concurrency 5; `erasure.request` by user and by an org's namespaces; `memory.set` at fixed rates over several processes; flush-sized inserts straight into the memory tables from 2, 5 and 17 loops, no server; fake 3072-dimension embedder.                          | p50 and p99 latency and refusals, ClickHouse bytes, CPU and memory per call from `system.query_log`, parts and merges from `system.part_log` and `system.parts`, store bytes and list-price cost per million memories; not a capacity promise (one shared host).                                                                                                                                                             |
 | [Documents at scale](#documents-at-scale)                                             | Load a synthetic document corpus straight into ClickHouse, then send each `knowledge.search` mode through one server at one and at ten searches a second.                                                                                                                                                              | Synthetic, offline, `--size fifth`: one searched namespace of 60,000 documents in 300,000 live chunks of about 1.6 KB over 12 sources; beside it 240,000 chunk rows and 224,000 supersession rows of other namespaces.                                                                                                                                                                                                                                                         | `knowledge.search` (top 10) in semantic, lexical and hybrid mode over the namespace, and semantic inside its largest source; 300 searches at one a second and 3,000 at ten a second a leg, open loop; fake 3072-dimension embedder, stored vectors whose elements are equal within a row.                                                                                                        | p95 latency and failed searches against bars fixed before the run, and the rows, bytes, CPU and memory each leg's statements read, from `system.query_log`; cost, not ranking quality; not a capacity promise (one shared host).                                                                                                                                                                                             |
 | [Graph read cost](#graph-read-cost)                                                   | Send each graph read through one server over namespaces written straight into ClickHouse, and report what its statements read and how long the request takes.                                                                                                                                                          | Synthetic, offline: a namespace of 100,000 memory rows with 100,000 co-occurrence pairs, 10,000 of them with one hub entity, and one of 100,000 rows with 1,000,000 relations; a tenth of the rows tombstoned, a tenth revised, every fact linked to the row that states it. The harness also builds both at ten times the size.                                                                                                                                               | `facts.list` unfiltered and by subject, `facts.related`, `facts.traverse` over pairs and over relations from the hub and from another entity, `facts.path`, and `memory.search` in graph mode; 50 calls a read, one at a time; fake providers.                                                                                                                                                   | `read_rows` and `read_bytes` a call from `system.query_log` and the p50 and p95 of the request; cost, not answer quality. The run is the baseline a changed read is held to on the same machine.                                                                                                                                                                                                                             |
@@ -1584,7 +1585,8 @@ synthetic corpus (`bench/fixtures/knowledge_retrieval/`, written for this reposi
 no third-party text): 21 knowledge documents about fictional products, runbooks, policies,
 design notes and meeting notes, ingested as 97 chunks. 76 queries name their relevant
 passages and are scored, in five kinds and 36 clusters of queries whose results move
-together; 5 have no answer in the corpus. Every search is hybrid, reads the fixture's
+together; 5 have no answer in the corpus. Every search is hybrid, weighs the BM25 leg as the
+vector leg (`lexical_weight` 1.0, which a rerun sends with `--param`), reads the fixture's
 namespace alone and asks for 10 hits. The baseline arm sends `rerank: "none"`. The rerank
 arm sends `rerank: "builtin:openai"`: the server's `llm_model` reorders the first 30 fused
 hits (`LOOM_KNOWLEDGE_SEARCH_RERANK_TOP`). Both arms search one ingest. A hit is relevant
@@ -1685,6 +1687,188 @@ PYTHONPATH=$PWD .venv/bin/python bench/knowledge_retrieval.py --compare bench/re
 `tests/unit/test_knowledge_retrieval_compare.py` fails when a row of these tables is not
 what the comparison gives for the committed reports. The
 [run commands](./running.md#document-search) are in the running page.
+
+### Document search: weight of the lexical leg
+
+`knowledge.search` fuses its vector and BM25 legs by weighted reciprocal rank
+([fusion](../features/knowledge.md#fusion-preferences-and-rewriting)): the vector leg weighs
+1 and a request's `lexical_weight` scales the BM25 leg's. This measurement chose its
+default, 0.5. It searched four labelled sets, each ingested once into its own namespace:
+
+- the committed fixture of `bench/knowledge_retrieval.py`, described
+  [above](#document-search-with-and-without-a-model-reranker): 76 scored queries in 36
+  clusters over 97 chunks. Its 14 identifier queries name an error code alone or ask how to
+  fix one, the queries the BM25 leg should carry, and are judged as a set of their own as
+  well;
+- three public sets through `bench/beir_knowledge.py`, every test query with a judgement:
+  NFCorpus (3,633 passages, 323 queries), SciFact (5,183 passages, 300 queries) and ArguAna
+  (8,674 passages, 1,406 queries, each a passage of the corpus whose own hit is dropped).
+
+Each set was searched once per arm: hybrid at `lexical_weight` 1.0, the baseline, and at
+0.75, 0.5 and 0.25, and `search_mode: semantic`, the vector leg alone. Every search sends
+`rerank: "none"`. A fixture search asks for 10 hits; a BEIR search asks for 100 with
+`collapse_sections: false`. The embedder is `text-embedding-3-large` at 3072 dimensions, and
+the server ran no LLM (`llm_provider` `none`). There is no reader and no judge.
+
+The bar was set before the run. A weight becomes the default when, on every set and on the
+identifier queries, its mean nDCG@10 minus the baseline's is at least -1 point and the upper
+bound of its 95% paired bootstrap interval is at least 0, and on SciFact and ArguAna the
+lower bound is above 0. The interval is the paired
+[bootstrap](./methodology.md#paired-clustered-bootstrap) over the fixture's clusters and
+over queries on a BEIR set (10,000 resamples, seed 7).
+
+Each cell is the arm's nDCG@10 minus the baseline's in points with its 95% interval, as the
+commands under the artifacts below print them, and the queries whose score is above, equal
+to and below the baseline's:
+
+| Set                 | Queries (clusters) | nDCG@10 at 1.0 |                                 0.75 |                                 0.5 |                                0.25 |
+| ------------------- | -----------------: | -------------: | -----------------------------------: | ----------------------------------: | ----------------------------------: |
+| Fixture, all        |            76 (36) |          0.783 |          +1.1 (+0.3 to +2.2), 6/70/0 |         +2.4 (+0.8 to +4.3), 9/66/1 |       +7.2 (+4.0 to +10.9), 21/47/8 |
+| Fixture, identifier |            14 (10) |          0.757 |          +0.9 (+0.0 to +2.8), 1/13/0 |         +0.5 (-1.4 to +2.5), 1/12/1 |          -1.4 (-5.7 to +2.3), 3/3/8 |
+| NFCorpus            |          323 (323) |          0.398 |    +0.59 (+0.25 to +0.98), 74/207/42 |   +1.33 (+0.67 to +1.99), 99/169/55 |  +2.28 (+1.35 to +3.26), 112/151/60 |
+| SciFact             |          300 (300) |          0.737 |    +0.49 (-0.07 to +1.13), 23/264/13 |   +1.91 (+0.77 to +3.14), 41/238/21 |   +2.70 (+1.15 to +4.28), 54/218/28 |
+| ArguAna             |      1,406 (1,406) |          0.545 | +1.21 (+0.88 to +1.55), 190/1,151/65 | +2.25 (+1.69 to +2.82), 309/961/136 | +3.83 (+2.97 to +4.70), 423/760/223 |
+
+0.5 is the one weight that clears the bar on every set. 0.75 gains nothing resolved on
+SciFact, whose interval reaches below 0, and 0.25 loses more than a point on the identifier
+queries, as does the vector leg alone (-3.0 points, -15.3 to +9.4, 3/2/9). Every BEIR pair
+of a weight against 1.0 also passes `bench/retrieval_gate.py` at its -3-point margin; the
+fixture has fewer than the gate's 300 queries a class, so the gate judges it `unresolved`.
+
+The means of each arm, with hit@10 on the fixture, whose searches ask for 10 hits, and
+recall@100 on the BEIR sets:
+
+| Set      |     Metric |   1.0 |  0.75 |   0.5 |  0.25 | Vector only |
+| -------- | ---------: | ----: | ----: | ----: | ----: | ----------: |
+| Fixture  |    nDCG@10 | 0.783 | 0.794 | 0.807 | 0.856 |       0.916 |
+| Fixture  |     Hit@10 | 0.961 | 0.974 | 0.987 | 1.000 |       1.000 |
+| NFCorpus |    nDCG@10 | 0.398 | 0.404 | 0.411 | 0.421 |       0.423 |
+| NFCorpus | Recall@100 | 0.354 | 0.360 | 0.366 | 0.365 |       0.361 |
+| SciFact  |    nDCG@10 | 0.737 | 0.742 | 0.756 | 0.764 |       0.776 |
+| SciFact  | Recall@100 | 0.973 | 0.973 | 0.980 | 0.973 |       0.973 |
+| ArguAna  |    nDCG@10 | 0.545 | 0.557 | 0.567 | 0.583 |       0.598 |
+| ArguAna  | Recall@100 | 0.991 | 0.993 | 0.996 | 0.996 |       0.996 |
+
+**The treatment ran.** Each report records what its arm sent (`params`), and the harness
+writes no report for a search whose answer names a sent field in `ignored_args` or in
+`applied` as served otherwise. A hit with a BM25 score reached the page of nearly every
+query of every hybrid arm (`lexical_fired`: 80 or 81 of the fixture's 81 queries, 295 to 297
+of NFCorpus's 323 and every query of SciFact and ArguAna) and of no query of the vector-only
+arm. A second pass at 1.0 on the fixture, NFCorpus and SciFact scored every query as the
+first, so a search of one ingest gives one answer; ArguAna had no second pass.
+
+**What the result does not show.**
+
+- The public sets do not favour the BM25 leg under this embedder: the vector leg alone ranks
+  above the baseline on all three, NFCorpus included. The identifier queries are the only
+  set here that the BM25 leg should carry, and at 14 queries in 10 clusters their interval
+  is wide: at 0.5 it runs from -1.4 to +2.5 points. A corpus of identifiers, names or rare
+  terms may still rank better at 1.0, which a request can send.
+- The run measures `knowledge.search` alone. `search.query`'s knowledge section and
+  `conversation.search` keep their own default of 1.0. The knowledge sections of
+  `context.pack` and `memory.ask` search through `knowledge.search` with no weight, hybrid
+  and without a reranker as the run did, and take 0.5.
+- Latency is not measured. The weight changes how the fused scores are summed, not the
+  statements a search runs.
+
+**Artifacts and reproduction.** `bench/results/knowledge_lexical_weight/` holds the run's
+reports as the harnesses wrote them with `--out`: `<set>_<arm>.json` for the sets `fixture`,
+`nfcorpus`, `scifact` and `arguana` and the arms `1.0`, `0.75`, `0.5`, `0.25` and
+`semantic`, and `<set>_1.0_repeat.json` for the second passes. Each holds its `instrument`
+(the embedder, the corpus, query and judgement digests, the chunk count and the server
+build), its `params` and every query's scores. A fixture row comes from the comparison of
+the baseline with one arm, a BEIR row's interval from the gate:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/knowledge_retrieval.py --compare bench/results/knowledge_lexical_weight/fixture_1.0.json bench/results/knowledge_lexical_weight/fixture_0.5.json
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py bench/results/knowledge_lexical_weight/scifact_1.0.json bench/results/knowledge_lexical_weight/scifact_0.5.json --arm-field lexical_weight
+```
+
+A run ingests each set once into a named namespace and searches it once per arm
+([running](./running.md#document-search)):
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact --namespace beir-scifact --phase ingest
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact --namespace beir-scifact --phase search --param search_mode=hybrid --param lexical_weight=0.5 --out scifact_0.5.json
+```
+
+### Document search at a 1,024-dimension prefix
+
+`bench/beir_knowledge.py --prefix-dims` asks whether document vectors cut to the first
+1,024 of `text-embedding-3-large`'s 3,072 dimensions, and renormalised, rank documents as
+well as the full vectors. It runs on five public BEIR sets with all their judged test
+queries: SciFact, NFCorpus, ArguAna, FiQA and SCIDOCS. Each passage is one document, cut
+into the windows a write cuts plain text into, with its title heading each window's
+embedded text. Each window and each query is embedded once at 3,072 dimensions. Each
+query then ranks every window by an exact cosine scan at three widths: the full vectors,
+and their first 1,536 and 1,024 coordinates renormalised. A document scores once, at its
+first window's rank among the first 100. The arms share the windows, the vectors and the
+scan, and nothing else ranks: no lexical leg, reranker or approximate index. There is no
+reader or judge: nDCG@10 is computed against each set's graded judgements.
+
+Each delta is the prefix minus the full width in points of nDCG@10, with its 95% paired
+bootstrap interval (each query its own cluster, 10,000 resamples, seed 7):
+
+| Set      | Queries | Windows | nDCG@10 at 3,072 | At 1,536 | 1,536 minus 3,072      | At 1,024 | 1,024 minus 3,072      |
+| -------- | ------: | ------: | ---------------: | -------: | ---------------------- | -------: | ---------------------- |
+| SciFact  |     300 |   7,335 |            0.776 |    0.771 | -0.50 (-1.20 to +0.16) |    0.768 | -0.89 (-1.80 to +0.00) |
+| NFCorpus |     323 |   5,578 |            0.422 |    0.418 | -0.36 (-0.77 to +0.05) |    0.412 | -1.04 (-1.60 to -0.52) |
+| ArguAna  |   1,406 |   9,875 |            0.597 |    0.593 | -0.39 (-0.77 to -0.03) |    0.590 | -0.75 (-1.26 to -0.26) |
+| FiQA     |     648 |  64,929 |            0.541 |    0.536 | -0.51 (-1.12 to +0.06) |    0.529 | -1.25 (-1.93 to -0.59) |
+| SCIDOCS  |   1,000 |  30,737 |            0.234 |    0.231 | -0.23 (-0.45 to -0.00) |    0.230 | -0.39 (-0.70 to -0.09) |
+
+Both prefixes pass on every set by the rule a ranking default ships on
+([the verdict](./methodology.md#the-verdict)): with at least 300 queries, the lower bound
+is above -3 points. The prefix still costs something. At 1,024 dimensions every set scores
+below the full width, by 0.39 to 1.25 points, and on four of the five the interval
+excludes zero. At 1,536 the loss is 0.23 to 0.51 points.
+
+Recall of the relevant documents in the first 10 and the first 100 moves less:
+
+| Set      | Recall@10 at 3,072 | At 1,536 | At 1,024 | Recall@100 at 3,072 | At 1,536 | At 1,024 |
+| -------- | -----------------: | -------: | -------: | ------------------: | -------: | -------: |
+| SciFact  |              0.891 |    0.894 |    0.890 |               0.973 |    0.977 |    0.970 |
+| NFCorpus |              0.210 |    0.206 |    0.203 |               0.361 |    0.358 |    0.354 |
+| ArguAna  |              0.889 |    0.887 |    0.884 |               0.996 |    0.994 |    0.994 |
+| FiQA     |              0.624 |    0.617 |    0.609 |               0.837 |    0.833 |    0.837 |
+| SCIDOCS  |              0.247 |    0.245 |    0.244 |               0.497 |    0.492 |    0.488 |
+
+**The treatment ran.** Each report names its width in `params` (`dims`), and the reports
+of one set hold one `instrument`: the model, its full width, the corpus, query and
+judgement digests and the window count. `bench/retrieval_gate.py` refuses a pair that
+differs in anything else. The prefix is cut by the same rule as the server's
+`prefix:<dims>:<model>` embedder, which `tests/unit/test_bench_prefix_dims.py` checks.
+The 3,072 report is the same file for both prefixes: the 1,536 run read the vectors the
+first run kept and embedded nothing.
+
+**What the result does not show.**
+
+- Loom's search ranks with more than this scan: hybrid search fuses a lexical leg, and an
+  approximate index adds a recall loss of its own. The run measures the width alone.
+- It measures one model, trained so that a prefix of its vector is itself an embedding.
+  Another model needs its own run.
+- The vectors are float32 at every width. A quantized vector is a separate measurement.
+- Retrieval is scored, not answers: no reader reads the windows.
+- The sets are public, and the model may have seen their text. Both arms share that.
+
+**Cost.** The run embedded 21,854,392 tokens, by the provider's count in its answers:
+$2.84 at Loom's price for this model ($0.13 a million tokens). The 1,536 arms embedded
+nothing.
+
+**Artifacts and reproduction.** `bench/results/prefix_dims_<set>.3072.json`,
+`prefix_dims_<set>.1536.json` and `prefix_dims_<set>.1024.json` for each of the five
+sets are the reports the harness writes with `--out`, unchanged. The gate reads two of
+them and asks no server or provider:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py bench/results/prefix_dims_scifact.3072.json bench/results/prefix_dims_scifact.1024.json --arm-field dims
+```
+
+`tests/unit/test_bench_prefix_dims.py` fails when a count, mean or delta in these tables
+is not what the reports give, or when the gate's verdict or interval at 1,024 dimensions
+on SciFact or NFCorpus is not the one shown. The [run commands](./running.md#vector-width)
+are in the running page.
 
 ### Memory at scale
 
@@ -2643,7 +2827,13 @@ The run rows:
   (`loom.agent_events`); an answer refused for its token budget or context bound fails
   it;
 - `links`, `facets` and `core`: the worst verdict of the entries that read links, of
-  those that read facets, and of the other entries with a bar.
+  those that read facets, and of the other entries with a bar;
+- `restart`, only with `--restart-command`: the searches started in the 10 minutes after
+  a ClickHouse replica restarts under the load, their p95 held to 1,500 ms, with the
+  share whose answer names a namespace `cold` in `vector_index_skipped` (its graph not
+  yet loaded on every replica, so its fallback answered). A restart command that exits
+  other than 0, that runs past those 10 minutes (the run then stops it), or that the run
+  stopped before, withholds the row.
 
 Each op's statements are reported beside them (`system.query_log`): statements, MiB read
 and ClickHouse CPU a call, failed statements, and the largest statement's memory.

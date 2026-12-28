@@ -766,6 +766,23 @@ def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
     assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1)))
 
 
+def test_a_value_checked_whole_spends_none_of_the_requests_budget(monkeypatch) -> None:
+    """A capture's landing checks its rows whole inside a request: the values the request
+    checks itself keep the whole budget."""
+    import server.memory.app.blacklist_guard as bl
+
+    monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
+    monkeypatch.setattr(bl, "_cache", bl._by_org([_pattern("r", "namespace", r"\bssn\b", "regex")]))
+
+    async def _spent() -> int:
+        bl.begin_request_budget()
+        with bl.whole_checks():
+            assert await bl.find_match(org=ORG, namespace=NS, value="x" * 100) is None
+        return bl.regex_work_spent()
+
+    assert asyncio.run(_spent()) == 0
+
+
 def test_regexes_match_across_newlines_on_the_matcher_threads(monkeypatch) -> None:
     """`.` matches a newline, as ClickHouse's `match()` does in the sweep, and the
     search runs on the blacklist's threads, never the event loop."""

@@ -139,6 +139,8 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, An
     the namespaces its caller read (`pending` or `enforced`). `declassifies`: the token's
     own subject has labelled outputs to review (it holds the declassify role of a label
     namespace in use, or answers for a target with a shadow or `declassify_review`).
+    `publication_requests`: the open publication requests naming the token's own subject
+    as one who could publish a kept row, at most 100.
     `flags`: for a bot's token (an `sa:`
     subject), the flags it carries, in the shape `bots.list` answers.
     `act` and `acting_for_mode`: who acts in the request and how, as the op endpoint
@@ -153,7 +155,9 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, An
     `consent_expires_at`, when that consent ends (null for a token minted before the
     claim existed), and within `auth_delegation_renew_notice_days` of it `renewal_link`,
     a link for the person alone that extends it, signed from the token's claims with no
-    read.
+    read. `client_kind`: on a delegation token, `public` when its bot is a client on the
+    person's device that holds no key, else `confidential`, read from the bot's row; a
+    row that cannot be read answers 503.
     `sender_constrained`: the token is bound to a proof key, so it is served only with
     `Authorization: DPoP` and a proof of that key (`server.auth.dpop`).
     `audience`: who a content read of this request would be answered for, as a content op
@@ -253,6 +257,9 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, An
         # Whether the caller has labelled outputs to review: the dashboard lists Review
         # queue → Labelled outputs and polls its count only then.
         "declassifies": await namespace_labels.declassifies(info),
+        # The open publication requests naming the caller: the dashboard lists Review queue
+        # → Labelled outputs → Requests while it is above 0.
+        "publication_requests": await namespace_labels.publication_requests(info),
         "audience": (
             reach.parse_audience(
                 acting.aud_principal or request.headers.get(reach.AUDIENCE_HEADER) or ""
@@ -272,8 +279,15 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, An
     if ceiling_access and info.subject in settings.trusted_callers_set:
         body["ceiling_access"] = await _ceiling_access(info)
     if read_as.mode == "delegated":  # the person's consent the bot reads under
-        body["delegation_id"] = info.delegation_id
-        body.update(_consent_expiry(info, unverified_claims.get("consent_exp")))
+        body.update(
+            delegation_id=info.delegation_id,
+            client_kind=(
+                "public"
+                if await bot_flags.is_public_client(info.org, read_as.bot)
+                else "confidential"
+            ),
+            **_consent_expiry(info, unverified_claims.get("consent_exp")),
+        )
     if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
         body["ceiling"] = [{"namespace": ns, "role": role} for ns, role in acting.ns_roles]
     if info.ns_roles:

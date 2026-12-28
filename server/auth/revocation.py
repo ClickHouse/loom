@@ -357,23 +357,29 @@ def in_org_parts(key: str) -> tuple[str, str]:
 
 
 def _fold(key: str) -> str:
-    """`key` with its subject lower-cased, as `revoked_outright_any_case` matches it: a
-    revocation in one org keeps its org as spelt, since org names are case-sensitive."""
+    """`key` with its subject lowered apart from its prefix, as a check lowers the bare
+    subject (`str.lower()` lowers a capital sigma that ends a word to `ς`, so lowering
+    SCIM's key of `Σ-team` whole would give `ς`); a revocation in one org keeps its org as
+    spelt, since org names are case-sensitive."""
     if key.startswith(IN_ORG_PREFIX):
         org, subject = in_org_parts(key)
         return in_org_key(org, subject.lower())
+    for prefix in (SCIM_PREFIX, ORG_SCIM_PREFIX):
+        if key.startswith(prefix):
+            return prefix + key.removeprefix(prefix).lower()
     return key.lower()
 
 
+def keeps_own_key(subject: str) -> bool:
+    """Whether a revocation of `subject` keeps its own key in any org: an `sa:` name is
+    unique in the deployment and an end user's key names its org."""
+    return subject.startswith(SERVICE_ACCOUNT) or bool(org_of_end_user_revocation(subject))
+
+
 def subject_key(org: str, subject: str) -> str:
-    """The key a revocation of `subject` in `org` is stored under. An `sa:` name is unique
-    in the deployment and an end user's key names its org, so both keep their own key, as
-    does a revocation for every org ('' or `*`)."""
-    if (
-        org in _EVERY_ORG
-        or subject.startswith(SERVICE_ACCOUNT)
-        or org_of_end_user_revocation(subject)
-    ):
+    """The key a revocation of `subject` in `org` is stored under: its own for a subject
+    that `keeps_own_key` and for a revocation for every org ('' or `*`)."""
+    if org in _EVERY_ORG or keeps_own_key(subject):
         return subject
     return in_org_key(org, subject)
 

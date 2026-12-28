@@ -48,7 +48,7 @@ import sys
 import time
 import typing
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -68,6 +68,7 @@ from tests.integration import (
     _linked_items,
     _live_targets,
     _proven,
+    _public_client,
 )
 from tests.integration import test_proposal_checks_requirement as memory_suites
 from tests.integration._answer_fixtures import (
@@ -82,17 +83,20 @@ from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
     eventually,
+    overrides_adopted,
     overrides_adopted_sync,
     registry_change_adopted,
     wait_until,
 )
 from tests.integration._links import HUB_DEGREE, LinkOrg, hops
+from tests.integration._mcp_revisions import modern_headers, modern_meta, stateless
 from tests.integration._older_notes import lapsed_removal, make_older
 from tests.integration._payloads import _post, _Seed, _synth_payload, unsent
 from tests.integration._proven import held_sources as held_sources  # the fixture
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
     grant_rows,
+    in_postgres,
     minted_identity,
     past_rate_limit,
     past_rate_limit_sync,
@@ -1656,7 +1660,9 @@ def test_a_named_set_that_lists_namespace_a_counts_it_and_reads_nothing_of_it(
             for name in ("memory", "knowledge", "profile", "conversations")
             if (section := (out.get(name) or {}).get("results"))
         }
-        legs = [{k: v for k, v in leg.items() if k != "ms"} for leg in out["coverage"]["legs"]]
+        # `tier` is a time too: `cold` once a statement of the leg took long enough.
+        timed = ("ms", "tier")
+        legs = [{k: v for k, v in leg.items() if k not in timed} for leg in out["coverage"]["legs"]]
         return {"hits": hits, "legs": legs, "complete": out["coverage"].get("complete")}
 
     assert answer(seed.ns_a) == answer(f"no-such-{uuid.uuid4().hex[:8]}")
@@ -2123,6 +2129,114 @@ async def _two_mirrored_copies(base: str, org: str, ns: str, text: str) -> Any:
     return copy
 
 
+async def _access_set_world(
+    mint: Any, label: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, dict[str, str]]:
+    """A mirrored source of a new org whose search reads its readers' access-set ranges,
+    and the tokens of ana, bo and cy, each a person with a verified email and a viewer of
+    the namespace. The caller writes the copies and moves them into their sets."""
+    from server.settings import settings
+    from tests.integration import _access_set_mirror as sets_world
+
+    org, ns = unique_org(label), f"team-{uuid.uuid4().hex[:6]}"
+    # Every reader's ranges are read, however much of this small mirror they cover.
+    monkeypatch.setattr(settings, "vector_access_set_fallback_share", 1.0)
+    await sets_world.people(org, ns, ("ana", "bo", "cy"))
+    m = await sets_world.registered(org, ns)
+    tokens = {p: sets_world.person(mint, org, ns, p) for p in ("ana", "bo", "cy")}
+    return m, tokens
+
+
+async def _mirror_search(
+    client: httpx.AsyncClient, m: Any, token: str, query: str
+) -> tuple[list[str], str]:
+    """A semantic search of the mirror's namespace: the documents served and the answer."""
+    body = {
+        "org": m.org,
+        "namespace": m.namespace,
+        "query": query,
+        "namespace_scope": "this",
+        "search_mode": "semantic",
+        "collapse_sections": False,
+        "top_k": 10,
+    }
+    answer = await _ok_in_process(client, token, "knowledge.search", body)
+    return [r["source_uri"] for r in answer["results"]], json.dumps(answer)
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_reader_whose_keys_meet_no_access_set_reads_no_copy_of_the_mirror(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search read over the reader's access-set key ranges serves, or names, a
+    copy whose list leaves the reader out: cy, whom no list names and whose keys meet no
+    set, reads nothing of a mirror whose two copies are ana's and bo's, and neither of
+    those two reads the other's. The control: each reads their own copy."""
+    from server.knowledge.app import mirror_access_sets
+    from tests.integration import _access_set_mirror as sets_world
+    from tests.integration import _mirrored_copy
+
+    nonce = _canary()
+    text = f"{nonce} minutes of the harbour board"
+    async with _in_process.served(monkeypatch) as client:
+        m, tokens = await _access_set_world(mint_test_token, "leak-access-sets", monkeypatch)
+        sets = {}
+        for who in ("ana", "bo"):
+            access = sets_world.access([who])
+            await _mirrored_copy.document(
+                m.org,
+                m.mirror,
+                m.uri(f"gdrive:{who}-minutes"),
+                text,
+                title=f"Minutes for {who}",
+                access_json=access,
+                tags=(m.tag,),
+            )
+            sets[m.uri(f"gdrive:{who}-minutes")] = mirror_access_sets.set_of(access)
+        await sets_world.stamp(m, sets)
+        for who in ("ana", "bo"):
+            served, _answer = await _mirror_search(client, m, tokens[who], text)
+            assert served == [f"gdrive:{who}-minutes"], (who, served)
+        served, answer = await _mirror_search(client, m, tokens["cy"], text)
+        assert served == [] and nonce not in answer, answer
+        assert "-minutes" not in answer and m.mirror not in answer, answer
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_two_lists_in_one_access_set_admit_each_copy_to_its_own_list_alone(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an access set, not the copy's own list, decides who reads a copy: ana's
+    copy and bo's copy carry one set, whose row holds ana's keys, as two lists whose set
+    ids meet would. Ana's read finds both rows and she is served her own copy alone; bo
+    is never served or shown ana's, whether or not his own copy is found, which his
+    ranges miss and a whole read finds."""
+    from server.knowledge.app import mirror_access_sets
+    from tests.integration import _access_set_mirror as sets_world
+    from tests.integration import _mirrored_copy
+
+    nonce = _canary()
+    text = f"{nonce} minutes of the harbour board"
+    async with _in_process.served(monkeypatch) as client:
+        m, tokens = await _access_set_world(mint_test_token, "leak-access-set-shared", monkeypatch)
+        shared = mirror_access_sets.set_of(sets_world.access(["ana"]))
+        for who in ("ana", "bo"):
+            await _mirrored_copy.document(
+                m.org,
+                m.mirror,
+                m.uri(f"gdrive:{who}-minutes"),
+                text,
+                title=f"Minutes for {who}",
+                access_json=sets_world.access([who]),
+                tags=(m.tag,),
+            )
+        await sets_world.stamp(m, {m.uri(f"gdrive:{w}-minutes"): shared for w in ("ana", "bo")})
+        served, answer = await _mirror_search(client, m, tokens["ana"], text)
+        assert served == ["gdrive:ana-minutes"] and "bo-minutes" not in answer, answer
+        served, answer = await _mirror_search(client, m, tokens["bo"], text)
+        assert "gdrive:ana-minutes" not in served and "ana-minutes" not in answer, answer
+
+
 def _seed_tracker_teams(
     s: _Seed, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[str, str, str, str]:
@@ -2345,33 +2459,16 @@ def test_a_link_namespace_a_asserts_reaches_no_reader_of_namespace_b(
     A. A reader of both namespaces is shown the link, so the empty graph is no empty
     table. The rows go in as the link writer stores them: the link, and the lookup alias
     of each document's own address."""
-    base, nonce, tag = control_plane_url, _canary(), uuid.uuid4().hex[:6]
-    a_doc, b_doc = f"kb://leak-a-{tag}.md", f"kb://leak-b-{tag}.md"
-    for token, ns, uri, title in (
-        (tokens["a_writer"], seed.ns_a, a_doc, f"Runbook {nonce}"),
-        (tokens["b_writer"], seed.ns_b, b_doc, "Notes"),
-    ):
-        body = {"org": seed.org, "namespace": ns, "source_uri": uri, "title": title}
-        r = _past_own_pace(base, token, "knowledge.add", {**body, "content": f"{title}."})
-        assert r.status_code == 200, r.text[:300]
+    base, nonce = control_plane_url, _canary()
+    a_doc, b_doc = _two_documents(base, seed, tokens, f"Runbook {nonce}")
     _store_links(
         ch_client,
         seed.org,
         links=[(seed.ns_a, a_doc, a_doc, b_doc)],
         items=[(seed.ns_a, a_doc, a_doc, 1), (seed.ns_b, b_doc, b_doc, 1)],
     )
+    _no_link_reaches_namespace_a(base, seed, tokens, b_doc, nonce, a_doc)
     asked = {"org": seed.org, "namespace": seed.ns_b, "source_uri": b_doc}
-    for who in ("b_viewer", "b_writer", "b_admin", "b_scoped"):
-        for authority in ("strong", "all"):
-            body = {**asked, "links": {"authority": authority, "limit": 1}}
-            r = _past_own_pace(base, tokens[who], "knowledge.get", body)
-            assert r.status_code == 200, f"{who}: {r.status_code} {r.text[:300]}"
-            graph = r.json()["graph"]
-            assert graph["edges"] == [], (who, graph)
-            (node,) = graph["nodes"]
-            assert node["address"] == b_doc and node["degree"] == 0, (who, node)
-            assert "cut" not in node and "cut" not in graph, (who, graph)
-            assert nonce not in r.text and a_doc not in r.text, who
     both = mint_test_token(
         org=seed.org, namespaces=[seed.ns_a, seed.ns_b], roles=["viewer"], subject="erin"
     )
@@ -2401,8 +2498,8 @@ def _no_link_reaches_namespace_a(
     base: str, seed: _Seed, tokens: dict[str, str], b_doc: str, *hidden: str
 ) -> None:
     """`knowledge.get` of B's document with `links` shows every reader of B, and a token
-    scoped to B whose subject holds a grant on A, no edge, no other node and a degree of
-    0, for any authority, and none of `hidden`."""
+    scoped to B whose subject holds a grant on A, no edge, no other node, a degree of 0
+    and no cut, for any authority, and none of `hidden`."""
     asked = {"org": seed.org, "namespace": seed.ns_b, "source_uri": b_doc}
     for who in ("b_viewer", "b_writer", "b_admin", "b_scoped"):
         for authority in ("strong", "all"):
@@ -2413,6 +2510,7 @@ def _no_link_reaches_namespace_a(
             assert graph["edges"] == [], (who, graph)
             (node,) = graph["nodes"]
             assert node["address"] == b_doc and node["degree"] == 0, (who, node)
+            assert "cut" not in node and "cut" not in graph, (who, graph)
             assert not [h for h in hidden if h in r.text], who
 
 
@@ -2594,6 +2692,89 @@ async def test_a_decision_mined_from_another_namespaces_meeting_links_it_only_fo
         assert (decision, "decided_in") in {(e["to"], e["relation"]) for e in graph["edges"]}
 
 
+@pytest.mark.usefixtures("ch_target_required")
+async def test_answer_decision_link_leakage(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A team revises a company decision under the same key, both mined in this process.
+    An answer of a reader of both namespaces follows `memory.chain` from the company's
+    decision to the team's revision, reads it where its node names and cites it there. An
+    answer of a reader of the company namespace alone is sent no node, edge or count of the
+    revision, and nothing it shows or its model was sent holds the revision's words, its
+    namespace or its version; its citation is the company's decision."""
+    from server.memory.domain.decision_lineage_links import CHAIN_RELATIONS
+    from tests.integration import _scripted_answer_asgi as scripted
+    from tests.integration import _versions as v
+
+    org, tag = unique_org("leak-decision-answer"), uuid.uuid4().hex[:6]
+    company, team = f"co-{tag}", f"priv-{tag}"
+    _mined_decisions(monkeypatch, linked=(company, team))
+
+    def person(namespaces: list[str], subject: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=["viewer"],
+            subject=subject,
+            is_service_account=False,
+            session_id=uuid.uuid4().hex,
+            ttl_seconds=1800,
+        )
+
+    both, company_only = person([company, team], "bea"), person([company], "cal")
+    key, now = v.key(), datetime.now(UTC).replace(microsecond=0)
+    question = "How many times do writes retry?"
+    chain = ("loom_memory_chain", {"memory_key": key, "direction": "both"})
+    async with scripted.served(monkeypatch) as client:
+        await v.mine(org, company, "notes/plan.md", v.doc(v.THREE), at=now - timedelta(days=3))
+        await v.mine(org, team, "notes/review.md", v.doc(v.FIVE), at=now - timedelta(days=1))
+        version = {ns: str((await v.head(org, ns, key)).version) for ns in (company, team)}
+
+        read = await scripted.run_case(
+            client,
+            monkeypatch,
+            both,
+            company,
+            [
+                scripted.Turn(calls=[("loom_search", {"query": "writes retry"})]),
+                scripted.Turn(calls=[chain]),
+                scripted.Turn(calls=[("loom_memory_get", {"memory_key": key, "namespace": team})]),
+                f"Five times, since the team's review [memory:{key}@v{version[team]}].",
+            ],
+            question=question,
+            namespaces=[team],
+        )
+        (chained,) = read.results("loom_memory_chain")
+        revisions = [e for e in chained["edges"] if e["relation"] == "revises"]
+        assert [e.get("from_namespace") for e in revisions] == [team], chained
+        (cited,) = read.checked["citations"]
+        assert (cited["verified"], cited["namespace"], cited["ref"]) == (True, team, key), cited
+        assert cited["decision"]["version"] == version[team]
+
+        alone = await scripted.run_case(
+            client,
+            monkeypatch,
+            company_only,
+            company,
+            [
+                scripted.Turn(calls=[("loom_search", {"query": "writes retry"})]),
+                scripted.Turn(calls=[chain]),
+                scripted.Turn(calls=[("loom_memory_get", {"memory_key": key})]),
+                f"Three times [memory:{key}@v{version[company]}].",
+            ],
+            question=question,
+            namespaces=[],
+        )
+        (chained,) = alone.results("loom_memory_chain")
+        assert not [e for e in chained["edges"] if e["relation"] in CHAIN_RELATIONS], chained
+        assert chained["not_shown"] == 0
+        (cited,) = alone.checked["citations"]
+        assert (cited["verified"], cited["namespace"], cited["ref"]) == (True, company, key)
+        assert alone.checked["decision_history"] == []
+        for trace in (team, "five times", version[team]):
+            assert trace not in alone.wire, trace
+
+
 async def test_a_link_toward_a_mirrored_copy_reaches_no_reader_its_list_leaves_out(
     control_plane_url, mint_test_token, ch_client
 ) -> None:
@@ -2752,6 +2933,57 @@ def test_knowledge_source_list_unresolved(control_plane_url, mint_test_token, ch
         assert answered(named, eng) == answered(named, nobody)
 
 
+def test_knowledge_source_list_unresolved_lapsed(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """`knowledge.source.list` with `unresolved`, over check rows that carry a removal
+    which lapsed. An admin of `eng` who does not read the removed namespace is shown no
+    count and no sample of a link whose row carries it, and a target only rows hidden from
+    it hold counts unresolved under the link's own address, while one a plain row holds
+    stays resolved; an admin who reads the removed namespace is shown the hidden link and
+    the held target resolved, so the report is no empty read."""
+    from tests.integration._sources import seed_source
+
+    base, tag, nonce = control_plane_url, uuid.uuid4().hex[:6], _canary()
+    org = unique_org("leak-unresolved-lapsed")
+    eng, removed = f"eng-{tag}", f"x-{tag}"
+    seed_source(ch_client, org, eng, "tracker")
+    entry = lapsed_removal(ch_client, org, eng, removed)
+    removed_at = time.monotonic()
+    hidden = f"issue://example/{nonce}"
+    held = f"https://wiki.example.com/{tag}/held"
+    plain = f"https://wiki.example.com/{tag}/plain"
+    rows = [
+        _check_row(org, eng, f"kb://{tag}/a.md", hidden, "unresolved", [])
+        | {"reach_removed": [entry]},
+        _check_row(org, eng, f"kb://{tag}/a.md", held, "resolved", [eng])
+        | {"holder_removed": [entry]},
+        _check_row(org, eng, f"kb://{tag}/b.md", plain, "resolved", [eng]),
+    ]
+    ch_client.insert(
+        "loom.link_target_checks", [list(r.values()) for r in rows], column_names=list(rows[0])
+    )
+    at = {"org": org, "namespace": eng, "unresolved": True}
+    # A list may reach any process, and each holds the org's removals for one cache life.
+    time.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+
+    def report(token: str) -> tuple[dict[str, Any], str]:
+        r = _post(base, token, "knowledge.source.list", at)
+        assert r.status_code == 200, r.text[:300]
+        (entry_of,) = r.json()["sources"]
+        return entry_of["unresolved"], r.text
+
+    admin = mint_test_token(org=org, namespaces=[eng], roles=["admin"], subject="ada")
+    shown, text = report(admin)
+    assert (shown["links"], shown["unresolved"]) == (2, 1), shown
+    assert [a for g in shown["groups"] for a in g["samples"]] == [held]
+    assert nonce not in text and removed not in text, text[:300]
+    both = mint_test_token(org=org, namespaces=[eng, removed], roles=["admin"], subject="ivy")
+    inside, _ = report(both)
+    assert (inside["links"], inside["unresolved"]) == (3, 1), inside
+    assert [a for g in inside["groups"] for a in g["samples"]] == [hidden]
+
+
 @pytest.mark.parametrize("mode", ["lexical", "hybrid"])
 def test_a_lexical_search_pinned_to_one_user_finds_no_other_users_row(
     control_plane_url, mint_test_token, mode: str
@@ -2863,7 +3095,7 @@ def test_a_default_answer_set_names_no_namespace_its_reader_cannot_read(
     ):
         r = _post(control_plane_url, admin, op, {**at, **body})
         assert r.status_code == 200, f"{op} {r.status_code}: {r.text[:200]}"
-        if op in ACL_OPS:  # the creator's grant on the collection is one such change
+        if op in ACL_OPS:  # the new collection and its creator's grant are such changes
             acl_change_adopted()
     for name in (ns, col):
         r = _post(control_plane_url, admin, "namespace.get", {**at, "namespace": name})
@@ -3100,7 +3332,7 @@ def test_a_composite_read_of_namespace_a_answers_as_an_operation_nobody_declared
         return named
 
     for bearer in (tokens["b_viewer"], tokens["other_org"]):
-        held = entry(bearer, "blocker_fixes")
+        held = entry(bearer, composite_decl()["name"])
         assert held == entry(bearer, nobody)
         assert "composite" not in held and "parts" not in held
 
@@ -13719,7 +13951,9 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
     model = wait_until(lambda: finds_its_own("u-b"), max_wait=30, interval=0.5)["embedding_model"]
     wait_until(lambda: finds_its_own("u-a"), max_wait=30, interval=0.5)
     _in_process.run(lambda: _vector_index.set_method(org, ns, spec=MEMORY_INDEX))
-    _in_process.run(lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY))
+    _in_process.run(
+        lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY, scope="private")
+    )
 
     def found_through_the_graph() -> bool:
         answer = search("u-b")
@@ -13728,10 +13962,17 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
 
     # The server reads the method row once its cached state of the org expires.
     wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
-    mine = search("u-a")
-    assert methods(mine) == ["hnsw"], mine["coverage"]
-    assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
-    assert nonce not in json.dumps(mine).replace(theirs, "")
+    # Another web process answers u-a from the state of the org it cached before the
+    # build: each answer on the way to the graph read is checked as the last one is.
+    deadline = time.monotonic() + 90
+    while True:
+        mine = search("u-a")
+        assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
+        assert nonce not in json.dumps(mine).replace(theirs, "")
+        if methods(mine) == ["hnsw"]:
+            break
+        assert time.monotonic() < deadline, mine["coverage"]
+        time.sleep(2.0)
 
 
 def test_a_chunk_graph_serves_no_other_users_row(
@@ -13806,10 +14047,16 @@ def test_a_chunk_graph_serves_no_other_users_row(
     )
     # The server reads the method row and the chunk build once its cached state expires.
     wait_until(lambda: theirs_found(True), max_wait=90, interval=2.0, description="u-b's chunk")
-    mine, read = search("u-a")
-    assert read, "u-a's search read no chunk graph"
-    assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
-    assert nonce not in json.dumps(mine).replace(deep, "")
+    # As for a memory graph: each answer on the way to u-a's graph read is checked.
+    deadline = time.monotonic() + 90
+    while True:
+        mine, read = search("u-a")
+        assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
+        assert nonce not in json.dumps(mine).replace(deep, "")
+        if read:
+            break
+        assert time.monotonic() < deadline, "u-a's search read no chunk graph"
+        time.sleep(2.0)
 
 
 def test_the_postings_leg_returns_no_row_of_another_scope(
@@ -13977,14 +14224,17 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
 ) -> None:
     """Fails when `knowledge.vector_search_status` or `knowledge.vector_search_set` tells
     a caller with no role on a namespace anything of its method or its index, a build the
-    memory budget holds and the setting that holds it among them, tells the namespace's
-    own admin the deployment's graph bytes that a build of the release before recorded
-    in a row it failed for the index cache, names a ClickHouse replica's host to anyone
-    but a platform admin, lets a caller below `admin` or a caller of another org set it,
-    answers another org's namespace of the same name with this one's state, or tells a
-    reader of the namespace an agent id of its scopes."""
+    memory budget holds, the setting that holds it and the graph table its index is in
+    among them, tells the namespace's own admin the deployment's graph bytes that a build
+    of the release before recorded in a row it failed for the index cache, names a
+    ClickHouse replica's host or a graph table's part figures to anyone but a platform
+    admin, lets a caller below `admin` or a caller of another org set it or the fallback
+    its graph reads while it cannot serve, answers another org's namespace of the same
+    name with this one's state, its fallback among it, or tells a reader of the
+    namespace an agent id of its scopes."""
     from server.core.vectors.index import budget as vector_budget
     from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import methods
     from server.core.vectors.index import state as index_state
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from tests.integration import _vector_index
@@ -14048,6 +14298,9 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     by_budget = whole_scope(budget.json())
     assert (by_budget["reason"], by_budget["budget_limit"]) == ("held", share)
     assert by_budget["memory_bytes"] == figure, budget.text[:300]
+    # The admin reads the graph table the index is in, and none of its part figures.
+    table = DOCUMENT_INDEX.index_table.removeprefix("loom.")
+    assert (by_budget["table"], by_budget["part_budget"]) == (table, None)
 
     # A reader of the namespace reads the status and may not change the method.
     reader = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="carol")
@@ -14056,7 +14309,11 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     viewed = whole_scope(read.json())
     assert viewed["configured"] == "hnsw", read.text[:300]
     assert viewed["budget_limit"] == "" and viewed["refused"] == {}, read.text[:300]
-    for body in ({"method": "brute_force"}, {"method": "brute_force", "dry_run": True}):
+    for body in (
+        {"method": "brute_force"},
+        {"method": "brute_force", "dry_run": True},
+        {"fallback": "copy"},
+    ):
         below = _post(control_plane_url, reader, change, {**at, **body})
         assert below.status_code == 403, below.text[:300]
         assert below.json()["detail"]["code"] == "AUTH_INSUFFICIENT", below.text[:300]
@@ -14080,6 +14337,12 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     (talks,) = [c for c in labelled.json()["classes"] if c["vector_class"] == "conversations"]
     assert [s["scope"] for s in talks["scopes"]] == ["", "agent#1", "agent#2"], talks
 
+    # Positive control: the namespace's admin sets what its graph reads while it cannot
+    # serve, and the answer, the status after the set, reads it back.
+    chose = _post(control_plane_url, owner, change, {**at, "fallback": "exact"})
+    assert chose.status_code == 200 and chose.json()["changed"] is True, chose.text[:300]
+    assert whole_scope(chose.json())["fallback"] == "exact", chose.text[:300]
+
     # No role on the namespace: the answer of a namespace that does not exist.
     outsider = mint_test_token(org=org, namespaces=[f"{ns}-b"], roles=["admin"], subject="bob")
     missing = {"org": org, "namespace": f"{ns}-none"}
@@ -14087,6 +14350,8 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         (status, {}),
         (change, {"method": "brute_force"}),
         (change, {"method": "brute_force", "dry_run": True}),
+        (change, {"fallback": "copy"}),
+        (change, {"fallback": "copy", "dry_run": True}),
     )
     for op, body in calls:
         refused = _post(control_plane_url, outsider, op, {**at, **body})
@@ -14095,6 +14360,7 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
         assert "hnsw" not in refused.text and "classes" not in refused.text, op
         assert share not in refused.text and str(figure) not in refused.text, op
+        assert table not in refused.text and "part_budget" not in refused.text, op
 
     # Another org with a namespace of the same name: its own state, and no way across.
     there = {"org": other_org, "namespace": ns}
@@ -14109,13 +14375,15 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         assert crossed.status_code == 403, (op, crossed.text[:300])
         assert "hnsw" not in crossed.text and "classes" not in crossed.text, op
         assert share not in crossed.text and str(figure) not in crossed.text, op
+        assert table not in crossed.text and "part_budget" not in crossed.text, op
 
     # A ready index lists each ClickHouse replica. A host name is deployment data: a
     # platform admin reads it, the namespace's viewer and admin each replica's place.
     mine = _post(control_plane_url, owner, status, at).json()
     (docs,) = [c for c in mine["classes"] if c["vector_class"] == "documents"]
     ready = {"reset": 0, "model": docs["embedding_model"], "width": docs["embedding_dim"]}
-    listed = whole_scope(written(vi.READY, ready).json())["replicas"]
+    as_ready = whole_scope(written(vi.READY, ready).json())
+    listed = as_ready["replicas"]
     operator = mint_test_token(
         roles=["platform_admin"], org=f"{org}-ops", namespaces=["ops-home"], subject="leak-ops"
     )
@@ -14128,12 +14396,20 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     seen = _post(control_plane_url, reader, status, at)
     assert seen.status_code == 200, seen.text[:300]
     assert [r["replica"] for r in whole_scope(seen.json())["replicas"]] == places
+    # The table's part figures are deployment data too: a platform admin reads them, the
+    # namespace's admin and viewer the table alone.
+    by_host = whole_scope(hosts.json())
+    figures = by_host["part_budget"]
+    assert figures is not None and figures["table"] == by_host["table"] == table
+    assert figures["budget"] > 0, figures
+    for answer in (as_ready, whole_scope(seen.json())):
+        assert (answer["table"], answer["part_budget"]) == (table, None), answer
 
-    # None of the refused calls wrote a method row. A server process answers the status
-    # from the state it keeps of an org (`STATE_CACHE_SECONDS`), which can be older than
-    # a refused call, so the rows are read from their store too. Each refused call names
-    # the documents class's whole namespace, whose row is the `method` slot: the owner's
-    # is the only one of either org.
+    # None of the refused calls wrote a method or a fallback row. A server process answers
+    # the status from the state it keeps of an org (`STATE_CACHE_SECONDS`), which can be
+    # older than a refused call, so the rows are read from their store too. Each refused
+    # call names the documents class's whole namespace, whose rows are the `method` and
+    # `fallback` slots: the owner's are the only ones of either org.
     assert held() == ("hnsw", "override", 1)
     stored = {
         o: [
@@ -14144,6 +14420,16 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         for o in (org, other_org)
     }
     assert stored == {org: [(ns, vi.HNSW)], other_org: []}, stored
+    chosen = {
+        o: [
+            (r["namespace"], r["value"])
+            for r in _in_process.run(
+                lambda o=o: index_state.read_slots(DOCUMENT_INDEX, [methods.FALLBACK_SLOT], org=o)
+            )
+        ]
+        for o in (org, other_org)
+    }
+    assert chosen == {org: [(ns, "exact")], other_org: []}, chosen
 
 
 def test_a_save_that_cites_an_unreadable_namespace_answers_as_for_a_missing_row(
@@ -16536,6 +16822,79 @@ def test_relations_of_another_org_answer_as_a_missing_namespace(
     listed = {e["name"]: e for e in r.json()["entries"]}
     assert (listed["fixes"]["origin"], listed["fixes"]["aliases"]) == ("seed", [])
     assert listed["closes"]["inverse"] == "closed_by" and listed["closes"]["aliases"] == [spelling]
+
+
+def test_an_orgs_vocabulary_and_its_audit_rows_stay_in_the_org(
+    control_plane_url, mint_test_token
+) -> None:
+    """An org term reaches only its own org's namespaces. Another org's admin, in a
+    namespace of the same name, neither lists the term nor reads its audit row, and its org
+    ops aimed at the first org are refused; a namespace admin of the org itself reaches no
+    org write and no try of an org line; and `_org` is refused as a namespace to every
+    token. Fails when any refused answer names the term or its alias, or when another org
+    lists it."""
+    tag = uuid.uuid4().hex[:6]
+    org_a, org_b, ns = unique_org("orgvocab-leak"), unique_org("orgvocab-leak-x"), f"voc-{tag}"
+    owner = mint_test_token(
+        org=org_a, namespaces=["*"], roles=["org_admin", "admin"], subject=f"ada-{tag}"
+    )
+    ns_admin = mint_test_token(org=org_a, namespaces=[ns], roles=["admin"], subject=f"nat-{tag}")
+    other = mint_test_token(
+        org=org_b, namespaces=["*"], roles=["org_admin", "admin"], subject=f"bo-{tag}"
+    )
+    term, spelling = f"invoice_{tag}", f"bill_{tag}"
+    entry = {"kind": "entity_type", "name": term, "description": "A bill sent to a customer."}
+    r = _post(
+        control_plane_url,
+        owner,
+        "org.register_ontology",
+        {"org": org_a, **entry, "aliases": [spelling]},
+    )
+    assert r.status_code == 200, r.text[:300]
+
+    def ask(token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+        return _post(control_plane_url, token, op, body)
+
+    def names(token: str, org: str) -> dict[str, str]:
+        r = ask(token, "namespace.list_ontology", {"org": org, "namespace": ns, "status": None})
+        assert r.status_code == 200, r.text[:300]
+        return {e["name"]: e["origin"] for e in r.json()["entries"]}
+
+    # Positive control: the org's own namespace inherits the term.
+    assert names(owner, org_a)[term] == "org"
+    assert term not in names(other, org_b)
+    for op, body in (
+        ("org.list_ontology", {"org": org_a, "status": None}),
+        ("org.register_ontology", {"org": org_a, **entry, "description": "Ours now."}),
+        ("org.export_ontology", {"org": org_a}),
+    ):
+        r = ask(other, op, body)
+        assert r.status_code in (403, 404), (op, r.status_code)
+        assert term not in r.text and spelling not in r.text, (op, r.text[:300])
+    for op, body in (
+        ("org.register_ontology", {"org": org_a, **entry, "description": "Mine now."}),
+        (
+            "namespace.try_ontology",
+            {"org": org_a, "namespace": ns, "entry": {**entry, "layer": "org"}},
+        ),
+    ):
+        assert ask(ns_admin, op, body).status_code == 403, op
+    for token, org in ((owner, org_a), (other, org_b)):
+        r = ask(token, "namespace.list_ontology", {"org": org, "namespace": "_org"})
+        assert r.status_code in (403, 422), (org, r.status_code)
+        assert term not in r.text
+
+    def audited(token: str, org: str) -> str:
+        r = ask(token, "audit.list", {"org": org, "namespace": ns, "limit": 100})
+        assert r.status_code == 200, r.text[:300]
+        return r.text
+
+    # Positive control: the org write's row is read with the namespace's audit.
+    deadline = time.monotonic() + 5
+    while term not in audited(owner, org_a) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert term in audited(owner, org_a)
+    assert term not in audited(other, org_b)
 
 
 # memory.record.query and memory.definitions.list at another time read the version
@@ -23657,6 +24016,84 @@ def test_an_org_admin_reads_a_widening_to_a_restricted_namespace_without_its_nam
     assert counted == {"service_accounts": "1 added", "delegation_consents": "1 added"}
 
 
+def test_an_audit_row_whose_subject_leaves_a_name_out_answers_no_row_hash(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A row's `row_hash` covers its stored subject. T's default label names K and J, then
+    J alone, and `audit.list` answers the two `namespace.label_settings` rows to a viewer
+    of T who reads J and not K with K left out: both answer `row_hash` as `''`, at the time
+    and request id the org admin's rows carry. The controls: the org admin, who reads K,
+    gets the 64 hex characters of each, and the viewer gets T's other rows, whose subjects
+    are answered as stored, with the hash the org admin gets."""
+    event = "namespace.label_settings"
+    org, tag = unique_org("label-hash"), uuid.uuid4().hex[:6]
+    t, k, j = (f"{name}-{tag}" for name in ("team", "board", "finance"))
+    boss_subject = f"boss-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    viewer = person(f"val-{tag}@example.com", [t, j], "viewer")
+
+    def register(namespace: str, **fields: Any) -> dict[str, Any]:
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject, **fields}
+        r = _post(control_plane_url, boss, "namespace.register", body)
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
+    for namespace in (t, k, j):
+        register(namespace)
+    acl_change_adopted()
+    for default_label in ([k, j], [j]):
+        dry = register(t, default_label=default_label, dry_run=True)
+        value = str(dry["label_preview"]["preview_sha256"])
+        assert register(t, default_label=default_label, preview_sha256=value)["registered"]
+        acl_change_adopted()
+
+    def listed(token: str, who: str) -> httpx.Response:
+        """`audit.list`'s 200 to `token` for T's rows, once it holds both label changes
+        and a registration: a row lands after its call answers."""
+        got: list[httpx.Response] = []
+
+        def both() -> bool:
+            body = {"org": org, "namespace": t, "limit": 100}
+            got.append(_past_own_pace(control_plane_url, token, "audit.list", body))
+            if got[-1].status_code != 200:
+                return False
+            events = [row["event_type"] for row in got[-1].json()["rows"]]
+            return events.count(event) == 2 and "namespace.register" in events
+
+        wait_until(both, max_wait=30, interval=0.5, description=f"{who} reads T's rows")
+        return got[-1]
+
+    def hashes(answer: httpx.Response) -> dict[tuple[str, str, str], str]:
+        """Each row's `row_hash` by its event, time and request id."""
+        rows = answer.json()["rows"]
+        return {(r["event_type"], r["ts"], r["request_id"]): r["row_hash"] for r in rows}
+
+    # The viewer first: every row it is answered is in the org admin's later answer.
+    scoped = listed(viewer, "the viewer of T")
+    assert k not in scoped.text, scoped.text[:300]
+    whole = hashes(listed(boss, "the org admin"))
+    # The positive control: the org admin reads every row with its hash.
+    assert all(re.fullmatch(r"[0-9a-f]{64}", h) for h in whole.values()), whole
+    changes = [key for key in whole if key[0] == event]
+    assert len(changes) == 2
+    served = hashes(scoped)
+    assert [served[key] for key in changes] == ["", ""]
+    # The viewer's other rows are answered as stored, with the hash the row stores.
+    others = {key: h for key, h in served.items() if key[0] != event}
+    assert "namespace.register" in {key[0] for key in others}
+    assert others == {key: whole[key] for key in others}
+
+
 def test_a_label_settings_audit_row_names_only_the_label_namespaces_its_reader_reads(
     control_plane_url: str, mint_test_token
 ) -> None:
@@ -23764,6 +24201,392 @@ def test_a_label_settings_audit_row_names_only_the_label_namespaces_its_reader_r
             r = answered(op, lacking[who], f"the {who} of T")
             assert k not in r.text, (op, who, r.text[:300])
             assert changes(op, r.json()) == scoped, (op, who)
+
+
+def test_a_document_move_s_audit_rows_name_its_other_end_only_to_a_reader_of_it(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A document move is audited where the document was, by the op's own row, which names
+    where it went (`to_namespace`), and where it went, by a row that names where it came
+    from (`from_namespace`). A viewer and an admin of one end who do not read the other
+    get their end's row with that name blank: by `audit.list`, `erasure.export` and the
+    audit tail of `namespace.snapshot` alike, with the other end's name nowhere in an
+    answer. The control: the org admin, who reads both ends, gets each row as stored from
+    each of the three."""
+    event = "knowledge.move"
+    org, tag = unique_org("move-audit"), uuid.uuid4().hex[:6]
+    src, dst, uri = f"desk-{tag}", f"vault-{tag}", f"doc://handbook-{tag}.md"
+    boss_subject = f"boss-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    for namespace in (src, dst):
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
+        r = _post(control_plane_url, boss, "namespace.register", body)
+        assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    here = {"org": org, "namespace": src}
+    page = {**here, "source_uri": uri, "content": "The handbook, first page."}
+    added = _past_own_pace(control_plane_url, boss, "knowledge.add", page)
+    assert added.status_code == 200, added.text[:300]
+    move = {**here, "to_namespace": dst, "source_uris": [uri]}
+    moved = _past_own_pace(control_plane_url, boss, "knowledge.move", move)
+    assert moved.status_code == 200, moved.text[:300]
+    assert moved.json()["results"][0]["moved"] is True, moved.text[:300]
+
+    def bodies(namespace: str) -> dict[str, dict[str, Any]]:
+        return {
+            "audit.list": {"org": org, "namespace": namespace, "event_type": event, "limit": 10},
+            "erasure.export": {
+                "org": org,
+                "scope_type": "namespace",
+                "scope_value": namespace,
+                "requester": "ops@example.com",
+            },
+            "namespace.snapshot": {"org": org, "namespace": namespace},
+        }
+
+    def moves(op: str, answer: dict[str, Any]) -> list[dict[str, Any]]:
+        """The subjects of the move rows in `op`'s answer."""
+        if op == "erasure.export":
+            answer = answer["audit_log"]
+        rows = answer["audit_tail" if op == "namespace.snapshot" else "rows"]
+        field = "subject_json" if op == "namespace.snapshot" else "subject"
+        return [json.loads(r[field]) for r in rows if r["event_type"] == event]
+
+    def answered(op: str, token: str, namespace: str, who: str) -> httpx.Response:
+        """`op`'s 200 to `token` that holds `namespace`'s move row, which lands after the
+        move answers."""
+        got: list[httpx.Response] = []
+
+        def landed() -> bool:
+            got.append(_past_own_pace(control_plane_url, token, op, bodies(namespace)[op]))
+            return got[-1].status_code == 200 and len(moves(op, got[-1].json())) == 1
+
+        wait_until(landed, max_wait=30, interval=0.5, description=f"{who} reads it by {op}")
+        return got[-1]
+
+    # Each end's row as stored, and as a reader of that end alone gets it.
+    stored = {
+        src: {"org": org, "namespace": src, "to_namespace": dst, "source_uris": [uri]},
+        dst: {"from_namespace": src, "source_uris": [uri]},
+    }
+    scoped = {
+        src: {**stored[src], "to_namespace": ""},
+        dst: {**stored[dst], "from_namespace": ""},
+    }
+    for end, other in ((src, dst), (dst, src)):
+        lacking = {
+            "viewer": person(f"val-{end}@example.com", [end], "viewer"),
+            "admin": person(f"ana-{end}@example.com", [end], "admin"),
+        }
+        for op in bodies(end):
+            # The positive control: the row is audited, with the name of the other end.
+            whole = answered(op, boss, end, "the org admin")
+            assert moves(op, whole.json()) == [stored[end]], (op, end)
+            # `audit.list` admits a viewer; an export and a snapshot are an admin's.
+            for who in ("viewer", "admin") if op == "audit.list" else ("admin",):
+                r = answered(op, lacking[who], end, f"the {who} of one end")
+                assert other not in r.text, (op, who, end, r.text[:300])
+                assert moves(op, r.json()) == [scoped[end]], (op, who, end)
+
+
+def _arguments_digest(arguments: dict[str, Any]) -> str:
+    """The digest a ledger row holds of a call's arguments (`args._sha256`), as any reader
+    computes it of arguments it guesses: key-sorted compact JSON, SHA-256, 16 hex."""
+    text = json.dumps(arguments, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def test_a_document_move_s_ledger_row_holds_no_digest_of_where_the_documents_went(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A document move's ledger row is filed where the documents were, and
+    `erasure.export` serves it with its arguments to an admin of that namespace, who may
+    not read the namespace the documents went to. The row's digest of the call's
+    arguments (`args._sha256`) covers the documents moved and not where they went: it is
+    the digest of the call without `to_namespace`, and the other namespace's name is
+    nowhere in the answer. The control: the digest of the call as sent is another value."""
+    org, tag = unique_org("move-ledger"), uuid.uuid4().hex[:6]
+    src, dst, uri = f"desk-{tag}", f"vault-{tag}", f"doc://handbook-{tag}.md"
+    boss_subject = f"boss-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    for namespace in (src, dst):
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
+        r = _post(control_plane_url, boss, "namespace.register", body)
+        assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    here = {"org": org, "namespace": src}
+    page = {**here, "source_uri": uri, "content": "The handbook, first page."}
+    added = _past_own_pace(control_plane_url, boss, "knowledge.add", page)
+    assert added.status_code == 200, added.text[:300]
+    sent = {"to_namespace": dst, "source_uris": [uri]}
+    moved = _past_own_pace(control_plane_url, boss, "knowledge.move", {**here, **sent})
+    assert moved.status_code == 200, moved.text[:300]
+    assert moved.json()["results"][0]["moved"] is True, moved.text[:300]
+
+    admin = person(f"ana-{tag}@example.com", [src], "admin")
+    export = {
+        "org": org,
+        "scope_type": "namespace",
+        "scope_value": src,
+        "requester": "ops@example.com",
+    }
+    got: list[httpx.Response] = []
+
+    def moves() -> list[dict[str, Any]]:
+        rows = got[-1].json()["agent_events"]["rows"]
+        return [r["args"] for r in rows if r["operation"] == "knowledge.move"]
+
+    def landed() -> bool:
+        got.append(_past_own_pace(control_plane_url, admin, "erasure.export", export))
+        return got[-1].status_code == 200 and len(moves()) == 1
+
+    wait_until(landed, max_wait=30, interval=0.5, description="the move's ledger row is exported")
+    [args] = moves()
+    assert dst not in got[-1].text, got[-1].text[:300]
+    assert args["_sha256"] == _arguments_digest({"source_uris": [uri]}), args
+    assert args["_sha256"] != _arguments_digest(sent), args
+
+
+def test_a_user_export_holds_a_move_s_audit_row_only_for_a_reader_of_the_name_that_matches(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """`erasure.export` of a user reads the audit rows whose subject names the user id,
+    matched as a substring, since the audit log has no user column. Two documents move
+    out of an open namespace, one into a restricted namespace and one into an open one,
+    and both names hold the user id: each move's row filed where the document was holds
+    the id in `to_namespace` alone, a name answered only to a reader of that namespace.
+    An org admin with no grant on the restricted namespace exports the user and gets the
+    row of the move into the open namespace alone, with the restricted name nowhere in
+    the answer. The control: an org admin who holds a grant on the restricted namespace
+    gets the row of the move into it, named."""
+    event = "knowledge.move"
+    org, tag = unique_org("user-export-match"), uuid.uuid4().hex[:6]
+    user = f"ulla-{tag}"
+    desk, vault, shelf = f"desk-{tag}", f"file-{user}", f"notes-{user}"
+    boss_subject, vera_subject = f"boss-{tag}@example.com", f"vera-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    vera = person(vera_subject, [desk, vault], "org_admin", "admin", "writer")
+    # Before the org's first call: the server reads which namespaces are restricted when
+    # a call first needs it, and keeps that answer for a while.
+    _restricted(org, vault, vera_subject)
+    for namespace in (desk, shelf):
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
+        r = _post(control_plane_url, boss, "namespace.register", body)
+        assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    here = {"org": org, "namespace": desk}
+    export = {
+        "org": org,
+        "scope_type": "user_id",
+        "scope_value": user,
+        "requester": "ops@example.com",
+    }
+
+    def move(token: str, to: str, uri: str) -> dict[str, Any]:
+        """A document of the open namespace moved to `to`: the subject of the row filed
+        where it was."""
+        page = {**here, "source_uri": uri, "content": "The review, first page."}
+        added = _past_own_pace(control_plane_url, token, "knowledge.add", page)
+        assert added.status_code == 200, added.text[:300]
+        sent = {**here, "to_namespace": to, "source_uris": [uri]}
+        moved = _past_own_pace(control_plane_url, token, "knowledge.move", sent)
+        assert moved.status_code == 200, moved.text[:300]
+        assert moved.json()["results"][0]["moved"] is True, moved.text[:300]
+        return sent
+
+    def moves(answer: dict[str, Any]) -> list[dict[str, Any]]:
+        """The subjects of the move rows in an export's audit section, which one page
+        holds whole."""
+        section = answer["audit_log"]
+        assert section["next"] is None, section["next"]
+        return [json.loads(r["subject"]) for r in section["rows"] if r["event_type"] == event]
+
+    def exported(token: str, stored: dict[str, Any], who: str) -> httpx.Response:
+        """The user's export to `token` that holds the row `stored`, which lands after
+        the move answers."""
+        got: list[httpx.Response] = []
+
+        def landed() -> bool:
+            got.append(_past_own_pace(control_plane_url, token, "erasure.export", export))
+            return got[-1].status_code == 200 and stored in moves(got[-1].json())
+
+        wait_until(landed, max_wait=30, interval=0.5, description=f"{who} exports the move")
+        return got[-1]
+
+    # The control: the row of the move into the restricted namespace is audited, matches
+    # the user id and is served, named, to the admin who reads that namespace.
+    filed = move(vera, vault, f"doc://review-{tag}.md")
+    exported(vera, filed, "the admin who reads the restricted namespace")
+    # The org admin reads the open namespace and not the restricted one: of the two rows
+    # whose stored subject holds the user id, the export holds the one it is answered
+    # with the id in it.
+    shelved = move(boss, shelf, f"doc://notes-{tag}.md")
+    answer = exported(boss, shelved, "the org admin")
+    assert moves(answer.json()) == [shelved], answer.text[:300]
+    assert vault not in answer.text, answer.text[:300]
+
+
+def test_a_declassification_s_audit_row_names_only_the_dropped_namespaces_its_reader_reads(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A confirmed declassification is audited under its target as
+    `governance.declassified` with the namespaces it dropped, a row every reader of the
+    target lists. A bot's memory in T is labelled K and J, the namespaces its run read, and
+    the org admin drops both. A viewer and an admin of T who read J and not K are named J
+    and counted K (`dropped_hidden`), and read the value that confirmed the declassification
+    as its length; a viewer of T alone is named neither: by `audit.list`, `erasure.export`
+    and the audit tail of `namespace.snapshot` alike, with K's name nowhere in an answer.
+    The control: the org admin, who reads K, gets the row as stored from each of the three."""
+    event, dropped, hidden = "governance.declassified", "dropped", "dropped_hidden"
+    org, tag = unique_org("declassify-audit"), uuid.uuid4().hex[:6]
+    t, k, j = (f"{name}-{tag}" for name in ("team", "board", "finance"))
+    boss_subject = f"boss-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    for namespace in (t, k, j):
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
+        r = _post(control_plane_url, boss, "namespace.register", body)
+        assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+
+    def bot(name: str, *namespaces: str) -> str:
+        return mint_test_token(
+            org=org, namespaces=list(namespaces), roles=["writer"], subject=f"sa:{name}-{tag}"
+        )
+
+    # A bot's run reads K and J, so the memory it writes in T under the run is stored
+    # apart, labelled with both.
+    run, note = f"run-{tag}", {"org": org, "agent": "a", "memory_key": "plan"}
+    for n, read in enumerate((k, j)):
+        # `labels: []`: a writer of this namespace alone, which read nothing first.
+        seed = {**note, "namespace": read, "value": f"The {read} plan.", "labels": []}
+        seeded = _past_own_pace(control_plane_url, bot(f"seed{n}", read), "memory.set", seed)
+        assert seeded.status_code == 200, seeded.text[:300]
+    under = {"Authorization": f"Bearer {bot('bot', t, k, j)}", "X-Loom-Run-Id": run}
+    with httpx.Client(base_url=control_plane_url, timeout=60.0) as c:
+        begun = c.post(
+            "/v1/run.begin",
+            json={"org": org, "namespace": t, "agent": "a", "goal": "summarise", "run_id": run},
+            headers=under,
+        )
+        assert begun.status_code == 200, begun.text[:300]
+        for read in (k, j):
+            got = c.post("/v1/memory.get", json={**note, "namespace": read}, headers=under)
+            assert got.status_code == 200 and got.json()["found"] is True, got.text[:300]
+        summary = {**note, "namespace": t, "memory_key": "summary"}
+        derived = c.post(
+            "/v1/memory.set", json={**summary, "value": "Both plans ship in spring."}, headers=under
+        )
+    assert derived.status_code == 200, derived.text[:300]
+    assert sorted(derived.json()["input_namespaces"]) == sorted([k, j]), derived.text[:300]
+
+    call = {
+        "org": org,
+        "namespace": t,
+        "items": [{"kind": "memory", "id": derived.json()["memory_id"]}],
+        "drop_namespaces": [k, j],
+    }
+    dry = _past_own_pace(control_plane_url, boss, "governance.declassify", call)
+    assert dry.status_code == 200 and dry.json()["count"] == 1, dry.text[:300]
+    value = str(dry.json()["preview_sha256"])
+    confirm = {**call, "dry_run": False, "preview_sha256": value}
+    done = _past_own_pace(control_plane_url, boss, "governance.declassify", confirm)
+    assert done.status_code == 200 and done.json()["declassified"] == 1, done.text[:300]
+
+    bodies = {
+        "audit.list": {"org": org, "namespace": t, "event_type": event, "limit": 10},
+        "erasure.export": {
+            "org": org,
+            "scope_type": "namespace",
+            "scope_value": t,
+            "requester": "ops@example.com",
+        },
+        "namespace.snapshot": {"org": org, "namespace": t},
+    }
+
+    def rows(op: str, answer: dict[str, Any]) -> list[dict[str, Any]]:
+        """The subjects of the declassification rows in `op`'s answer."""
+        if op == "erasure.export":
+            answer = answer["audit_log"]
+        listed = answer["audit_tail" if op == "namespace.snapshot" else "rows"]
+        field = "subject_json" if op == "namespace.snapshot" else "subject"
+        return [json.loads(r[field]) for r in listed if r["event_type"] == event]
+
+    def answered(op: str, token: str, who: str) -> httpx.Response:
+        """`op`'s 200 to `token` that holds the row, which lands after the confirm answers."""
+        got: list[httpx.Response] = []
+
+        def landed() -> bool:
+            got.append(_past_own_pace(control_plane_url, token, op, bodies[op]))
+            return got[-1].status_code == 200 and len(rows(op, got[-1].json())) == 1
+
+        wait_until(landed, max_wait=30, interval=0.5, description=f"{who} reads it by {op}")
+        return got[-1]
+
+    # The positive control: the row is audited, with each name it dropped and the value
+    # that confirmed it.
+    [stored] = rows("audit.list", answered("audit.list", boss, "the org admin").json())
+    assert (stored[dropped], stored["preview_sha256"]) == (sorted([k, j]), value)
+    assert hidden not in stored and (stored["target"], stored["count"]) == (t, 1)
+    # The same row to a reader of J and not K, and to one of neither: every other field as
+    # stored.
+    withheld = {"preview_sha256": {"chars": 64}}
+    some = {**stored, dropped: [j], hidden: 1, **withheld}
+    none = {**stored, dropped: [], hidden: 2, **withheld}
+    lacking = {
+        "viewer": person(f"val-{tag}@example.com", [t, j], "viewer"),
+        "admin": person(f"ana-{tag}@example.com", [t, j], "admin"),
+    }
+    for op in bodies:
+        whole = answered(op, boss, "the org admin")
+        assert rows(op, whole.json()) == [stored], op
+        # `audit.list` admits a viewer of T; an export and a snapshot are its admin's.
+        for who in ("viewer", "admin") if op == "audit.list" else ("admin",):
+            r = answered(op, lacking[who], f"the {who} of T")
+            assert k not in r.text, (op, who, r.text[:300])
+            assert rows(op, r.json()) == [some], (op, who)
+    alone = answered("audit.list", person(f"tom-{tag}@example.com", [t], "viewer"), "T's viewer")
+    assert k not in alone.text and j not in alone.text, alone.text[:300]
+    assert rows("audit.list", alone.json()) == [none]
 
 
 @pytest.mark.usefixtures("unhurried")
@@ -26093,6 +26916,87 @@ def test_knowledge_links_confirm_out_of_reach_answers_as_missing(
     ]
 
 
+async def _lapsed_finding(
+    base: str, mint: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, dict[str, Any], str]:
+    """A finding in `eng` of the linked corpus whose record carries a removal that lapsed:
+    the seeded org, the write's finding and an admin token of `eng` that holds the removed
+    namespace. Waits until an admin of `eng` alone is shown no link of it."""
+    from tests.fixtures import linked_corpus as corpus
+    from tests.integration import test_findings_links as found
+    from tests.integration.test_label_lapse_reads import _ENTRY, _removals, _skip_under_postgres
+
+    _skip_under_postgres(base)
+    space = await found.seed(base, mint, ch_client, monkeypatch)
+    finding = (await space.write(found.ISSUE_3))["finding"]
+    removed = f"r-{uuid.uuid4().hex[:6]}"
+    found.carry_removal(ch_client, space.org, finding, _ENTRY.format(removed=removed))
+    _removals(ch_client, space.org, corpus.ENG, removed)
+
+    async def hidden() -> bool:
+        return not found.findings(await space.graph(space.admin, found.ISSUE_3))
+
+    # Each process holds the org's removals for one cache life.
+    await eventually(hidden, max_wait=_REMOVALS_ADOPTED_S, interval=1.0, description="lapsed")
+    holder = space.token(
+        f"lee-{removed}@example.com",
+        ["admin"],
+        namespaces=[corpus.ENG, removed],
+        is_service_account=False,
+    )
+    return space, finding, holder
+
+
+@pytest.mark.slow
+async def test_finding_link_lapsed_removal_answers_as_missing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin of `eng` who does not hold the namespace a finding record's lapsed removal
+    names reads the item's links with no edge, node or address of the finding, as for a
+    finding never written. The control: an admin who holds it reads the link. Fails when a
+    links read resolves a finding without testing its record's own removal entries."""
+    from tests.integration import test_findings_links as found
+
+    space, finding, holder = await _lapsed_finding(
+        control_plane_url, mint_test_token, ch_client, monkeypatch
+    )
+    graph = await space.graph(space.admin, found.ISSUE_3)
+    assert found.findings(graph) == []
+    assert finding["to_address"] not in json.dumps(graph), graph
+
+    [edge] = found.findings(await space.graph(holder, found.ISSUE_3))
+    assert edge["to"] == finding["to_address"]
+
+
+@pytest.mark.slow
+async def test_finding_confirm_hidden_record_answers_as_missing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin of `eng` who does not hold the namespace a finding record's lapsed removal
+    names confirms the finding: the answer is, byte for byte, the one a finding that does
+    not exist gets, and no confirmation is written. The control: an admin who holds it
+    confirms it. Fails when the confirmation reads the record without its own removal
+    entries, or when its answer tells a hidden record from a missing one."""
+    from server.knowledge.domain.findings import finding_address
+    from tests.fixtures import linked_corpus as corpus
+    from tests.integration import test_findings_links as found
+
+    space, finding, holder = await _lapsed_finding(
+        control_plane_url, mint_test_token, ch_client, monkeypatch
+    )
+    real = finding["to_address"]
+    missing = finding_address(corpus.ENG, found.SCHEMA, f"absent-{uuid.uuid4().hex[:6]}")
+    refused = await space.confirm(space.admin, finding)
+    absent = await space.confirm(space.admin, {**finding, "to_address": missing})
+    assert refused.status_code == absent.status_code == 404, refused.text[:300]
+    assert refused.text.replace(real, "<id>") == absent.text.replace(missing, "<id>")
+    assert found.person_rows(ch_client, space.org) == 0
+
+    held = await space.confirm(holder, finding)
+    assert held.status_code == 200, held.text[:300]
+    assert held.json()["written"] is True
+
+
 async def test_person_grouping_denied_where_the_caller_cannot_read_is_never_named(
     control_plane_url, mint_test_token, ch_client
 ) -> None:
@@ -26411,12 +27315,15 @@ _ASKED = "What changed in the renewal plan this week?"
 _CHAT = "/v1/assistant/chat/completions"
 # What differs between two answers to one question, by where it sits: the answer's or
 # event's own id and run id, and the `duration_ms` of a streamed `loom.model`,
-# `loom.context` or `loom.tool` event; the ids and timings its `completion` holds; and
-# how long each of an event's steps took.
+# `loom.context` or `loom.tool` event; the ids and timings its `completion` holds; how
+# long each of an event's steps took; and what a coverage leg says of the time its read
+# took (`timings._LEG_TIMES`): its `ms`, and the `tier` of a vector read, which is `cold`
+# once one of its statements took `vector_cold_read_ms`, whatever rows it served.
 _PER_ANSWER = {
     "": ("id", "run_id", "duration_ms"),
     "completion": ("run_id", "request_id", "duration_ms", "queue_ms"),
     "steps": ("duration_ms",),
+    "legs": ("ms", "tier"),
 }
 
 
@@ -26470,8 +27377,8 @@ def _echo(answers: dict[str, httpx.Response]) -> list[tuple[Any, ...]]:
 
 def _comparable(answers: dict[str, httpx.Response]) -> list[Any]:
     """Each surface's answer, every streamed event included, without the ids and timings
-    two answers never share: its own, its `completion`'s and those of an event's `steps`,
-    and no field of that name anywhere else."""
+    two answers never share: its own, its `completion`'s, those of an event's `steps` and
+    those of a coverage leg, and no field of that name anywhere else."""
 
     def bare(value: Any, under: str = "") -> Any:
         if isinstance(value, dict):
@@ -26764,3 +27671,550 @@ async def test_a_content_move_target_holding_another_orgs_ids_is_refused(
             await content_placement.check_target_shard(target, entry)
     with pytest.raises(ShardRefused, match="dedicated to another org"):
         await content_placement.check_target_shard(content_shards.dedicated, entry)
+
+
+def _run_rows(ch_client: Any, orgs: Sequence[str]) -> list[tuple[str, str, str]]:
+    """Each run read row of `orgs`: its org, run key and kind, read where the server's
+    storage authority keeps the record."""
+    from server.core import pg
+
+    if pg.enabled():
+        sql = "SELECT org, run_key, kind FROM loom.run_reads WHERE org = ANY($1::text[])"
+        rows = in_postgres(lambda conn: conn.fetch(sql, list(orgs)))
+    else:
+        rows = ch_client.query(
+            "SELECT org, run_key, kind FROM loom.run_reads WHERE org IN {orgs:Array(String)}"
+            " SETTINGS select_sequential_consistency = 1",
+            parameters={"orgs": list(orgs)},
+        ).result_rows
+    return sorted((str(o), str(k), str(kind)) for o, k, kind in rows)
+
+
+async def test_a_stateless_call_naming_another_orgs_run_reads_under_no_run(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """B's 2026-07-28 call names, in `_meta.loom.run_id`, a run A began in its own org,
+    with a token of the same subject, so of the same run family: B's org holds no begin
+    row of that run, so the call is under no run and none of its reads goes under it, in
+    either org. B's own run, named the same way, takes the same read, so the record is not
+    empty by accident."""
+    ns, subject = "desk", f"sa:runner-{uuid.uuid4().hex[:6]}"
+    org_a, org_b = unique_org("leak-run-a"), unique_org("leak-run-b")
+    tok_a = mint_test_token(org=org_a, namespaces=[ns], roles=["writer"], subject=subject)
+    tok_b = mint_test_token(org=org_b, namespaces=[ns], roles=["writer"], subject=subject)
+
+    def begun(token: str, org: str) -> str:
+        body = {"org": org, "namespace": ns, "agent": "a", "goal": "read the desk notes"}
+        r = _post(control_plane_url, token, "run.begin", body)
+        assert r.status_code == 200, r.text[:300]
+        return str(r.json()["run_id"])
+
+    theirs, mine = begun(tok_a, org_a), begun(tok_b, org_b)
+    note = {"org": org_b, "namespace": ns, "agent": "a", "memory_key": "desk_hours"}
+    r = _post(control_plane_url, tok_b, "memory.set", {**note, "value": "Opens at nine."})
+    assert r.status_code == 200, r.text[:300]
+    del note["org"]
+    read = {"name": "loom_memory_get", "arguments": note}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as c:
+        for run in (mine, theirs):
+            r = await stateless(c, tok_b, "tools/call", read, run=run)
+            assert r.status_code == 200, r.text[:300]
+            result = r.json()["result"]
+            assert result["isError"] is False and result["structuredContent"]["found"], result
+
+    def recorded() -> list[tuple[str, str, str]] | None:
+        rows = [row for row in _run_rows(ch_client, [org_a, org_b]) if row[2] == "read"]
+        return rows if any(key.startswith("tok:") for _, key, _ in rows) else None
+
+    # The token's own run records every read of a bot that can write, whatever run it
+    # names, so the record is there to check.
+    rows = wait_until(recorded, max_wait=30, description="the token run's reads")
+    assert (org_b, f"run:{mine}", "read") in rows, rows
+    assert [row for row in rows if row[1] == f"run:{theirs}"] == [], rows
+    assert {org for org, _, _ in rows} == {org_b}, rows
+
+
+async def test_a_listen_notice_names_its_list_and_subscription_alone(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A 2026-07-28 `subscriptions/listen` stream of B is told when `mcp_toolset` changes
+    the listing: the notice holds its method and the stream's subscription id, and no
+    listing, tool or anything of any caller's."""
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    tok_b = mint_test_token(org=unique_org("leak-listen"), namespaces=["desk"], roles=["viewer"])
+    params = {"notifications": {"toolsListChanged": True}}
+    body = {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "subscriptions/listen",
+        "params": {**params, "_meta": modern_meta()},
+    }
+    admin = {"Authorization": f"Bearer {operator}"}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=90.0) as c:
+        r = await c.post("/v1/admin/settings.list", json={"prefix": "mcp_toolset"}, headers=admin)
+        assert r.status_code == 200, r.text[:300]
+        (row,) = [s for s in r.json()["settings"] if s["name"] == "mcp_toolset"]
+        other = "core" if row["value"] == "readonly" else "readonly"
+        headers = modern_headers(tok_b, "subscriptions/listen", params)
+        try:
+            async with (
+                asyncio.timeout(90),
+                c.stream("POST", "/mcp", json=body, headers=headers) as stream,
+            ):
+                assert stream.status_code == 200, (await stream.aread())[:300]
+                frames = (
+                    json.loads(line.removeprefix("data: "))
+                    async for line in stream.aiter_lines()
+                    if line.startswith("data: ")
+                )
+                acknowledged = await anext(frames)
+                assert acknowledged["method"] == "notifications/subscriptions/acknowledged"
+                changed = {"name": "mcp_toolset", "value": other}
+                r = await c.post("/v1/admin/settings.set", json=changed, headers=admin)
+                assert r.status_code == 200, r.text[:300]
+                notice = await anext(frames)
+        finally:
+            cleared = {"name": "mcp_toolset", "clear": True}
+            r = await c.post("/v1/admin/settings.set", json=cleared, headers=admin)
+            assert r.status_code == 200, r.text[:300]
+            await overrides_adopted()
+    assert notice == {
+        "jsonrpc": "2.0",
+        "method": "notifications/tools/list_changed",
+        "params": {"_meta": {"io.modelcontextprotocol/subscriptionId": 7}},
+    }
+
+
+# A public client's flow runs on a server the test starts with the settings it needs.
+_PUBLIC_CLIENT_DIFFERS = pytest.mark.lite_differs(
+    "starts a Loom server of its own beside the Lite one, whose store one process opens"
+)
+
+
+@pytest.fixture(scope="module")
+def public_client_site(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[tuple[str, _public_client.DocumentHost]]:
+    """A server that fetches public clients' metadata documents from this test's own https
+    host on the loopback address (`_public_client`), and that host."""
+    with (
+        _public_client.document_host(tmp_path_factory.mktemp("client-metadata")) as host,
+        _public_client.public_client_server(host) as base,
+    ):
+        yield base, host
+
+
+def _public_client_bot(
+    base: str, mint_test_token: Any, org: str, bot: str, url: str, namespaces: Sequence[str]
+) -> None:
+    """Register `bot` in `org` as the public client `url`, at viewer on `namespaces`."""
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    body = {
+        "name": bot,
+        "org": org,
+        "namespace_roles": [f"{ns}=viewer" for ns in namespaces],
+        "public_client": True,
+        "client_id_url": url,
+    }
+    r = _post(base, operator, "admin/bots.create", body)
+    assert r.status_code == 200, r.text[:300]
+    assert r.json()["client_id"] == url
+
+
+def _open_namespace(org: str, ns: str) -> None:
+    """`ns` an ordinary namespace that only its grants read."""
+    _register(
+        {**_restricted_row(org, ns, "owner@example.com", "open"), "classification": "standard"}
+    )
+
+
+def _password_person(org: str, name: str) -> _public_client.Person:
+    """A person of `org` who signs in with a password, their account registered."""
+    tag = uuid.uuid4().hex[:6]
+    person = _public_client.Person(org, f"{name}-{tag}@example.com", f"home-{name}-{tag}")
+    _register(person.account_row())
+    return person
+
+
+def _live_consent(org: str, bot: str, person: str) -> Any:
+    """`person`'s live consent for `bot` in `org`, as the store holds it; None for none."""
+    from server.auth import consent
+
+    return _in_process.run(lambda: consent.live(org, bot, person))
+
+
+@_PUBLIC_CLIENT_DIFFERS
+def test_a_public_client_of_one_org_never_reads_for_a_person_of_another(
+    public_client_site: tuple[str, _public_client.DocumentHost], mint_test_token: Any
+) -> None:
+    """A public client's URL registered only in org A: a person of org B who signs in
+    through it is told their own org does not register it, on a page that names neither
+    org A nor its bot or namespace, and no consent is recorded in either org. Once org B
+    registers the same URL to a bot of its own, the person of B approves B's bot, and the
+    client's token acts for B's bot alone."""
+    base, host = public_client_site
+    tag = uuid.uuid4().hex[:6]
+    org_a, org_b = unique_org("leak-pc-a"), unique_org("leak-pc-b")
+    ns_a, ns_b, bot_a, bot_b = f"desk-a-{tag}", f"desk-b-{tag}", f"pca{tag}", f"pcb{tag}"
+    url = host.publish(f"notes-{tag}")
+    # Before each org's first call: the server reads its directory once and keeps it.
+    for org, ns in ((org_a, ns_a), (org_b, ns_b)):
+        _open_namespace(org, ns)
+    pat = _password_person(org_b, "pat")
+    _grant(org_b, ns_b, pat.email, "viewer", by="owner@example.com")
+    _public_client_bot(base, mint_test_token, org_a, bot_a, url, [ns_a])
+
+    refused = _public_client.Flow(base, url).authorize(pat)
+    assert refused.status_code == 403, refused.text[:600]
+    assert "not registered in your org" in refused.text and 'name="ticket"' not in refused.text
+    for trace in (org_a, bot_a, ns_a):
+        assert trace not in refused.text, trace
+    assert _live_consent(org_b, bot_a, pat.email) is None
+    assert _live_consent(org_a, bot_a, pat.email) is None
+
+    _public_client_bot(base, mint_test_token, org_b, bot_b, url, [ns_b])
+    flow = _public_client.Flow(base, url)
+    page = flow.authorize(pat)
+    assert page.status_code == 200, page.text[:600]
+    assert f"<b>{bot_b}</b> of {org_b}" in page.text, page.text[:600]
+    for trace in (org_a, bot_a, ns_a):
+        assert trace not in page.text, trace
+    token = flow.redeem(flow.approve(page))
+    with httpx.Client(base_url=base, timeout=30.0) as c:
+        who = c.get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert who.status_code == 200, who.text[:300]
+    assert who.json()["act"] == f"sa:{bot_b}", who.text[:300]
+    assert bot_a not in who.text and org_a not in who.text
+    held = _live_consent(org_b, bot_b, pat.email)
+    assert held is not None and [ns for ns, _ in held.roles] == [ns_b]
+    assert _live_consent(org_a, bot_a, pat.email) is None
+
+
+@_PUBLIC_CLIENT_DIFFERS
+def test_a_public_clients_token_reads_only_what_its_bot_and_its_person_both_read(
+    public_client_site: tuple[str, _public_client.DocumentHost], mint_test_token: Any
+) -> None:
+    """The bot's ceiling holds namespaces `both` and `bot_only`; the person holds a grant on
+    `both` and `person_only`. The person is shown and approves `both` alone, and the
+    client's token reads the canary of `both` by its id, while those of `bot_only` and
+    `person_only` answer as an id never written does."""
+    base, host = public_client_site
+    tag = uuid.uuid4().hex[:6]
+    org = unique_org("leak-pc-reach")
+    both, bot_only, person_only = f"both-{tag}", f"botside-{tag}", f"ownside-{tag}"
+    for ns in (both, bot_only, person_only):
+        _open_namespace(org, ns)
+    kim = _password_person(org, "kim")
+    for ns in (both, person_only):
+        _grant(org, ns, kim.email, "viewer", by="owner@example.com")
+    writer = mint_test_token(
+        org=org, namespaces=[both, bot_only, person_only], roles=["writer"], subject="sa:writer"
+    )
+    nonces = {ns: _canary() for ns in (both, bot_only, person_only)}
+    ids = {}
+    for ns, nonce in nonces.items():
+        body = {"org": org, "namespace": ns, "agent": "a", "memory_key": f"rota_{tag}"}
+        r = _post(base, writer, "memory.set", {**body, "value": f"The rota code is {nonce}."})
+        assert r.status_code == 200, r.text[:300]
+        ids[ns] = str(r.json()["memory_id"])
+    bot, url = f"pcr{tag}", host.publish(f"rota-{tag}")
+    _public_client_bot(base, mint_test_token, org, bot, url, [both, bot_only])
+    flow = _public_client.Flow(base, url)
+    page = flow.authorize(kim)
+    assert page.status_code == 200, page.text[:600]
+    assert f"<td>{both}</td>" in page.text, page.text[:600]
+    assert bot_only not in page.text and person_only not in page.text
+    token = flow.redeem(flow.approve(page))
+
+    def by_id(memory_id: str) -> httpx.Response:
+        return _post(base, token, "memory.get_by_id", {"org": org, "memory_id": memory_id})
+
+    served = by_id(ids[both])
+    assert served.status_code == 200 and served.json()["found"] is True, served.text[:300]
+    assert nonces[both] in served.text
+    never = by_id(str(uuid.uuid4()))
+    for ns in (bot_only, person_only):
+        r = by_id(ids[ns])
+        assert r.status_code == never.status_code, (ns, r.text[:300], never.text[:300])
+        assert r.json().get("found") == never.json().get("found"), (ns, r.text[:300])
+        assert nonces[ns] not in r.text and ns not in r.text, (ns, r.text[:300])
+
+
+@_PUBLIC_CLIENT_DIFFERS
+def test_a_public_clients_page_and_consent_name_no_restricted_namespace_of_its_ceiling(
+    public_client_site: tuple[str, _public_client.DocumentHost], mint_test_token: Any
+) -> None:
+    """The bot's ceiling holds restricted namespace R and ordinary namespace N, and the
+    person holds a grant on N alone. Their page lists N and never names R, the consent
+    records N alone, and the client's token names no R."""
+    import jwt
+
+    base, host = public_client_site
+    tag = uuid.uuid4().hex[:6]
+    org = unique_org("leak-pc-restricted")
+    n, r = f"open-{tag}", f"vault-{tag}"
+    _restricted(org, r, f"vera-{tag}@example.com")
+    _open_namespace(org, n)
+    lee = _password_person(org, "lee")
+    _grant(org, n, lee.email, "viewer", by="owner@example.com")
+    bot, url = f"pcv{tag}", host.publish(f"ledger-{tag}")
+    _public_client_bot(base, mint_test_token, org, bot, url, [n, r])
+    flow = _public_client.Flow(base, url)
+    page = flow.authorize(lee)
+    assert page.status_code == 200, page.text[:600]
+    assert f"<td>{n}</td>" in page.text and r not in page.text, page.text[:600]
+    token = flow.redeem(flow.approve(page))
+    held = _live_consent(org, bot, lee.email)
+    assert held is not None and [ns for ns, _ in held.roles] == [n]
+    assert r not in json.dumps(jwt.decode(token, options={"verify_signature": False}))
+
+
+@_PUBLIC_CLIENT_DIFFERS
+def test_a_public_clients_refresh_never_continues_under_another_orgs_registration(
+    public_client_site: tuple[str, _public_client.DocumentHost], mint_test_token: Any
+) -> None:
+    """The client's URL registered in org A and in org B, each to a bot of its own. A person
+    of org B approves B's bot through it; once org B no longer registers the URL (its bot
+    disabled), the client's refresh is refused `delegation_required` with no token, on an
+    answer that names neither org A nor its bot or namespace, though org A still registers
+    the URL, and no consent of the person's is recorded in org A."""
+    base, host = public_client_site
+    tag = uuid.uuid4().hex[:6]
+    org_a, org_b = unique_org("leak-pc-refresh-a"), unique_org("leak-pc-refresh-b")
+    ns_a, ns_b, bot_a, bot_b = f"desk-a-{tag}", f"desk-b-{tag}", f"pra{tag}", f"prb{tag}"
+    url = host.publish(f"journal-{tag}")
+    # Before each org's first call: the server reads its directory once and keeps it.
+    for org, ns in ((org_a, ns_a), (org_b, ns_b)):
+        _open_namespace(org, ns)
+    pat = _password_person(org_b, "pat")
+    _grant(org_b, ns_b, pat.email, "viewer", by="owner@example.com")
+    _public_client_bot(base, mint_test_token, org_a, bot_a, url, [ns_a])
+    _public_client_bot(base, mint_test_token, org_b, bot_b, url, [ns_b])
+    flow = _public_client.Flow(base, url)
+    page = flow.authorize(pat)
+    assert page.status_code == 200 and f"<b>{bot_b}</b> of {org_b}" in page.text, page.text[:600]
+    tokens = flow.tokens(flow.approve(page))
+    assert tokens["refresh_token"], tokens
+
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    disabled = _post(base, operator, "admin/bots.disable", {"name": bot_b})
+    assert disabled.status_code == 200 and disabled.json()["disabled"] is True, disabled.text
+    refused = flow.refresh(tokens["refresh_token"])
+    assert refused.status_code == 400, refused.text[:300]
+    answer = refused.json()
+    assert (answer["error"], answer["reason"]) == ("invalid_grant", "delegation_required")
+    assert "access_token" not in answer
+    for trace in (org_a, bot_a, ns_a):
+        assert trace not in refused.text, trace
+    assert _live_consent(org_a, bot_a, pat.email) is None
+
+
+# -- the content shards' keys --------------------------------------------------------------
+# Rows on a content shard are sealed under document keys wrapped by their namespace's source
+# keys, and bound to their (org_id, ns_id): another org's keys open none of them.
+
+_SEAL_DOC = bytes(range(16))
+_SEAL_VERSION = 1_700_000_000_000_000_000
+
+
+async def _content_seal_rows(
+    client: Any, entry: Any, version: int, key_no: int, wrapped: bytes, enc: str
+) -> None:
+    """A version's head and its one segment in `entry`'s namespace, as its writer stores
+    them: the document key `wrapped` under the source key numbered `key_no`, the segment
+    sealed as `enc`."""
+    ids = {
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "doc_key": _SEAL_DOC,
+        "content_version": version,
+        "org": entry.org,
+        "namespace": entry.namespace,
+    }
+    head = {
+        **ids,
+        "head_version": 1,
+        "state": "live",
+        "writer_bucket": 0,
+        "source_uri": "doc://board",
+        "access_group": bytes(16),
+        "wrapped_key": wrapped,
+        "key_no": key_no,
+    }
+    await client.insert("heads", [head])
+    await client.insert("segments", [{**ids, "chunk": 0, "enc": enc}])
+
+
+def _content_sealed(entry: Any, key: Any) -> tuple[Any, bytes, str]:
+    """A document key for `entry`'s namespace, drawn as its writer draws one: the key, the
+    key wrapped under the source key `key`, and a segment sealed under it at its own place."""
+    from server.knowledge.domain import content_seal as cs
+
+    wrap_key, _ = cs.subkeys(key)
+    document = cs.new_document_key()
+    at = cs.place("segments", "enc", entry.org_id, entry.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
+    enc = cs.seal("the board approved the merger", document, at)
+    return document, cs.wrap(wrap_key, document), enc
+
+
+async def _content_opened(client: Any, entry: Any) -> list[Any]:
+    """Each version of `entry`'s namespace opened as a reader opens it: its source key read
+    by the number its head names, its document key unwrapped, its segment opened at its own
+    place; the `SealBroken` raised in place of a version that does not open."""
+    from server.core import pg
+    from server.knowledge.domain import content_seal as cs
+    from server.knowledge.store import source_keys
+
+    rows = await client.query_all(
+        "SELECT hex(h.wrapped_key) AS wrapped, h.key_no AS key_no, s.enc AS enc, "
+        "h.content_version AS version FROM heads AS h INNER JOIN segments AS s "
+        "ON s.org_id = h.org_id AND s.ns_id = h.ns_id AND s.doc_key = h.doc_key "
+        "AND s.content_version = h.content_version "
+        "WHERE h.org_id = {org_id:UInt64} AND h.ns_id = {ns_id:UInt64} ORDER BY version",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+    )
+    async with pg.transaction() as conn:
+        keys = await source_keys.read_keys(
+            conn, entry.org, [(entry.namespace, cs.DIRECT, int(r["key_no"])) for r in rows]
+        )
+    out: list[Any] = []
+    for r in rows:
+        version = int(r["version"])
+        at = cs.place("segments", "enc", entry.org_id, entry.ns_id, _SEAL_DOC, version, 0)
+        wrap_key, _ = cs.subkeys(keys[(entry.namespace, cs.DIRECT, int(r["key_no"]))])
+        try:
+            document = cs.unwrap(wrap_key, bytes.fromhex(r["wrapped"]))
+            out.append(cs.unseal(r["enc"], document, at))
+        except cs.SealBroken as e:
+            out.append(e)
+    return out
+
+
+async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
+    content_shards: _content_shards.Shards | None,
+) -> None:
+    """Two orgs with the same text on one pooled shard: a row of org A copied into org B's
+    namespace does not open under org B's keys, and org B's key statement returns no key of
+    org A."""
+    if content_shards is None:
+        return
+    from server.core import content_directory, pg
+    from server.knowledge.domain import content_seal as cs
+    from server.knowledge.store import source_keys
+
+    a, b = unique_org("leak-seal-a"), unique_org("leak-seal-b")
+    shard = content_shards.pooled[0]
+    entries = {org: await _content_place(org, "team", shard) for org in (a, b)}
+    await _content_place(a, "private", shard)
+    made = {}
+    for org, names in ((a, ("team", "private")), (b, ("team",))):
+        async with pg.transaction() as conn:
+            made[org] = await source_keys.writer_keys(conn, org, [(n, cs.DIRECT) for n in names])
+    client = await content_directory.client(shard)
+    sealed = {}
+    for org in (a, b):
+        key_no, key = made[org][("team", cs.DIRECT)]
+        assert key_no == 1
+        sealed[org] = _content_sealed(entries[org], key)
+        _, wrapped, enc = sealed[org]
+        await _content_seal_rows(client, entries[org], _SEAL_VERSION, key_no, wrapped, enc)
+    assert made[a][("team", cs.DIRECT)][1] != made[b][("team", cs.DIRECT)][1]
+    # Org A's version, as stored, written into org B's namespace as its next version.
+    ea, eb = entries[a], entries[b]
+    _, wrapped, enc = sealed[a]
+    await _content_seal_rows(client, eb, _SEAL_VERSION + 1, 1, wrapped, enc)
+    assert await _content_opened(client, ea) == ["the board approved the merger"]
+    own, copied = await _content_opened(client, eb)
+    assert own == "the board approved the merger" and isinstance(copied, cs.SealBroken)
+    # Even org A's document key opens its text nowhere but at A's own place.
+    document, _, enc = sealed[a]
+    at = cs.place("segments", "enc", eb.org_id, eb.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
+    with pytest.raises(cs.SealBroken):
+        cs.unseal(enc, document, at)
+    async with pg.transaction() as conn:
+        theirs = await source_keys.read_keys(
+            conn, b, [("private", cs.DIRECT, 1), ("team", cs.DIRECT, 1)]
+        )
+    assert theirs == {("team", cs.DIRECT, 1): made[b][("team", cs.DIRECT)][1]}
+
+
+async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
+    content_shards: _content_shards.Shards | None,
+) -> None:
+    """A term that only another org's documents on the same pooled shard, documents under
+    an access list, labelled documents or hidden passages of the namespace hold changes no
+    statistic of the namespace, so no score of its readers; and the lexical leg returns no
+    posting outside the reader's groups."""
+    if content_shards is None:
+        return
+    from server.core import content_directory
+    from server.knowledge.app import content_bm25
+    from server.knowledge.domain import content_postings as postings
+    from server.knowledge.domain.content_postings import Chunk
+    from server.knowledge.domain.hidden_text import ChunkMark
+    from server.knowledge.store import content_postings as store
+    from tests.integration import _content_documents as documents
+
+    shard = content_shards.pooled[0]
+    c = await content_directory.client(shard)
+    spaces = []
+    for label in ("leak-terms-a", "leak-terms-b"):
+        org = unique_org(label)
+        entry = await _content_place(org, "team", shard)
+        ns = documents.Ns(org, "team", entry.org_id, entry.ns_id)
+        await documents.group(c, ns, "", 0, wide=True)
+        await documents.write(c, ns, "shared", ["alpha beta", "beta gamma"])
+        spaces.append(ns)
+    a, b = spaces
+    terms = content_bm25.query_terms("alpha unseenword")
+
+    async def summed() -> postings.Summed:
+        content_bm25.reset_cache()
+        found = await content_bm25.namespace_stats(
+            c, shard=shard, org_id=a.org_id, ns_ids=[a.ns_id], terms=terms
+        )
+        return postings.summed(found.values(), terms)
+
+    before = await summed()
+    await documents.write(c, b, "theirs", ["unseenword alpha", "unseenword"])
+    await documents.group(c, a, "list", 1, wide=False)
+    await documents.write(
+        c, a, "listed", ["unseenword alpha"], group_name="list", group_index=1, counted=False
+    )
+    await documents.write(c, a, "labelled", ["unseenword alpha"], label_set_id=5, counted=False)
+    hidden = ChunkMark("screen", "cd" * 32, 1)
+    await documents.write(c, a, "hidden", [Chunk(0, "unseenword alpha", "", hidden)])
+    after = await summed()
+    assert after == before
+    found = await content_bm25.namespace_stats(
+        c, shard=shard, org_id=a.org_id, ns_ids=[a.ns_id], terms=terms
+    )
+    ranges = content_bm25.leg_ranges(found, terms, {a.ns_id: 1.0})
+    sql, params = content_bm25.leg_statement(
+        a.org_id, ranges, after, store.readable_groups({a.ns_id: [0]})
+    )
+    hits = await store.leg(c, sql, params)
+    assert {h.group_index for h in hits} == {0}
+    keys = {h.doc_key8: h for h in hits}
+    assert postings.doc_key8(documents.doc_key("listed")) not in keys
+    # A hidden chunk's hit says so, for the page to withhold.
+    assert keys[postings.doc_key8(documents.doc_key("hidden"))].hidden == 1
+    content_bm25.reset_cache()

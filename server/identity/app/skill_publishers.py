@@ -76,7 +76,9 @@ async def publishing_of(org: str, namespace: str, contributors: Sequence[str]) -
     subject = auth.subject if auth is not None else ""
     role_read = True
     try:
-        admin = auth is not None and await CachedGate(auth, org).admits(namespace, Role.ADMIN)
+        # A hint on an answer served either way: an unverified refusal marks nothing.
+        gate = CachedGate(auth, org, hides_answer=False) if auth is not None else None
+        admin = gate is not None and await gate.admits(namespace, Role.ADMIN)
     except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written
         log.warning("skill: the role of the caller on %s/%s was not read: %r", org, namespace, e)
         admin, role_read = False, False

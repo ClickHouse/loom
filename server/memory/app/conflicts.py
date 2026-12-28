@@ -42,13 +42,14 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core import label_scope, pg
-from server.core.ch import get_client
+from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
 from server.core.naming import is_anonymous_user, is_shadow
 from server.core.per_item_scope import Rows
 from server.core.vectors.index import methods
 from server.core.vectors.index.classes import Method
+from server.embedding import get_embedder
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -56,6 +57,7 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
     scope_and,
 )
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
@@ -74,6 +76,7 @@ from server.memory.domain.conflicts import (
 from server.memory.domain.memory_types import (
     JUDGED_ALONE_TYPES,
     KEY_IDENTIFIED_TYPES,
+    excluded_from_unfiltered_search,
     judged_alone,
 )
 from server.memory.domain.provenance import is_okf_trace
@@ -86,6 +89,7 @@ from server.memory.store import usage as usage_store
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
     PEER_LIMIT,
+    head_written_before,
     not_renamed_key,
     peer_candidates,
     pinned_peers_sql,
@@ -101,6 +105,9 @@ log = logging.getLogger(__name__)
 
 
 DEFAULT_CONFLICT_POLICY = "auto_reinforce"
+# The step a write's peer read names its statements by in the query log (`query_step_tag`),
+# so the conflict read of one write is told from the rest of its request.
+PEER_STEP = "conflict_peers"
 
 # The key the running `memory.move` renames, while it writes its destination.
 _renamed_key: ContextVar[str] = ContextVar("conflict_renamed_key", default="")
@@ -349,42 +356,83 @@ async def nearest_peer_rows(
     serving method (`peer_candidates`), in the shape the `Quantized` codec answers
     codes-first (a bare distance ORDER BY + LIMIT and `vector_search_settings()`),
     guarded on `embedding.size0` — `length(embedding)` decodes the full-precision
-    column and turns codes-first off. Stage B reads the candidates inside `max_dist` by
+    column and turns codes-first off. On a scope whose graph or clusters serve the read
+    (`_indexed_keys`), one read of the index first proposes that many keys, and stage A
+    ranks their live heads alone, exactly. Stage B reads the candidates inside `max_dist` by
     sort key under `FINAL` and applies the row-side filters (type, status, tombstone, end),
     which is where the two tables can disagree (vectors of non-live rows, live rows
     whose vector says otherwise). When every candidate is dead, of another type or of
     another scope key, the write weighs fewer peers than `limit`: the read never widens
     past its candidates and never scans the scope. Only a pinned row past them is still
-    read, when every candidate was inside `max_dist` and `pinned` asks for it. Codes
-    first, stage A ranks by the quantized codes, so where two candidates' distances tie
-    within the codes' error the last peer can differ from an exact read's. Ties sort by
-    memory_key.
+    read, when `pinned` asks for it and a row inside `max_dist` may lie past them: every
+    candidate of a scan was inside it, or the index holds keys inside it that it did not
+    propose (`PeerKeys.reaches`). Codes first, stage A ranks by the quantized codes, so
+    where two candidates' distances tie within the codes' error the last peer can differ
+    from an exact read's. Ties sort by memory_key.
     Both stages stay inside `scope` and the label scope of the rows the write is judged
     beside (`_peer_label`, of its label set `label_set_id`), so other users' rows, rows the
     request may not read and rows whose readers differ from the write's never take the
-    places, and stage B keeps the write's scope key before it counts them."""
+    places, and stage B keeps the write's scope key before it counts them. Every
+    statement of the read, the state it reads included, is named `PEER_STEP` in the
+    query log."""
     params = {**params, **fact_scope.peer_params(write_scope)}
     in_scope = scope_and(scope, params) + not_renamed_key(params)
-    method = await _serving_method(params["org"], params["ns"])
-    label = await _peer_label(params, label_set_id)
     k = settings.memory_conflict_candidates_max
-    cand = await peer_candidates(ch, params, in_scope, k, label=label, method=method)
-    if (near := _nearest.get()) is not None:
-        near[:] = [(_ident(c), 1.0 - float(c["dist"])) for c in cand]
-    inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
-    rows: list[dict[str, Any]] = []
-    if inside and from_heads:
-        rows = await _peer_heads(params, inside, label)
-    elif inside:
-        sql = label_scope.fill(_PEER_ROWS_SQL + written_before(params), label, params)
-        rows = await ch.query_all(sql, params={**params, "ids": [_ident(c) for c in inside]})
-    live = {_ident(r): r for r in rows}
-    out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
-    out = fact_scope.peers_for(out, write_scope)
-    if pinned and len(out) < limit and len(inside) == k:
-        out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside}, label)
+    with query_step_tag(PEER_STEP):
+        method = await _serving_method(params["org"], params["ns"])
+        label = await _peer_label(params, label_set_id)
+        proposed = await _indexed_keys(params, method, scope, label, k)
+        keys = None if proposed is None else proposed.keys
+        cand = await peer_candidates(ch, params, in_scope, k, label=label, method=method, keys=keys)
+        if (near := _nearest.get()) is not None:
+            near[:] = [(_ident(c), 1.0 - float(c["dist"])) for c in cand]
+        reach = float(params["max_dist"])
+        inside = [c for c in cand if float(c["dist"]) <= reach]
+        rows: list[dict[str, Any]] = []
+        if inside and from_heads:
+            rows = await _peer_heads(params, inside, label)
+        elif inside:
+            sql = label_scope.fill(_PEER_ROWS_SQL + written_before(params), label, params)
+            rows = await ch.query_all(sql, params={**params, "ids": [_ident(c) for c in inside]})
+        live = {_ident(r): r for r in rows}
+        out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
+        out = fact_scope.peers_for(out, write_scope)
+        past = len(inside) == k if proposed is None else proposed.reaches(reach)
+        if pinned and len(out) < limit and past:
+            out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside}, label)
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]
+
+
+async def _indexed_keys(
+    params: Mapping[str, Any],
+    method: Method,
+    scope: ReadFilters,
+    label: label_scope.LabelScope,
+    k: int,
+) -> memory_vector_leg.PeerKeys | None:
+    """The keys the scope's graph or clusters propose for a peer read of `k` candidates
+    inside the writer's `scope` (`memory_vector_leg.peer_keys`), the write's own key and
+    a move's renamed key left out, or None, its scan. The index holds the namespace's
+    own servable rows and no label column, so a read under label removals the request
+    does not hold, one beside a readable shadow and one of a type no unfiltered search
+    serves are scanned. A scan method proposes none before any of those is weighed."""
+    if method not in memory_vector_leg.INDEXED_METHODS:
+        return None
+    if label.narrows or label_scope.read_names(label) != [params["ns"]]:
+        return None
+    if params["mt"] in excluded_from_unfiltered_search():
+        return None
+    return await memory_vector_leg.peer_keys(
+        params["org"],
+        params["ns"],
+        method,
+        model=get_embedder().model_name,
+        vector=params["emb"],
+        limit=k,
+        read_scope=scope,
+        skipped={params[key] for key in ("self_key", "renamed_key") if key in params},
+    )
 
 
 # A peer row's identity, its namespace first: the label condition can admit a readable
@@ -434,15 +482,19 @@ async def _peer_heads(
     params: Mapping[str, Any], candidates: list[dict[str, Any]], label: label_scope.LabelScope
 ) -> list[dict[str, Any]]:
     """Stage B from the Postgres heads: each candidate's head of the write's type that is
-    live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document) and
-    that `label` admits, as `peer_row` shapes it."""
+    live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document), that
+    `label` admits and, for a check made once its own row is in, written before it
+    (`head_written_before`), as `peer_row` shapes it."""
     from server.memory.store import pg_memory
 
     heads = await pg_memory.heads_by_keys([(params["org"], *_ident(c)) for c in candidates])
     return [
         peer_row(h)
         for h in heads.values()
-        if h.get("memory_type") == params["mt"] and _live_peer(h) and label_scope.admits(h, label)
+        if h.get("memory_type") == params["mt"]
+        and _live_peer(h)
+        and label_scope.admits(h, label)
+        and head_written_before(h, params)
     ]
 
 
@@ -504,13 +556,15 @@ async def _foreign_pinned_rows(
     still refuses or flags the write. Its own statement (`pinned_peers_sql`), so the writer's
     closer rows never hide a pinned one, and the pinned memory rows decide type, not
     their vectors' metadata. Disjoint from the scoped read (`scope_where` and
-    `row_in_read_scope` test the same user and session), so no row appears in both."""
+    `row_in_read_scope` test the same user and session), so no row appears in both.
+    Named `PEER_STEP` in the query log, as the scoped read is."""
     if scope is not None and not scope.narrowed:
         return []
     params = {**params, **fact_scope.peer_params(write_scope)}
-    label = await _peer_label(params, label_set_id)
-    sql = label_scope.fill(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
-    pinned = await ch.query_all(sql, params=params)
+    with query_step_tag(PEER_STEP):
+        label = await _peer_label(params, label_set_id)
+        sql = label_scope.fill(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
+        pinned = await ch.query_all(sql, params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]
 
 
@@ -760,12 +814,14 @@ async def check_on_commit(
     `resolved_threshold`: the type's conflict threshold, when the caller read it; the
     lookups are skipped.
 
-    `inserted`: the write's own row and search document are in already, under ClickHouse
-    alone: the `created_at` second and `version` it was stored at. Only rows written before
-    it are scoped peers (`written_before`), so of two close writes that both answer before
-    their verdict, the later judges the earlier and not the reverse. A write that waits
-    checks before its own insert and reads every stored row. A pinned row is weighed
-    whenever it was written.
+    `inserted`: the write's own row and search document are in already: the `updated_at`
+    second and `version` it was stored at. Only rows whose value was written before it are
+    scoped peers (`written_before`, `head_written_before`), so of two close writes that both
+    answer before their verdict, the later judges the earlier and not the reverse. A write
+    that stamps `updated_at` (a lock, a label, an unpin) dates a row too, so a row written
+    that way after that second is not a peer; a verdict's mark and a verification keep its
+    date. A write that waits checks before its own insert and reads every stored row. A
+    pinned row is weighed whenever it was written.
 
     The result's `read_ids` hold the memory id of every row of the write's scope the
     verdict was reached on."""

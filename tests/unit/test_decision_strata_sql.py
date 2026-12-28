@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,15 +22,21 @@ import pytest
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import ch_params, label_scope, naming
+from server.core.ch import sequential_reads_active
 from server.core.label_scope import LabelScope
+from server.erasure.app import saga_steps
 from server.erasure.store import steps_ledgers
 from server.erasure.store.predicates import STRATA_PERSON_UP_TO
+from server.identity.domain import relations
 from server.knowledge.app import decision_strata as app
+from server.knowledge.app import item_links_read
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain import addresses, hidden_text
 from server.knowledge.domain.decision_strata import SampleRule
+from server.knowledge.domain.item_links import LINEAGE_ASSERTER
 from server.knowledge.store import decision_strata as store
 from server.knowledge.store import documents
+from server.knowledge.store.document_purge import STRATA_BELOW
 from server.memory.domain.lineage import EXTRACTOR_AGENT, item_time_of
 from server.memory.store.decision_sample import mined_candidates
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
@@ -37,6 +44,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 ORG, NS = "acme", "policies"
+# A mirror of the namespace, which a draw reads the documents of.
+MIRROR = "acl-0123456789abcdef01234567"
 
 
 def _quoted(text: str) -> str:
@@ -56,11 +65,12 @@ def _edge(
     state: str = "live",
     memory_id: int = 1,
     version: int = 1,
+    ns: str = NS,
 ) -> str:
     return (
         "INSERT INTO loom.decision_sources (org, namespace, agent, memory_key, doc_namespace,"
         " source_uri, memory_id, source_name, doc_revision, origin, item_type, item_time,"
-        f" state, version) VALUES ('{ORG}', '{NS}', '{EXTRACTOR_AGENT}', '{key}', '{NS}',"
+        f" state, version) VALUES ('{ORG}', '{ns}', '{EXTRACTOR_AGENT}', '{key}', '{NS}',"
         f" {_quoted(uri)}, '00000000-0000-0000-0000-{memory_id:012d}', '{source}', 7,"
         f" '{origin}', 'other_document', '{said}', '{state}', {version})"
     )
@@ -98,7 +108,8 @@ async def _mined(
     documents = [_doc(u) for u in EDGE_ADDRESSES] if documents is None else documents
     return await mined_candidates(
         ORG,
-        [NS],
+        NS,
+        [MIRROR],
         origins=("meeting", "chat"),
         per_origin=per_origin,
         seed=seed,
@@ -138,6 +149,18 @@ async def test_a_decision_said_twice_at_one_time_is_filed_under_one_edge() -> No
     ):
         (row,) = await _mined(4, *edges, documents=[_doc("rec://t"), _doc("chat://t")])
         assert (row["origin"], row["source_uri"]) == ("chat", "chat://t")
+
+
+async def test_only_the_namespaces_own_decisions_are_drawn() -> None:
+    """Fails when a draw takes a decision stored under a mirror's name: no token writes a
+    mirror, and a reply reads every sampled decision's record in the namespace, so such an
+    item would be hidden from every reader."""
+    edges = (
+        _edge("own", "meeting", "rec://own", "2027-01-04 10:00:00"),
+        _edge("mirrored", "meeting", "rec://mirrored", "2027-01-04 10:00:00", ns=MIRROR),
+    )
+    rows = await _mined(4, *edges, documents=[_doc("rec://own"), _doc("rec://mirrored")])
+    assert [(r["namespace"], r["memory_key"]) for r in rows] == [(NS, "own")]
 
 
 # --- the linked documents ---------------------------------------------------------------
@@ -400,16 +423,28 @@ async def test_a_draw_takes_no_document_holding_a_detected_hidden_passage(
 
 
 def _end(
-    other: str, *, ns: str = NS, removed: int = 0, entries: Sequence[str] = (), label_set: int = 0
+    other: str,
+    *,
+    ns: str = NS,
+    removed: int = 0,
+    entries: Sequence[str] = (),
+    label_set: int = 0,
+    relation: str = "mentions",
+    asserter: str = "",
 ) -> str:
     """A live link end at `LINK`'s key, stated by an item of `ns`, naming `other`."""
     return (
         "INSERT INTO loom.item_link_ends (org, end_key, relation, direction, namespace,"
         " owner_uri, other_key, other_address, removed, version, reach_removed,"
-        f" label_set_id) VALUES ('{ORG}', {addresses.key(ORG, LINK)}, 'mentions', 'out',"
-        f" '{ns}', {_quoted(LINK)}, {addresses.key(ORG, other)}, {_quoted(other)},"
-        f" {removed}, 1, [{', '.join(map(_quoted, entries))}], {label_set})"
+        f" label_set_id, asserter) VALUES ('{ORG}', {addresses.key(ORG, LINK)},"
+        f" '{relation}', 'out', '{ns}', {_quoted(LINK)}, {addresses.key(ORG, other)},"
+        f" {_quoted(other)}, {removed}, 1, [{', '.join(map(_quoted, entries))}], {label_set},"
+        f" {_quoted(asserter)})"
     )
+
+
+# The authority rule every link read takes, as a draw takes it: every row a read serves.
+EVERY_ROW = item_links_read.every_row_terms()
 
 
 async def test_a_draw_follows_no_link_the_readers_label_condition_leaves_out(
@@ -427,8 +462,43 @@ async def test_a_draw_follows_no_link_the_readers_label_condition_leaves_out(
         _end("entity:person/ada"),
     )
     monkeypatch.setattr(store.ch, "get_client", lambda: ends)
-    rows = await store.linked_addresses(ORG, NS, [addresses.key(ORG, LINK)], seed=1, per=10)
+    rows = await store.linked_addresses(
+        ORG, NS, [addresses.key(ORG, LINK)], seed=1, per=10, terms=EVERY_ROW
+    )
     assert [r["other_address"] for r in rows] == ["doc://open"]
+
+
+async def test_a_draw_follows_a_decision_relation_only_as_decision_lineage_stated_it(
+    hiding: LocalCH, monkeypatch: pytest.MonkeyPatch, as_principal: Callable[..., None]
+) -> None:
+    """Fails when a draw joins a document to a sampled document's set through a link
+    another writer stored under a decision relation's name, which no link read serves: its
+    set would take a document no read links."""
+    reserved = sorted(relations.reserved_spellings())[0]
+    local = LocalCH(
+        ddl("documents"),
+        ddl("item_link_ends"),
+        *(_doc(uri) for uri in ("doc://lineage", "doc://other-writer", "doc://lead")),
+        _end("doc://lineage", relation=reserved, asserter=LINEAGE_ASSERTER),
+        _end("doc://other-writer", relation=reserved, asserter="extractor:links-v1"),
+        _end("doc://lead", asserter="extractor:links-v1"),
+    )
+
+    async def with_keys(org: str, refs: Sequence[item_links_read.SeedRef]) -> list[Any]:
+        return [replace(r, keys=(addresses.key(org, r.address),)) for r in refs]
+
+    async def live_heads(org: str, at: Iterable[tuple[str, str]]) -> dict[Any, Any]:
+        return {address: documents.RevisionHead(1, 1, 4) for address in at}
+
+    monkeypatch.setattr(store.ch, "get_client", lambda: local)
+    monkeypatch.setattr(app.item_links_read, "with_keys", with_keys)
+    monkeypatch.setattr(app, "live_heads", live_heads)
+    as_principal("ada@example.com")
+    out = app._Draw(ORG, NS, RULE, Withheld().sql)
+    await app._linked(out, [("set-1", LINK)], ["wiki"])
+    joined = [r for r in out.rows if r["row_kind"] == "item"]
+    assert sorted(r["source_uri"] for r in joined) == ["doc://lead", "doc://lineage"]
+    assert {r["set_id"] for r in joined} == {"set-1"}
 
 
 async def test_an_item_is_admitted_when_the_readers_label_condition_keeps_its_document(
@@ -505,6 +575,26 @@ RULE = SampleRule(
 )
 
 
+class _SequentialCH(KeptCH):
+    """A `KeptCH` that records whether each read ran with sequential consistency."""
+
+    def __init__(self, path: Path, *setup: str) -> None:
+        super().__init__(path, *setup)
+        self.sequential: list[bool] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        self.sequential.append(sequential_reads_active())
+        return await super().query_all(sql, params, **kw)
+
+    async def step(self, deleted: Awaitable[int]) -> int:
+        """What an erasure step answers, once every read it made ran with sequential
+        consistency: a count that missed a row just written would leave it behind."""
+        start = len(self.sequential)
+        n = await deleted
+        assert self.sequential[start:] and all(self.sequential[start:]), self.sequential
+        return n
+
+
 def _drawn_rows(namespace: str, *stored_in: str) -> list[dict[str, Any]]:
     """The rows of a draw in `namespace` by the bound principal: one document stored in
     each of `stored_in`, by default one in `namespace`."""
@@ -525,22 +615,32 @@ def _drawn_rows(namespace: str, *stored_in: str) -> list[dict[str, Any]]:
 
 
 async def test_a_user_erasure_deletes_the_rows_of_the_draws_made_by_or_for_the_user(
-    tmp_path: Path, as_principal: Callable[..., None]
+    tmp_path: Path, as_principal: Callable[..., None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a user erasure misses a row of a draw the user made (its `actor`) or one
     a process made for them as end user (its `user_id`), whatever case the token spells
-    them in, or deletes another person's draw."""
+    them in, a label that names them only as its labeller, or a row under another
+    spelling the directory ties to them, or deletes another person's draw; or when its
+    step reads without sequential consistency."""
     as_principal("Ada@Example.com")
     rows = _drawn_rows(NS)
     as_principal("sync-bot", read_user_id="ADA@example.com", process=True)
     rows += _drawn_rows("other")
     as_principal("bob@example.com")
     kept = _drawn_rows(NS)
-    assert {(r["actor"], r["user_id"]) for r in rows} == {
+    # A label Ada wrote through a bot that reads as no user, and a draw under her other
+    # spelling.
+    rows.append(
+        {**kept[1], "row_kind": "label", "labeller": "ada@example.com", "actor": "process:bot"}
+    )
+    as_principal("ada.l@example.com")
+    rows += _drawn_rows(NS)
+    assert {(r["actor"], r["user_id"]) for r in rows if r["labeller"] == ""} == {
         ("human:Ada@Example.com", "-"),
         ("process:sync-bot", "ADA@example.com"),
+        ("human:ada.l@example.com", "-"),
     }
-    ch = KeptCH(tmp_path, ddl("decision_strata"))
+    ch = _SequentialCH(tmp_path, ddl("decision_strata"))
     await ch.insert(store.TABLE, [*rows, *kept])
 
     census = (
@@ -549,13 +649,18 @@ async def test_a_user_erasure_deletes_the_rows_of_the_draws_made_by_or_for_the_u
     )
     ada = {
         "org": ORG,
-        "spellings": ["ada@example.com"],
+        "spellings": ["ada@example.com", "ada.l@example.com"],
         "recorded_at": datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=1),
     }
-    assert (await ch.query_one(census, ada))["n"] == len(rows) == 4
-    deleted = await steps_ledgers.delete_decision_strata_by_user(  # type: ignore[arg-type]
-        ORG, ada["spellings"], ch=ch
-    )
+    assert (await ch.query_one(census, ada))["n"] == len(rows) == 7
+
+    async def folded_spellings(org: str, user_id: str) -> list[str]:
+        # The directory ties Ada's second spelling to her.
+        return [user_id.lower(), "ada.l@example.com"]
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", folded_spellings)
+    monkeypatch.setattr(store.ch, "get_client", lambda: ch)
+    deleted = await ch.step(saga_steps._step_delete_decision_strata_by_user(ORG, "Ada@Example.com"))
     assert deleted == len(rows)
     assert (await ch.query_one(census, ada))["n"] == 0
     left = await ch.query_all(f"SELECT actor FROM {store.TABLE}")
@@ -567,15 +672,17 @@ async def test_a_mirrors_erasure_deletes_its_items_and_the_namespaces_every_row(
 ) -> None:
     """Fails when an erasure of a mirror, by its name or in a list, keeps an item stored in
     it or deletes a row of the namespace's own, or when the namespace's erasure keeps a
-    row of its tasks."""
+    row of its tasks or reads without sequential consistency."""
     as_principal("ada@example.com")
     mirror = naming.new_mirror_name()
-    ch = KeptCH(tmp_path, ddl("decision_strata"))
+    ch = _SequentialCH(tmp_path, ddl("decision_strata"))
     await ch.insert(store.TABLE, _drawn_rows(NS, NS, mirror))
     rows = f"SELECT row_kind, item_namespace FROM {store.TABLE} ORDER BY row_kind, item_namespace"
     assert (
-        await steps_ledgers.delete_decision_strata_by_namespace(  # type: ignore[arg-type]
-            ORG, [mirror], ch=ch
+        await ch.step(
+            steps_ledgers.delete_decision_strata_by_namespace(  # type: ignore[arg-type]
+                ORG, [mirror], ch=ch
+            )
         )
         == 1
     )
@@ -597,3 +704,53 @@ async def test_a_mirrors_erasure_deletes_its_items_and_the_namespaces_every_row(
         == 3
     )
     assert await ch.query_all(rows) == []
+
+
+async def test_a_privacy_removal_below_a_live_revision_deletes_only_rows_pinned_below_it(
+    tmp_path: Path, as_principal: Callable[..., None]
+) -> None:
+    """Fails when a privacy removal of an address's revisions below a live one keeps a
+    row pinned to a removed revision, or deletes one pinned at or above the floor, one of
+    another address, or one of the same address stored in another namespace."""
+    as_principal("ada@example.com")
+    out = app._Draw(ORG, NS, RULE, Withheld().sql)
+    for uri, item_namespace, revision in (
+        ("doc://a", NS, 2),  # sampled at a removed revision
+        ("doc://a", NS, 5),  # pinned again at the live one
+        ("doc://b", NS, 2),
+        ("doc://a", "other", 2),
+    ):
+        out.item(
+            "labelling",
+            item_namespace,
+            f"{uri}@{revision}",
+            origin="meeting",
+            item_namespace=item_namespace,
+            source_uri=uri,
+            revision=revision,
+            source_name="wiki",
+            per_item=0,
+        )
+    items = [r for r in out.rows if r["row_kind"] == "item"]
+    # A labeller's claim on each item copies its address and revision.
+    claims = [
+        {**r, "row_kind": "claim", "labeller": "bo@example.com", "state": "held"} for r in items
+    ]
+    ch = KeptCH(tmp_path, ddl("decision_strata"))
+    await ch.insert(store.TABLE, [*out.rows, *claims])
+    await ch.execute(
+        f"DELETE FROM {store.TABLE} WHERE {STRATA_BELOW}",
+        {"org": ORG, "ns": NS, "uris": ["doc://a"], "revs": [5]},
+    )
+    left = await ch.query_all(
+        f"SELECT row_kind, item_namespace, source_uri, revision FROM {store.TABLE}"
+        " WHERE row_kind != 'task' ORDER BY item_namespace, source_uri, revision, row_kind"
+    )
+    assert [(r["item_namespace"], r["source_uri"], int(r["revision"])) for r in left] == [
+        ("other", "doc://a", 2),
+        ("other", "doc://a", 2),
+        (NS, "doc://a", 5),
+        (NS, "doc://a", 5),
+        (NS, "doc://b", 2),
+        (NS, "doc://b", 2),
+    ]

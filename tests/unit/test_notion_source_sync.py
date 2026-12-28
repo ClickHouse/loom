@@ -32,7 +32,7 @@ from server.knowledge.app import (
     source_sync_notion,
     writes,
 )
-from server.knowledge.domain import convert
+from server.knowledge.domain import convert, mining
 from server.knowledge.domain.source_passes import LISTED_ITEMS
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
@@ -1186,51 +1186,17 @@ def test_another_integration_s_paused_budget_does_not_slow_a_probe(
     assert budget_waits == pytest.approx([0.35, 0.35])
 
 
-def _mock_mining(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The extraction leg's outside calls answered here; the addresses it mined."""
-    from server.llm import customer
-    from server.memory.app import decision_extract
-    from server.observability import budget, events
-    from server.workers import cost_event
-
-    mined: list[str] = []
-
-    async def _extract_document(org: str, ns: str, uri: str, *, dry_run: bool, **kw: Any) -> Any:
-        mined.append(uri)
-        return decision_extract.ExtractReport(uri, dry_run)
-
-    async def _none() -> frozenset[str]:
-        return frozenset()
-
-    async def _under_cap(*a: Any, **kw: Any) -> bool:
-        return False
-
-    class _Emitter:
-        async def flush_now(self) -> None:
-            return None
-
-    monkeypatch.setattr(decision_extract, "no_model_error", lambda: "")
-    monkeypatch.setattr(decision_extract, "extract_document", _extract_document)
-    monkeypatch.setattr(customer, "switched_off_orgs", _none)
-    monkeypatch.setattr(budget, "namespace_over_cap", _under_cap)
-    monkeypatch.setattr(events, "get_emitter", lambda: _Emitter())
-    monkeypatch.setattr(cost_event, "emit_worker_cost_event_for", lambda **kw: None)
-    return mined
+def _mined_at(world: _Store, page_id: str) -> str:
+    """The revision the decision mining worker mines the page's stored copy at: its
+    revision and the hash of its text (`mining.mined_revision`)."""
+    return mining.mined_revision(world.docs[_uri(world, page_id)]["metadata"])
 
 
-def test_a_page_store_s_pages_are_mined_by_the_same_leg(
-    world: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    mined = _mock_mining(monkeypatch)
+def test_a_page_s_copy_is_mined_at_its_revision_and_text(world: _Store) -> None:
     _only_the_page(world)
-    result = _run()
-    uri = _uri(world, PAGE)
-    assert mined == [uri] and result.extracted == 1
-    text = sha256_text("Design notes\nText of 1111.\n{}")
-    revision = f"2026-01-01T00:00:00.000Z@{text}"  # revision@text_sha256
-    assert _detail(world)["mined"] == {uri: revision}
     _run()
-    assert mined == [uri]  # mined once per revision and text
+    text = sha256_text("Design notes\nText of 1111.\n{}")
+    assert _mined_at(world, PAGE) == f"2026-01-01T00:00:00.000Z@{text}"
 
 
 def test_an_edited_page_goes_before_re_reads_that_only_settle(
@@ -1254,17 +1220,17 @@ def test_an_edited_page_goes_before_re_reads_that_only_settle(
 
 
 def test_a_same_text_read_before_the_margin_is_written_once_and_not_mined_again(
-    world: _Store, monkeypatch: pytest.MonkeyPatch
+    world: _Store,
 ) -> None:
-    mined = _mock_mining(monkeypatch)
     _only_the_page(world)
     world.now = datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC)  # 30 s after the revision
     _run()
-    assert world.upserts == 1 and len(mined) == 1
+    first = _mined_at(world, PAGE)
+    assert world.upserts == 1
     world.now = datetime(2026, 1, 1, 0, 5, tzinfo=UTC)
     _run()  # read again, same text: written once with the new read time, not mined
     uri = _uri(world, PAGE)
-    assert world.upserts == 2 and len(mined) == 1
+    assert world.upserts == 2 and _mined_at(world, PAGE) == first
     assert world.docs[uri]["metadata"]["read_at"] == "2026-01-01T00:05:00.000Z"
     world.requests.clear()
     _run()  # past the margin now: skipped with no fetch
@@ -1273,19 +1239,17 @@ def test_a_same_text_read_before_the_margin_is_written_once_and_not_mined_again(
 
 
 @pytest.mark.parametrize("text", ["Edited in the same minute.", "Text  of 1111."])
-def test_other_text_at_the_same_revision_is_written_and_mined(
-    world: _Store, monkeypatch: pytest.MonkeyPatch, text: str
-) -> None:
-    mined = _mock_mining(monkeypatch)
+def test_other_text_at_the_same_revision_is_written_and_mined(world: _Store, text: str) -> None:
     _only_the_page(world)
     world.now = datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC)
     _run()
+    first = _mined_at(world, PAGE)
     world.blocks[PAGE] = [_para(text)]  # another text, or only other whitespace
     world.now = datetime(2026, 1, 1, 0, 5, tzinfo=UTC)
     _run()
     uri = _uri(world, PAGE)
     assert world.docs[uri]["input"].content == text
-    assert world.upserts == 2 and mined == [uri, uri]
+    assert world.upserts == 2 and _mined_at(world, PAGE) != first
 
 
 def test_more_unsettled_pages_than_the_pass_bound_settle_and_the_turn_completes(
@@ -1656,3 +1620,57 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _Store) -> None
     quiet = _run()
     assert (quiet.changed, quiet.removed, world.upserts) == (0, 0, written)
     assert len(world.requests) == by_name("notion").requests
+
+
+def test_a_write_that_meets_mirror_readiness_not_green_waits_unrecorded(
+    world: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readiness that turns not green in a connected source's commit guard
+    (`connected_accounts.NotServing`, a ValidationError) is a wait, never the write's
+    refusal: the turn ends with its sync state as it was, nothing given up, and the next
+    pass writes the page."""
+    from server.knowledge.app import connected_accounts
+
+    real = source_sync_notion.native_write.write_native
+
+    async def _not_serving(*a: Any, **kw: Any) -> bool:
+        raise connected_accounts.NotServing()
+
+    before = json.loads(json.dumps(world.states))
+    monkeypatch.setattr(source_sync_notion.native_write, "write_native", _not_serving)
+    result = _run()
+    assert result.unconverted == 0 and world.states == before and world.docs == {}
+    monkeypatch.setattr(source_sync_notion.native_write, "write_native", real)
+    _run()
+    assert _uri(world, PAGE) in world.docs
+
+
+def test_a_page_read_that_meets_mirror_readiness_not_green_waits_unrecorded(
+    world: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connected source's checkout reads its standing, and so mirror readiness, before
+    each request (`CheckedAccess.authorization`): readiness that turns not green during a
+    page's read (`connected_accounts.NotServing`, a ValidationError) is a wait, never a read
+    that failed. The turn ends with its sync state as it was and no page waiting, and the
+    next pass with readiness green writes the page."""
+    from server.knowledge.app import connected_accounts, mirror_readiness
+
+    real = notion.page_blocks
+    green = {"now": False}
+
+    async def _checked(*a: Any, **kw: Any) -> Any:
+        if not green["now"]:
+            monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), False))
+            await connected_accounts._require_serving()
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(notion, "page_blocks", _checked)
+    before = json.loads(json.dumps(world.states))
+    _run()
+    assert world.states == before and world.docs == {}
+    green["now"] = True
+    monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), True))
+    _run()
+    assert _uri(world, PAGE) in world.docs
+    assert not _detail(world).get("file_waits")

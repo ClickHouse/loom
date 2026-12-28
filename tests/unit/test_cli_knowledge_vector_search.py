@@ -9,7 +9,13 @@ set sent to the server, a `--json` that prints two documents or words the answer
 status that prints a class with no scope, drops a class default, a scope's warning or
 the org's budget line, a progress or cluster count printed where the answer holds none,
 a phase printed for a scope no build waits for, an older server's status read as a
-namespace with no vectors, and a dry run that drops a figure or a warning's setting.
+namespace with no vectors, a dry run that drops a figure or a warning's setting, a
+fallback-only set that sends a method (which would queue a failed build again), a set
+that names neither sent at all, a server that ignored the fallback sent the change or
+its apply read as a success, a documents scope line set to `hnsw` without its fallback,
+or one set to another method with it, and a copy line that prints figures or a time for
+a copy in a state other than `backfilling`, or a `backfilling` copy's line without its
+start time or its reason.
 """
 
 from __future__ import annotations
@@ -339,6 +345,30 @@ def test_status_prints_one_block_per_class_that_holds_a_scope(
     assert capsys.readouterr().out.splitlines() == LAYOUT
 
 
+def test_the_copy_line_prints_a_backfilling_copy_by_its_figures_and_another_by_its_state() -> None:
+    # This server answers `ready`, with the copy's times; an older one, during a rolling
+    # upgrade, the other states. A copy in any state but `backfilling` prints its state alone.
+    ready = {
+        "state": "ready",
+        "copied": 10,
+        "total": 10,
+        "progress": 100,
+        "started_at": "2026-12-01T10:00Z",
+        "ready_at": "2026-12-01T11:00Z",
+    }
+    assert cli.copy_line(ready) == "Vector copy: ready"
+    assert cli.copy_line({"state": "queued", "copied": 0, "total": 10, "progress": 0}) == (
+        "Vector copy: queued"
+    )
+    filling = {"state": "backfilling", "copied": 5, "total": 10, "progress": 50}
+    assert cli.copy_line(filling) == "Vector copy: backfilling 50% (5 of 10 rows)"
+    again = filling | {"started_at": "2026-12-01T10:00Z", "reason": "copy_rows_missing"}
+    assert cli.copy_line(again) == (
+        "Vector copy: backfilling 50% (5 of 10 rows) since 2026-12-01T10:00Z"
+        " (copy rows were missing)"
+    )
+
+
 def test_a_scope_line_leaves_out_what_the_answer_does_not_hold() -> None:
     assert cli.scope_line(_scope(progress=None)) == (
         "whole namespace: configured codes_first; serving codes_first; ready"
@@ -455,6 +485,49 @@ def test_a_graph_scope_prints_one_line_a_replica(
     ]
 
 
+@pytest.mark.parametrize(
+    ("table", "figures", "line"),
+    [
+        ("chunk_vectors_2", None, "Index table: chunk_vectors_2."),
+        (
+            "chunk_vectors_2",
+            {"table": "chunk_vectors_2", "parts": 812, "budget": 2500, "share": 0.18},
+            "Index table: chunk_vectors_2 (812 of 2,500 parts; your organization holds 18% "
+            "of its share).",
+        ),
+        (
+            None,
+            {"table": "chunk_vectors_3", "parts": 40, "budget": 2500, "share": 0.0},
+            "Index table: not placed yet; chunk_vectors_3 holds 40 of 2,500 parts; your "
+            "organization holds 0% of its share.",
+        ),
+    ],
+)
+def test_status_names_the_index_table_and_its_parts_where_the_server_reports_them(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    table: str | None,
+    figures: dict[str, Any] | None,
+    line: str,
+) -> None:
+    """The index table the namespace's index is in, and its active parts against the
+    part budget and the org's share of them where the server reports them (to a
+    platform admin)."""
+    status = _status()
+    status["classes"][0]["scopes"][0].update(table=table, part_budget=figures)
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    assert f"    {line}" in capsys.readouterr().out.splitlines()
+
+
+def test_status_from_a_server_that_names_no_table_prints_no_table_line(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answers = [(200, _status())]
+    assert _run("status") == 0
+    assert "Index table" not in capsys.readouterr().out
+
+
 def test_a_scope_prints_its_warnings_and_a_viewer_reads_no_figures(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -538,6 +611,20 @@ def test_the_budget_line_adds_the_parts_share_once_it_is_set() -> None:
     held = {"org_budget": {"memory_share": 0.42, "parts_share": 0.18}}
     assert cli.budget_line(held) == ["Organization budget use: memory 42%, parts 18%"]
     assert cli.budget_line({"org_budget": None}) == []
+
+
+def test_status_of_a_placed_index_ends_with_the_orgs_share_of_its_tables_parts(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An admin's status of a namespace whose index is placed names its table and ends
+    with the org's share of that table's parts beside its memory share."""
+    status = _status(org_budget={"memory_share": 0.42, "parts_share": 0.18})
+    status["classes"][0]["scopes"][0]["table"] = "chunk_vectors_2"
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "    Index table: chunk_vectors_2." in lines
+    assert lines[-1] == "Organization budget use: memory 42%, parts 18%"
 
 
 # --- The dry run ---
@@ -625,3 +712,145 @@ def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
     assert _run(*argv, "--json") == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer | NOTED and printed.err == ""
+
+
+# --- The fallback ---
+
+COST = {
+    "share": 0.12,
+    "searches_per_second": 0.5,
+    "cpu_seconds_per_search": 0.25,
+    "cpu_seconds_per_second": 0.015,
+    "source": "measured",
+}
+COST_LINE = (
+    "When the graph cannot serve, the exact scan: 12% of 0.5 searches a second, 0.25 CPU "
+    "seconds each, 0.015 CPU seconds a second (measured)."
+)
+
+
+def test_a_fallback_alone_sends_no_method(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A fallback-only call changes what a cold graph falls to and nothing else: a body
+    that named the method would queue its build again."""
+    dry = _set_answer(True, dry_run=_dry(fallback_cost=COST, warnings=[]))
+    server.answers = [(200, dry), (200, _set_answer(False))]
+    assert _run("set", "--fallback", "exact", "--apply") == 0
+    assert server == [
+        (SET, _body(fallback="exact", dry_run=True)),
+        (SET, _body(fallback="exact", dry_run=False)),
+    ]
+    lines = capsys.readouterr().out.splitlines()
+    # It builds nothing, so the configured method's figures the answer holds are not
+    # printed: the cost line alone.
+    assert lines[:3] == [
+        "Dry run: nothing changed. documents whole namespace: fallback exact.",
+        COST_LINE,
+        "",
+    ]
+    # A cost the server could not read is said to be so, never left out.
+    server.clear()
+    server.answers = [(200, _set_answer(True, dry_run=_dry(fallback_cost=None)))]
+    assert _run("set", "--fallback", "copy") == 0
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "Dry run: nothing changed. documents whole namespace: fallback copy.",
+        "When the graph cannot serve, the coded copy: its cost could not be read.",
+    ]
+
+
+def test_a_cost_figure_prints_whole_from_a_thousand_and_never_in_exponent_form() -> None:
+    """The figures print as the dashboard prints them."""
+    cost = COST | {
+        "searches_per_second": 2_212.6,
+        "cpu_seconds_per_search": 0.000123456,
+        "cpu_seconds_per_second": 1e-7,
+    }
+    assert cli.fallback_cost_line("copy", cost) == (
+        "When the graph cannot serve, the coded copy: 12% of 2,213 searches a second, "
+        "0.000123 CPU seconds each, 0.0000001 CPU seconds a second (measured)."
+    )
+    assert [cli.figure(n) for n in (0, 0.5, 12.34, 999.4, 999.6, 1_000, 1_234_567.8)] == [
+        "0",
+        "0.5",
+        "12.3",
+        "999",
+        "1,000",
+        "1,000",
+        "1,234,568",
+    ]
+
+
+def test_a_method_and_a_fallback_go_in_one_call(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answers = [(200, _set_answer(True, dry_run=_dry(fallback_cost=COST)))]
+    assert _run("set", "hnsw", "--fallback", "exact") == 0
+    assert server == [(SET, _body(method="hnsw", fallback="exact", dry_run=True))]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "Dry run: nothing changed. documents whole namespace: hnsw, fallback exact."
+    # The cost line comes before the warnings and the hint.
+    assert lines.index(COST_LINE) < lines.index("Warning: No benchmark row.")
+    # A call that names no fallback prints no cost line, whatever the answer holds.
+    server.clear()
+    assert _run("set", "hnsw") == 0
+    assert COST_LINE not in capsys.readouterr().out
+
+
+def test_a_set_with_neither_a_method_nor_a_fallback_sends_nothing(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run("set") == 2
+    assert server == []
+    assert capsys.readouterr().err == "Name a method, --fallback or both.\n"
+    with pytest.raises(SystemExit):
+        _parse("set", "--fallback", "graph")
+
+
+def test_a_server_that_ignores_the_fallback_gets_no_apply(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.answers = [(200, _set_answer(True, ignored_args=["fallback"]))]
+    assert _run("set", "--fallback", "copy", "--apply") == 2
+    assert server == [(SET, _body(fallback="copy", dry_run=True))]
+    assert (
+        capsys.readouterr().err == "The server does not take fallback yet; nothing was changed.\n"
+    )
+
+
+def test_an_apply_that_ignored_the_fallback_is_no_success(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The method stands; the line says the fallback did not, without a retry hint."""
+    applied = _set_answer(False, ignored_args=["fallback"])
+    server.answers = [(200, _set_answer(True)), (200, applied)]
+    assert _run("set", "hnsw", "--fallback", "exact", "--apply") == 1
+    assert capsys.readouterr().err == (
+        "not applied by this server: fallback; the server stored the call without it\n"
+    )
+
+
+def test_a_documents_scope_line_names_its_fallback_where_a_graph_is_set() -> None:
+    """The fallback answers while a graph cannot serve: a scope set to another method
+    reads none, so its line names none."""
+    line = cli.scope_line(_scope(configured="hnsw", serving="hnsw", fallback="copy"))
+    assert line == "whole namespace: configured hnsw; serving hnsw; ready; fallback copy"
+    assert "fallback" not in cli.scope_line(_scope(configured="hnsw", fallback=None))
+    assert "fallback" not in cli.scope_line(_scope(configured="ivf", fallback="copy"))
+
+
+def test_the_mirror_scope_is_sent_and_printed_as_mirrored_sources(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--scope mirror` names the namespace's mirrored sources, sent as the scope id; a
+    refusal prints the server's sentence; the status line names the scope in words."""
+    refusal = "Mirrored sources are read with a per-row access check."
+    server.answers = [(422, {"detail": {"code": "VALIDATION_ERROR", "message": refusal}})]
+    assert _run("set", "hnsw", "--scope", "mirror", "--apply") == 1
+    assert server == [(SET, _body(method="hnsw", scope="mirror", dry_run=True))]
+    assert refusal in capsys.readouterr().err
+
+    mirrored = _scope(scope="mirror", reason="mirror_remedy")
+    assert cli.scope_line(mirrored) == (
+        "mirrored sources: configured codes_first; serving codes_first; ready"
+    )

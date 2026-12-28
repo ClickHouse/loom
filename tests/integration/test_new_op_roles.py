@@ -13,10 +13,11 @@ A as it answers a random id, below 500 and with the same status, code and answer
 the ids the caller sent, echoed in a field or named in a message (`answer_but_ids`); the
 row's own admin is then answered by it, so the row the caller was asked about is there.
 
-Bodies are built from each op's input model (`tests/integration/_payloads.py`), or taken
-from `_PAYLOADS`; a body the server refuses as invalid fails the case, since validation
-runs before the gate and would hide it. Every call is in a fresh org, purged after the
-session, so a write a gate failed to refuse lands nowhere else.
+Bodies are built from each op's input model (`tests/integration/_payloads.py`), with the
+fields `_PAYLOADS` gives and those `_NAMESPACED` builds from the namespace; a body the
+server refuses as invalid fails the case, since validation runs before the gate and would
+hide it. Every call is in a fresh org, purged after the session, so a write a gate failed
+to refuse lands nowhere else.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ import json
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -56,15 +58,25 @@ _REFUSAL: dict[str, tuple[int, str]] = {
     # A person's token on an op only a bot's own token calls.
     "bot": (403, gates.ROLE_REFUSAL_CODE),
 }
-# Op → (status, code, fields of the answer, why), for an op whose outside caller is
+# Op → (status, code, the check of the answer, why), for an op whose outside caller is
 # answered another way.
-_REFUSES_AS: dict[str, tuple[int, str, dict[str, Any], str]] = {
+_REFUSES_AS: dict[str, tuple[int, str, Callable[[dict[str, Any]], bool], str]] = {
     "knowledge.source.worker.claim": (
         200,
         "",
-        {"status": "none"},
+        lambda answer: answer.get("status") == "none",
         "a claim is answered by assignment: anyone but its assigned worker is answered as for "
         "none, a source it names included",
+    ),
+    "live.query": (
+        200,
+        "",
+        lambda answer: (
+            [(c.get("status"), c.get("reason")) for c in answer["calls"]]
+            == [("not_found", "unknown_operation")]
+        ),
+        "each call names its own namespace: one in a namespace the caller cannot read is "
+        "answered as an operation that does not exist is",
     ),
 }
 # Who labelled the answer `_answer_run` seeds.
@@ -77,19 +89,35 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
     "assistant.feedback.list": {"run_id": ""},
     "assistant.feedback.submit": {"run_id": f"assistant-{'0' * 32}"},
     "code.repo.remove_all": {"namespaces": ["canary"]},
+    "compliance.export": {"since": "2026-01-01T00:00:00Z", "until": "2026-01-02T00:00:00Z"},
     "cost.summary": {"from_date": "2026-01-01", "to_date": "2026-01-02"},
+    # A group's id as its grants name it, and an expiry ahead of now.
+    "delegation.admin_consent.set": {
+        "bot": "canary",
+        "group": "eng",
+        "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+    },
     "delegation.consent_link": {
         "platform_user_hint": "p@example.com",
         "return_url": "https://bot.example/cb",
         "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
     },
+    # A consent id is 32 hex characters.
+    "delegation.revoke": {"consent_id": "0" * 32},
     # A dry run, the op's default, of the rows a run wrote.
     "governance.declassify": {"run": "canary", "drop_namespaces": ["canary"]},
     "identity.members_in": {"group": "group:eng", "persons": ["p@example.com"]},
     "instance.export": {"orgs": ["canary"]},
     "knowledge.bulk_add": {"entries": [{"content": "canary", "source_uri": "doc://canary"}]},
+    "knowledge.composite.approve": {"digest": "a" * 64},
+    # A composite holds one part at least.
+    "knowledge.composite.set": {
+        "parts": [{"id": "canary", "kind": "search", "request": {"query": "canary"}}]
+    },
     # A fresh id: the role gate refuses a writer before any job is read.
     "knowledge.ingest_retry": {"ingestion_id": str(uuid.uuid4())},
+    # The builder's `label` is no audit label; a read of the audit's status sends none.
+    "knowledge.links.audit": {"label": None},
     # A finding is a record's address: `record:<namespace>/<schema>/<key>`.
     "knowledge.links.confirm": {"finding": "record:canary/canary/canary"},
     "knowledge.query": {"datasets": [{"source_uri": "doc://canary.csv", "dataset_id": "canary"}]},
@@ -130,8 +158,20 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
     # The synthesised operation is an op name, which no catalogue operation's pattern takes.
     "live.catalogue.confirm": {"source_name": "canary", "operation": "accounts"},
     "live.source.approve": {"digest": "a" * 64},
+    # Only a dry run may leave the target out, which the builder does not fill.
+    "memory.publish_request": {"target": "canary"},
+    # A value takes any JSON, which the builder does not fill.
+    "memory.set": {"agent": "a", "memory_key": "canary", "value": "canary"},
     "memory_schema.register": {"fields": [{"name": "canary"}]},
+    # The builder's `entity` is an entity's name; an entity type's spec is an object.
+    "namespace.register_ontology": {"entity": {"key_pattern": "canary-[0-9]+"}},
     "tracker.source.add": {"namespaces": [{"namespace": "qa-canary"}]},
+}
+# Op → the fields of its body that name the namespace the body points at, for an op whose
+# input model has no namespace field.
+_NAMESPACED: dict[str, Callable[[str], dict[str, Any]]] = {
+    # A call addresses `<namespace>/<live source>/<operation>`.
+    "live.query": lambda namespace: {"calls": [{"op": f"{namespace}/canary/canary"}]},
 }
 
 
@@ -177,11 +217,22 @@ def _answer_run(ctx: Ctx) -> dict[str, Any]:
     return {"run_id": answer.run_id}
 
 
+def _memory_of_a(ctx: Ctx) -> dict[str, Any]:
+    """A memory of namespace A, written by its admin."""
+    admin = ctx.token("admin", namespaces=[ctx.ns_a], person=True)
+    key = f"census-{uuid.uuid4().hex[:8]}"
+    body = {"org": ctx.org, "namespace": ctx.ns_a, "agent": "a", "memory_key": key, "value": key}
+    r = _post(ctx.base, admin, "memory.set", body)
+    assert r.status_code == 200, r.text
+    return {"memory_id": r.json()["memory_id"]}
+
+
 # Op → a body naming a real row of namespace A, for a row addressed only by an org-wide id.
 _SEEDS: dict[str, Callable[[Ctx], dict[str, Any]]] = {
     "assistant.feedback.close": _answer_run,
     "assistant.feedback.submit": _answer_run,
     "erasure.status": _erasure_of_a_session,
+    "memory.get_by_id": _memory_of_a,
 }
 
 
@@ -217,12 +268,20 @@ def ctx(
     return Ctx(control_plane_url, *census_org, mint_test_token, ch_client)
 
 
-def _body(ctx: Ctx, op: str) -> dict[str, Any]:
-    """The body built from the op's input model, pointing at namespace A, with `_PAYLOADS`."""
+def census_body(org: str, namespace: str, op: str) -> dict[str, Any]:
+    """The body built from the op's input model, pointing at `namespace`, with `_PAYLOADS`
+    and `_NAMESPACED`. `tests/unit/test_new_op_roles.py` holds that each row's body is one
+    its op accepts."""
     model = OPERATIONS_BY_NAME[op].input_model
-    built = _synth_payload(model, seed=phantom_seed(ctx.org, ctx.ns_a), namespace=ctx.ns_a)
+    built = _synth_payload(model, seed=phantom_seed(org, namespace), namespace=namespace)
     assert built is not None or op in _PAYLOADS, f"{op}: no body is built; add it to _PAYLOADS"
-    return {**(built or {"org": ctx.org, "namespace": ctx.ns_a}), **_PAYLOADS.get(op, {})}
+    named = _NAMESPACED[op](namespace) if op in _NAMESPACED else {}
+    return {**(built or {"org": org, "namespace": namespace}), **_PAYLOADS.get(op, {}), **named}
+
+
+def _body(ctx: Ctx, op: str) -> dict[str, Any]:
+    """The census body of `op`, pointing at namespace A."""
+    return census_body(ctx.org, ctx.ns_a, op)
 
 
 def _answer(r: httpx.Response) -> tuple[int, str]:
@@ -307,8 +366,8 @@ def test_a_caller_below_the_role_or_outside_the_scope_is_refused(
     caller, token = _outside(ctx, row)
     r = _send(ctx, token, op, body)
     if op in _REFUSES_AS:
-        status, code, fields, _why = _REFUSES_AS[op]
+        status, code, check, _why = _REFUSES_AS[op]
         assert _checked(op, caller, r) == (status, code), op
-        assert fields.items() <= r.json().items(), (op, r.text[:300])
+        assert check(r.json()), (op, r.text[:300])
         return
     assert _checked(op, caller, r) == _REFUSAL[caller], op

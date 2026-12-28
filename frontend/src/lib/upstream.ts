@@ -398,6 +398,8 @@ export const nowRestsOn = (keys: string[]) => `Now rests on ${keys.join(", ")}`;
 export const savedLine = (moved: string[]) => (moved.length ? `${nowRestsOn(moved)}; saved` : "Saved");
 export const editNotSaved = (keys: string[], reason: string) =>
   `${nowRestsOn(keys)}; your edit was not saved: ${reason}`;
+/** A Publish of an edit closed unpublished after its confirm re-pointed edges, which stand. */
+export const editNotPublished = (keys: string[]) => `${nowRestsOn(keys)}; your edit was not published`;
 
 // The drawer's status line and Links section, and its Rests on… control.
 export const SUPERSEDED_BY = "Superseded by ";
@@ -436,9 +438,10 @@ export const CHECK_FIRST = "Check this note before you rely on it.";
 export const NAMES_THINGS = "memories that name something from a replaced decision";
 export const NAMES_LOADING = `Loading ${NAMES_THINGS}`;
 export const NAMES_NOT_READ = `The ${NAMES_THINGS} could not be read.`;
-export const NAMES_CUT_SHORT = `The read was cut short before it found any ${NAMES_THINGS}.`;
+export const NAMES_CUT_SHORT =
+  "Loom could not finish checking for memories on the same topic as an earlier decision. Check again in a moment.";
 export const NAMES_INTRO =
-  "These only name something a replaced or set-aside decision was about. Open one, then correct it or press";
+  "These memories mention the subject of a decision that changed. They may still be correct. Open each one to check. A writer can correct it or choose";
 
 /** The read of a memory could not check what it names. */
 export const namesUnread = (detail: MemoryDetail) =>

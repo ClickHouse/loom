@@ -1,9 +1,10 @@
 """`loom compliance export` and the `loom compliance` family: the window the dates name,
 the org the session holds, the plan printed before any download, `--check` writing
 nothing, the file written whole or not at all and never through a file or link left at
-its name, refusals, an unreachable server and a file that cannot be written exiting 1,
-and the SDK's and the server's `compliance` parsers building side by side, with the
-server's `verify-chain` alone run with the checkout's .env."""
+its name, refusals, an unreachable server, a file that cannot be written and an answer
+without a field the command sent exiting 1, and the SDK's and the server's `compliance`
+parsers building side by side, with the server's `verify-chain` alone run with the
+checkout's .env."""
 
 from __future__ import annotations
 
@@ -152,6 +153,59 @@ def test_text_output_ends_with_the_plans_notes(env, monkeypatch, capsys) -> None
     assert sdk_cli.main([*argv, "--check", "--json"]) == 0
     out, err = capsys.readouterr()
     assert err == "" and json.loads(out)["degraded"] == NOTED["degraded"]
+
+
+@pytest.mark.parametrize("check", [False, True], ids=["export", "check"])
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_a_plan_made_without_a_sent_field_exits_1_and_writes_nothing(
+    env, monkeypatch, capsys, check: bool, as_json: bool
+) -> None:
+    """A plan the server made without `read_rows` or `sections` is not the pack asked for:
+    no plan is printed and no pack is streamed. The plan stored nothing, so the line asks
+    for the same export after the upgrade."""
+    seen = _serve(monkeypatch, PACK, {"ignored_args": ["read_rows", "sections", "zz_field"]})
+    argv = ["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31"]
+    argv += ["--sections", "audit", "--read-rows"]
+    argv += ["--check"] * check + ["--json"] * as_json
+    assert sdk_cli.main(argv) == 1
+    assert [path for path, _ in seen] == ["/v1/compliance.export"]
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == "not applied by this server: sections, read_rows; try again after the upgrade\n"
+    assert list(env.glob("*.zip*")) == []
+
+
+@pytest.mark.parametrize("ignored", [["sections"], ["read_rows"]])
+def test_a_field_the_export_did_not_send_stays_a_note(env, monkeypatch, capsys, ignored) -> None:
+    """A plan that names `sections` or `read_rows` the command did not send is no plan
+    made without a field it asked for: the pack is written, the name is the note on
+    standard error, and the command exits 0."""
+    seen = _serve(monkeypatch, PACK, {"ignored_args": ignored})
+    argv = ["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31"]
+    assert sdk_cli.main(argv) == 0
+    assert [path for path, _ in seen] == ["/v1/compliance.export", "/v1/compliance/pack"]
+    assert "sections" not in seen[0][1] and "read_rows" not in seen[0][1]
+    assert capsys.readouterr().err == f"not applied by the server: {ignored[0]}\n"
+    assert (env / "evidence-acme-20260101-20260201.zip").read_bytes() == PACK
+
+
+def test_declassify_exits_1_on_an_answer_without_a_sent_field(env, monkeypatch, capsys) -> None:
+    """Over the SDK's transport, which checks only `audience` of `governance.declassify`,
+    an answer that names `reviewed` in `ignored_args` reaches the command, which prints
+    neither the preview nor its apply command and exits 1 with the not-applied line."""
+
+    def answer(called: str, sent: dict) -> tuple[int, dict]:
+        preview = {"dry_run": True, "count": 1, "preview_sha256": "b" * 64}
+        return 200, {**preview, "ignored_args": ["reviewed"]}
+
+    seen = sdk_answers(monkeypatch, answer)
+    argv = ["compliance", "declassify", "--namespace", "team", "--run", "r1", "--reviewed"]
+    assert sdk_cli.main([*argv, "--dry-run"]) == 1
+    assert [called for called, _ in seen] == ["governance.declassify"]
+    assert capsys.readouterr() == (
+        "",
+        "not applied by this server: reviewed; try again after the upgrade\n",
+    )
 
 
 def test_sections_and_read_rows_are_sent_as_given(env, monkeypatch) -> None:

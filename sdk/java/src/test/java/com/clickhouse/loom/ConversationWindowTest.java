@@ -343,21 +343,46 @@ class ConversationWindowTest {
   }
 
   @Test
-  void aBlankConversationIdIsRefused() {
-    assertThrows(IllegalArgumentException.class, () -> window.read(" "));
+  void everyReadOfTheThreadIsAnAutomaticRead() {
+    window.replace("t", List.of(U1, A1));
+    window.read("t");
+    window.threadIds();
+    window.delete("gone"); // a 404, then the check that the thread reads as not found
+    for (FakeLoom.Call c : loom.calls()) {
+      boolean read = c.op().equals("conversation.get") || c.op().equals("conversation.threads");
+      JsonNode setting = c.body().get("include_per_item");
+      assertEquals(read ? "automatic" : null, c.read(), c.op());
+      assertEquals(read ? "own" : null, setting == null ? null : setting.asText(), c.op());
+    }
+    assertEquals(3, loom.calls("conversation.get").size()); // replace, read and the delete's check
+    assertEquals(1, loom.calls("conversation.threads").size());
   }
 
-  private ConversationWindow windowWithStore(RecordingStore store, NotStored onNotStored) {
-    LoomClient client =
+  @Test
+  void theClientsSettingIsSent() {
+    LoomClient none =
         LoomClient.builder()
             .baseUrl(loom.url())
             .token("")
             .org("dev")
             .namespace("local")
             .agent("java-test")
-            .sessionProtection(store)
+            .automaticPerItem(AutomaticPerItem.NONE)
             .build();
-    return new ConversationWindow(client, onNotStored);
+    new ConversationWindow(none, NotStored.FAIL).read("t");
+    JsonNode get = loom.calls("conversation.get").get(0).body();
+    assertEquals(false, get.get("include_per_item").asBoolean(true));
+    assertEquals(1000, get.get("limit").asInt());
+    assertTrue(get.get("include_messages").asBoolean());
+  }
+
+  @Test
+  void aBlankConversationIdIsRefused() {
+    assertThrows(IllegalArgumentException.class, () -> window.read(" "));
+  }
+
+  private ConversationWindow windowWithStore(RecordingStore store, NotStored onNotStored) {
+    return new ConversationWindow(loom.client(store), onNotStored);
   }
 
   @Test
@@ -375,6 +400,21 @@ class ConversationWindowTest {
     assertEquals(List.of("t"), guarded.threadIds());
     guarded.delete("t");
     assertEquals(1, loom.calls("conversation.delete").size());
+  }
+
+  @Test
+  void aMirroredReadProtectsTheConversation() {
+    RecordingStore store = new RecordingStore();
+    ConversationWindow guarded = windowWithStore(store, NotStored.FAIL);
+    guarded.replace("t", List.of(U1));
+    loom.mirrored = true;
+
+    // The read returns what it read once the store holds the protection.
+    assertEquals(List.of(U1), guarded.read("t"));
+    assertEquals(SessionProtectionStore.State.PROTECTED, store.state);
+    assertThrows(
+        AutomaticCaptureSuppressedException.class, () -> guarded.replace("t", List.of(U1, A1)));
+    assertEquals(1, loom.calls("conversation.append").size());
   }
 
   @Test

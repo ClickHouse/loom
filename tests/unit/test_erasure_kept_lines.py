@@ -149,7 +149,7 @@ async def test_the_step_that_owns_each_line_table_blanks_its_kept_lines(
 ) -> None:
     """Fails when a line table's user census does not count the lines kept for the user,
     or when the step that owns the table in the user scope, run for its user, does not
-    blank them under every spelling the directory ties to the user: the census would then
+    blank them under each of the user's spellings: the census would then
     fail every resumed saga, or pass with the text stored."""
 
     @asynccontextmanager
@@ -157,8 +157,11 @@ async def test_the_step_that_owns_each_line_table_blanks_its_kept_lines(
         yield True
 
     async def spellings(org: str, user_id: str) -> list[str]:
-        assert (org, user_id) == ("o", "erin-id")
-        return ["Erin@Example.com", "Erin.Jones"]
+        assert (org, user_id) == ("o", "Erin.Jones")
+        return [user_id, "Erin@Example.com"]
+
+    async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+        return {name: {"erin.jones"} for name in names}  # one account holds each spelling
 
     scrubbed: dict[str, tuple[str, ...]] = {}
 
@@ -172,8 +175,11 @@ async def test_the_step_that_owns_each_line_table_blanks_its_kept_lines(
 
     monkeypatch.setattr(ledger_steps.leases, "holding", holding)
     monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+    monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
     for name in ("delete_scoped", "_delete_many", "_delete_run_claims"):
         monkeypatch.setattr(ledger_steps, name, AsyncMock(return_value=0))
+    # The person tasks step blanks the answers kept for the user beside their lines.
+    monkeypatch.setattr(ledger_steps, "blank_kept_answers", AsyncMock(return_value=0))
     owners = {
         s.table: s.owner("user_id") or ""
         for s in _CENSUS
@@ -183,5 +189,5 @@ async def test_the_step_that_owns_each_line_table_blanks_its_kept_lines(
     steps = dict(saga_steps.USER_STEPS)
     for step in sorted(set(owners.values())):
         monkeypatch.setattr(ledger_steps, "scrub_kept_lines", scrub(step))
-        await steps[step]("o", "erin-id")
+        await steps[step]("o", "Erin.Jones")
     assert {t: step for step, tables in scrubbed.items() for t in tables} == owners

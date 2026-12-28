@@ -29,6 +29,7 @@ from __future__ import annotations
 
 
 def wire() -> None:
+    from server.auth import namespace_labels
     from server.auth.directory import use_directory
     from server.auth.routes import use_private_notes
     from server.code.app.index import tier_health
@@ -52,6 +53,7 @@ def wire() -> None:
         graph_write_marks,
         private_notes,
         provenance,
+        publish_requests,
         suite_holds,
     )
     from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
@@ -79,6 +81,8 @@ def wire() -> None:
         pg_code_repos.register_mirror()
     set_row_stamper(retention_stamp.stamp_rows)
     _wire_knowledge()
+    # A holder of an open publication request reads its row while it still passes the test.
+    namespace_labels.install_request_check(publish_requests.still_holds)
     use_directory(IdentityDirectory())
     use_private_notes(private_notes.availability)
     use_observer(schedule)

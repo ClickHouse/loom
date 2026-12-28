@@ -6,7 +6,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
+from typing import Any, ClassVar, Final, Literal, Protocol, get_args, runtime_checkable
 
 from .budget import Observation
 from .field_profile import FieldCounts
@@ -43,6 +43,11 @@ ReaderCode = Literal[
     # The row names an object outside the buckets and prefixes its profile allows: no
     # request was made for it.
     "object_outside",
+    # A thread's record could not be built: a value it needs is missing, or a column of
+    # an issue's comments or changes, or of an email thread's messages, is no JSON array
+    # of objects (`issue_thread`, `email_thread`).
+    "shape_record_incomplete",
+    "shape_column_invalid",
 ]
 # The codes that concern one document: the engine counts it and goes on with the turn. A
 # code added here that it counts `failed` is a new reason of a commit's `failed_reasons`,
@@ -54,9 +59,10 @@ ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
         "denied",
         "not_found",
         "profile_refused",
-        "access_missing",
-        "acl_stale",
+        *get_args(Withheld),
         "object_outside",
+        "shape_record_incomplete",
+        "shape_column_invalid",
     }
 )
 
@@ -203,9 +209,12 @@ class OriginalRow:
 @dataclass(frozen=True, repr=False)
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
-    mark the copy as its source's; `mime_type` says what `text` is, `text/plain` or
-    `text/markdown`. `access` is the upstream's list of who may read it, from a reader
-    that reads one; None when the document carries none. `created_at` (ISO 8601 with an
+    mark the copy as its source's; `mime_type` says what `text` is, `text/plain`,
+    `text/markdown` or an issue or email thread's record (`issue_thread.MEDIA_TYPE`,
+    `email_thread.MEDIA_TYPE`), and `mailbox` the mailbox an email thread was read from,
+    as its record names it ('' for any other document). `access` is the upstream's list
+    of who may read it, from a reader that reads one; None when the document carries
+    none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
     record was read through, '' for none. `links` and `facets` are what the upstream
@@ -246,6 +255,7 @@ class SyncDocument:
     derived_from_run: str = ""
     dropped: tuple[tuple[str, int], ...] = ()
     original: OriginalRow | None = None
+    mailbox: str = ""
 
 
 class ObjectMissing(Exception):
@@ -486,9 +496,14 @@ class RevisionCarriesAccess(Protocol):
     """A reader whose listed revision names when each document's access list was read
     upstream, when `revision_carries_access` is True: a list read again is a new
     revision, so a copy at the listed revision holds the newest list the upstream has,
-    and a mirrored turn never fetches it again only to read its list."""
+    and a mirrored turn never fetches it again only to read its list.
+    `content_revision` is the part of such a revision that names the content alone: a
+    document listed at a new revision whose content part is its copy's is sent again for
+    its list alone."""
 
     revision_carries_access: bool
+
+    def content_revision(self, revision: str) -> str: ...
 
 
 @runtime_checkable
@@ -510,6 +525,15 @@ class ReadsMailboxes(Protocol):
     source may read."""
 
     async def mailbox_evidence(self, *, deadline: float) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
+class ReadsThreads(Protocol):
+    """A reader whose documents are thread records the server composes: `thread_type` is
+    their media type (`issue_thread.MEDIA_TYPE` or `email_thread.MEDIA_TYPE`), '' for a
+    reader of other documents."""
+
+    thread_type: str
 
 
 @runtime_checkable

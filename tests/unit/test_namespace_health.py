@@ -379,7 +379,7 @@ def test_cache_is_size_capped(monkeypatch: pytest.MonkeyPatch) -> None:
 # --- the deployment's stored health ------------------------------------------
 
 
-_ADVICE = stored_advice.AdviceKey("o", "ns", nh.KIND, "", 7 * 86400)
+_ADVICE = stored_advice.AdviceKey("o", "ns", nh.KIND, "", 7 * 86400, "")
 
 
 @pytest.fixture

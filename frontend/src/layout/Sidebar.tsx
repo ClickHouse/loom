@@ -171,21 +171,22 @@ export type ReviewEntry = "hidden" | "listed" | "counted";
 
 /** Review queue's place in the rail for a caller. A namespace that holds no memory
  *  (`memory`, as `isMemoryNamespace` reads it) has no entry, unless the caller has labelled
- *  outputs to review (`whoami.declassifies`), which the page's Labelled outputs tab lists
- *  there; a role still being read has none, so the rail never shows an entry it then takes
- *  away. A known role reads the count. A role that settled unknown (the membership read
- *  failed, or it holds no active grant here) keeps the entry, so the page stays reachable,
- *  and reads no count: an unknown role makes no request. */
+ *  outputs to review (`whoami.declassifies`) or publication requests naming them
+ *  (`whoami.publication_requests`), which the page's Labelled outputs tab lists there; a
+ *  role still being read has none, so the rail never shows an entry it then takes away. A
+ *  known role reads the count. A role that settled unknown (the membership read failed, or
+ *  it holds no active grant here) keeps the entry, so the page stays reachable, and reads no
+ *  count: an unknown role makes no request. Nor does a token known to hold no role here. */
 export function reviewEntry(whoami: WhoAmI | null, read: NamespaceRoleRead, memory: boolean): ReviewEntry {
-  if (!whoami || read.loading || (!memory && !whoami.declassifies)) return "hidden";
-  return read.role ? "counted" : "listed";
+  if (!whoami || read.loading || (!memory && !whoami.declassifies && !whoami.publication_requests)) return "hidden";
+  return read.role && read.role !== "none" ? "counted" : "listed";
 }
 
 /** The rail's groups for a caller: `RAIL_GROUPS` with Review queue left out, listed, or
  *  listed with its badge. The badge counts the decisions waiting that the caller's role
  *  settles (`reviewBadge`), the sum of those Review queue tabs' counts, with the labelled
- *  outputs waiting for the caller's review, and its name says so; a count that is not
- *  known shows none. Runs
+ *  outputs waiting for the caller's review and the publication requests naming them, and its
+ *  name says so; a count that is not known shows none. Runs
  *  counts the viewer's runs that need them (`runsNeedYou`). The sidebar and the phone's More
  *  sheet both list these. */
 export function railGroups(
@@ -202,7 +203,7 @@ export function railGroups(
       if (item.id !== "admin:review_queue" || entry === "listed") return [item];
       if (entry === "hidden") return [];
       // Open conflicts the role decides warn; otherwise the entry keeps its icon.
-      const review = (badges?.review ?? 0) + (badges?.labelled ?? 0);
+      const review = (badges?.review ?? 0) + (badges?.labelled ?? 0) + (badges?.publicationRequests ?? 0);
       return [
         {
           ...item,
@@ -459,7 +460,7 @@ export function Sidebar() {
       // kind (a viewer) counts none and asks nothing: a writer settles the fewest kinds, such
       // as its own session memories (`memory.proposal_decide`). A token narrowed below the
       // namespace is refused the worklist and shows no count.
-      const settlesAny = canCall("memory.proposal_decide", roleHere, whoami);
+      const settlesAny = canCall("memory.proposal_decide", roleHere);
       const fifth = fresh || onFifth;
       if (memoryHere && wholeNamespace && settlesAny && fifth) {
         tasks.push(
@@ -481,10 +482,13 @@ export function Sidebar() {
           );
         else next.labelled = before?.labelled;
       }
+      // The open publication requests naming the caller: those Labelled outputs last listed,
+      // else whoami's count, read at sign-in. Neither costs a request of its own.
+      next.publicationRequests = useStore.getState().requestsListed ?? whoami?.publication_requests ?? 0;
       // The reads below are an admin's, as its drawer is, of the memory plane: a viewer's
       // token reaches them too, and a viewer has no entry that would show their answers.
       const drawer = roleHere === "admin" && memoryHere;
-      if (drawer && canCall("cost.budget_status", roleHere, whoami)) {
+      if (drawer && canCall("cost.budget_status", roleHere)) {
         tasks.push(
           sharedBudgetStatus(identity).then((s) => {
             next.overCap = !!s.over_cap;
@@ -509,7 +513,7 @@ export function Sidebar() {
       // for the count (one aggregate, no rows) and only every fifth tick — five minutes —
       // where every other badge keeps the minute. 16,528 row listings in seven days for
       // it.
-      if (drawer && wholeNamespace && canCall("agents.connected", roleHere, whoami) && onFifth) {
+      if (drawer && wholeNamespace && canCall("agents.connected", roleHere) && onFifth) {
         tasks.push(
           // namespace in the body: a scoped token is refused without one
           countNewAgents(identity).then((count) => {
@@ -521,7 +525,7 @@ export function Sidebar() {
       }
       // Whether the namespace holds a watched edge (`knownUpstreamEdges`), which spares the
       // counts of what rests on a memory where it holds none, on the agents badge's ticks.
-      if (memoryHere && wholeNamespace && canCall("memory.health", roleHere, whoami) && onFifth) {
+      if (memoryHere && wholeNamespace && canCall("memory.health", roleHere) && onFifth) {
         tasks.push(sharedUpstreamProbe(identity));
       }
       agentsTick.current += 1;

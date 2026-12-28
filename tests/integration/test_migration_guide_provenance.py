@@ -13,6 +13,7 @@ Skips without LOOM_BASE_URL and LOOM_CH_HOST."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import Callable
@@ -118,16 +119,6 @@ def _preview_request(org: str, ns: str) -> dict[str, Any]:
     return {"org": org, "namespaces": [ns], "identifiers": identifiers}
 
 
-async def _finished(server: httpx.AsyncClient, admin: str, org: str, erasure_id: str) -> Any:
-    async def ended() -> Any:
-        status = await post_op(
-            server, "erasure.status", {"org": org, "erasure_id": erasure_id}, admin
-        )
-        return status if status.get("status") in ("completed", "failed", "abandoned") else None
-
-    return await eventually(ended, max_wait=420, interval=2, description="the erasure's end")
-
-
 async def test_an_answer_with_its_citations_is_erased_with_its_author_and_one_with_only_its_run_is_not_found(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
@@ -154,7 +145,7 @@ async def test_an_answer_with_its_citations_is_erased_with_its_author_and_one_wi
             {"request": request, "answer": answer}, requester="ops@acme.test", reference="T-7"
         )
         started = await post_op(server, "erasure.request", {"org": org, **body}, admin)
-        status = await _finished(server, admin, org, started["erasure_id"])
+        status = await asyncio.to_thread(_speakers.finished, url, admin, org, started["erasure_id"])
         assert (status["status"], status["residue_count"]) == ("completed", 0), status
 
         # The cited answer is gone: the erasure ends it with a tombstone and redacts every

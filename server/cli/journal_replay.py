@@ -51,10 +51,16 @@ is removed. A selected record is made again in the store that was restored:
   operator makes it again before serving, and the recovery target is not met (exit 3).
 
 A legal hold this run does not make again is not in the restored store, and an erasure's
-steps keep only the documents the holds they read name: every erasure of the hold's org
-that completed after the hold, by its receipt or the erasure ledger's entry, or that holds
-no completion time, is listed for the operator instead of run. A hold covers documents
-alone, so a redaction or a clear runs.
+steps keep only the documents the holds they read name: every erasure of the hold's org,
+a session erasure apart, that completed after the hold, by its receipt or the erasure
+ledger's entry, or that holds no completion time, one with no receipt or one the
+reconcile counts as still open, is listed for the operator instead of run or requeued
+(`held`). An applied run writes the restored ledger row of each held back that would
+still run as waiting for a reconcile (`server/cli/restore.py`, `_leave_held_back`), and
+the run after the hold is placed again replays each completed one and leaves each open
+one to the recovery worker. A hold covers documents alone, so a redaction or a clear
+runs, and a session erasure, whose steps delete no document and read no hold, is run
+again or left to the recovery worker as one of any org.
 
 Each replay runs inside `governance_journal.replaying`, so it journals nothing of its own.
 Then every widening change the restored store lacks is listed as an audit event
@@ -347,6 +353,9 @@ class JournalRun:
     # record counts them
     tallied: Counter[str] = field(default_factory=Counter)
     unplaced: list[Unplaced] = field(default_factory=list)  # the holds not made again
+    # The erasures this run held back, by org and id, each with the time it completed,
+    # None for an open one.
+    held: dict[tuple[str, str], datetime | None] = field(default_factory=dict)
     uncovered: bool = False  # a change after the earliest replay start may be in no record
     listed: list[str] = field(default_factory=list)  # the changes to make again by hand
 
@@ -558,6 +567,7 @@ class JournalRun:
             ledger_redactions=frozenset(ledger_redactions),
             erased=self.erased,
             unplaced=self.unplaced,
+            held=self.held,
             receipts=receipts(self.records),
             tallied=self.tallied,
             # An apply's replay reads them from the store, which holds them by then.
@@ -578,23 +588,36 @@ class JournalRun:
         )
 
     def hold_back[E: Mapping[str, Any]](self, erasures: Iterable[E]) -> list[E]:
-        """The erasure ledger's `erasures` this run may run again: one of an org whose
-        legal hold, placed before the erasure completed, this run did not make again would
-        delete what the hold keeps, and is listed for the operator instead, as is the
-        journal's record of it, which the replay left to the ledger's entry."""
+        """The erasure ledger's `erasures` this run may run again or requeue: one of an
+        org whose legal hold, placed before the erasure completed (for an open one, any
+        hold of the org placed by the time the run reads the entry), this run did not
+        make again would delete what the hold keeps, and is listed for the operator
+        instead, as is the journal's record of it, which the replay left to the ledger's
+        entry; a session erasure deletes nothing a hold keeps, and runs or is requeued.
+        Each one held back is kept in `held`, for the row an applied run writes of it."""
         kept: list[E] = []
         replayed = {out.record_id: out for out in self.report.restrictive}
         for entry in erasures:
-            at = as_aware_utc(entry.get("completed_at")) or datetime.now(UTC)
-            if why := held_back(self.unplaced, str(entry["org"]), at):
-                print(f"  erasure {entry['id']} ({entry['scope_type']}): held back, {why}")
+            completed = as_aware_utc(entry.get("completed_at"))
+            scope_type = str(entry["scope_type"])
+            by = completed or datetime.now(UTC)
+            if why := held_back(self.unplaced, str(entry["org"]), scope_type, by):
+                print(f"  erasure {entry['id']} ({scope_type}): held back, {why}")
                 self.reissue(f"  erasure {entry['id']}: {why}")
+                self.held[str(entry["org"]), str(entry["id"])] = completed
                 record_id = governance_journal.erasure_record_id(str(entry["id"]))
                 if (out := replayed.get(record_id)) is not None:
                     out.status, out.detail = "re-issue", why[:500]
             else:
                 kept.append(entry)
         return kept
+
+    @property
+    def replay_owed(self) -> bool:
+        """Whether the run held back an erasure that completed: a later run replays it,
+        and its record of held documents reads which addresses ClickHouse lists, so no
+        knowledge document held for publication is published before it."""
+        return any(at is not None for at in self.held.values())
 
     @property
     def census_due(self) -> bool:
@@ -715,20 +738,25 @@ class Unplaced:
     record_id: str
 
 
-def held_back(unplaced: Iterable[Unplaced], org: str, completed: datetime | None = None) -> str:
+def held_back(
+    unplaced: Iterable[Unplaced], org: str, scope_type: str, completed: datetime | None = None
+) -> str:
     """Why an erasure of `org` that completed at `completed` is not run, or '': a legal
     hold of the org placed before then is not in the restored store, so the erasure would
     delete the documents the hold keeps. With no completion time, any hold of the org: the
     erasure may have been running when it was placed. A hold covers documents alone, and
     every other removal of a document is listed for the operator anyway. The whole org: an
-    erasure reaches every namespace of its org."""
+    erasure reaches every namespace of its org. A session erasure is never held back,
+    since its steps delete no document and read no hold."""
+    if scope_type == "session":
+        return ""
     held = (h for h in unplaced if h.org == org)
     hold = next((h for h in held if completed is None or h.committed_at <= completed), None)
     if hold is None:
         return ""
     return (
         f"legal hold record {hold.record_id} of its org was not made again: place the hold "
-        "again, then make this erasure again"
+        "again, then run loom reconcile again"
     )
 
 
@@ -1083,6 +1111,7 @@ class _Run:
     ledger_redactions: frozenset[tuple[str, int]] = frozenset()
     erased: list[dict[str, Any]] = field(default_factory=list)
     unplaced: list[Unplaced] = field(default_factory=list)
+    held: dict[tuple[str, str], datetime | None] = field(default_factory=dict)
     receipts: Mapping[tuple[str, str], Opened] = field(default_factory=dict)
     tallied: Counter[str] = field(default_factory=Counter)
     types: dict[str, dict[str, str]] = field(default_factory=dict)
@@ -1103,7 +1132,8 @@ class _Run:
 
     async def one(self, record: Opened) -> RecordOutcome:
         """One record made again; its status and the line that says why. A legal hold's
-        record not made again holds back every later erasure of its org."""
+        record not made again holds back every later erasure of its org but a session
+        erasure."""
         outcome = await self._one(record)
         if record.kind == LEGAL_HOLDS and outcome[0] in ("re-issue", "failed"):
             self.unplaced.append(Unplaced(record.org, record.committed_at, record.record_id))
@@ -1249,11 +1279,12 @@ class _Run:
             record.doc, receipt.doc if receipt is not None else None
         )
         completed = entry["completed_at"]
-        if why := held_back(self.unplaced, record.org, completed):
+        scope_type = entry["scope_type"]
+        if why := held_back(self.unplaced, record.org, scope_type, completed):
+            self.held[record.org, erasure_id] = completed
             return "re-issue", why
         if erasure_id in self.to_request_again:
             return "skipped", "named by the reconcile for a new request"
-        scope_type = entry["scope_type"]
         discover = scope_type == "speaker" and not pg.enabled()
         if discover and await speaker_saga.preview_lost(
             record.org, erasure_id, entry["scope_value"]

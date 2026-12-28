@@ -46,8 +46,9 @@ LIVE_HEADS_IDS_MAX = 1000
 
 class IdHead(NamedTuple):
     """The newest row of one key that carries a memory id (`live_heads`), with the label
-    columns a read tests it by (`label_scope.admits`) and its writer, which a write's
-    own-writer clause tests."""
+    columns a read tests it by (`label_scope.admits`), its writer, which a write's
+    own-writer clause tests, and its content hash, which names the version an open
+    publication request admits (`label_scope.row_version`)."""
 
     namespace: str
     memory_id: str
@@ -58,6 +59,7 @@ class IdHead(NamedTuple):
     label_set_id: int = 0
     actor: str = ""
     input_namespaces: tuple[str, ...] = ()
+    content_sha256: str = ""
 
 
 def row_field(row: Any, name: str) -> Any:
@@ -93,6 +95,12 @@ class Identity(BaseModel):
     agent: str
     user_id: str = "-"
     session_id: str = "-"
+
+
+def identity_of(row: Any) -> Identity:
+    """The identity tuple of `row`, an object with the five fields as attributes: a
+    `MemoryRow`, or a write's input."""
+    return Identity(**{field: getattr(row, field) for field in Identity.model_fields})
 
 
 class MemoryRow(BaseModel):
@@ -489,6 +497,14 @@ def uuid_or_none(value: Any) -> str | None:
     if not text or text == ZERO_UUID:
         return None
     return text
+
+
+def as_uuid(value: str) -> uuid.UUID | None:
+    """`value` as a UUID, in any spelling `UUID` reads; None when it spells none."""
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
 
 
 def serialize_value(value: Any) -> str:

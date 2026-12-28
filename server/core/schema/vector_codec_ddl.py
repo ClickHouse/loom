@@ -133,6 +133,9 @@ CODED_TABLES: dict[str, tuple[tuple[str, ...], str | None]] = {
     "conversation_embeddings": (("embedding",), None),
     # the narrow copy of each chunk vector, which a codes-first scan reads
     "chunk_ivf": (("embedding",), None),
+    # the narrow copies of the vectors of memory's `ivf` scopes
+    "memory_ivf": (("embedding",), None),
+    "memory_chunk_ivf": (("embedding",), None),
     "entity_summaries": (("summary_embedding",), None),
     "code_answers": (("question_embedding",), None),
     "categories": (("embedding",), None),
@@ -142,9 +145,10 @@ CODED_TABLES: dict[str, tuple[tuple[str, ...], str | None]] = {
 
 # Tables a fresh install creates plain that an install made before may hold coded: the
 # served model's writes meet the codec's width there until the table is rebuilt plain
-# (`scripts/ops/vector_codec_rebuild.py --plain`). `chunks` stores the vector of an access
-# mirror's and a derived shadow's chunks alone, every other one being in `chunk_ivf`, and
-# a coded column would store a placeholder as large as a vector in its place.
+# (`scripts/ops/vector_codec_rebuild.py --plain`). Once every live replica runs migration
+# 441, a write to `chunks` stores the vector of an access mirror's and a derived shadow's
+# chunks alone, every other one being in `chunk_ivf`, and a coded column would store a
+# placeholder as large as a vector in its place.
 CODED_BEFORE: frozenset[str] = frozenset({"chunks"})
 
 _CREATE_RE = re.compile(r"CREATE TABLE(?: IF NOT EXISTS)?\s+(?:loom\.)?`?(\w+)`?", re.I)

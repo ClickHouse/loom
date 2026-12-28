@@ -317,6 +317,14 @@ was `caused_by` or `influenced_by`, and the keys of the facts it `depends_on`. I
   that fails to write fails the call with `DEPENDS_ON_NOT_LINKED` after the decision is recorded: the same call again
   restates the decision and writes the edges.
 
+A decision is served to every reader of its namespace and rendered into pull requests, its review records' notes and
+reasons are served to the namespace's writers, and neither carries a per-item label. So `decision.record`,
+`decision.outcome` and a `decision.review` correction, note or reject reason sent from a run that read documents served
+through their own access lists ([access lists](../architecture/access-lists.md)), or by a writer within
+`labels_token_run_window_s` of such reads, are refused 422 `derived_from_mirror` and write nothing: save the text with
+`memory.set`, which keeps or labels it for those documents' lists
+([labels](../architecture/labels.md#decisions-and-user-corrections)).
+
 The edges carry no text of the decision: their `evidence` is `["decision.record"]` and their `explanation` is empty.
 An edge names no class, so `memory.provenance` of the memory at its other end would serve a decision copied from
 outside Loom unfenced ([provenance](provenance.md#copied-text-reaching-a-model)); the decision's text is read at its key.
@@ -451,15 +459,17 @@ superseded in the record plane and does not keep the record.
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category`, `with_outcome_only` or the decision filters, in the call's namespace and up to 10 readable `namespaces`. |
 | `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run used.                                                                                        |
 
-`memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row
-rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
-(what the decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind
-and status, and answers a decision's record as `seed_decision`. A row copied from outside Loom names its
-`source_class`, and over MCP its excerpt and type are fenced as data; a link's sentence leaves out the text of a copied
-row and names one of no kind `memory` ([copied text](provenance.md#copied-text-reaching-a-model)). A question's panel
-and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it. Read a decision's
-chain before changing or reviving it: `loom memory chain <key> --impact` prints what rests on it, and without the flag
-why it holds, one sentence per link ([a worked example](../use-cases/development-knowledge.md#5-read-why)).
+`memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row rests
+on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it (what the
+decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind and
+status, and answers a decision's record as `seed_decision`. From a decision it also follows the decisions of other
+scopes it restates or revises and its versions ([a decision's history](#a-decisions-history)). A row copied from outside
+Loom names its `source_class`, and over MCP its excerpt and type are fenced as data; a link's sentence leaves out the
+text of a copied row and names one of no kind `memory` ([copied text](provenance.md#copied-text-reaching-a-model)). A
+question's panel and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it. Read
+a decision's chain before changing or reviving it: `loom memory chain <key> --impact` prints what rests on it, and
+without the flag why it holds, one sentence per link
+([a worked example](../use-cases/development-knowledge.md#5-read-why)).
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).
@@ -676,6 +686,9 @@ known, which the server sets:
 | `field`    | A mined issue thread's head names its one assignee, and no quote names an owner: a lead a person confirms.                                                                         |
 | `asserted` | Any other field sent: an agent or a program sent it, and no evidence states it.                                                                                                    |
 
+A call under the extractor's own name (`loom-decisions`), such as a body a `--dry-run` reports, stores no decision maker
+when it sends none or sends that name: the extractor stands in for no one, so the `self` basis does not apply.
+
 An owner or a due date not sent is not stored and has no basis. The answer serves the fields as stored, each with its
 basis, in `people`, and every decision row of `decision.precedents`, `memory.chain`'s `seed_decision`, `run.get` and
 `decision.review_queue` carries them; a queue row of a decision whose sensitivity is high leaves them out, its
@@ -716,8 +729,9 @@ extractor recorded names no decision maker unless a quote of its conversation sa
   before the model is sent them. A person in their own session needs none: their fields are `reviewed`.
 - **Evidence that cannot be checked**: when the turns cannot be read, whether you may read a namespace or a mirrored
   copy cannot be checked, or the model fails, times out or answers nothing readable, the fields are stored `asserted`,
-  the answer's `degraded` holds `decision_evidence: unread` and `next` says to send `evidence` again. When the org's
-  model calls are switched off, `next` says so instead.
+  the answer's `degraded` holds `decision_evidence: unread` and `next` says to send `evidence` again. When model calls
+  are switched off, for the org or for the whole deployment (`LOOM_LLM_PROVIDER=none`), no turn is read and `next` says
+  so instead.
 - **Bases are the server's**: a body that sends `decision_maker_basis`, `owner_basis` or `due_basis` is served, the
   key is named in `ignored_args`, and nothing of it is stored.
 - **During an upgrade**: a server of an earlier release stores none of `owner`, `due` and `evidence` and names them in
@@ -820,6 +834,71 @@ An agent's `context.pack` decision line names where a mined decision's outcome w
 knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
 second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
 
+### A decision's history
+
+`memory.history` of a decision key lists the key's memory versions in `rows`, newest first, as it does for any key. Its
+first page (no `cursor`) with no `since` or `until` also answers `decision_versions`: every version of the decision,
+oldest said first, ingest time breaking a tie. A version said before the current one but mined after it (a meeting
+mined after the chat that changed its decision) takes its place by said time and holds no memory version, since it was
+never the decision's text.
+
+| Field             | What it holds                                                                                                                                                                       |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version_id`      | The version's record id                                                                                                                                                             |
+| `said_at`         | When it was said; null for a record that stores no said time                                                                                                                        |
+| `current`         | The version the decision serves now                                                                                                                                                 |
+| `superseded`      | A later version replaced it                                                                                                                                                         |
+| `statement`       | The version as its memory row states it, a recorded outcome and a proposed stage included; empty where its text is not returned (an expiry anonymized it, or it matches a deletion) |
+| `changed_by`      | Who wrote it: the writer of its first memory version; empty for a version mined after a later one, whose record names no writer                                                     |
+| `lineage`         | The documents that said it, by said time                                                                                                                                            |
+| `memory_versions` | The `rows` versions that hold its text, each as the row's `version_text`, so a caller joins the two lists                                                                           |
+| `source_gone`     | A person stood behind the version and its only source was removed                                                                                                                   |
+
+Each `lineage` entry names the document's `origin`, `source_title`, `speaker`, `said_at`, `link` (the chat message, the
+recording or the transcript), `offset_ms` (how far from the start of its recording file the quoted turn starts),
+`recording_file` (the 1-based recording file `offset_ms` counts from; 0 for chat, an export or a quote not located in a
+recording) and `address`, and its `stance`: `states` (it stated the decision's first version), `changes` (it changed
+the decision into this version) or `restates` (it said this version again). A source folded past the lineage limit is
+left out and counted in the decision's `lineage_folded`. The title, address and link are served only to a caller who
+reads the document's namespace; the speaker, said time, offset and recording file are the decision's own copy, served
+to anyone who reads the decision. A version a person erasure scrubbed names no speaker.
+
+The versions come under the checks the page's rows passed: they are served only when the page lists the decision's
+newest row, so a key whose history lists no version (gone, past its retention window, reached by an unfinished erasure)
+or whose writer the caller's history does not read answers none. A decision deleted and recorded again lists only the
+versions written since, whatever its earlier life left. A later page answers none, and so does a page of a period
+(`since` or `until`): the versions are ordered by said time, which a period of record time does not bound. A server a
+release behind answers without `decision_versions`. A decision with a `high` version is audited as its rows are: each
+served statement is a `memory.sensitive_read`, on the page's rows or not. `limit` bounds the `rows`, not the versions.
+Past a reply budget the oldest `rows` are cut first, then the newest versions, and a first version too long alone is
+clipped in its `statement`; `next_cursor` reads on below the last row kept, or reads the rows from the newest when the
+cut kept none.
+
+`memory.chain` from a decision the extractor mined follows its lineage links as well as its memory edges: `why` reaches
+the decision of another scope it restates or revises and the versions it replaced, `impact` the decisions of other
+scopes that restate or revise it. A decision the walk reached is followed on the side it was reached on alone, the seed
+on each side asked. Each is a node of its own, at the hop of the node it starts from plus the links from there. A
+decision of another namespace names its `namespace`, so one key in two namespaces is two nodes, and serves its live rows
+there. A version names its `version_id` and serves the decision's row with that version's outcome as its text; the
+current version sits one hop past the decision, with no edge between them, and each older one a hop past the version
+that replaces it, so the versions read newest said first, and a decision of one version shows none. A version's outcome
+is served only where `memory.history` would serve its statement, and the chain audits no read: a version of a decision
+with a `high` version, one whose text a deletion or an erasure refused, or one an expiry anonymized, shows no text and
+its sentence quotes none, and a version the history does not list, such as one of a life of the key that a delete ended,
+shows neither text nor said time. An edge names the `from_namespace`, `to_namespace`, `from_version` and `to_version` of
+its ends, each left out when empty, and its sentence names an end of another namespace `<key> in <namespace>` and a
+version `<key> as said <day>`. A decision or version the caller cannot read (a namespace outside what the caller reads,
+or a token bounded to one user) is left out with its edge and counted nowhere: `not_shown` counts only the keys the walk
+reached over memory edges. The walk shows 200 nodes a direction at most; the lineage nodes on each side take what is
+left of 200 once both walks placed theirs, and `cut` says when they stopped there. When the lineage links cannot be
+read, the chain serves the walk alone and names `memory.chain: decision_links_unread` in `degraded`.
+
+When the source documents cannot be read, a source serves no title and no recording or transcript link, and the
+history names `decision_trust: item_facts_unread` in `degraded`; its address and chat message link stay. When the
+namespaces the caller reads cannot be read, no source serves a title, address or link, and the history names
+`decision_history: source_reach_unread`. When the versions themselves cannot be read, the page serves its `rows` with
+no `decision_versions` and names `decision_history: versions_unread`.
+
 ### Check flags
 
 Speech recognition mishears names and numbers more often than other words. When the extractor mines a decision from a
@@ -877,105 +956,186 @@ checked: 18 · number, Russia · name · may be 'Rusk'. Check them against the q
 ### Reviewing a decision
 
 A person confirms a decision as written with `decision.review` (`action=confirm`, with the `content_sha256` they read),
-edits and confirms it (`action=correct`), marks it wrong (`action=reject`), or withdraws their own confirmation or mark
-(`action=withdraw`). A confirm of a meeting, chat, email or issue decision says the conversation decided it, not that
-the person agrees. A correction is the reviewer's own version of the outcome, reasoning or alternatives under the same key; the
-category and scenario stay. A decision marked wrong leaves search, and Loom does not mine it again from the same quote.
-Every read serves the decision's `confirmation`
+edits and confirms it (`action=correct`), marks it wrong (`action=reject`), accepts or declines its proposed revision
+(`action=accept` or `decline`), or withdraws their own confirmation or mark (`action=withdraw`). A confirm of a decision
+mined from a discussion (a meeting, a chat conversation, an email thread or an issue) says the discussion decided it,
+not that the person agrees, and also confirms the owner and decision maker it names. A correction is the reviewer's own
+version of the outcome, reasoning, alternatives, owner, due date or decision maker under the same key; the category and
+scenario stay. A decision marked wrong leaves search, and Loom does not mine it again from the same quote. Every read
+serves the decision's `confirmation`
 ([a decision's review records](./memory/history-and-provenance.md#a-decisions-review-records)).
 
-- A writer of the decision's namespace confirms, corrects and marks wrong any decision. Marking wrong a decision another
-  person confirmed or edited, or a pinned one, needs a namespace admin.
-- A person who took part confirms a meeting, chat, email or issue decision with read access: Loom matches the verified emails tied
-  to their account (an SSO account's email, or one linked through an invitation,
-  [Membership and grants](./namespaces-and-sharing.md#membership-and-grants)) against the attendee or Slack emails the
+- A writer of the decision's namespace confirms, corrects, marks wrong, accepts and declines any decision. Marking wrong
+  a decision another person confirmed or edited, or a pinned one, needs a namespace admin.
+- A person who took part confirms a mined decision with read access: Loom matches the verified emails and verified
+  aliases tied to their account (an SSO account's email, or one linked through an invitation,
+  [Membership and grants](./namespaces-and-sharing.md#membership-and-grants)) against the emails of the people the
   item recorded, case ignored, and never by display name. The item is the source that speaks for the decision, whose
-  origin and quote it serves: a later meeting that restated it is judged on that meeting's attendees, and a later
-  document makes it a document decision, which only a writer confirms. A person whose email is not on the list reads which email
-  Loom tried, so one signed in under another address knows to link it. Correcting or marking wrong needs write access:
-  the participant sends the decision's link to someone who can edit there.
+  origin and quote it serves: a later item that restated it is judged on that item's people. A person whose email is
+  not on the list reads which email Loom tried, so one signed in under another address knows to link it. Correcting,
+  marking wrong, accepting and declining need write access: the participant sends the decision's link to someone who
+  can edit there.
 - The person who marked a decision wrong, or a namespace admin, reopens it by withdrawing the mark.
 - A service account's confirm is recorded as checked by a process, not as a confirmation, and only a person corrects,
-  marks wrong or withdraws.
+  marks wrong, accepts, declines or withdraws.
+
+**People.** A correction's `fields` take `owner`, `due` and `decision_maker`; `""` clears one, and a field left unset
+stays. Each one sent is stored with the basis `reviewed`. An owner or decision maker sent as an email a Loom account
+holds verified, or as a person address you can read, is stored with that person's keys, as `decision.record` stores
+it, and the row's people tags follow, so the `owner` and `decision_maker` decision filters and the owner-left count
+find the new person; other text is stored as a name. The statement and its `content_sha256` change only when the
+outcome, reasoning or alternatives do. A correction confirms the decision as written, so a people field it leaves
+unchanged whose basis is `field` or `asserted` turns `reviewed` too, and a `stated` or `self` one keeps its basis. A
+confirm names the owner, decision maker or due date whose basis is `field` or `asserted` in its record's `fields`, then
+restamps their bases as `reviewed` over the record version it read; the names, links, tags and `content_sha256` stay.
+A record another write changed meanwhile, such as an erasure's scrub, stays as that write left it, and a confirm made
+before every live server keeps the people fields names none. The same person's confirm sent again, where a new
+confirm would be offered to them, restamps the fields its record names that are still `field` or `asserted` and answers
+`changed: true`. An accept writes the proposed version's `field` and `asserted` people fields as `reviewed`. The
+answer's `stored_people` holds the fields as stored, each linked person's address for the caller, and `unlinked` names
+those stored as a name alone, linked to no person; its `source_class` names the copied class of the decision's row or of
+the record that stores those fields. Wherever the prompt fence runs on the answer, a person a source gave or stored with
+no basis is fenced as on every read of the decision; MCP does not serve `decision.review`.
+Until every live server runs a build that keeps the people fields, a correction that sends one is refused with 503
+`OVERLOADED`, reason `rollout_incomplete`.
+
+**Proposed revisions.** When a later statement changes a decision a person confirmed, the extractor stores the change as
+a proposed revision instead of a new version
+([versions and their sources](../architecture/decision-lineage.md#versions-and-their-sources)). `memory.get`,
+`memory.get_by_id` and each `decision.review_queue` row serve it in `proposed_revision`: its `proposed_revision_id`, the
+version it would replace, when it was said, the document that stated it, the quotes it rests on and, in `changes`, each
+field it changes with its current and proposed text. `accept`, with the decision's `content_sha256` and the
+`proposed_revision_id`, makes it the current version, confirmed as written, said at the statement's time; `decline`,
+with the id alone, leaves the decision as it is. A revision of a version that has since changed is `stale`: `accept` is
+refused with reason `proposed_revision_stale`, and a change it holds is made by correcting the decision. A decline of a
+revision already declined, or an accept of one already accepted sent with the decision's current `content_sha256`,
+writes nothing and answers `changed: false`; an accept sent again with the hash it first named answers 409 `CHANGED`, as
+a correction's retry does. The proposal keeps when it was decided, and the audit row and an accept's review record keep
+who did. An id that names no pending revision answers 409 `no_pending_revision`, and the id with another action 422
+`proposed_revision_id`. Until every live server runs a build that keeps decision versions, `accept` and `decline` are
+refused with 503 `OVERLOADED`, reason `rollout_incomplete`.
 
 `memory.get` and `memory.get_by_id` of a decision serve `review_actions`, and for each action closed to the caller its
-reason in `review_refusals` and its sentence in `review_refusal_text`. In the memory drawer the decision shows
-**Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** on a conversation's decision,
-**Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a decision marked wrong); a closed action shows
-its sentence, and a participant who may not edit gets **Copy link to this decision**, its address for someone who can:
-in the Review queue while it waits there, else in the memory drawer. **Confirm** takes the place of **Verify** on every
-decision that offers review actions, recorded ones included. A conversation's decision with review actions is edited
-only through **Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay off it. A
-[repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these in its drawer. From the command line:
+reason in `review_refusals` and its sentence in `review_refusal_text`, which names the item's kind and its source.
+`memory.get` also serves its `lineage_folded` when a source was folded past the lineage limit. In the memory drawer the
+decision shows **Decision maker**, **Owner** and **Due**, each with its basis as a badge (**From a quote**, **From a
+tracker field · not confirmed**, **Not confirmed**, **Confirmed by a person**, **Recorded in the session that made it**)
+and each role's definition on hover or focus; a read that could not load them says so in their place. It shows
+**Confirm**, with a tooltip saying what a confirm means there, **Edit and confirm…** wherever `review_actions` holds
+`correct`, **Mark as wrong…**, and **Withdraw my confirmation** (or **Reopen** on a decision marked wrong); a closed
+action shows its sentence, and a participant who may not edit gets **Copy link to this decision**, its address for
+someone who can: in the Review queue while it waits there, else in the memory drawer. **Edit and confirm…** edits the
+outcome, the reasoning, the alternatives and the people fields, each with **Clear**; after a save, each person field
+sent says whether it is linked to a person. **Confirm** takes the place of **Verify** on every decision that offers
+review actions, recorded ones included. A pending proposed revision shows its changes, its quotes, **Accept…** and
+**Decline…**, from the drawer's one `memory.get` read. A mined decision with review actions is edited only through
+**Edit and confirm…**: the drawer's **Edit**, **Delete** and **Report a problem…** stay off it, and a recorded one keeps
+them. The drawer's **History** lists a decision's versions by said time first, each with its sources and the memory
+versions that hold its text, each named as its row below is (**Current**, or when it was written) and linked to it, then
+the memory versions. A history page that names no decision version (from a server a release behind, or cut to its
+budget) shows the memory versions alone. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these
+in its drawer.
+From the command line:
 
 ```bash
 loom review show <memory_id> --namespace eng --save d.json
 loom review confirm <memory_id> --namespace eng --from d.json --apply
 loom review correct <memory_id> --namespace eng --outcome "Keep the in-process cache at 80 MB" --from d.json --apply
+loom review correct <memory_id> --namespace eng --owner "Ana Diaz" --due 2026-12-01 --from d.json --apply
 loom review reject <memory_id> --namespace eng --reason "Not decided in this meeting" --sha256 <content_sha256> --apply
+loom review accept <memory_id> --namespace eng --revision <proposed_revision_id> --from d.json --apply
+loom review decline <memory_id> --namespace eng --revision <proposed_revision_id> --apply
 loom review withdraw <memory_id> --namespace eng --apply
 ```
 
-A correction changes the decision's text, so the reject after it names the `content_sha256` the correction printed;
-`--from d.json` still holds the hash of the text before it.
+A correction or an accept of the text changes the decision's hash, so the reject after it names the `content_sha256`
+the review printed; `--from d.json` still holds the hash of the text before it.
 
 The [op's page](./memory/history-and-provenance.md#reviewing-a-decision-decisionreview) has the rules and every
 surface.
 
 ### Decisions that wait for review
 
-`decision.review_queue` lists the meeting, chat, email and issue decisions of a namespace that
-no person has confirmed, newest meeting or conversation first. Each row holds the quote the decision
-was mined from, the turns before and after it, its check flags, its confirmation and the
-review actions the caller may take. A viewer reads it. `total` counts every page and
-`participant_items` the decisions from conversations the caller took part in, matched by
-their verified emails as for a confirm. `participant_mine`, `origin` (`meeting`, `chat`, `email` or `issue`),
-`source`, `has_check_flags` and `needs_evidence` narrow the list, and `include_quotes` adds
-up to five other quotes of each decision.
+`decision.review_queue` lists the decisions of a namespace that wait for a reviewer, newest first. Each row names in
+`kinds` every one it waits for, whichever `kind` listed it, as `memory.get`'s `review_kinds` does, and in `kind` the
+first:
 
-- **The window.** The list holds the last 30 days by the meeting's or conversation's time
-  (`window_days`). When the first page is empty, `older_total` counts the older decisions
-  that wait, and `window_days: 0` lists every date.
-- **One decision or one meeting.** `memory_key` reads one decision, and `source_uri` the
-  decisions of one meeting, or of one chat, email or issue thread. Send `window_days: 0`
-  with either to find it at any date.
-- **Marked wrong.** `marked_wrong: true` lists the decisions whose mark stands, newest mark
-  first, from every origin: meetings, chat, email and issue threads, documents and recorded
-  decisions. The person who marked one, or a namespace admin, is offered `withdraw`, which
-  reopens it. Only `origin`, `memory_key`, `include_quotes`, `limit` and `cursor` apply
-  there, and another filter answers 422 `reason=filters`.
+| Kind                | Waits for                                                                                                  |
+| ------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `proposed_revision` | an accept or a decline of the revision a later statement proposed (`proposed_revision` on the row)         |
+| `unconfirmed`       | a confirm of a decision mined from a meeting, a chat conversation, an email thread, an issue or a document |
+| `people_lead`       | a confirm or a correction of an owner or decision maker stored with the basis `field` or `asserted`        |
+| `owner_inactive`    | a correction of the owner of an open decision whose owner's account was deactivated or removed             |
 
-A decision leaves the list once a person confirms it or marks it wrong, and once an erasure
-or a removal of its meeting reaches it. A row from a meeting in a namespace the caller
-cannot read keeps the quote's text, speaker and time, and leaves out the meeting's title,
-its link and the turns around the quote. A sensitive decision (`sensitivity` `high`) is
-listed without its outcome, scenario, `content_sha256` and check flags, and without the
-words of its quotes, which usually hold the same words: its quote keeps the speaker, the
-time and the link. Its row refuses each review that names the hash, with reason
-`sensitive`; the decision's read by id, which is audited, serves its text, its hash and
-those reviews. A row is served, judged and kept by `origin`, `has_check_flags` and
-`participant_mine` as the source that speaks for its decision, which may be a later one than
-the meeting or conversation that lists it: its origin, its quote, its check flags and the
-attendee list a confirm is offered on are that source's, and `total` counts the row by the
-one that lists it. A read that could
-not decide the actions, the read of that source among them, offers none and names
-`decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
+Without `kind` the list holds the first three; `kind` lists one, and `owner_inactive` only when asked, at every date.
+A writer of the namespace, who settles it, is the one shown who left: `kind: owner_inactive` below writer answers 403
+`writer_required`, and a reader's `kinds` and `review_kinds` never name it. A recorded decision is listed for its
+people, an owner or decision maker sent with no support (`people_lead`) or an owner who left, with `origin` `recorded`
+and no item or quote; proposed revisions belong to mined decisions. A mined row holds
+the quote the decision was mined from, the turns before and after it, its check flags, its confirmation and the review
+actions the caller may take. A viewer reads it. `total` counts every page and `participant_items` the decisions from
+items the caller took part in, matched by their verified emails, verified aliases and person keys as for a confirm, those whose
+owner or decision maker is linked to the caller (the row's `decision:owner:` or `decision:maker:` tag holds a person key
+of one of their verified emails or verified aliases), and those the caller confirmed or corrected and did not withdraw.
+`participant_mine`, `origin` (`meeting`, `chat`, `email`, `issue` or
+`document`, which leaves out the recorded decisions), `source`, `source_uri` (each of which also leaves out the recorded
+decisions), `has_check_flags` and `needs_evidence` narrow the list, and `include_quotes` adds up to five other quotes of
+each decision.
 
-In the dashboard the Review queue's **Meetings and chat** tab holds the list, with its
-count ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked
-wrong** switch the view, **All**, **Meetings** and **Slack** the origin, and the chips the
-filters; **Include older than 30 days** lifts the window. While a decision waits, the
-memory drawer's **Unconfirmed** label and **Copy link to this decision** open the tab on
-that decision (`/admin/review_queue?tab=meetings_chat&key=<memory_key>`), whose row offers
-**Show all from** its meeting, the decisions of that meeting at every date (`source_uri` in
-the address). A decision the list leaves out, confirmed or with its meeting gone, keeps a
-plain label, and its Copy link opens it in the memory drawer. A sensitive decision's row
-shows **Sensitive: open it to read**, which opens it in the memory drawer. From the command
-line ([without the
+- **The window.** The list holds the last 30 days (`window_days`) by when each decision was said: an unconfirmed
+  decision's item time, a proposed revision's statement, a people lead's version. When the first page is empty,
+  `older_total` counts the older decisions that wait, and `window_days: 0` lists every date.
+- **One decision or one item.** `memory_key` reads one decision, and `source_uri` the decisions of one meeting,
+  conversation, thread or document. Send `window_days: 0` with either to find it at any date.
+- **Marked wrong.** `marked_wrong: true` lists the decisions whose mark stands, newest mark first, from every origin:
+  every mined source and recorded decisions. The person who marked one, or a namespace admin, is offered `withdraw`,
+  which reopens it. Only `origin`, `memory_key`, `include_quotes`, `limit` and `cursor` apply there, and another
+  filter answers 422 `reason=filters`.
+
+A decision leaves the list once a review settles each kind it waits for, and once an erasure or a removal of its item
+reaches it. A row from an item in a namespace the caller cannot read keeps the quote's text, speaker and time, and
+leaves out the item's title, its link and the turns around the quote; a proposed revision from such a document leaves
+out its title and link. A sensitive decision (`sensitivity` `high`) is listed without its outcome, scenario,
+`content_sha256` and check flags, and without the words of its quotes, which usually hold the same words: its quote
+keeps the speaker, the time and the link. Its proposed revision names the changed fields with `current` and
+`proposed` empty and its quotes without their words. Its row refuses each review that names the hash, `accept`
+included, with reason `sensitive`; the decision's read by id, which is audited, serves its text, its hash and those
+reviews. A row is served, judged and kept by `origin`, `has_check_flags` and `participant_mine` as the source that
+speaks for its decision, which may be a later one than the item that lists it: its origin, its quote, its check flags
+and the people a confirm is offered on are that source's, and `total` counts the row by the one that lists it. An item
+that only proposes a change to the decision lists it only when no other live source of the decision passes the list's
+`origin` and `source_uri` and, when `unconfirmed` is the row's first kind (no pending proposed revision of the list
+comes before it), has an item time inside the window or none. A read that could not decide the actions, the read of
+that source among them, offers none and names `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
+
+In the dashboard the Review queue's **Decisions** tab reads this list, with its count
+([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked wrong** switch the view, **All**,
+**Meetings**, **Chat**, **Email**, **Issues** and **Documents** the origin, and the chips the filters; **Include older
+than 30 days** lifts the window. **All** sends no `origin`, so it lists every row of the default view: decisions of
+every origin, recorded ones included, and each kind but `owner_inactive`. Each row shows what it waits for: a
+proposed revision's changes (Field, Current, Proposed) with **Accept…** and **Decline…**, a people lead's
+**Owner not confirmed** or **Decision maker not confirmed**, and a decision whose owner left **Owner left:** and the
+owner's name, with **Edit and confirm…** opening on Owner. Above the list, while the Review queue's count says a
+person left with open decisions they own, each such person is one line from `namespace.worklist`'s
+`decision_owner_inactive` entries (20 at most, then how many more), and **Show decisions whose owner left** sets the
+filter (`kind=owner_inactive` in the address), shown as the removable chip **Owner left: everyone**.
+The tab counts `discussion_decision` and `decision_owner_inactive`, each once. The tab offers confirm, correct, mark
+wrong and withdraw on each row, and names an item whose title the caller cannot read by what it is: a meeting, a
+conversation, an email thread, an issue or a document. A sensitive decision's revision names its changed fields
+alone, with the served sentence in place of **Accept…** and **Decline…**: its drawer reads and accepts it. A proposed
+revision is also accepted or declined with `loom review accept` and `loom review decline`. While a decision waits,
+the memory drawer's confirmation label and **Copy link to this decision** open the tab on that decision
+(`/admin/review_queue?tab=meetings_chat&key=<memory_key>`, with `kind=owner_inactive` when its owner's departure is
+all it waits for), whose row offers **Show all from** its item, the decisions of that item at every date (`source_uri`
+in the address). A decision the list leaves out keeps a plain label, and its Copy link opens it in the memory drawer.
+A sensitive decision's row shows **Sensitive: open it to read**, which opens it in the memory drawer. From the command
+line, which lists every kind and origin ([without the
 dashboard](../guides/without-the-dashboard.md#list-the-decisions-that-wait-for-review)):
 
 ```bash
 loom review list --namespace eng --mine
+loom review list --namespace eng --kind proposed_revision
+loom review list --namespace eng --kind owner_inactive
 loom review list --namespace eng --key decision:redis --all-dates
 loom review list --namespace eng --marked-wrong
 ```
@@ -1015,14 +1175,19 @@ reads.
 `use_guidance` says the same in fields. `memory.get` and `memory.get_by_id` serve it on a
 decision (when `fields` is unset or names it), and each `decision.review_queue` row
 carries it, as search hits, `memory.stack` entries and `memory.for_file` rows do. Every
-read decides it with the decision's trust fields. Its `reasons` gain three values, listed
-after the rule's own reason:
+read decides it with the decision's trust fields. Its `reasons` gain four values, listed
+after the rule's own reason; a `memory.get` or `memory.get_by_id` decides
+`people_unconfirmed` only when it serves the people fields or a field of the review
+(`review_actions`, `review_refusals`, `review_refusal_text`, `caller_participant`,
+`caller_review`, `review_kinds`, `proposed_revision`), so a `memory.get` whose `fields`
+name `use_guidance` and none of those leaves it out:
 
-| Reason                   | When                                                                                     | `next_step`                                                                                                               |
-| ------------------------ | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `discussion_unconfirmed` | a meeting, chat, email or issue decision no person confirmed                             | as the other rules decide; `validate_lead` under `no_attestation`                                                         |
-| `check_flags_open`       | a check flag that no confirm or edit reviewed                                            | as the other rules decide                                                                                                 |
-| `source_removed`         | its document was removed while a person kept it, so there is no source to check it again | as the other rules decide: `follow_if_applicable` under `human_review_current`, `validate_lead` without a person's review |
+| Reason                   | When                                                                                         | `next_step`                                                                                                               |
+| ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `discussion_unconfirmed` | a decision mined from a source that no person confirmed                                      | as the other rules decide; `validate_lead` under `no_attestation`                                                         |
+| `people_unconfirmed`     | an owner or decision maker known from a source's field or as sent, which no person confirmed | as the other rules decide                                                                                                 |
+| `check_flags_open`       | a check flag that no confirm or edit reviewed                                                | as the other rules decide                                                                                                 |
+| `source_removed`         | its document was removed while a person kept it, so there is no source to check it again     | as the other rules decide: `follow_if_applicable` under `human_review_current`, `validate_lead` without a person's review |
 
 A decision with `source_removed` never reads `source_recheck_needed`; a changed code link
 or a closed PR still asks for a recheck. A single-row read decides the guidance in the
@@ -1246,19 +1411,28 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
       repository's code and be read in the other's);
     - the repositories added from the dashboard could not be read.
 
-- **Labels**: each decision is labelled as a row derived from the document as stored into the namespace the rows go to
-  ([derivation legs](../architecture/labels.md#derivation-legs)). A decision from a document of a namespace with a
+- **Labels**: each decision is labelled as a row derived from the document as stored, and from every decision its
+  placement showed the model, into the namespace the rows go to
+  ([mined decisions](../architecture/labels.md#mined-decisions)). A decision from a document of a namespace with a
   default label, or from one that carries removals, carries the same removals, on its row and on its record (under the
-  Postgres memory authority a record read judges the record by its row, and the record history carries no removals).
-  A decision the document still states whose row lacks one of them is revised with it the next time the document is
-  mined: a new revision the source sync mines, or a run of this command. The sync does not mine a document again for
-  this alone, so a decision mined before its document passed the removals on, from a document unchanged since, gains
-  them when this command runs on that document. When the label names a namespace (the document's own label does, or
-  the document is outside the namespace the rows go to and not every reader there reads its namespace), nothing is
-  mined and the run exits 1 before any model call, since a decision is stored only where every reader of its namespace
-  may read it. Nor is a document of an access mirror mined. A decision that would carry removals also waits until every
-  live build keeps them on its record, and a document written again while the run read it waits for the next run,
-  which reads the new revision and its label: the run exits 1 before any model call and says what it waits for.
+  Postgres memory authority a live record read judges the record by its row), and so does one compared with a decision
+  that carries removals. A farther decision that would add a removal is not shown beside a closer one, only in a second
+  call when the closer ones give no target, and a candidate is placed only onto a decision that carries every removal
+  of its document and of the other decisions shown. A decision the document still states whose row lacks one of them
+  is revised with it the next time the document is mined: a new revision the decision mining worker mines, or a run of
+  this command. One the run leaves as it is (pinned, attested, edited, or with a recorded outcome) is reported
+  `deferred` instead, its lineage edge from the document left as it was, so the newer quotes reach no reader the
+  removal leaves out. The worker does not mine a document again for this alone, so a decision mined before its
+  document passed the removals on, from a document unchanged since, gains them when this command runs on that
+  document. When the label names a namespace (the document's own label does, or the document is outside the namespace
+  the rows go to and not every reader there reads its namespace), nothing is mined and the run exits 1 before any
+  model call, since a decision is stored only where every reader of its namespace may read it. Nor is a document of an
+  access mirror mined. A decision that would carry removals also waits until every live build keeps them on its
+  record, and a document written again while the run read it waits for the next run, which reads the new revision and
+  its label: the run exits 1 before any model call and says what it waits for. A candidate whose found decisions'
+  label cannot be derived or kept yet is left for the next run, which the run reports on its line and by exit 2. So is
+  the link of a candidate to a decision of a link scope whose label cannot be derived or kept yet: the candidate is
+  written, or left as it is, and the next run compares it again.
 
 - **Windows**: the document's live chunks for the current embedding model, grouped by section, at most `--window-chars`
   per call (default `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS`, 24,000): a document that fits is read whole, so a
@@ -1493,8 +1667,9 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   stored or read yet, the document written again while the run read it, no chunks, no usable model, a refusal under
   **Repository** above, the extractor's own rows unreadable before any model call, or in a dry run without their
   lineage edge yet, no window read), 2 when a write, or a read it needed, was refused or failed (a dry run's reads
-  count too, and so does a window or a support check the model could not answer readably while others were read),
-  else 0; a race or an unwritten lineage edge does not change the exit code.
+  count too, and so does a window or a support check the model could not answer readably while others were read), or
+  a candidate waits for the label of the decisions its placement or its link scopes' search found, else 0; a race or
+  an unwritten lineage edge does not change the exit code.
 
 The quotes ground the claims: the record keeps the decision in the model's words and cites the document's section,
 and the row's lineage edge keeps the quotes ([decision lineage](../architecture/decision-lineage.md)). An extracted
@@ -1873,16 +2048,16 @@ The decision carries `question_id`, whom the question was for, and how the answe
 `http` otherwise. A `dashboard` or `cli` answer settles later questions; the others do not, unless
 `LOOM_QUESTION_PRECEDENT_FROM_AGENTS` is on.
 
-| Refusal                                                                                                   | Answer                                                                |
-| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Not a writer of the namespace the body names, such as the inbox's own                                     | 403 `AUTH_INSUFFICIENT`, before the handler runs                      |
-| Not a writer of the inbox's namespace, the body naming another, or not a question                         | 404, as for a missing question                                        |
-| Already answered                                                                                          | 409 `QUESTION_ANSWERED`, with `decision_key` and `decision_namespace` |
-| Dismissed                                                                                                 | 409 `QUESTION_DISMISSED`                                              |
-| Another answer is being recorded                                                                          | 409 `PRECONDITION_FAILED`; retry                                      |
-| `choice` names no option, or `other` without `text`                                                       | 422                                                                   |
-| The answer matches a blacklist pattern                                                                    | 422 `BLACKLISTED`; the question stays open                            |
-| An agent's answer to a decided question, where the [review rule](memory/writing.md#the-review-rule) is on | 409 `KEY_HOLDS_FACT`; the question stays open                         |
+| Refusal                                                                                                   | Answer                                                                                                            |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Not a writer of the namespace the body names, such as the inbox's own                                     | 403 `AUTH_INSUFFICIENT`, before the handler runs                                                                  |
+| Not a writer of the inbox's namespace, the body naming another, or not a question                         | 404, as for a missing question                                                                                    |
+| Already answered                                                                                          | 409 `QUESTION_ANSWERED`, with `decision_key` and `decision_namespace`, empty when the answer recorded no decision |
+| Dismissed                                                                                                 | 409 `QUESTION_DISMISSED`                                                                                          |
+| Another answer is being recorded                                                                          | 409 `PRECONDITION_FAILED`; retry                                                                                  |
+| `choice` names no option, or `other` without `text`                                                       | 422                                                                                                               |
+| The answer matches a blacklist pattern                                                                    | 422 `BLACKLISTED`; the question stays open                                                                        |
+| An agent's answer to a decided question, where the [review rule](memory/writing.md#the-review-rule) is on | 409 `KEY_HOLDS_FACT`; the question stays open                                                                     |
 
 `text` sent with an option's id is named in `ignored_args` and stored nowhere. Where the namespace's review rule is on,
 an answer from a writer who is not a person, such as an agent's, is stored as a proposed decision, like any
@@ -1991,11 +2166,14 @@ and an open question makes its run read `waiting_on_person` whatever its client 
 A question is a task of kind `question`: `task.get`, `task.list`, `task.history` and the Tasks board read it, and
 `task.cancel` dismisses it.
 
-- **Only these ops write it.** `task.create` refuses the kind (422), and `task.update`, `task.unblock`, `task.reopen` and
-  `task.reassign` refuse a question (422), so its brief, poster and inbox stay as the ask wrote them.
+- **Only these ops write it.** `task.create` refuses the kind (422), and `task.update`, `task.unblock`, `task.wont_do`,
+  `task.reopen` and `task.reassign` refuse a question (422), so its brief, poster, inbox and line stay as the ask wrote
+  them.
 - **No answer on the task.** Its `outcome` holds the choice and where the decision is, never the answer's text, its
   note or who answered. The answer's `done` event and the task's `last_actor` name `system:question_answer`: who
-  answered is in the decision alone.
+  answered is in the decision alone. An answer drawn from per-item reads, which records no decision, is the one
+  exception: its choice, text and note stay in the `outcome`, and `kept_for` names its answerer when the answer is kept
+  for them ([after per-item reads](#questions-after-per-item-reads)).
 - **For you.** `task.list` with `for_me` leaves out the questions for another person. `task.counts` answers `for_me` on
   each row, false on those of the open questions for another person, and with `question_namespaces` (up to 20) it also
   counts the open questions of those namespaces in `questions`, leaving one you cannot read out of
@@ -2009,20 +2187,62 @@ A question is a task of kind `question`: `task.get`, `task.list`, `task.history`
   answer recorded is a row of the namespace: a namespace erasure removes it, and the answerer's user erasure does
   not.
 
+### Questions after per-item reads
+
+A question asked, or answered, after reading a document whose upstream access list some readers of the inbox's
+namespace are not on is stored by the per-item rule, as a memory written after such a read is
+([labels](../architecture/labels.md#questions)). `question.ask` and `question.answer` take `per_item_outcome` and
+answer `withheld`, `withheld_from_readers` and `applied`.
+
+- **A kept question** is addressed to the run's person alone: it is served, listed, counted, pulled and watched only by
+  that person, every agent that acts for them, and the token that asked it, whose poll returns it and its answer as
+  before. The ask answers `withheld`
+  with `kept_in`. `task.get` answers `kept_for_you` to that person, and the Tasks page and `loom questions show` say
+  once that the question is kept in their own scope.
+- **A labelled question** reaches only the readers of the inbox that every document's list admits; the others neither
+  list, count, read nor answer it, and the inbox webhook leaves its events out.
+- **An answer that carries documents**, the question's or those the answerer read, records no decision. Its words meet
+  the namespace's blacklist, as a decision's do. It closes the question with its choice, text and note, served to the
+  question's readers that every document's list admits. The question stays where it was: a reader a list leaves out,
+  the asking agent included, still reads it, and reads its answer as `answered_privately`. The outcome names the
+  answer's documents' set in `answer_set` when the question's own line does not carry them.
+- **An answer kept in your own scope**: when some reader of the question is not on a list of what you read, the answer
+  is kept for you. You, and every agent that acts for you, read it whole, and the Tasks page and `loom questions` say
+  once that it is kept in your own scope. Every other reader, the asking agent among them unless it acts for you, reads
+  `answered_privately` in its poll, `task.get` and the Tasks page, and nothing of the answer: no choice, text, note or
+  time. The poll's `next` says to decide without it.
+- **Before you answer**: the answer dialog on the Tasks page sends one `question.answer` with `dry_run: true` when it
+  opens, for the choice it starts on, and shows a notice when the answer would be kept; a later pick, an edit and the
+  submit send no other dry run. A dry run records nothing. It is hidden on MCP: an agent reads how its answer was
+  stored from the answer's own `withheld`.
+- **A question no person could read** is refused: an agent that acts for no person and read more restricted
+  documents than a labelled row carries (`write_label_max_items`) gets 422 `per_item_label_over_limit` with
+  `cause: label_limit`, since its question could be kept only for the agent itself. Nothing is stored.
+- **Retries.** Only the call that stores a question or an answer answers `withheld`, `withheld_from_readers` and
+  `applied`. A retry of the ask with the same `idempotency_key`, and a poll, answer the question as stored, without
+  them.
+- **Erasure.** A kept question goes with its person: a user erasure deletes it and its events, as it does a question
+  addressed to them, even when their personal agent asked it. An answer kept on the question goes with the question: a
+  user erasure of its asker, addressee or person deletes it. An answer kept in your own scope names you in the
+  outcome's `kept_for`: your own user erasure blanks it, and every reader of the question, which stays answered, then
+  reads it as answered privately.
+- **During an upgrade**, a question or an answer that carries a document is refused 503 `rollout_incomplete` until
+  every live process runs this release, and nothing is stored ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
 ### Every action on every surface
 
 One row an action, one column a surface. A cell that names no way to take the action says why.
 
-| Action                                 | Op and fields                                                                                                                                                                                                                 | MCP                                                                                                                                                                                                        | Python SDK                                                                                         | TypeScript SDK                                                                                                    | CLI                                                                                                                                                                | Dashboard                                                                                                                                                                                                                                                                                                                        | Claude Code plugin                                                                                                                                                                                                                                                                                                                    | Codex plugin                                                                                                                                                                                          |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Ask a person, and wait                 | `question.ask` with `question`, `context`, `options`, `recommended`, `recommended_reason`, `links`, `to`, `deadline`, `force`, `idempotency_key`, `run_id`; again with `question_id`, `to` and `wait_seconds` to wait         | `loom_question_ask` on the `tasks` toolset; `loom_op` with `op="question.ask"`, which takes the run from the `X-Loom-Run-Id` header when the call names none                                               | `RunScope.ask(...)`, `QuestionsClient.ask(...)`; `Question.wait(...)`, `QuestionsClient.wait(...)` | `client.question.ask(...)`, called again with `question_id`, `to` and `wait_seconds` while the question is `open` | `loom call question.ask`                                                                                                                                           | None: an agent asks; a person answers on the Tasks page.                                                                                                                                                                                                                                                                         | The agent calls it through `loom_op` with no `run_id`, since the plugin's MCP connection names the session's run; the `loom-code` skill says to ask in the conversation while the person attends                                                                                                                                      | The agent calls it through `loom_op` with the run id the session start gives, since the `coding` toolset Codex mounts does not list it; the session start says to use it only where no person attends |
-| Answer a question                      | `question.answer` with `question_id`, `choice`, `text`, `note`                                                                                                                                                                | `loom_op` with `op="question.answer"`, for an orchestrator that answers its own workers' questions                                                                                                         | `QuestionsClient.answer(...)`                                                                      | `client.question.answer(...)`                                                                                     | `loom questions answer <id> <choice> --note <note>`, `loom questions answer <id> other --text <text>`; `loom call question.answer`                                 | **Answer** on a question's panel on the Tasks page: a dialog that starts on the recommended option, whose button reads **Accept recommendation** or **Answer**; on the Runs page, a run's open-question count on the Active board (**Answer the open question** on your run) and **Answer in Tasks** in its replay open it there | None: the session start's notice sends the person to the dashboard and `loom questions`.                                                                                                                                                                                                                                              | None: the notice the agent relays names the dashboard alone.                                                                                                                                          |
-| Dismiss a question                     | `task.cancel` with the question's id as `task_id`, and `reason`                                                                                                                                                               | `loom_op` with `op="task.cancel"`                                                                                                                                                                          | `QuestionsClient.dismiss(...)`, `Question.dismiss(...)`                                            | `client.task.cancel(...)`                                                                                         | `loom questions dismiss <id> --reason <reason>`; `loom call task.cancel`                                                                                           | **Dismiss…** on a question's panel, with a reason; **Dismiss** beside "Asking run ended", in one click                                                                                                                                                                                                                           | None: the plugin dismisses no question.                                                                                                                                                                                                                                                                                               | None: the plugin dismisses no question.                                                                                                                                                               |
-| List the questions for you             | `task.list` with `kinds: ["question"]` and `for_me`; `task.counts` with `question_namespaces`; `namespace.worklist` with `kinds: ["question"]`                                                                                | `loom_task_list` on the `tasks` toolset; `loom_op` with `op="task.list"`; `task.counts` and `namespace.worklist` through `loom_op` too, and `namespace.worklist` is also listed on the `assistant` toolset | `QuestionsClient.list(...)`, `QuestionsClient.get(...)`                                            | `client.task.list(...)`, `client.task.counts(...)`                                                                | `loom questions`, `loom questions list --all`, `loom questions show <id>`; `loom worklist --namespace <ns> --kind question`; `loom call task.list`                 | The Tasks page's **Questions for you** tile and the task bell, across the namespaces you read; a question inbox's list, **For you** or **All questions in this inbox**; on the Runs page, a run's open-question count on the Active board, which opens its oldest question you read, and the questions in the run's replay       | Where the memory plane runs, the session start tells the person how many open questions for them wait, at most once a day. `/clickhouse-loom:loom-runs questions` (`bin/loom-runs.mjs`), only when you run it, lists those in the session's namespace and counts those in the other namespaces you read; `--all` lists every question | The same count, which the agent relays naming the dashboard alone. `$loom-runs questions`, only when you run it, lists them as the Claude Code skill does                                             |
-| Find precedents across namespaces      | `decision.precedents` with `query`, `category`, `namespaces`, `top_k`, `with_outcome_only`                                                                                                                                    | `loom_op` with `op="decision.precedents"`                                                                                                                                                                  | `DecisionClient.precedents(...)`                                                                   | `client.decision.precedents(...)`                                                                                 | `loom call decision.precedents`; `loom questions show <id>` prints the precedents the ask found                                                                    | A question's panel on the Tasks page: up to three precedents like it, from the question's namespace and from the asking run's when you read it                                                                                                                                                                                   | None: no hook reads precedents; `question.ask` searches them itself.                                                                                                                                                                                                                                                                  | None: no hook reads precedents; `question.ask` searches them itself.                                                                                                                                  |
-| Record a decision asked in the session | `decision.record` with `answered_via: "in_session"` and `run_id`                                                                                                                                                              | `loom_decision_record` on the `coding` toolset; `loom_op` with `op="decision.record"`; either stores `answered_via: mcp` whatever the body says                                                            | `DecisionClient.record(...)`                                                                       | `client.decision.record(...)`                                                                                     | `loom call decision.record`                                                                                                                                        | None: an agent records it; a run's replay on the Runs page lists the run's decisions.                                                                                                                                                                                                                                            | After the person answers an AskUserQuestion, records one decision a question with `answered_via: in_session` and the session's run, unless `capture_asked_decisions` is off                                                                                                                                                           | None: Codex has no question tool of its own.                                                                                                                                                          |
-| Post a task's result to its issue      | None: Loom holds no credential that writes to an issue. A receiver your team runs reads each finished task with `task.get` and comments on the issue its `origin` names ([post task results](../guides/post-task-results.md)) | None: a receiver is a program your team runs, not an agent's call.                                                                                                                                         | The example receiver, `examples/task_result_receiver.py`, reads tasks with the Python SDK          | None: the example receiver is Python; a receiver of your own reads the task with `client.task.get(...)`.          | None: no `loom` command posts a result; run the example receiver with `--poll` or `--listen`.                                                                      | None: the dashboard posts nothing; a task's panel shows an `http(s)` `origin` as a link to the issue.                                                                                                                                                                                                                            | None: the plugin posts nothing to an issue.                                                                                                                                                                                                                                                                                           | None: the plugin posts nothing to an issue.                                                                                                                                                           |
-| Change the question settings           | `/v1/admin/settings.set` with `question_precedent_min_similarity` or `question_precedent_from_agents`, as a platform admin                                                                                                    | None: MCP serves no admin route.                                                                                                                                                                           | `DeploymentClient.set_setting(...)`                                                                | None: the TypeScript SDK sends no admin route.                                                                    | `loom settings set question_precedent_min_similarity <similarity>`, `loom settings set question_precedent_from_agents true`, run with the deployment's environment | Deployment settings (`/admin/settings`), for a platform admin                                                                                                                                                                                                                                                                    | None: the plugin changes no setting.                                                                                                                                                                                                                                                                                                  | None: the plugin changes no setting.                                                                                                                                                                  |
+| Action                                 | Op and fields                                                                                                                                                                                                                             | MCP                                                                                                                                                                                                        | Python SDK                                                                                         | TypeScript SDK                                                                                                    | CLI                                                                                                                                                                | Dashboard                                                                                                                                                                                                                                                                                                                        | Claude Code plugin                                                                                                                                                                                                                                                                                                                    | Codex plugin                                                                                                                                                                                          |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ask a person, and wait                 | `question.ask` with `question`, `context`, `options`, `recommended`, `recommended_reason`, `links`, `to`, `deadline`, `force`, `idempotency_key`, `run_id`, `per_item_outcome`; again with `question_id`, `to` and `wait_seconds` to wait | `loom_question_ask` on the `tasks` toolset; `loom_op` with `op="question.ask"`, which takes the run from the `X-Loom-Run-Id` header when the call names none                                               | `RunScope.ask(...)`, `QuestionsClient.ask(...)`; `Question.wait(...)`, `QuestionsClient.wait(...)` | `client.question.ask(...)`, called again with `question_id`, `to` and `wait_seconds` while the question is `open` | `loom call question.ask`                                                                                                                                           | None: an agent asks; a person answers on the Tasks page.                                                                                                                                                                                                                                                                         | The agent calls it through `loom_op` with no `run_id`, since the plugin's MCP connection names the session's run; the `loom-code` skill says to ask in the conversation while the person attends                                                                                                                                      | The agent calls it through `loom_op` with the run id the session start gives, since the `coding` toolset Codex mounts does not list it; the session start says to use it only where no person attends |
+| Answer a question                      | `question.answer` with `question_id`, `choice`, `text`, `note`, `per_item_outcome`; `dry_run` over HTTP ([after per-item reads](#questions-after-per-item-reads))                                                                         | `loom_op` with `op="question.answer"`, for an orchestrator that answers its own workers' questions                                                                                                         | `QuestionsClient.answer(...)`                                                                      | `client.question.answer(...)`                                                                                     | `loom questions answer <id> <choice> --note <note>`, `loom questions answer <id> other --text <text>`; `loom call question.answer`                                 | **Answer** on a question's panel on the Tasks page: a dialog that starts on the recommended option, whose button reads **Accept recommendation** or **Answer**; on the Runs page, a run's open-question count on the Active board (**Answer the open question** on your run) and **Answer in Tasks** in its replay open it there | None: the session start's notice sends the person to the dashboard and `loom questions`.                                                                                                                                                                                                                                              | None: the notice the agent relays names the dashboard alone.                                                                                                                                          |
+| Dismiss a question                     | `task.cancel` with the question's id as `task_id`, and `reason`                                                                                                                                                                           | `loom_op` with `op="task.cancel"`                                                                                                                                                                          | `QuestionsClient.dismiss(...)`, `Question.dismiss(...)`                                            | `client.task.cancel(...)`                                                                                         | `loom questions dismiss <id> --reason <reason>`; `loom call task.cancel`                                                                                           | **Dismiss…** on a question's panel, with a reason; **Dismiss** beside "Asking run ended", in one click                                                                                                                                                                                                                           | None: the plugin dismisses no question.                                                                                                                                                                                                                                                                                               | None: the plugin dismisses no question.                                                                                                                                                               |
+| List the questions for you             | `task.list` with `kinds: ["question"]` and `for_me`; `task.counts` with `question_namespaces`; `namespace.worklist` with `kinds: ["question"]`                                                                                            | `loom_task_list` on the `tasks` toolset; `loom_op` with `op="task.list"`; `task.counts` and `namespace.worklist` through `loom_op` too, and `namespace.worklist` is also listed on the `assistant` toolset | `QuestionsClient.list(...)`, `QuestionsClient.get(...)`                                            | `client.task.list(...)`, `client.task.counts(...)`                                                                | `loom questions`, `loom questions list --all`, `loom questions show <id>`; `loom worklist --namespace <ns> --kind question`; `loom call task.list`                 | The Tasks page's **Questions for you** tile and the task bell, across the namespaces you read; a question inbox's list, **For you** or **All questions in this inbox**; on the Runs page, a run's open-question count on the Active board, which opens its oldest question you read, and the questions in the run's replay       | Where the memory plane runs, the session start tells the person how many open questions for them wait, at most once a day. `/clickhouse-loom:loom-runs questions` (`bin/loom-runs.mjs`), only when you run it, lists those in the session's namespace and counts those in the other namespaces you read; `--all` lists every question | The same count, which the agent relays naming the dashboard alone. `$loom-runs questions`, only when you run it, lists them as the Claude Code skill does                                             |
+| Find precedents across namespaces      | `decision.precedents` with `query`, `category`, `namespaces`, `top_k`, `with_outcome_only`                                                                                                                                                | `loom_op` with `op="decision.precedents"`                                                                                                                                                                  | `DecisionClient.precedents(...)`                                                                   | `client.decision.precedents(...)`                                                                                 | `loom call decision.precedents`; `loom questions show <id>` prints the precedents the ask found                                                                    | A question's panel on the Tasks page: up to three precedents like it, from the question's namespace and from the asking run's when you read it                                                                                                                                                                                   | None: no hook reads precedents; `question.ask` searches them itself.                                                                                                                                                                                                                                                                  | None: no hook reads precedents; `question.ask` searches them itself.                                                                                                                                  |
+| Record a decision asked in the session | `decision.record` with `answered_via: "in_session"` and `run_id`                                                                                                                                                                          | `loom_decision_record` on the `coding` toolset; `loom_op` with `op="decision.record"`; either stores `answered_via: mcp` whatever the body says                                                            | `DecisionClient.record(...)`                                                                       | `client.decision.record(...)`                                                                                     | `loom call decision.record`                                                                                                                                        | None: an agent records it; a run's replay on the Runs page lists the run's decisions.                                                                                                                                                                                                                                            | After the person answers an AskUserQuestion, records one decision a question with `answered_via: in_session` and the session's run, unless `capture_asked_decisions` is off                                                                                                                                                           | None: Codex has no question tool of its own.                                                                                                                                                          |
+| Post a task's result to its issue      | None: Loom holds no credential that writes to an issue. A receiver your team runs reads each finished task with `task.get` and comments on the issue its `origin` names ([post task results](../guides/post-task-results.md))             | None: a receiver is a program your team runs, not an agent's call.                                                                                                                                         | The example receiver, `examples/task_result_receiver.py`, reads tasks with the Python SDK          | None: the example receiver is Python; a receiver of your own reads the task with `client.task.get(...)`.          | None: no `loom` command posts a result; run the example receiver with `--poll` or `--listen`.                                                                      | None: the dashboard posts nothing; a task's panel shows an `http(s)` `origin` as a link to the issue.                                                                                                                                                                                                                            | None: the plugin posts nothing to an issue.                                                                                                                                                                                                                                                                                           | None: the plugin posts nothing to an issue.                                                                                                                                                           |
+| Change the question settings           | `/v1/admin/settings.set` with `question_precedent_min_similarity` or `question_precedent_from_agents`, as a platform admin                                                                                                                | None: MCP serves no admin route.                                                                                                                                                                           | `DeploymentClient.set_setting(...)`                                                                | None: the TypeScript SDK sends no admin route.                                                                    | `loom settings set question_precedent_min_similarity <similarity>`, `loom settings set question_precedent_from_agents true`, run with the deployment's environment | Deployment settings (`/admin/settings`), for a platform admin                                                                                                                                                                                                                                                                    | None: the plugin changes no setting.                                                                                                                                                                                                                                                                                                  | None: the plugin changes no setting.                                                                                                                                                                  |
 
 ## History policies
 
@@ -2099,8 +2319,8 @@ verdict = await agent.policy.check(
 A call that names the namespace, to an op whose role gate checks the caller's role on it, is judged by that namespace's
 rules before its handler runs. A call addressed by a
 row's id (`memory.get_by_id`, `memory.update_by_id`, `memory.apply_everywhere` and `memory.verify` by `memory_id`,
-`memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, `erasure.status` of a namespace's or a
-session's erasure, sent with a token or with none) and a copy into the namespace (`memory.copy_to`,
+`memory.redact`, `decision.review`, `memory.publish_request`, `blacklist.remove` of a namespace's pattern,
+`erasure.status` of a namespace's or a session's erasure, sent with a token or with none) and a copy into the namespace (`memory.copy_to`,
 `memory.cross_promote`) are judged by the same rules once the handler has found the row and admitted the caller on its
 namespace (for a copy, on the namespace it writes to), before it writes or serves. An id the caller cannot read answers
 as a missing one, and no rule is read for it. `blacklist.sweep` with a namespace's pattern names a namespace, whose
@@ -2210,8 +2430,8 @@ A rule's own `mode` (`inherit`, `shadow`, `enforce`) overrides the deployment's,
 Moving a rule to enforce is the owner's step, taken after reading `policy.decisions`.
 
 In `enforce`, a rule that cannot be evaluated denies a write-shaped call (writer role or above) and the review draft
-of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an operator can always fix a rule. A change
-that widens what agents may do also writes a `policy.widened` audit row.
+of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an
+operator can always fix a rule. A change that widens what agents may do also writes a `policy.widened` audit row.
 
 | Operation          | Role   | Does                                                                   |
 | ------------------ | ------ | ---------------------------------------------------------------------- |

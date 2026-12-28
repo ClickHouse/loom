@@ -106,8 +106,10 @@ from server.live.app import broker, handles
 from server.memory.api.models_loom_search import LiveSearchHit, SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput, TypeCheck
 from server.memory.app import search_pages
+from server.memory.app.loom_search.answer_first import answer_candidate
 from server.memory.app.loom_search.fanout import (
     conversation_words,
+    cut_memory,
     memory_section,
     memory_shaping,
 )
@@ -120,8 +122,11 @@ from server.memory.app.search.output import (
     parked_type_check,
     serve_parked_rows,
 )
+from server.memory.app.search_pages import PAGE_VERSION_REFS
+from server.memory.app.served_superseded import after_successors, supports_history
 from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
-from server.memory.domain.search_types import RecentNote
+from server.memory.domain.fact_scope import rank_reasons
+from server.memory.domain.search_types import PageFilters, RecentNote
 from server.observability import degradations, metrics
 from server.observability.capture_consent import narrow_to
 from server.settings import settings
@@ -136,7 +141,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-PAGE_VERSION_REFS: Final = 3
 # A listing of a search ordered by date: parked refs and the cursor of the next documents.
 PAGE_VERSION_RECENT: Final = 4
 # Ends the query tag of each statement a page runs (`query_step_tag`).
@@ -204,6 +208,7 @@ class ParkedRef(TypedDict, total=False):
     doc_version: int
     revision: int  # knowledge: the revision the chunk was written at
     row: dict[str, Any]  # memory: the hit as `search_pages.parked_row` stores it
+    history_rank: int  # decision that can explain a later hit in the ranked memory list
     span_at: list[float]  # knowledge: a narrowed hit's `_SPAN_FIELDS`
     ranked_by: str  # knowledge: what ordered the hit in a ranked answer
     siblings_folded: int  # knowledge: the chunks of its section folded into the hit
@@ -355,7 +360,24 @@ def catalog_ref(namespace: str, card_type: str, card_key: str, item_key: str) ->
 # ------------------------------------------------------------------------------ parking
 
 
-def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
+def _memory_order(asked: BaseModel, result: SearchOutput, kept: int) -> list[Any]:
+    """A reply cut reads the remaining rows in bounded windows. Put a
+    weak predecessor after the result it needs, even across windows.
+    Leave the part that already fit and date-ordered listings alone."""
+    hits = result._memory_hits
+    if not isinstance(asked, SearchInput) or result._recent is not None or kept >= len(hits):
+        return hits
+    tail = hits[kept:]
+    if not any(h.superseded_by for h in tail):
+        return hits
+    query = result._memory_page[0] if result._memory_page else asked.query
+    check = answer_candidate(result._memory_home or asked.namespace, query.strip())
+    answers = [h for h in tail if supports_history(h, check, explain=asked.explain)]
+    earlier = [*result._memory_history, *hits[:kept]]
+    return hits[:kept] + after_successors(tail, answers, earlier)
+
+
+def _served_items(op: str, input: BaseModel, result: Any, kept: int) -> list[tuple[str, Any]]:
     """The items of `result` as the reply serves them, each with its section: a memory hit
     as its search model, any other as the handler answered it, in the order the reply
     shape's paths count them. No items of an answer that is no output model, such as a
@@ -375,7 +397,7 @@ def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
     if not isinstance(result, SearchOutput):
         return []
     rows = (result.memory or {}).get("results") or []
-    models = list(result._memory_hits)
+    models = _memory_order(input, result, kept)
     out: list[tuple[str, Any]] = [
         ("memory", models[i] if i < len(models) else None) for i in range(len(rows))
     ]
@@ -395,9 +417,13 @@ def _ref_of(
     if section == "code":
         return _candidate_ref(hit, result)
     if section == "memory":
-        return ParkedRef(
+        memory = ParkedRef(
             section="memory", row=_memory_row(hit, result, getattr(input, "namespace", ""))
         )
+        if isinstance(result, SearchOutput) and (history := result._ranked_history):
+            if (rank := history.positions.get(id(hit))) is not None:
+                memory["history_rank"] = rank
+        return memory
     if section == "conversations":
         # A page reads a turn again under the caller's reach, which cannot keep it to one
         # user, so a read scoped below the namespace parks none rather than a page that
@@ -536,6 +562,18 @@ def _next(op: str, input: Asked, handle: str) -> NextCall:
     return NextCall(op=op, arguments={"page": handle, **arguments})
 
 
+def search_page_template(input: BaseModel, result: Any) -> NextCall | None:
+    """The ranked search arguments stay in the saved page. Measure only what the next call sends."""
+    if not isinstance(input, SearchInput) or not isinstance(result, SearchOutput):
+        return None
+    page = result._parked_page
+    if not result._ranked_history and not page:
+        return None
+    offset = max([*page[1], page[2] or 0]) if page else 0
+    handle = search_pages.make_handle(search_pages.page_blob_key(""), offset)
+    return _next("search.query", input, handle)
+
+
 async def park(
     *, op: str, auth: AuthInfo | None, input: Asked, result: Any, kept: int, dropped: int
 ) -> NextCall | None:
@@ -544,8 +582,9 @@ async def park(
     them can be read again by key, or the answer is at another time, whose rows a page read
     today cannot serve. A list that cannot be stored raises: the fit cuts the reply with no
     `next`, saying so in `degraded` (`reply_budget.CUT_NEXT_DROPPED`). A page continues in
-    its own list, writing nothing: at the first item the cut left out, or with none left
-    out at the first ref the page did not read (None when it read the list to its end)."""
+    its own list at the first item the cut left out, or the first ref it did not read.
+    If a decision was skipped, a reference records which positions cannot explain
+    a later predecessor."""
     if any(getattr(input, name, None) for name in _AT_ANOTHER_TIME):
         return None
     page: tuple[str, list[int], int | None] | None = getattr(result, "_parked_page", None)
@@ -554,6 +593,24 @@ async def park(
         start = at[kept] if dropped else end
         if start is None:
             return None
+        if isinstance(result, SearchOutput) and result._reply_history:
+            base, skipped, marked = result._reply_history
+            omitted = sorted(i for i in skipped if i < start)
+            warned = sorted(i for i in marked if i < start)
+            if omitted or warned:
+                blob_key = await search_pages.store_page(
+                    get_client(),
+                    **search_pages.page_owner(input),
+                    content=json.dumps(
+                        {
+                            "v": PAGE_VERSION_REFS,
+                            "op": op,
+                            "history_base": base,
+                            "history_omitted": omitted,
+                            **({"history_warned": warned} if warned else {}),
+                        }
+                    ),
+                )
         return _next(op, input, search_pages.make_handle(blob_key, start))
     refs = _dropped_refs(op, input, result, kept, dropped)
     if not refs:
@@ -570,7 +627,63 @@ async def park(
     if checked is not None and any(ref.get("section") == "memory" for ref in refs):
         # As a cut of a `memory.search` answer parks it (`memory_search_parker`).
         blob["type_check"] = checked.model_dump(mode="json")
+    if isinstance(result, SearchOutput) and result._memory_home:
+        blob["memory_home"] = result._memory_home
+    if isinstance(result, SearchOutput) and any(
+        ref.get("row", {}).get("superseded_by") for ref in refs
+    ):
+        blob["history"] = [
+            *result._memory_history,
+            *(
+                search_pages.history_row(_memory_row(hit, result, input.namespace))
+                for hit in result._memory_hits[:kept]
+            ),
+        ]
+    if isinstance(result, SearchOutput) and result._ranked_history and result.memory:
+        if (cut := result.memory.get("cut")) and any("history_rank" in ref for ref in refs):
+            history = result._ranked_history
+            blob["ranked_tail"] = {
+                "cut": cut.model_dump(mode="json", exclude_none=True),
+                "base": history.base,
+                "omitted": sorted(history.omitted),
+                **({"warned": sorted(history.warned)} if history.warned else {}),
+            }
+    if isinstance(result, SearchOutput) and result._memory_page is not None:
+        query, filters = result._memory_page
+        _continue_memory(blob, query, filters)
     return _next(op, input, await _store(auth, input, blob))
+
+
+def defer_ranked_cut(result: Any, payload: Mapping[str, Any], continues: bool) -> bool:
+    """A dropped decision must be served or skipped before the ranked tail can use it."""
+    if not isinstance(result, SearchOutput) or not (result.memory or {}).get("cut"):
+        return False
+    memory = payload.get("memory") or {}
+    prefix = memory.get("results", memory.get("rows"))
+    if result._parked_page is not None:
+        # A failed store leaves no next call. Its dropped decisions were still unseen.
+        return continues or (prefix is not None and len(prefix) < len(result._memory_hits))
+    if result._ranked_history is None or prefix is None:
+        return False
+    positions = result._ranked_history.positions
+    return any(id(hit) in positions for hit in result._memory_hits[len(prefix) :])
+
+
+def _continue_memory(blob: dict[str, Any], query: str, filters: PageFilters) -> None:
+    """A cut of a ranked tail keeps the first search's criteria. The
+    continuation may have supplied just the page handle."""
+    args = blob["args"]
+    args.update(query=query, reviewed_only=filters.reviewed_only)
+    if filters.entity_type is not None:
+        args["entity_type"] = filters.entity_type
+    if filters.tag_filter:
+        tags, match, exclude = filters.tag_filter
+        args.update(tags=tags, tags_every=match == "exact_all", exclude_tags=exclude)
+    if filters.date_window:
+        for name, date in zip(("since", "until"), filters.date_window, strict=True):
+            args[name] = date + "Z" if date else None
+    if filters.demote_tags:
+        blob["demote_tags"] = list(filters.demote_tags)
 
 
 def _dropped_refs(
@@ -580,7 +693,7 @@ def _dropped_refs(
     that can be read again by key; None when the items are not the answer that was cut."""
     if not dropped:
         return []
-    items = _served_items(op, result)
+    items = _served_items(op, input, result, kept)
     if len(items) != kept + dropped:
         return None
     book = _BOOK.get()
@@ -837,6 +950,8 @@ class PageAnswer:
     unread: dict[str, LegCoverage] = field(default_factory=dict)
     applied: list[Applied] = field(default_factory=list)
     type_check: TypeCheck | None = None
+    skipped_memory: set[int] = field(default_factory=set)
+    warned_memory: set[int] = field(default_factory=set)
 
     def hits(self, section: str) -> list[Any]:
         return [hit for _, hit in self.served.get(section, [])]
@@ -851,12 +966,18 @@ class PageAnswer:
 
 
 async def read_page(
-    op: str, org: str, namespace: str, handle: str
+    op: str, org: str, namespace: str, handle: str, *, reply_namespace: str | None = None
 ) -> search_pages.ParkedPage | None:
     """The page `handle` names, of any version, for `op`'s reader, which dispatches on it."""
     with query_step_tag(PAGE_TAG):
         return await search_pages.read_page(
-            get_client(), org, namespace, handle, version=None, op=op
+            get_client(),
+            org,
+            namespace,
+            handle,
+            version=None,
+            op=op,
+            reply_namespace=reply_namespace,
         )
 
 
@@ -897,6 +1018,32 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
                 break
             end = min(len(refs), start + (REFILL_PER_MISSING_HIT * missing if refill else first))
             await _serve_window(op, asked, blob, [(i, refs[i]) for i in range(start, end)], answer)
+            if "history" in blob or "ranked_tail" in blob:
+                shown = set(answer.at())
+                skipped = {
+                    i
+                    for i in range(start, end)
+                    if refs[i].get("section") == "memory" and i not in shown
+                }
+                warned = {
+                    i
+                    for i, hit in answer.served.get("memory", ())
+                    if start <= i < end
+                    and hit.superseded_by
+                    and hit._kept_warning
+                    and not refs[i]["row"].get("kept_warning")
+                }
+                if skipped or warned:
+                    # Refill checks the same earlier decisions as the next reply.
+                    answer.skipped_memory.update(blob.get("history_omitted") or ())
+                    answer.skipped_memory.update(skipped)
+                    answer.warned_memory.update(blob.get("history_warned") or ())
+                    answer.warned_memory.update(warned)
+                    blob = {
+                        **blob,
+                        "history_omitted": answer.skipped_memory,
+                        "history_warned": answer.warned_memory,
+                    }
             start = end
         # Read as its rows were: over the names a named set's reader still reads.
         answer.type_check = await parked_type_check(
@@ -997,7 +1144,14 @@ async def _serve_section(
     assert not isinstance(asked, KnowledgeSearchInput)
     if section == "memory":
         assert isinstance(asked, SearchInput)
-        hits, missed = await _serve_memory(asked, blob, refs)
+        rows, missed = await _serve_memory(asked, blob, refs)
+        earlier = []
+        if any(hit.superseded_by for _, hit in rows):
+            earlier = await _earlier_memory(asked, blob, refs[0][0])
+        hits = await cut_memory(
+            rows, asked, str(blob.get("memory_home") or asked.namespace), earlier
+        )
+        missed += len(rows) - len(hits)
     elif section == "catalog":
         hits, missed = await _serve_catalog(_knowledge_input(asked, blob), refs)
     elif request_scope().narrowed:
@@ -1052,10 +1206,7 @@ def _knowledge_input(asked: Asked, blob: Mapping[str, Any]) -> KnowledgeSearchIn
     return knowledge_input(asked, asked.namespace_scope or "all_mine", order=order)
 
 
-async def _serve_memory(
-    asked: SearchInput, blob: Mapping[str, Any], refs: list[tuple[int, ParkedRef]]
-) -> tuple[list[tuple[int, Any]], int]:
-    rows = [dict(ref.get("row") or {}) for _, ref in refs]
+def _cut_memory_input(asked: SearchInput, blob: Mapping[str, Any]) -> MemorySearchInput:
     shaped = MemorySearchInput(
         org=asked.org,
         namespace=asked.namespace,
@@ -1067,12 +1218,44 @@ async def _serve_memory(
         recipe=asked.recipe,
         short_summaries=True,
         reviewed_only=asked.reviewed_only,
+        demote_tags=list(blob.get("demote_tags") or ()),
         **memory_shaping(asked),
     )
     shaped._larger_budget_next = SEARCH_QUERY_LARGER_BUDGET_NEXT
     shaped._names_replaced = True
-    served, missed = await serve_parked_rows(shaped, rows, read_scope=blob.get(READ_SCOPE_KEY))
+    shaped._ranks_settled = rank_reasons(asked.tags, include_scoped=asked.include_scoped)
+    return shaped
+
+
+async def _serve_memory(
+    asked: SearchInput, blob: Mapping[str, Any], refs: list[tuple[int, ParkedRef]]
+) -> tuple[list[tuple[int, Any]], int]:
+    rows = [dict(ref.get("row") or {}) for _, ref in refs]
+    served, missed = await serve_parked_rows(
+        _cut_memory_input(asked, blob), rows, read_scope=blob.get(READ_SCOPE_KEY)
+    )
     return [(refs[at][0], hit) for at, hit in served], missed
+
+
+async def _earlier_memory(asked: SearchInput, blob: Mapping[str, Any], offset: int) -> list[Any]:
+    """Earlier decisions in the ranked results and in this reply's own list."""
+    prior = list(blob.get("history") or [])
+    skipped = set(blob.get("history_omitted") or ())
+    warned = set(blob.get("history_warned") or ())
+    prior.extend(
+        {**ref["row"], "kept_warning": True} if i in warned else ref["row"]
+        for i, ref in enumerate(blob["refs"][:offset])
+        if ref.get("section") == "memory" and i not in skipped
+    )
+    if not prior:
+        return []
+    checked, _ = await serve_parked_rows(
+        _cut_memory_input(asked, blob),
+        [dict(row, content_excerpt="") for row in prior],
+        read_scope=blob.get(READ_SCOPE_KEY),
+        history=True,
+    )
+    return [hit for _, hit in checked]
 
 
 async def _serve_conversations(
@@ -1159,12 +1342,41 @@ async def search_query_page(
     if answer is None:
         return None
     sections = await _page_sections(input, answer)
+    if answer.end is None and "ranked_tail" in found[2]:
+        await _resume_ranking(input, sections["memory"], found[2], answer)
     coverage = page_coverage(answer, view=input.coverage)
     metrics.record_coverage("search.query", coverage)
     out = SearchOutput.model_validate({**sections, "coverage": coverage, "applied": answer.applied})
     out._memory_hits = answer.hits("memory")
     out._parked_page = answer.parked_page()
+    if answer.skipped_memory or answer.warned_memory:
+        base = found[2].get("history_base", answer.blob_key)
+        out._reply_history = (base, answer.skipped_memory, answer.warned_memory)
     return out
+
+
+async def _resume_ranking(
+    input: SearchInput, section: dict[str, Any], blob: dict[str, Any], answer: PageAnswer
+) -> None:
+    """The reply's last page can now say which decisions actually reached the reader."""
+    tail = blob["ranked_tail"]
+    section["cut"] = tail["cut"]
+
+    def ranked(indices: set[int]) -> set[int]:
+        return {r["history_rank"] for i in indices if "history_rank" in (r := blob["refs"][i])}
+
+    missed = ranked(answer.skipped_memory | set(blob.get("history_omitted") or ()))
+    warned = ranked(answer.warned_memory | set(blob.get("history_warned") or ()))
+    if missed or warned:
+        home = section["cut"]["next"]["arguments"]["namespace"]
+        await search_pages.record_history(
+            input,
+            home,
+            section,
+            tail["base"],
+            frozenset(tail["omitted"]) | missed,
+            (frozenset(tail.get("warned", ())) | warned) - missed,
+        )
 
 
 async def _page_sections(input: SearchInput, answer: PageAnswer) -> dict[str, Any]:

@@ -284,8 +284,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     emitter = get_emitter()
     await emitter.start()
-
     await boot.ensure_default_namespace()
+    await boot.configure_org_directory()
 
     from server.workers import child as _workers_child
 
@@ -344,6 +344,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     )
     # Each process evaluates its own ClickHouse and migrations gates before its first probe.
     await _readiness.run_startup_gates()
+    await boot.log_mirror_readiness()
     boot.build_embedder()
     pg_lanes.start()  # Postgres mode: this process's share of the publication lanes
     if lease.held:

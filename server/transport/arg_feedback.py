@@ -33,7 +33,7 @@ from server.core.invisible_chars import strip_invisible
 from server.core.listed_names import names_fit, quoted_name
 from server.observability.audit import is_vocabulary, marks_credential
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.operations.base import EXAMPLE_HIDDEN
+from server.operations.base import EXAMPLE_HIDDEN, marked_mcp_hidden
 from server.transport.arg_check import asks_namespace, did_you_mean, unknown_args
 
 _MAX_ERRORS = 4
@@ -44,11 +44,6 @@ _MAX_EXAMPLE_CHARS = 320
 HIDDEN_VALUE_LINE = (
     'A "…" where you sent a value hides that value: send your own value there again.'
 )
-
-
-def _hidden(info: Any) -> bool:
-    extra = info.json_schema_extra
-    return isinstance(extra, dict) and bool(extra.get("x-mcp-hidden"))
 
 
 def filled_identity_keys(op: Any) -> frozenset[str]:
@@ -62,7 +57,7 @@ def _args(op: Any, *, required: bool) -> list[str]:
     return [
         n
         for n, f in op.input_model.model_fields.items()
-        if f.is_required() == required and n not in filled and not _hidden(f)
+        if f.is_required() == required and n not in filled and not marked_mcp_hidden(f)
     ]
 
 
@@ -104,7 +99,7 @@ def shaped(model: type[BaseModel], field: str) -> str:
     sub = _nested_model(model, field)
     if sub is None:
         return field
-    inner = [n for n, f in sub.model_fields.items() if not _hidden(f)]
+    inner = [n for n, f in sub.model_fields.items() if not marked_mcp_hidden(f)]
     return f"{field}{{{'|'.join(inner)}}}" if inner else field
 
 

@@ -131,6 +131,9 @@ describe("pinMemory", () => {
       "copy_rule:r1@3",
       "memory.delete_version:7",
       "memory.withdraw_version:7",
+      "amend:conversation:t1",
+      "decision_cascade:dec-1",
+      "live.proven:sample-1",
     ]) {
       expect(await pinBody({ ...row, source_trace: trace })).not.toHaveProperty("source_trace");
     }

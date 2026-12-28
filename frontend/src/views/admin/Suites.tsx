@@ -370,7 +370,7 @@ function SuiteList() {
     <>
       <PageHeader
         title={PAGE}
-        tab={onSuites ? undefined : "Decision labelling"}
+        tab={onSuites ? "Suites" : "Decision labelling"}
         actions={
           listed && (
             <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setCreating(true)}>

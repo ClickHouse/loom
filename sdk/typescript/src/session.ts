@@ -18,11 +18,19 @@
  * batches of `flushEvery`, to `memory.set_from_messages`, where the server
  * extracts the facts worth keeping. `resume()` is `context.pack` for this
  * scope plus the transcript tail — the system prompt and the recent turns.
+ *
+ * `resume()` and `history()` send the client's `automaticPerItem` with the pack and the
+ * transcript reads (`per-item.ts`): a memory row of the pack that carries per-item
+ * content, one Loom kept or labelled, comes back at `true`, and at `"own"` when the
+ * client's token wrote it; a transcript turn that carries it comes back only at `true`. A
+ * flush Loom kept where `resume()` does not read it back, outside the namespace, under
+ * another user than the session names or anywhere at `false`, warns with a
+ * `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Body, Scope } from "./agent.js";
 import type { OpOutput } from "./client.js";
-import { NotFound } from "./errors.js";
+import { LoomError, NotFound } from "./errors.js";
 import type {
   ContextFetchOutput,
   ContextOffloadOutput,
@@ -33,6 +41,7 @@ import type {
   Message,
   OpName,
 } from "./generated/ops.js";
+import { PER_ITEM_FIELD, warnKept } from "./per-item.js";
 import {
   AutomaticCaptureSuppressed,
   boundProtection,
@@ -43,7 +52,7 @@ import {
   type SessionProtection,
   SessionProtectionUnavailable,
 } from "./session-protection.js";
-import { randomId } from "./transport.js";
+import { type CallOptions, randomId } from "./transport.js";
 
 export interface SessionOptions {
   /** Immutable contributing conversation handles retained for this session. */
@@ -67,7 +76,8 @@ export interface ResumeOptions {
   tokenBudget?: number;
   /** Transcript turns to return with the pack. Default 20; 0 skips the transcript read. */
   history?: number;
-  pack?: Omit<Body<"context.pack">, "query" | "mode" | "token_budget">;
+  /** More `context.pack` fields; the pack sends the client's `automaticPerItem` as `include_per_item`. */
+  pack?: Omit<Body<"context.pack">, "query" | "mode" | "token_budget" | "include_per_item">;
 }
 
 export interface Resumed {
@@ -159,21 +169,27 @@ export class Session {
     }
   }
 
-  private async call<K extends OpName>(name: K, body: Body<K>, automatic = false, write = false): Promise<OpOutput<K>> {
-    this.rememberProducers();
+  private control(automatic: boolean): CallOptions | undefined {
     const control = this.producers.length ? new SessionCapture(this.producers) : undefined;
+    return control ? (automatic ? { capture: control } : { observe: control }) : undefined;
+  }
+
+  /** `send` with the producers remembered first and protected buffers discarded after. */
+  private async observed<T>(send: () => Promise<T>): Promise<T> {
+    this.rememberProducers();
     try {
-      const out = await this.agent.call(
-        name,
-        body,
-        this.scope(),
-        control ? (automatic ? { capture: control } : { observe: control }) : undefined,
-      );
-      if (write) await this.requireAllowed();
-      return out;
+      return await send();
     } finally {
       this.discardProtected();
     }
+  }
+
+  private call<K extends OpName>(name: K, body: Body<K>, automatic = false, write = false): Promise<OpOutput<K>> {
+    return this.observed(async () => {
+      const out = await this.agent.call(name, body, this.scope(), this.control(automatic));
+      if (write) await this.requireAllowed();
+      return out;
+    });
   }
 
   /** Buffered turns; known local protection discards them before returning a copy. */
@@ -185,9 +201,15 @@ export class Session {
   /**
    * What a restarted process needs: the context pack for this scope (the
    * system prompt) and the recent transcript. A session that never wrote a
-   * transcript resumes with `messages: []`.
+   * transcript resumes with `messages: []`. Both are reads the client makes on its own
+   * (`Agent.automaticRead`): the pack sends the client's `automaticPerItem`, so `opts.pack`
+   * naming `include_per_item` throws a `LoomError`.
    */
   async resume(opts: ResumeOptions = {}): Promise<Resumed> {
+    if (opts.pack && PER_ITEM_FIELD in opts.pack)
+      throw new LoomError(
+        `resume() sends the client's automaticPerItem as ${PER_ITEM_FIELD}: set automaticPerItem on the client instead`,
+      );
     const body = {
       ...(opts.pack ?? {}),
       query: opts.query ?? "",
@@ -195,7 +217,9 @@ export class Session {
       token_budget: opts.tokenBudget ?? 2000,
     } as Body<"context.pack">;
     const wantHistory = (opts.history ?? 20) > 0 && this.transcript;
-    const pack = await this.call("context.pack", body, true);
+    const pack = await this.observed(() =>
+      this.agent.automaticRead("context.pack", body, this.scope(), this.control(true)),
+    );
     let messages: ConversationEntry[] = [];
     if (wantHistory && !this.discardProtected()) {
       try {
@@ -207,13 +231,21 @@ export class Session {
     return { system: pack.rendered, pack, messages };
   }
 
-  /** The most recent transcript turns, oldest first; `[]` when the thread does not exist yet. */
+  /**
+   * The most recent transcript turns, oldest first; `[]` when the thread does not exist yet.
+   * The read is one the client makes on its own (`Agent.automaticRead`), which sends the
+   * client's `automaticPerItem`: a turn that carries per-item content comes back only at
+   * `true`.
+   */
   async history(limit = 20): Promise<ConversationEntry[]> {
     try {
-      const got = await this.call(
-        "conversation.get",
-        { thread_id: this.sessionId, include_messages: true, limit } as Body<"conversation.get">,
-        true,
+      const got = await this.observed(() =>
+        this.agent.automaticRead(
+          "conversation.get",
+          { thread_id: this.sessionId, include_messages: true, limit } as Body<"conversation.get">,
+          this.scope(),
+          this.control(true),
+        ),
       );
       return got.found ? (got.messages ?? []) : [];
     } catch (e) {
@@ -281,11 +313,11 @@ export class Session {
       messages: batch,
       ...(this.lastFlushed.length && this.carryOver ? { last_messages: this.lastFlushed.slice(-this.carryOver) } : {}),
     } as Body<"memory.set_from_messages">;
+    let out: MemorySetFromMessagesOutput;
     try {
-      const out = await this.call("memory.set_from_messages", body, true, true);
+      out = await this.call("memory.set_from_messages", body, true, true);
       requireAutomaticLocallyAllowed(this.producers, true);
       this.lastFlushed = batch;
-      return out;
     } catch (error) {
       if (error instanceof AutomaticCaptureSuppressed || error instanceof SessionProtectionUnavailable) {
         this.pending = [];
@@ -305,6 +337,14 @@ export class Session {
     } finally {
       this.discardProtected();
     }
+    // Warned once the batch is taken, so a logger that throws never sends the flush again.
+    // `resume()`'s pack reads a flush's memories under the session's user when it names
+    // one, else every user's.
+    const { userId } = this.opts;
+    const named = userId && userId !== "-" ? userId : undefined;
+    const { automaticPerItem, log } = this.agent.client.transport;
+    warnKept(this, out, this.agent.namespace, automaticPerItem, log, named);
+    return out;
   }
 
   /** Park a large tool result once; keep `.pointer` in the transcript instead of the content. */

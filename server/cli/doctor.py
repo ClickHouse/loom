@@ -565,10 +565,16 @@ def _doctor_ch_trusted_proxies_check(settings: Any) -> tuple[str, str, str]:
 
 
 _DOCTOR_PG_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+# not a setting: the share of that bound a statement may take; the rest opens the session
+_DOCTOR_PG_STATEMENT_S = 5.0
 
 
-def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
-    """`read(conn)` on a session of this deployment's Postgres, each statement bounded."""
+def _doctor_pg_read[T](
+    read: Callable[[Any], Awaitable[T]], *, statement_s: float = _DOCTOR_PG_STATEMENT_S
+) -> T:
+    """`read(conn)` on a session of this deployment's Postgres, each statement bounded by
+    `statement_s` seconds and the whole read by that and the time left to open the session
+    (`_DOCTOR_PG_READ_S` in all for the default)."""
     import asyncio
 
     from server.core import pg
@@ -580,12 +586,13 @@ def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
             await connect_declared(
                 ch, org_free=reads("loom doctor reads Postgres"), check_authority=True
             )
-            async with pg.dedicated(statement_timeout_ms=5000) as conn:
+            async with pg.dedicated(statement_timeout_ms=max(1, int(statement_s * 1000))) as conn:
                 return await read(conn)
         finally:
             await disconnect(ch)
 
-    return asyncio.run(asyncio.wait_for(go(), timeout=_DOCTOR_PG_READ_S))
+    opening_s = _DOCTOR_PG_READ_S - _DOCTOR_PG_STATEMENT_S
+    return asyncio.run(asyncio.wait_for(go(), timeout=statement_s + opening_s))
 
 
 def _doctor_pg_trusted_proxies_check() -> tuple[str, str, str]:
@@ -864,6 +871,69 @@ def _doctor_restore_backlog_check(settings: Any) -> tuple[str, str, str]:
         "not finish, and holds the memory rows it copied: run the reconcile again, which "
         "drops it when it ends (a server's boot drops it too)",
     )
+
+
+def _doctor_org_layer_name_check(settings: Any) -> tuple[str, str, str]:
+    """The `org_layer_name` doctor line. `_org` is the reserved namespace whose vocabulary
+    rows every namespace of their org inherits (`ontology_layers.ORG_LAYER`). WARN for a
+    directory row of that name, a namespace no token reaches since the name is reserved;
+    and, while this build's org migration is not applied, for vocabulary rows under it: a
+    build before the org layer stored them for a namespace of that name, and once the
+    migration applies every namespace of their org reads them as org terms
+    (docs/architecture/rolling-upgrades.md)."""
+    from server.core import pg, pg_registry
+    from server.identity.domain.ontology_layers import ONTOLOGY_ORG_MIGRATION, ORG_LAYER
+
+    try:
+        if pg.enabled():
+            # under the Postgres authority the directory's head; the column store holds
+            # its mirror
+            held_by = _doctor_pg_read(
+                functools.partial(pg_registry.orgs_holding, namespace=ORG_LAYER, limit=20)
+            )
+            named = [{"org": org} for org in held_by]
+        else:
+            named = _doctor_ch_query(
+                settings,
+                "SELECT DISTINCT org FROM loom.namespaces FINAL WHERE namespace = {ns:String} "
+                "ORDER BY org LIMIT 20 FORMAT JSONEachRow",
+                {"ns": ORG_LAYER},
+            )
+        applied = _doctor_ch_query(
+            settings,
+            "SELECT filename FROM loom._migrations FINAL WHERE startsWith(filename, {n:String}) "
+            "FORMAT JSONEachRow",
+            {"n": f"{ONTOLOGY_ORG_MIGRATION}_"},
+        )
+        # once the migration applied, rows under the name are the org layer's: no scan
+        held: list[dict[str, Any]] = []
+        if not applied:
+            held = _doctor_ch_query(
+                settings,
+                "SELECT org, count() AS terms FROM loom.namespace_ontology FINAL WHERE "
+                "namespace = {ns:String} GROUP BY org ORDER BY org LIMIT 20 FORMAT JSONEachRow",
+                {"ns": ORG_LAYER},
+            )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("org_layer_name", WARN, f"could not read the namespaces named {ORG_LAYER}: {e}")
+    problems = []
+    if named:
+        orgs = ", ".join(str(r["org"]) for r in named)
+        problems.append(
+            f"a namespace named {ORG_LAYER} is registered in org {orgs}; the name is reserved "
+            "for the org's vocabulary and no request reaches it: export what it holds and "
+            "delete it"
+        )
+    if held:
+        orgs = ", ".join(f"{r['org']} ({r['terms']} terms)" for r in held)
+        problems.append(
+            f"vocabulary rows under {ORG_LAYER} in org {orgs} become org terms, which every "
+            "namespace of the org inherits, once this build's migrations apply: move them to "
+            "an ordinary namespace and retire them first"
+        )
+    if problems:
+        return ("org_layer_name", WARN, "; ".join(problems))
+    return ("org_layer_name", PASS, f"no namespace named {ORG_LAYER} holds rows of its own")
 
 
 def _doctor_repo_audience_check(settings: Any) -> tuple[str, str, str]:
@@ -1159,19 +1229,51 @@ def _doctor_settings_notices_check() -> tuple[str, str, str]:
     return ("settings_notices", WARN, " ".join(n["text"] for n in notices))
 
 
+_MIRROR_READINESS_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _doctor_mirror_readiness_check() -> tuple[str, str, str]:
+    """The `mirror_readiness` doctor line: green, red or unknown, each prerequisite that is
+    not green, the rolling window while the switch is on and the fleet mark is red, and,
+    while the switch is off, the restart step of its settings refusal, in the words
+    Deployment settings shows (`mirror_readiness.describe`). A WARN while the switch is on
+    and readiness is not green, since per-item paths then stay off; never a FAIL."""
+    import asyncio
+
+    from server.knowledge.app import mirror_readiness
+
+    async def read(_client: Any) -> mirror_readiness.Readiness:
+        return await mirror_readiness.state()
+
+    try:
+        readiness = asyncio.run(
+            asyncio.wait_for(
+                _doctor_client_read("loom doctor reads mirror readiness", read),
+                timeout=_MIRROR_READINESS_READ_S,
+            )
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("mirror_readiness", e, _MIRROR_READINESS_READ_S)
+    level = PASS if mirror_readiness.settled(readiness) else WARN
+    return ("mirror_readiness", level, mirror_readiness.describe(readiness))
+
+
 _VECTOR_COPY_READ_S = 30.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
-    """The `vector_copy` doctor line: once the ledger records the migration from which a
-    document chunk's vector is stored in its coded copy alone, every copy is complete
-    (PASS). Before it, how many document namespaces' copies the previous build has
-    completed, a PASS either way: the migration's runner copies what the others lack
-    before it applies the migration. The copies counted are those of the embedder that
-    serves (`_doctor_models_served`): the environment's, or the saved configuration's
-    where that serves. A WARN marked not checked where the doctor cannot read which
-    serves, or where the saved configuration serves and does not open: the copies of no
-    model it can name are the ones searches read."""
+    """The `vector_copy` doctor line: PASS once the ledger records the migration past which,
+    once every live server process of every deployment runs it, a chunk write stores the
+    vector of every document chunk but an access mirror's and a derived shadow's in its
+    coded copy alone; every copy is then complete
+    (`server/knowledge/domain/vector_copy.py`). Before it, how many document namespaces'
+    copies the previous build has completed, a PASS either way: the migration's runner
+    completes the others before it applies the migration. The copies
+    counted are those of the embedder that serves (`_doctor_models_served`): the
+    environment's, or the saved configuration's where that serves. A WARN marked not
+    checked where the doctor cannot read which serves, or where the saved configuration
+    serves and does not open: the copies of no model it can name are the ones searches
+    read."""
     import asyncio
 
     from server.core.ch import stops_when_cut
@@ -1279,10 +1381,12 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "run_reads_durability",
                     "block_number_columns",
                     "restore_backlog",
+                    "org_layer_name",
                     "repo_audience_config",
                     "session_search",
                     "sources_capped",
                     "settings_notices",
+                    "mirror_readiness",
                     "governance_journal",
                     "backups",
                     "restore_drill",
@@ -1304,10 +1408,12 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_run_reads_durability_check(settings),
         _doctor_block_columns_check(settings),
         _doctor_restore_backlog_check(settings),
+        _doctor_org_layer_name_check(settings),
         _doctor_repo_audience_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
         _doctor_settings_notices_check(),
+        _doctor_mirror_readiness_check(),
         _doctor_governance_journal_check(),
         _doctor_backups_check(settings),
         _doctor_restore_drill_check(settings),
@@ -2271,8 +2377,9 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         type=int,
         default=None,
         metavar="SCHEMA_VERSION",
-        help="Check a rollback to the build at this schema version (its `loom doctor "
-        "--json` prints schema_version): refused while labelled state or bot writers exist.",
+        help="Check a rollback to the build at this schema version (the number of its last "
+        "migration, the highest-numbered file in its schemas/migrations/): refused while "
+        "labelled state or bot writers exist.",
     )
     p_doc.add_argument(
         "--quiet-s",

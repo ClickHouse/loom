@@ -423,15 +423,16 @@ class Runner:
         with no reader among them. Its members are read only when the rules need them
         (`audience.reads_members`); a mapped private conversation's membership check reads
         them first, afresh, and the read for its guests finds them kept. `fresh`: `facts`
-        were read from the platform just now, and the membership check, which takes their
-        kind, or the members where no check read them, are read now, whatever is kept."""
+        were read from the platform just now, and the membership check, which then reads the
+        conversation no more, or the members where no check read them, are read now,
+        whatever is kept."""
         member = None
         if audience.reads_members(facts.kind, turn.conversation, self.cfg.audience):
             ref = ConversationRef(turn.workspace, turn.conversation)
             group = self.cfg.audience.map.get(turn.conversation)
             if group and facts.kind == "private":
                 member = await self.membership.check(
-                    ref, group, request_id=turn.request_id, kind=facts.kind if fresh else None
+                    ref, group, request_id=turn.request_id, private_now=fresh
                 )
                 if member.reason == "platform_failed":
                     # Nothing of the members was kept, so a read of them would ask again.

@@ -1,30 +1,35 @@
 # The vector indexes' room in ClickHouse's vector index cache, in both modes. Every graph
 # counts at its loaded bytes against the vector index memory budget; a build that has
 # filled its staging table is held while its graphs would pass the budget or its org's
-# share, and a namespace whose build is held, or still queued for a build slot, scans; a
-# held rebuild of a worn index keeps its previous graph serving for up to an hour from
-# the build's start. A replica that cannot hold the document graphs loads them again on
-# reads. The budget levels and the waiting builds are reported by the process that ran
-# the build's last pass, for 15 minutes after it; the document reads are read on the
-# lease holder, one series per ClickHouse replica. The cold indexes are counted per
-# replica by the same process as the budget levels.
+# share. A document namespace whose build is held, or still queued for a build slot,
+# reads its fallback, and one of any other class scans; a held rebuild of a worn index
+# keeps its previous graph serving for up to an hour from the build's start. A replica
+# that cannot hold the document graphs loads them again on reads. The budget levels and
+# the waiting builds are reported by the process that ran the build's last pass, for 15
+# minutes after it; the document reads and the graph tables' active parts are read on
+# the lease holder, one series per ClickHouse replica and per graph table. The cold
+# indexes are counted per replica by the same process as the budget levels.
 groups:
   - name: loom-vector-index
     rules:
       # Each pass with time left checks a held build again, so the build starts as soon as
       # room comes back. An index that has been ready keeps serving past the budget, and
-      # the graphs already loaded past it hold every new build.
+      # the graphs already loaded past it hold every new build. A graph table at 80% of
+      # the part budget fires before any build is held for parts: a new graph goes to the
+      # class's table with the most room, and is held only once every table is at the
+      # budget.
       - alert: LoomVectorIndexBudget
         expr: |
           max by (index) (loom_vector_index_builds_waiting{job="__JOB__",state="held"}) > 0
           or max(loom_vector_index_budget_used_bytes{job="__JOB__"}) > max(loom_vector_index_budget_bytes{job="__JOB__"})
+          or max by (table) (loom_vector_index_parts{job="__JOB__"}) >= 0.8 * scalar(max(loom_vector_index_part_budget{job="__JOB__"}))
         for: 15m
         labels:
           severity: warning
           job: __JOB__
         annotations:
-          summary: "Vector index builds are held for the vector index memory budget"
-          description: "A build that filled its staging table would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, or the graphs already counted passed the budget. Searches of a held namespace scan until room comes back; a held rebuild of a worn index keeps serving its previous graph for up to an hour from the build's start; ready indexes keep serving."
+          summary: "Vector index builds are held, or a vector graph table nears its part budget"
+          description: "A build that filled its staging table would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, the graphs already counted passed the budget, every graph table of a class is at vector_index_part_budget, or one graph table holds 80% of that budget in active parts. A held document namespace's searches read its fallback until room comes back, and those of any other class scan; a held rebuild of a worn index keeps serving its previous graph for up to an hour from the build's start; ready indexes keep serving, and every insert still succeeds."
           runbook_url: __RUNBOOK_URL__#loomvectorindexbudget
       # Fires while some build has been queued at every evaluation for 6 hours: a queue
       # that does not move is builds in flight that do not finish, and one that moves
@@ -38,7 +43,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "{{ $labels.index }} has had builds queued for a build slot for 6 hours"
-          description: "Builds past vector_index_builds_in_flight, or vector_index_builds_in_flight_per_org for their org, wait as queued, and their namespaces' searches scan until they are built."
+          description: "Builds past vector_index_builds_in_flight, or vector_index_builds_in_flight_per_org for their org, wait as queued; until they are built, a queued document namespace's searches read its fallback, and those of any other class scan."
           runbook_url: __RUNBOOK_URL__#loomvectorbuildsqueued
       # A build wrote `failed` in the last hour, counted under the table it writes: the
       # graph's for `hnsw`, the coded copy (chunk_ivf) for `ivf`. An `hnsw` build fails for
@@ -46,10 +51,10 @@ groups:
       # (materialize_failed), an `ivf` build for its recall check or for the deletes of its
       # rewrite left unapplied. A rebuild of a worn index whose stamp was fresh keeps that
       # index's graph serving for an hour from the build's start; after that, or at once
-      # for any other build, an `hnsw` namespace's searches scan its chunks. An `ivf`
-      # namespace's read the clusters of the generation it served, or its whole coded copy
-      # as one cluster when it served none. Each process exports its own count from 0, so
-      # a restart reads as no failure.
+      # for any other build, a document `hnsw` namespace's searches read its fallback, and
+      # those of any other class scan. An `ivf` namespace's read the clusters of the
+      # generation it served, or its whole coded copy as one cluster when it served none.
+      # Each process exports its own count from 0, so a restart reads as no failure.
       - alert: LoomVectorBuildFailed
         expr: |
           max by (index, reason) (increase(loom_vector_index_failed_builds_total{job="__JOB__"}[1h])) > 0
@@ -58,7 +63,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "A {{ $labels.index }} build failed: {{ $labels.reason }}"
-          description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), with the ClickHouse mutation that builds an hnsw build's graphs in its staging table killed or still failing an hour after it was created (materialize_failed), or with the deletes of the rows an ivf rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). A rebuild of a worn hnsw index whose stamp was fresh keeps that index's graph serving for an hour from the build's start; after that, or at once for any other build, the namespace's searches scan its chunks. An ivf namespace's searches read the clusters of the generation it served, or its whole coded copy as one cluster when it served none. Its status names the namespace and why its build failed."
+          description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), with the ClickHouse mutation that builds an hnsw build's graphs in its staging table killed or still failing an hour after it was created (materialize_failed), or with the deletes of the rows an ivf rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). A rebuild of a worn hnsw index whose stamp was fresh keeps that index's graph serving for an hour from the build's start; after that, or at once for any other build, a document namespace's searches read its fallback, and those of any other class scan. An ivf namespace's searches read the clusters of the generation it served, or its whole coded copy as one cluster when it served none. Its status names the namespace and why its build failed."
           runbook_url: __RUNBOOK_URL__#loomvectorbuildfailed
       # Once a replica holds a namespace's graphs, a read misses only on a part a merge or
       # an insert made since; a replica that cannot hold them misses on every part a read
@@ -91,5 +96,5 @@ groups:
           job: __JOB__
         annotations:
           summary: 'ClickHouse replica {{ $labels.replica }} has not loaded {{ printf "%.0f" $value }} vector indexes for 15 minutes'
-          description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there, or its read of the graphs failed; the replica unread is a replica list the index worker could not read."
+          description: "Until every replica has loaded the index's graphs, a document namespace's searches read its fallback, and those of any other class scan: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there, or its read of the graphs failed; the replica unread is a replica list the index worker could not read."
           runbook_url: __RUNBOOK_URL__#loomvectorindexcold

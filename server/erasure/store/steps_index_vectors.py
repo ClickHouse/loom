@@ -1,17 +1,19 @@
-"""The erasure steps of the index tables, `loom.chunk_vectors`, `loom.memory_vectors`,
-`loom.memory_chunk_vectors` and the vector classes' shared graph tables
-`loom.<class>_hnsw`, and of the staging tables a build fills before it moves their parts
-into them (`*_staging`): whole partitions, never rows.
+"""The erasure steps of the index tables, the document graph tables
+(`loom.chunk_vectors` and `loom.chunk_vectors_2` to `_4`, one of which holds each
+namespace's index), `loom.memory_vectors`, `loom.memory_chunk_vectors` and the vector
+classes' shared graph tables `loom.<class>_hnsw`, and of the staging tables a build fills
+before it moves their parts in (`*_staging`): whole partitions, never rows.
 
 Each table has one partition per (org, namespace, embedding_model), the memory index's
 tables one per scope as well, and a class's tables one per base table and scope as well.
-An erasure drops a staging table's partitions before the index table's: a `REPLACE
+An erasure drops a staging table's partitions before the graph tables': a `REPLACE
 PARTITION` the build sends between the two moves rows the second drop then removes, and
-one sent after both moves nothing. ClickHouse does not search the graph of a part that
-holds a deleted row, so no row leaves these tables one by one: an erasure drops every
-partition of each namespace in scope. The rows are derived from `loom.chunks`,
-`loom.memory_embeddings`, `loom.memory_chunks` and the classes' base tables, which keep
-every row the erasure did not reach.
+one sent after both moves nothing. It drops a namespace's partitions in every graph table
+of its index, whichever one the index was placed in. ClickHouse does not search the graph
+of a part that holds a deleted row, so no row leaves these tables one by one: an erasure
+drops every partition of each namespace in scope. The rows are derived from
+`loom.chunks`, `loom.memory_embeddings`, `loom.memory_chunks` and the classes' base
+tables, which keep every row the erasure did not reach.
 
 A partition is addressed by its id. The id is read from `_partition_id` under the
 scope's own (org, namespace) predicate, checked to be hexadecimal and bound as a
@@ -32,7 +34,7 @@ from typing import Any
 
 from server.core.ch import decision_settings
 from server.core.repo_base import _CHClient, _default_client
-from server.core.vectors.index.classes import CLASS_INDEXES
+from server.core.vectors.index.classes import CLASS_INDEXES, index_graphs
 from server.core.vectors.index.staging import checked_ids
 from server.erasure.store.mutations import ns_list_predicate
 from server.erasure.store.predicates import ORG_NS, ORG_UID, SESSION_TURN_COPIES
@@ -43,23 +45,30 @@ CHUNK_STAGING = "loom.chunk_vectors_staging"
 MEMORY_STAGING = "loom.memory_vectors_staging"
 MEMORY_CHUNK_TABLE = "loom.memory_chunk_vectors"
 MEMORY_CHUNK_STAGING = "loom.memory_chunk_vectors_staging"
-# The staging table of each index table.
+# The staging table of each index, named by its first graph table.
 STAGING_OF = {
     CHUNK_TABLE: CHUNK_STAGING,
     MEMORY_TABLE: MEMORY_STAGING,
     MEMORY_CHUNK_TABLE: MEMORY_CHUNK_STAGING,
     **{spec.index_table: spec.staging_table for spec in CLASS_INDEXES.values()},
 }
-# The tables that hold vector copies of a document's chunks, in the order a read of what
-# they store takes them: a build's swap copies its staging rows into the index table and
-# then drops its own, so rows a swap moves between the two reads are where the second
-# finds them.
-CHUNK_COPIES = (CHUNK_STAGING, CHUNK_TABLE)
+# The graph tables of each index, named by its first graph table.
+GRAPH_TABLES_OF = {table: index_graphs(table) for table in STAGING_OF}
+# The tables that hold vector copies of a document's chunks, one read each group, in the
+# order the reads of what they store take them: a build's swap copies its staging rows
+# into a graph table and then drops its own, so rows a swap moves between the two reads
+# are where the second finds them. One read takes every graph table: a namespace's rows
+# are in one of them.
+CHUNK_COPIES = ((CHUNK_STAGING,), GRAPH_TABLES_OF[CHUNK_TABLE])
 
 
-# Every namespace of the org that holds a row of the user.
+# Every namespace of the org that holds a row of the user in a document graph table.
 USER_NAMESPACES = (
-    f"SELECT DISTINCT namespace FROM loom.chunk_vectors WHERE {ORG_UID} ORDER BY namespace"
+    "SELECT DISTINCT namespace FROM ("
+    + " UNION ALL ".join(
+        f"SELECT namespace FROM {t} WHERE {ORG_UID}" for t in GRAPH_TABLES_OF[CHUNK_TABLE]
+    )
+    + ") ORDER BY namespace"
 )
 STAGING_USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.chunk_vectors_staging WHERE {ORG_UID} ORDER BY namespace"
@@ -67,10 +76,11 @@ STAGING_USER_NAMESPACES = (
 # A summary or a shared copy built from the user's memories is a search document of
 # another identity in the namespace of those memories, so the namespaces of the user's
 # memory rows are dropped too.
-_OF_USER_MEMORIES = (
+_USER_MEMORIES = (
     "WHERE org = {org:String} AND (user_id = {uid:String} OR namespace IN "
-    f"(SELECT namespace FROM loom.memory WHERE {ORG_UID})) ORDER BY namespace"
+    f"(SELECT namespace FROM loom.memory WHERE {ORG_UID}))"
 )
+_OF_USER_MEMORIES = f"{_USER_MEMORIES} ORDER BY namespace"
 MEMORY_USER_NAMESPACES = f"SELECT DISTINCT namespace FROM loom.memory_vectors {_OF_USER_MEMORIES}"
 MEMORY_STAGING_USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.memory_vectors_staging {_OF_USER_MEMORIES}"
@@ -83,6 +93,13 @@ MEMORY_CHUNK_USER_NAMESPACES = (
 )
 MEMORY_CHUNK_STAGING_USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.memory_chunk_vectors_staging {_OF_USER_MEMORIES}"
+)
+# The coded copies of memory's `ivf` scopes hold the same rows as the memory and chunk
+# indexes, so the same namespaces: both copies' in one read.
+MEMORY_COPY_USER_NAMESPACES = (
+    f"SELECT namespace FROM (SELECT DISTINCT namespace FROM loom.memory_ivf {_USER_MEMORIES} "
+    f"UNION DISTINCT SELECT DISTINCT namespace FROM loom.memory_chunk_ivf {_USER_MEMORIES}) "
+    "ORDER BY namespace"
 )
 # The classes whose rows carry a user. An index row of a turn names the user its turn
 # named when it was copied: a turn written unowned and saved by the user later names
@@ -117,6 +134,18 @@ STAGING_SESSION_TURNS = (
 # Each spelled out, so the mutation inventory test sees it.
 DROP_PARTITION = (
     "ALTER TABLE loom.chunk_vectors DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+DROP_PARTITION_2 = (
+    "ALTER TABLE loom.chunk_vectors_2 DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+DROP_PARTITION_3 = (
+    "ALTER TABLE loom.chunk_vectors_3 DROP PARTITION ID {partition_id:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
+DROP_PARTITION_4 = (
+    "ALTER TABLE loom.chunk_vectors_4 DROP PARTITION ID {partition_id:String} "
     "SETTINGS max_partition_size_to_drop = 0"
 )
 MEMORY_DROP_PARTITION = (
@@ -179,10 +208,15 @@ OTHER_STAGING_DROP_PARTITION = (
     "ALTER TABLE loom.other_hnsw_staging DROP PARTITION ID {partition_id:String} "
     "SETTINGS max_partition_size_to_drop = 0"
 )
-# Each table's drop, and its read of the namespaces that hold a row of a user where its
-# rows carry one.
+# Each table's drop, keyed by the table its statement names
+# (tests/unit/test_erasure_chunk_vectors.py holds one for every graph table), and the read
+# of the namespaces that hold a row of a user of each index's graph tables, named by the
+# first, and of each staging table, where its rows carry one.
 _DROPS = {
     CHUNK_TABLE: DROP_PARTITION,
+    "loom.chunk_vectors_2": DROP_PARTITION_2,
+    "loom.chunk_vectors_3": DROP_PARTITION_3,
+    "loom.chunk_vectors_4": DROP_PARTITION_4,
     MEMORY_TABLE: MEMORY_DROP_PARTITION,
     CHUNK_STAGING: STAGING_DROP_PARTITION,
     MEMORY_STAGING: MEMORY_STAGING_DROP_PARTITION,
@@ -251,14 +285,39 @@ async def drop_partitions_by_namespace(
     *,
     table: str = CHUNK_TABLE,
     keep: Collection[str] = (),
+    scope: str = "",
     ch: _CHClient | None = None,
 ) -> int:
-    """Every partition of `table` of the namespace, or of each namespace of a list, but
-    those whose id `keep` names."""
+    """Every partition of `table`, one graph table or staging table, of the namespace, or
+    of each namespace of a list, but those whose id `keep` names; with `scope`, those of
+    that scope of the one namespace alone, in a table partitioned by scope (`MEMORY_TABLE`
+    and its staging table)."""
+    if scope:
+        if not isinstance(namespace, str):
+            raise ValueError("a scope's partitions are those of one namespace")
+        where = f"{ORG_NS} AND scope = {{scope:String}}"
+        return await _drop_partitions(
+            table, where, {"org": org, "ns": namespace, "scope": scope}, ch, keep
+        )
     if isinstance(namespace, str):
         return await _drop_partitions(table, ORG_NS, {"org": org, "ns": namespace}, ch, keep)
     names = {"org": org, "ns": [str(ns) for ns in namespace]}
     return await _drop_partitions(table, ns_list_predicate(ORG_NS), names, ch, keep)
+
+
+async def drop_graph_partitions(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    table: str = CHUNK_TABLE,
+    ch: _CHClient | None = None,
+) -> int:
+    """Every partition of the namespace, or of each namespace of a list, in each graph
+    table of the index whose first graph table is `table`."""
+    dropped = 0
+    for graph in GRAPH_TABLES_OF[table]:
+        dropped += await drop_partitions_by_namespace(org, namespace, table=graph, ch=ch)
+    return dropped
 
 
 async def drop_index_by_namespace(
@@ -268,10 +327,11 @@ async def drop_index_by_namespace(
     table: str = CHUNK_TABLE,
     ch: _CHClient | None = None,
 ) -> int:
-    """Every partition of the namespace, or of each namespace of a list, in the index
-    table `table` and its staging table, the staging table first."""
+    """Every partition of the namespace, or of each namespace of a list, in the staging
+    table and then in each graph table of the index whose first graph table is
+    `table`."""
     staged = await drop_partitions_by_namespace(org, namespace, table=STAGING_OF[table], ch=ch)
-    return staged + await drop_partitions_by_namespace(org, namespace, table=table, ch=ch)
+    return staged + await drop_graph_partitions(org, namespace, table=table, ch=ch)
 
 
 async def holds_session_turns(
@@ -288,15 +348,30 @@ async def holds_session_turns(
     return False
 
 
+async def memory_copy_namespaces_of_user(
+    org: str, user_id: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """Every namespace of the org whose memory copies hold a row of the user, or that
+    holds a memory row of the user (`_USER_MEMORIES`): the namespaces whose copies a
+    user erasure deletes, so a decision read."""
+    rows = await (ch or _default_client()).query_all(
+        MEMORY_COPY_USER_NAMESPACES,
+        params={"org": org, "uid": user_id},
+        settings=decision_settings(),
+    )
+    return [str(row["namespace"]) for row in rows]
+
+
 async def namespaces_of_user(
     org: str, user_id: str, *, table: str = CHUNK_TABLE, ch: _CHClient | None = None
 ) -> list[str]:
-    """Every namespace of the org whose index in `table`, or its staging table, holds a
-    row of the user: the namespaces a user erasure drops, so a decision read. The other
-    rows of their partitions leave too: they are copies of rows the source table still
-    holds. The staging table is read first: a build's rows move from it into the index
-    table (the swap copies them, then the build drops its own), so a swap and a drop that
-    land between the two reads leave the rows where the second read finds them."""
+    """Every namespace of the org whose index in a graph table of the index whose first
+    graph table is `table`, or in its staging table, holds a row of the user: the
+    namespaces a user erasure drops, so a decision read. The other rows of their
+    partitions leave too: they are copies of rows the source table still holds. The
+    staging table is read first: a build's rows move from it into a graph table (the swap
+    copies them, then the build drops its own), so a swap and a drop that land between
+    the two reads leave the rows where the second read finds them."""
     client = ch or _default_client()
     found: set[str] = set()
     for of in (STAGING_OF[table], table):

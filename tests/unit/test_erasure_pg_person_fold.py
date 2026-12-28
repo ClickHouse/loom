@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import re
+import sys
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -17,8 +20,9 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.ascii_case import ascii_lower
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS
-from server.erasure.store import memory_names, pg_spellings, steps_pg
+from server.erasure.store import memory_names, pg_spellings, predicates, steps_pg
 from server.erasure.store.predicates import names_user, resolver_pattern
 from tests.unit._pg_counts import counting
 from tests.unit.clickhouse_local import CLICKHOUSE, run
@@ -143,6 +147,44 @@ def test_a_value_that_lowers_to_a_spelling_adds_its_fold_under_c() -> None:
 def test_a_capital_ascii_letter_beyond_ascii_is_matched_too() -> None:
     """The Kelvin sign lowers to an ASCII k, which the fold under "C" leaves as it is."""
     assert pg_spellings.widened(["kim@x.io"], ["Kim@x.io"]) == ["kim@x.io", "Kim@x.io"]
+
+
+def _like(text: str, pattern: str) -> bool:
+    """Whether `text` is LIKE `pattern`, as Postgres reads it: `_` is one character, `%` any
+    run, and a backslash makes the next character itself."""
+    parts, chars = [], iter(pattern)
+    for c in chars:
+        if c == "\\":
+            parts.append(re.escape(next(chars)))
+        else:
+            parts.append({"_": ".", "%": ".*"}.get(c, re.escape(c)))
+    return re.fullmatch("".join(parts), text, re.DOTALL) is not None
+
+
+def _folds_into(text: str) -> bool:
+    """Whether `text` folded under "C" (`ascii_lower`) matches the pattern of the spelling
+    `str.lower()` lowers it to, or is that spelling when it has none."""
+    spelling, fold = text.lower(), ascii_lower(text)
+    pattern = pg_spellings.like_pattern(spelling)
+    return fold == spelling if pattern is None else _like(fold, pattern)
+
+
+def test_a_pattern_keeps_every_text_that_lowers_to_its_spelling() -> None:
+    """Each text that `str.lower()` lowers to a spelling, folded under "C", matches the
+    spelling's pattern, or is the spelling itself when it has none: checked for every
+    character with a lower case of its own, the Kelvin sign (lower case `k`) and the dotted
+    capital I (two characters in lower case) among them. A character LIKE reads as a
+    wildcard stands only for itself."""
+    for c in map(chr, range(sys.maxunicode + 1)):
+        if c.lower() != c:
+            assert _folds_into(f"a{c}b"), hex(ord(c))
+    kelvin = "\u212aemal.\u0130nce@x.io"
+    assert kelvin.lower() == "kemal.i\u0307nce@x.io" and len(kelvin) < len(kelvin.lower())
+    assert _folds_into(kelvin)
+    assert pg_spellings.like_pattern("王伟_1%\\@é.io") == "王伟\\_1\\%\\\\@_.io"
+    assert not _like("王伟x1y\\@é.io", "王伟\\_1\\%\\\\@_.io")
+    # No character of it is one another lowers to: each text lowering to it folds to it.
+    assert pg_spellings.like_pattern("王伟_1%\\@x.io") is None
 
 
 class _WideConn:
@@ -370,3 +412,166 @@ def test_the_held_heads_a_delivery_owes_bind_the_spellings_widened_by_the_docume
     ]
     assert wide_args == ("o", ["n"])
     assert "= ANY($6::text[])" in heads and args[5] == BOUND
+
+
+# ---- a marker naming the user -----------------------------------------------------------
+
+# Each spelling, lower-cased as `folded_spellings` gives it, with names that fold to it
+# letter by letter as RE2 folds them under `(?i)` and names that do not: a capital beyond
+# ASCII, a sharp s, a dotless ı whose capital is not I, a final sigma, a `k` and an `s` that
+# fold with the Kelvin sign and the long s, and the simple folds of ΐ and ﬆ, which Python's
+# str methods do not show.
+_MARKER_CASES = {
+    "josé@x.io": (["JOSÉ@x.io", "josé@X.IO", "JoSé@x.io"], ["josè@x.io", "JOSE@x.io"]),
+    "straße@x.io": (["STRAẞE@x.io", "Straße@x.io"], ["STRASSE@x.io", "strasse@x.io"]),
+    "yılmaz@x.io": (["YıLMAZ@x.io", "yılmaz@X.IO"], ["YILMAZ@x.io", "yilmaz@x.io", "yİlmaz@x.io"]),
+    "οδος@x.io": (["ΟΔΟΣ@x.io", "οδοσ@x.io", "Οδος@x.io"], ["οδοc@x.io"]),
+    "kosé@x.io": (["KOSÉ@x.io", "\u212aO\u017fÉ@x.io"], ["kose@x.io"]),
+    "\u0390da@x.io": (["\u1fd3DA@x.io", "\u0390da@X.IO"], ["\u03cada@x.io", "ida@x.io"]),
+    "ma\ufb06@x.io": (["MA\ufb05@x.io", "ma\ufb06@X.IO"], ["mast@x.io", "MAST@x.io"]),
+}
+
+
+def test_a_marker_pattern_brackets_each_letter_beyond_ascii_by_its_case_class() -> None:
+    """Each letter beyond ASCII is the bracket of every character that folds as it does,
+    and so are the `k` and the `s` of such a spelling; a letter with no other case stays as
+    it is, and a spelling of ASCII alone gives the pattern it always gave, so
+    ClickHouse-only binds the same and Postgres leaves a Kelvin sign in its marker."""
+    assert predicates._any_case("josé@x.io") == "jo[Ss\u017f][Éé]\\@x\\.io"
+    assert predicates._any_case("straße") == "[Ss\u017f]tra[ßẞ]e"
+    assert predicates._any_case("yılmaz") == "yılmaz"
+    assert predicates._any_case("οδος") == "[Οο][Δδ][Οο][Σςσ]"
+    assert predicates._any_case("kosé") == "[Kk\u212a]o[Ss\u017f][Éé]"
+    assert predicates._any_case("\u1fd3") == predicates._any_case("\u0390") == "[\u0390\u1fd3]"
+    assert predicates._any_case("\u03b0") == "[\u03b0\u1fe3]"
+    assert predicates._any_case("\ufb05") == "[\ufb05\ufb06]"
+    assert resolver_pattern(["bo@x.io", "bo"]) == (
+        "(?is)(resolve:.*?(?:[^a]|[^s]a|[^:]sa):(?:human:(?:user:)?|process:)?)"
+        "(?:bo|bo\\@x\\.io)( \\| |\\nmoved:|$)"
+    )
+    # RE2 finds this marker for `kim@x.io`; Postgres under "C" does not.
+    kelvin = "resolve:keep:human:\u212aim@x.io"
+    assert not re.search(resolver_pattern(["kim@x.io"]), kelvin, re.ASCII)
+
+
+@pytest.mark.parametrize("spelling", list(_MARKER_CASES))
+def test_postgres_under_c_finds_a_marker_as_its_letters_fold(spelling: str) -> None:
+    """Fails when a marker's pattern leaves a letter beyond ASCII to `(?i)`: Postgres under
+    "C" folds ASCII letters alone (as Python's `re.ASCII` does), so `JOSÉ` is left for
+    `josé`, which ClickHouse-only's RE2 rewrites. The pattern finds each name that folds to
+    the spelling letter by letter, and no other."""
+    pattern = re.compile(resolver_pattern([spelling]), re.ASCII)
+    folding, other = _MARKER_CASES[spelling]
+    for name in folding:
+        trace = f"resolve:keep:human:{name}"
+        assert pattern.sub(predicates.RESOLVER_ERASED, trace) == "resolve:keep:human:<erased>"
+    assert not any(pattern.search(f"resolve:keep:human:{name}") for name in other)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_clickhouse_only_reads_a_bracketed_marker_as_it_read_the_spelling() -> None:
+    """ClickHouse-only's RE2 finds with the bracketed pattern exactly the markers it found
+    with the spelling as it is, so its statements keep their behaviour (run on
+    clickhouse-local)."""
+    # The pattern a spelling gave before: as it is, its punctuation escaped.
+    as_is = "|".join(predicates._PUNCTUATION.sub(r"\\\1", s) for s in sorted(_MARKER_CASES))
+    rows = run(
+        [],
+        "SELECT t, match(t, {new:String}) AS new, match(t, {old:String}) AS old "
+        "FROM (SELECT arrayJoin({traces:Array(String)}) AS t)",
+        {
+            "traces": [
+                f"resolve:keep:human:{name}"
+                for spelling, (folding, other) in _MARKER_CASES.items()
+                for name in [*folding, *other]
+            ],
+            "new": resolver_pattern(list(_MARKER_CASES)),
+            "old": resolver_pattern(["zz"]).replace("(?:zz)", f"(?:{as_is})"),
+        },
+    )
+    assert [(r["t"], r["new"]) for r in rows] == [(r["t"], r["old"]) for r in rows]
+    folding = {f"resolve:keep:human:{n}" for f, _ in _MARKER_CASES.values() for n in f}
+    assert {r["t"] for r in rows if r["new"]} == folding
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_each_case_class_holds_every_character_re2_folds_with_it() -> None:
+    """Fails when a bracket and RE2's `(?i)` match different characters (ΐ, ΰ and ﬅ fold by
+    `S` entries of CaseFolding.txt alone): Postgres under "C" then leaves a marker
+    ClickHouse-only rewrites, or takes one it leaves. For each character with another case,
+    RE2 matches exactly the characters of its bracket, or, with no bracket, the character
+    and its ASCII cases (run on clickhouse-local)."""
+    points = map(chr, range(sys.maxunicode + 1))
+    cased = [c for c in points if len({c, c.lower(), c.upper(), c.casefold()}) > 1]
+    rows = run(
+        [],
+        "SELECT c, arrayStringConcat(arrayFilter(d -> match(d, concat('(?i)^', c, '$')), "
+        "{cased:Array(String)})) AS orbit FROM (SELECT arrayJoin({cased:Array(String)}) AS c)",
+        {"cased": cased},
+    )
+    classes = predicates._case_classes()
+
+    def bracketed(c: str) -> str:
+        if c in classes:
+            return classes[c][1:-1]
+        return "".join(sorted({c, c.lower(), c.upper()})) if c.isascii() else c
+
+    assert {r["c"]: r["orbit"] for r in rows} == {c: bracketed(c) for c in cased}
+
+
+# ---- a label set naming the user --------------------------------------------------------
+
+
+def test_a_users_label_sets_are_deleted_by_the_names_widened_by_their_persons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the delete of a user's label sets binds their spellings alone: the person
+    of an entry `user:JOSÉ@x.io` folds to `josÉ@x.io` under "C", whatever the database's
+    locale (the column's collation is "C"), so it is left for `josé@x.io`, which
+    ClickHouse-only's lowerUTF8 deletes. The persons beyond ASCII are read first, on a
+    connection of their own, and each name widened by them is deleted. The publication
+    requests naming those names go next, one column at a time, so the holders' index serves
+    the first; only the last marks the step."""
+    conn = _WideConn(["josÉ@x.io", "josÈ@x.io"])
+    paged: list[Any] = []
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[_WideConn]:
+        yield conn
+
+    async def pages(
+        org: str, delete: str, pred: str, values: Any, user_id: Any, *, marks: bool = True
+    ) -> int:
+        paged.append((pred, values, user_id, marks))
+        return 2
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(steps_pg, "_erase_in_pages", pages)
+    assert asyncio.run(steps_pg.delete_pg_label_sets_by_user("o", "U", [SPELLING])) == 6
+    [(sql, args)] = conn.sent
+    assert sql == steps_pg._LABEL_SET_WIDE and args == ("o",)
+    names = ["josÉ@x.io", SPELLING, "u"]
+    assert paged == [
+        (steps_pg._LABEL_SET_OF_USER, names, "U", False),
+        (steps_pg._REQUEST_HOLDING, names, "U", False),
+        (steps_pg._REQUEST_ASKED_BY, names, "U", True),
+    ]
+
+
+def test_a_users_label_sets_are_counted_by_the_same_widened_names() -> None:
+    """The census counts the label sets and the publication requests the delete deletes, by
+    the same names."""
+    conn = _WideConn(["josÉ@x.io"])
+    asked: list[tuple[Any, ...]] = []
+
+    async def fetchval(sql: str, *args: Any) -> int:
+        asked.append((sql, *args))
+        return 1
+
+    conn.fetchval = fetchval  # type: ignore[attr-defined]
+    counted = asyncio.run(steps_pg._scope_label_state(conn, "o", "user_id", "u", [SPELLING]))
+    assert counted == {"pg:loom.label_sets": 1, "pg:loom.publication_requests": 1}
+    names = ["josÉ@x.io", SPELLING, "u"]
+    [(sets, _, set_names), (requests, _, request_names)] = asked
+    assert steps_pg._LABEL_SET_OF_SPELLINGS in sets and set_names == names
+    assert steps_pg._REQUEST_OF_NAMES in requests and request_names == names

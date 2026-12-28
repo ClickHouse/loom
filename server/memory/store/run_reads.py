@@ -104,6 +104,13 @@ WHERE org = {{org:String}} AND run_key IN {{keys:Array(String)}}
   AND kind IN ('{INCOMPLETE}', '{ITEM_INCOMPLETE}') AND expires_at > now() AND {_IN_WINDOW}
 LIMIT {{limit:UInt32}}
 """
+# The newest item incomplete marker of one writer identity key within its window.
+_ITEM_LOST_AT_SQL: Final = f"""
+SELECT maxOrNull(first_read_at) AS at
+FROM {TABLE}
+WHERE org = {{org:String}} AND run_key = {{key:String}} AND kind = '{ITEM_INCOMPLETE}'
+  AND expires_at > now() AND first_read_at >= {{since:DateTime64(3)}}
+"""
 _PARENTS_SQL: Final = f"""
 SELECT namespace AS parent, min(first_read_at) AS first_at
 FROM {TABLE}
@@ -193,6 +200,16 @@ async def incomplete_of(
     params = {"org": org, "keys": list(keys), "limit": limit, "since": since}
     rows = await _read(_INCOMPLETE_SQL, params, sequential=False)
     return {(str(r["run_key"]), str(r["kind"])) for r in rows}
+
+
+async def item_lost_at(org: str, key: str, since: datetime) -> datetime | None:
+    """When `key`, a writer identity key, last marked lost item reads from `since` on: the
+    newest such marker's time, None for none. Read without sequential consistency, as
+    `incomplete_of` reads the markers."""
+    params = {"org": org, "key": key, "since": since}
+    rows = await _read(_ITEM_LOST_AT_SQL, params, sequential=False)
+    at = rows[0].get("at") if rows else None
+    return at if isinstance(at, datetime) else None
 
 
 async def parents_of(org: str, keys: Sequence[str], limit: int) -> list[str]:

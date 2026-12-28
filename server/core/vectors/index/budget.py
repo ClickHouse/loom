@@ -14,23 +14,33 @@ index's pass weighs its builds against the other index's graphs as it read them 
 it began (`Room`), so the two indexes' passes, which run apart, can together pass the
 budget by the graphs one calls ready while the other runs.
 
-The builds in flight are counted over the deployment's `build` rows: a `building` row
-of an index that has never been ready holds a slot, and so does an `ivf` build that is
-`clustering` or `verifying`. Past `vector_index_builds_in_flight`,
-or `vector_index_builds_in_flight_per_org` for its org, a build with no partitions to
-drop waits `queued`. The bound is kept per pass: each index's worker counts the rows it
-read when its pass began, so the passes of the two indexes, which run apart, can each
-take the last slot. A build begun again from partitions that hold copies (of a ready,
-held or failed index) takes no slot, so it can pass the bound too: its drop answers a
-purge or an erasure. `admit` weighs one build against the budget, its org's share and
-the builds in flight at once, for a caller that begins a build itself; the set op asks
-`refusal` alone, since a build that waits for a slot is no refusal. `refusal` receives
-three sums of the ready graphs' figures a spec, never a row of each namespace.
+The builds in flight are counted over the deployment's `build` rows: a `building` row of
+an index that has never been ready holds a slot, and so does an `ivf` build that is
+`clustering` or `verifying`, and the clusters build of a namespace whose graph is asked
+for (`IndexState.asks_graph`: set to `hnsw`, or the class default's) in those states on
+its `clusters` row (`clusters_in_flight`). Past
+`vector_index_builds_in_flight`, or `vector_index_builds_in_flight_per_org` for its org,
+a build with no partitions to drop waits `queued`. The bound is kept per pass: each
+index's worker counts the rows it read when its pass began, so the passes of the two
+indexes, which run apart, can each take the last slot. A build begun again from
+partitions that hold copies (of a ready, held or failed index) takes no slot, so it can
+pass the bound too: its drop answers a purge or an erasure. `admit` weighs one build
+against the budget, its org's share and the builds in flight at once, for a caller that
+begins a build itself; the set op asks `refusal` alone, since a build that waits for a
+slot is no refusal. `refusal` receives three sums of the ready graphs' figures a spec,
+never a row of each namespace.
 
-The part counts (`part_room`) answer whether more active parts fit one index or coded
-copy table within `vector_index_part_budget` and, on a managed service, the whole
-service. A clustered copy's band, the 8 partitions of its own, is allocated by them
-(`allocate_band`).
+The part counts answer whether more active parts fit one index or coded copy table
+within its part budget (`part_room`), how many parts one org's partitions hold in a
+graph table (`org_parts`), and which graph table a new build is placed in
+(`server/core/vectors/index/placement.py`). A table's part budget is
+`vector_index_part_budget`, or half the `max_parts_in_total` ClickHouse holds the table
+to where that is less (`part_budget`): ClickHouse counts that limit per table, and the
+other half is room for the parts the inserts of the namespaces placed in the table make
+before merges join them. A clustered copy's band, the 8 partitions of its own, is
+allocated by them (`allocate_band`). A table the build counts at 80% of its part budget
+or more is logged once a process (`note_parts`). No insert reads them: a write is never
+refused for the part budget.
 
 Fail closed: a budget or a part count that cannot be read raises, and the caller builds
 nothing.
@@ -52,7 +62,6 @@ from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import vector_index_ddl
-from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import CLASS_TABLES, VectorClass
@@ -78,10 +87,14 @@ DEFAULT_CACHE_SHARE: Final = 0.8
 # not this graph's: the model is kept and the disagreement counted.
 # not a setting: it guards a measurement, not a policy
 OBSERVE_BAND: Final = (0.8, 1.25)
-# A managed service bounds the active parts of every table together at this many times
-# vector_index_part_budget's default.
-# not a setting: the service's own guardrail
-MANAGED_TABLES: Final = 4
+# The share of a table's max_parts_in_total its part budget may take at most. The rest is
+# room for the parts the inserts of the namespaces placed in the table make before merges
+# join them, which no placement counts, so no insert meets TOO_MANY_PARTS.
+# not a setting: it keeps the promise that no insert is refused for the part budget
+MAX_PARTS_SHARE: Final = 0.5
+# The seconds a process keeps a table's max_parts_in_total before it reads it again.
+# not a setting: only an ALTER changes it, and a pass this much later reads the change
+MAX_PARTS_SECONDS: Final = 300.0
 
 BUDGET_UNREADABLE: Final = (
     "The vector index memory budget could not be read: ClickHouse reports no vector index "
@@ -90,6 +103,10 @@ BUDGET_UNREADABLE: Final = (
 WORK_UNREAD: Final = (
     "The orgs that take work could not be read, so the builds in flight are unknown. No "
     "build is admitted until they are read."
+)
+MAX_PARTS_UNREAD: Final = (
+    "The part limit of a vector index table could not be read: ClickHouse names no such "
+    "table. Nothing is placed in it until the limit is read."
 )
 
 INDEX_CACHE = (
@@ -113,16 +130,51 @@ PARTS = (
     "SELECT count() AS parts FROM system.parts "
     "WHERE database = currentDatabase() AND table = {table:String} AND active"
 )
-SERVICE_PARTS = "SELECT count() AS parts FROM system.parts WHERE active"
+# The max_parts_in_total ClickHouse holds a table to: the table's own, as its `SETTINGS`
+# clause names it (`own`, '' for none), else the server's MergeTree default; 0 is none.
+MAX_PARTS = (
+    "SELECT extract(engine_full, ' max_parts_in_total = ([0-9]+)') AS own, "
+    "(SELECT toUInt64OrZero(value) FROM system.merge_tree_settings "
+    "WHERE name = 'max_parts_in_total') AS server "
+    "FROM system.tables WHERE database = currentDatabase() AND name = {table:String}"
+)
 # The banded partitions of a coded copy table that hold an active part.
 BANDED_PARTITIONS = (
     "SELECT DISTINCT toUInt32OrZero(partition_id) AS partition FROM system.parts "
     "WHERE database = currentDatabase() AND table = {table:String} AND active "
     "AND toUInt32OrZero(partition_id) >= {first:UInt32}"
 )
+# The active parts of a graph table that hold an org's partitions, matched on the parts'
+# own rows: a partition is one (org, namespace, model) and its `partition` text is the
+# tuple's, so the org's begin with the text of the tuple (org, '') less its closing `'')`,
+# `('acme',`, the org quoted as ClickHouse quotes the key. No row of the graph table is
+# read, where a filter on its `org` column reads every granule of the org's partitions.
+ORG_PARTS = (
+    "WITH toString(tuple({org:String}, '')) AS org_head "
+    "SELECT count() AS parts FROM system.parts WHERE database = currentDatabase() "
+    "AND table = {table:String} AND active "
+    "AND startsWith(partition, substring(org_head, 1, length(org_head) - 3))"
+)
+# The share of vector_index_part_budget at which a graph table is logged as near it.
+# not a setting: the alert on the parts gauge uses the same share
+PARTS_NEAR_SHARE: Final = 0.8
+# The planning time, in milliseconds, of a one-namespace graph read of a table that holds
+# vector_index_part_budget's default in active parts, as ClickHouse counts it
+# (`QueryPlanOptimizeMicroseconds`): what the default rests on, and the bound
+# tests/integration/test_vector_index_part_budget.py holds a read to.
+# not a setting: a measured figure, which no deployment tunes
+PLANNING_MS_ESTIMATE: Final = 15
+# The seconds a replica takes to load a graph table that holds vector_index_part_budget's
+# default in active parts, each with its graph, as it loads every table after a restart:
+# what the default rests on, and the bound the same test holds an `ATTACH` of such a
+# table to. A restarted replica's graphs read as cold until a build pass warms them, so
+# their namespaces read their fallback meanwhile (`server/core/vectors/index/warm.py`).
+# not a setting: a measured figure, which no deployment tunes
+LOAD_SECONDS_ESTIMATE: Final = 10
 
-# A graph's place in the budget: (index table, org, namespace).
-GraphKey = tuple[str, str, str]
+# A graph's place in the budget: (index table, org, namespace, scope), the scope '' of
+# a namespace's build (`IndexState.scope`).
+GraphKey = tuple[str, str, str, str]
 
 
 def graph_model_bytes(part_rows: Iterable[int], dim: int) -> int:
@@ -195,7 +247,9 @@ def ready_graphs(spec: IndexSpec, states: Iterable[IndexState]) -> dict[GraphKey
     and beside the graph a build keeps serving that build's own graphs once the budget
     admitted them, since both are loaded until the swap."""
     return {
-        (spec.index_table, s.org, s.namespace): s.room_bytes() for s in states if loads_graph(s)
+        (spec.index_table, s.org, s.namespace, s.scope): s.room_bytes()
+        for s in states
+        if loads_graph(s)
     }
 
 
@@ -257,13 +311,22 @@ class Flights:
 def in_flight(state: IndexState) -> bool:
     """Whether the build holds a slot: it is building a graph that has never been
     ready, or training, filling or checking the clusters of an `ivf` copy. A ready
-    index catching up holds none: it serves while it catches up, and so does the check
-    of a move to a scan or to clusters (`IndexState.move`), which takes one pass."""
+    index catching up holds none: it serves while it catches up. Nor does the check of
+    a move to a scan or to clusters (`IndexState.move`), a `verifying` move to `ivf`
+    included: it runs in what is left of each pass's budget, over as many passes as it
+    takes."""
     if state.move() is not None:
         return False
     if state.method == vi.IVF:
-        return state.build in (vi.CLUSTERING, vi.VERIFYING)
+        return clusters_in_flight(state.build)
     return state.asks_graph() and state.build == vi.BUILDING and vi.READY_AT not in state.ages_ms
+
+
+def clusters_in_flight(value: str) -> bool:
+    """Whether a clusters build holds a slot, by the `value` of the row that keeps its
+    progress (an `ivf` build's `build` row, the `clusters` row of a namespace whose
+    graph is asked for): while it trains, fills or is checked."""
+    return value in (vi.CLUSTERING, vi.VERIFYING)
 
 
 def flights(states: Iterable[IndexState]) -> Flights:
@@ -277,8 +340,8 @@ def flights(states: Iterable[IndexState]) -> Flights:
 
 @dataclass(frozen=True)
 class BuildRequest:
-    """A graph build of `rows` vectors of `dim` dimensions, for a namespace's index of
-    class `cls`."""
+    """A graph build of `rows` vectors of `dim` dimensions, for the index of class `cls`
+    of a namespace."""
 
     org: str
     namespace: str
@@ -288,15 +351,16 @@ class BuildRequest:
 
     @property
     def graph(self) -> GraphKey:
-        """The graph's place in the budget: the class's graph table."""
-        return (CLASS_TABLES[self.cls][0].graph[0], self.org, self.namespace)
+        """The graph's place in the budget: the class's graph table, of the namespace's
+        build (scope '')."""
+        return (CLASS_TABLES[self.cls][0].graph[0], self.org, self.namespace, "")
 
 
 @dataclass(frozen=True)
 class Weight:
     """What a change of one namespace's graph is weighed against: the budget in bytes,
     and the loaded bytes of the graphs a search may load, of the deployment, of the
-    namespace's org and of the namespace's own graph, which the change replaces."""
+    namespace's org and of the namespace's own graphs, which the change replaces."""
 
     limit: int
     deployment: int
@@ -319,25 +383,30 @@ async def weigh(
     own_table: str,
     *,
     specs: Sequence[IndexSpec],
+    scope: str = "",
+    rebuilt: Collection[str] = (),
     ch: _CHClient | None = None,
 ) -> Weight:
     """The budget and the graphs of every index of the deployment (`specs`, as the
-    planes hand them: core imports no plane) a change of `namespace`'s graph in
-    `own_table` is weighed against. Each spec's statement (`state.graph_bytes_held`)
-    answers a fixed-size result, three sums of the graphs a search may load, of the
-    deployment, the org and the namespace, and no namespace's row. Raises when the
-    budget cannot be read."""
+    planes hand them: core imports no plane) a change of the graph in `own_table` of
+    `namespace`, or of its `scope` where that index builds its scopes apart, is weighed
+    against. The namespace's graphs in the `rebuilt` index tables, which the change
+    builds again too, count as its own beside the scope's: the change replaces them.
+    Each spec's statement (`state.graph_bytes_held`) answers a fixed-size result, three
+    sums of the graphs a search may load, of the deployment, the org and the build unit,
+    and no namespace's row. Raises when the budget cannot be read."""
     from server.core.vectors.index import state as index_state  # it imports this module
 
     limit = await limit_bytes(ch=ch)
     deployment = mine = own = 0
     with own_write_reads():
         for spec in specs:
-            held = await index_state.graph_bytes_held(spec, org, namespace, ch=ch)
+            unit = scope if spec.index_table == own_table else ""
+            held = await index_state.graph_bytes_held(spec, org, namespace, scope=unit, ch=ch)
             deployment += held.deployment
             mine += held.org
-            if spec.index_table == own_table:
-                own = held.namespace
+            if spec.index_table == own_table or spec.index_table in rebuilt:
+                own += held.namespace
     return Weight(limit, deployment, mine, own)
 
 
@@ -352,7 +421,7 @@ async def refusal(
     need = graph_model_bytes([build.rows], build.dim)
     if not need:
         return _passed(await limit_bytes(ch=ch), 0, 0) or ""
-    own_table, org, namespace = build.graph
+    own_table, org, namespace, _ = build.graph
     weight = await weigh(org, namespace, own_table, specs=specs, ch=ch)
     return weight.passed(need) or ""
 
@@ -389,7 +458,7 @@ async def admit(
     states: list[IndexState] = []
     with own_write_reads():
         for spec in specs:
-            states += await index_state.build_states(spec, ch=ch)
+            states += await index_state.budget_states(spec, ch=ch)
     wait = flights(s for s in states if org_registry.takes_work(s.org, working)).wait(build.org)
     return Admission(wait is None, wait is not None, wait)
 
@@ -466,38 +535,85 @@ async def parts_used(table: str, *, ch: _CHClient | None = None) -> int:
     return int((row or {}).get("parts") or 0)
 
 
-async def service_parts(*, ch: _CHClient | None = None) -> int:
-    """The active parts of every table the replica answers for. Raises when unread."""
-    row = await (ch or _default_client()).query_one(SERVICE_PARTS)
+# Each table's max_parts_in_total as this process last read it, and when (monotonic).
+_MAX_PARTS: dict[str, tuple[float, int]] = {}
+
+
+async def max_parts(table: str, *, ch: _CHClient | None = None) -> int:
+    """The `max_parts_in_total` ClickHouse holds `table`, named without its database, to
+    (`MAX_PARTS`); 0 for none. Kept for `MAX_PARTS_SECONDS`. Raises when unread, and
+    when ClickHouse names no such table."""
+    now = time.monotonic()
+    kept = _MAX_PARTS.get(table)
+    if kept is not None and now - kept[0] < MAX_PARTS_SECONDS:
+        return kept[1]
+    row = await (ch or _default_client()).query_one(MAX_PARTS, {"table": table})
+    if row is None:
+        raise BackendUnavailableError(MAX_PARTS_UNREAD, operation="vector_index.part_budget")
+    own = str(row.get("own") or "")
+    limit = int(own) if own else int(row.get("server") or 0)
+    _MAX_PARTS[table] = (now, limit)
+    return limit
+
+
+async def part_budget(table: str, *, ch: _CHClient | None = None) -> int:
+    """The active parts `table`, named without its database, may take:
+    vector_index_part_budget, or `MAX_PARTS_SHARE` of the table's `max_parts_in_total`
+    where that is less. Raises when the limit cannot be read."""
+    configured = settings.vector_index_part_budget
+    limit = await max_parts(table, ch=ch)
+    return min(configured, int(MAX_PARTS_SHARE * limit)) if limit else configured
+
+
+async def table_parts(spec: IndexSpec, table: str, *, ch: _CHClient | None = None) -> int:
+    """The active parts of `table`, one of the spec's graph tables (`parts_used`).
+    Raises when unread."""
+    return await parts_used(spec.checked_table(table).removeprefix("loom."), ch=ch)
+
+
+async def table_budget(spec: IndexSpec, table: str, *, ch: _CHClient | None = None) -> int:
+    """The part budget of `table`, one of the spec's graph tables (`part_budget`).
+    Raises when unread."""
+    return await part_budget(spec.checked_table(table).removeprefix("loom."), ch=ch)
+
+
+# The graph tables the build last counted at or past `PARTS_NEAR_SHARE` of the budget: a
+# table is logged once when it crosses it, and again only after it fell back under.
+_NEAR: set[str] = set()
+
+
+def note_parts(parts: Mapping[str, int], budgets: Mapping[str, int]) -> None:
+    """Log a warning naming each graph table of `parts` (table -> active parts, as the
+    build counted them to place an index) first counted at or past `PARTS_NEAR_SHARE`
+    of its part budget (`budgets`, table -> active parts), with its parts and the budget;
+    once a process until the table falls back under."""
+    for table, n in parts.items():
+        limit = budgets[table]
+        if n < PARTS_NEAR_SHARE * limit:
+            _NEAR.discard(table)
+        elif table not in _NEAR:
+            _NEAR.add(table)
+            log.warning(
+                "vector index table %s near its part budget: %s of %s active parts",
+                table,
+                n,
+                limit,
+            )
+
+
+async def org_parts(spec: IndexSpec, table: str, org: str, *, ch: _CHClient | None = None) -> int:
+    """The active parts of `table`, one of the spec's graph tables, that hold the org's
+    partitions. Raises when unread."""
+    name = spec.checked_table(table).removeprefix("loom.")
+    row = await (ch or _default_client()).query_one(ORG_PARTS, {"table": name, "org": org})
     return int((row or {}).get("parts") or 0)
 
 
-_managed: bool | None = None
-
-
-async def managed_service(*, ch: _CHClient | None = None) -> bool:
-    """Whether the deployment runs on a managed service: its migrations ledger is a
-    Shared table. Read once for the process; raises when unread."""
-    global _managed
-    if _managed is None:
-        row = await (ch or _default_client()).query_one(LEDGER_ENGINE_SQL)
-        _managed = str((row or {}).get("engine") or "").startswith("Shared")
-    return _managed
-
-
-def service_part_budget() -> int:
-    """The active parts a managed service may hold across every table."""
-    return settings.vector_index_part_budget * MANAGED_TABLES
-
-
 async def part_room(table: str, extra: int, *, ch: _CHClient | None = None) -> str | None:
-    """None when `extra` more active parts fit `table` within vector_index_part_budget
-    and, on a managed service, the service within `service_part_budget()`; else the
-    setting they would pass, by its own name. A count that cannot be read raises: the
-    caller allocates nothing."""
-    if await parts_used(table, ch=ch) + extra > settings.vector_index_part_budget:
-        return VECTOR_PART_BUDGET_SETTING
-    if await managed_service(ch=ch) and await service_parts(ch=ch) + extra > service_part_budget():
+    """None when `extra` more active parts fit `table`, named without its database,
+    within its part budget (`part_budget`); else the setting they would pass, by its own
+    name. A count or a limit that cannot be read raises: the caller allocates nothing."""
+    if await parts_used(table, ch=ch) + extra > await part_budget(table, ch=ch):
         return VECTOR_PART_BUDGET_SETTING
     return None
 
@@ -508,8 +624,8 @@ async def allocate_band(
     """A band base for one more clustered scope of `copy_table` (named without its
     database), or (0, the setting it would pass). `held` is the band every scope of
     the table holds now. Every held band and the new one keep room for their 8
-    partitions beside the table's active parts (and, on a managed service, the
-    service's), within `vector_index_part_budget`. The band is the lowest of 64, 72,
+    partitions beside the table's active parts, within its part budget (`part_room`).
+    The band is the lowest of 64, 72,
     80, ... that no scope holds and whose partitions hold no active part, so a band an
     erased namespace left is reused once its parts are gone. A count that cannot be
     read raises: the scope is clustered no further this pass."""
@@ -588,10 +704,11 @@ def fresh_rows() -> dict[str, int]:
 
 def reset_levels() -> None:
     """Tests only."""
-    global _fresh_rows, _managed
+    global _fresh_rows
     with _LEVELS_LOCK:
         _LEVELS.clear()
         _fresh_rows = None
     with _DISAGREED_LOCK:
         _DISAGREED.clear()
-    _managed = None
+    _MAX_PARTS.clear()
+    _NEAR.clear()

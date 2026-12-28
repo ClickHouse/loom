@@ -10,7 +10,9 @@ link's node, a replacing document) is masked by that item's values, and a derive
 masked as its namespace's, a derived shadow as its target's. Masking runs before the
 answer is built, so nothing recorded from an answer holds a hidden value. A read whose
 masking cannot be decided refuses (`FieldClassesUnavailable`); the answer of a write that is
-stored reads MASKED in every text instead (`mask_written`).
+stored reads MASKED in every text instead (`mask_written`). A read that masks nothing
+refuses the same way where a class is hidden from it only in a namespace whose classes were
+read while a role they rest on could not be (`Masking.unverified`): it may read the class.
 """
 
 from __future__ import annotations
@@ -27,10 +29,16 @@ from typing import Any, Final
 from pydantic import BaseModel
 
 from server.auth import field_access
+from server.auth.fail_closed import noting_failures
 from server.core import grant_cache
 from server.core.ch import decision_reads, query_tag
 from server.core.error_summary import error_summary
-from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    LoomServerError,
+    ValidationError,
+)
 from server.core.field_classes import (
     MASKED,
     NO_MASKING,
@@ -124,7 +132,9 @@ class FieldClassesUnavailable(BackendUnavailableError):
     """503: the org's field class declarations could not be read or are more than one read
     takes, or a mirror's owner, the caller's grants or the values a read's items hold
     under a hidden field could not be read; nothing was served. (Values past one read's
-    bound mask the items' texts whole.) Resend after `retry_after_s`."""
+    bound mask the items' texts whole.) A read that masks nothing also answers it where a
+    class is hidden from the request only in a namespace whose classes were read while a
+    role could not be (`_refused`). Resend after `retry_after_s`."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -197,9 +207,11 @@ async def check_declarations(org: str, adding: Sequence[Declaration], *, replaci
 
 
 async def masking_for(org: str, storage: Iterable[str]) -> Masking:
-    """The names hidden from the caller in each storage namespace a read touches. A
-    mirror's owner or a grant that cannot be read raises `FieldClassesUnavailable`, as
-    the declarations do."""
+    """The names hidden from the caller in each storage namespace a read touches, and
+    which of those namespaces had their classes read while a role they rest on could not
+    be (`Masking.unverified`): a failed read `field_access.held` noted and answered past,
+    with the classes the grant maps list. A mirror's owner or a grant that cannot be read
+    raises `FieldClassesUnavailable`, as the declarations do."""
     classes = await org_classes(org)
     if not classes.by_namespace:
         return NO_MASKING  # the common case: one cached lookup
@@ -212,12 +224,16 @@ async def masking_for(org: str, storage: Iterable[str]) -> Masking:
         return NO_MASKING
     declaring = sorted({scope[s] for s in wanted})
     try:
-        held = await asyncio.gather(*(field_access.held(org, d) for d in declaring))
+        # Each read in a task of its own, so it reports only the failed reads it noted and
+        # leaves none in the request's context.
+        read = await asyncio.gather(
+            *(noting_failures(field_access.held(org, d)) for d in declaring)
+        )
     except Exception as e:  # an unread grant refuses the read, never unmasks
         raise FieldClassesUnavailable() from e
-    by_ns = dict(zip(declaring, held, strict=True))
-    hidden = {s: names for s, d in wanted.items() if (names := hidden_names(d, by_ns[scope[s]]))}
-    return Masking(hidden)
+    by_ns = dict(zip(declaring, read, strict=True))
+    hidden = {s: names for s, d in wanted.items() if (names := hidden_names(d, by_ns[scope[s]][0]))}
+    return Masking(hidden, frozenset(s for s in hidden if by_ns[scope[s]][1]))
 
 
 async def _declaring(org: str, storage: set[str]) -> dict[str, str]:
@@ -244,13 +260,15 @@ def _too_deep(depth: int) -> bool:
 @dataclass(slots=True)
 class ItemMasking:
     """One served item's masking: its hidden names with their classes, the terms of the
-    values it holds under them, the classes of those values, and the read's count of what
-    was replaced, by class."""
+    values it holds under them, the classes of those values, the read's count of what
+    was replaced, by class, and whether its namespace's classes were read while a role
+    they rest on could not be (`Masking.unverified`)."""
 
     hidden: Mapping[str, str]
     terms: Terms
     value_classes: frozenset[str]
     counts: Counter[str]
+    unverified: bool = False
 
     def masked(self, text: str, *, cut: Cut = Cut.NONE, counted: bool = True) -> MaskedText:
         """`text` masked, `cut` naming the sides it was cut out of a longer text on;
@@ -379,6 +397,30 @@ class _Walk:
         """The masking of the item stored at `key`, the one lookup of a walk."""
         return self._by_item.get(key, self.default)
 
+    def joined(self, keys: Iterable[Item]) -> ItemMasking | None:
+        """One masking for a model that carries the text of the items stored at `keys`:
+        the names hidden in any of them and the spellings of them all, each under the
+        class of the first of `keys` that holds it. A text is then masked in one pass, so
+        a spelling of one item inside a longer one of another never splits it, and a cell
+        under a hidden name is counted once. None when none of them hides a name."""
+        found = [m for key in dict.fromkeys(keys) if (m := self.at(key)) is not None]
+        if len(found) < 2:
+            return found[0] if found else None
+        hidden: dict[str, str] = {}
+        spellings: dict[str, str] = {}
+        for m in found:
+            for name, cls in m.hidden.items():
+                hidden.setdefault(name, cls)
+            for spelling, cls in m.terms.spellings.items():
+                spellings.setdefault(spelling, cls)
+        return ItemMasking(
+            hidden,
+            Terms(spellings, frozenset(c for m in found for c in m.terms.whole)),
+            frozenset(c for m in found for c in m.value_classes),
+            self.counts,
+            any(m.unverified for m in found),
+        )
+
 
 def _masked_cell(v: Any) -> Any:
     """What a cell under a hidden name reads: [MASKED] for a list or tuple of values, so a
@@ -445,13 +487,13 @@ async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[I
             pairs.setdefault(key, []).extend((cls, s) for s in text_terms(r.value_type, r.value))
     out = {}
     for k in hiding:
-        names = masking.names(k[0])
+        names, unverified = masking.names(k[0]), k[0] in masking.unverified
         if capped:
             every = frozenset(names.values())
-            out[k] = ItemMasking(names, Terms.every(every), every, counts)
+            out[k] = ItemMasking(names, Terms.every(every), every, counts, unverified)
         else:
-            terms = Terms.of(pairs.get(k, ()))
-            out[k] = ItemMasking(names, terms, frozenset(classes.get(k, ())), counts)
+            terms, valued = Terms.of(pairs.get(k, ())), frozenset(classes.get(k, ()))
+            out[k] = ItemMasking(names, terms, valued, counts, unverified)
     return out
 
 
@@ -782,6 +824,21 @@ def _mask_each(walk: _Walk | None, answers: Sequence[tuple[Item, BaseModel]], su
     _record(walk.counts, surface)
 
 
+async def mask_joint_answers(
+    org: str, answers: Sequence[tuple[Sequence[Item], BaseModel]], surface: str
+) -> None:
+    """`mask_answers` for answers that are each masked under several items (a link a
+    search serves on a hit: its edge names no item, and holds the attributes that one
+    of the items asserting it stored): each is masked once, under the maskings of its
+    items joined (`_Walk.joined`), in one values read."""
+    walk = await _page(org, [(key, m) for keys, m in answers for key in keys])
+    if walk is None:
+        return
+    for keys, m in answers:
+        walk.apply(m, walk.joined(keys))
+    _record(walk.counts, surface)
+
+
 async def mask_list_rows(org: str, rows: Sequence[_KnowledgeListEntry]) -> None:
     """Mask each row of a list in place, under the namespace that stores it."""
     await mask_answers(org, [(_row_at(r), r) for r in rows], "list")
@@ -907,44 +964,66 @@ _GRANT_STEP: Final = (
 )
 
 
+def _refused(unverified: bool, message: str, **extra: Any) -> LoomServerError:
+    """What a read that masks nothing answers where a class is hidden: 403
+    `field_class_not_granted` in `message`'s words, or `FieldClassesUnavailable` where
+    a role the class rests on could not be read (`Masking.unverified`): the request
+    may read the class, so the call can be sent again."""
+    if unverified:
+        return FieldClassesUnavailable()
+    return AuthInsufficientError(message, reason="field_class_not_granted", **extra)
+
+
 async def refuse_hidden(
     org: str, namespaces: Iterable[str], op: str, *, instead: str = _MASKING_READS
 ) -> None:
-    """403 `field_class_not_granted` for a read of `op` that serves the text of many items
-    of `namespaces` and masks none of it, when a field class is hidden from the request in
-    any of them; `instead` says what the caller may do. Called once the gate admitted the
-    caller to each, so it tells nothing of a namespace the caller does not read."""
+    """403 `field_class_not_granted` or, where a role the class rests on could not be
+    read, 503 `field_classes_unavailable` (`_refused`), for a read of `op` that serves the
+    text of many items of `namespaces` and masks none of it, when a field class is hidden
+    from the request in any of them; `instead` says what the caller may do. A class hidden
+    with every role read decides first. Called once the gate admitted the caller to each,
+    so it tells nothing of a namespace the caller does not read."""
     masking = await masking_for(org, namespaces)
-    hidden = sorted((ns, cls) for ns, names in masking.hidden.items() for cls in names.values())
+    hidden = sorted(
+        (ns in masking.unverified, ns, cls)
+        for ns, names in masking.hidden.items()
+        for cls in names.values()
+    )
     if hidden:
-        ns, cls = hidden[0]
-        raise AuthInsufficientError(
+        unverified, ns, cls = hidden[0]
+        raise _refused(
+            unverified,
             f"{op} does not mask field values, and namespace {quoted_name(ns)} has a field "
             f"of the class {quoted_name(cls)}, which this request does not read there; "
             f"{instead}, or {_GRANT_STEP}.",
-            reason="field_class_not_granted",
         )
 
 
 def refuse_hidden_filters(masking: Masking, filters: Iterable[FacetPredicate]) -> None:
-    """403 `field_class_not_granted` for the first field (sorted) of `filters`, the facet
-    predicates a read keeps items by, that `masking` hides in a namespace and that a
-    predicate compares values of: the items it keeps would confirm a value the caller does
-    not see. A test of whether an item holds a value is served, as a `count` of the field
-    is, and so is counting the field, as MASKED. The refusal names a field and a class the
-    caller sees in the namespace's facet rules, and a namespace it reads, so it confirms
-    no value."""
-    for field in sorted({f.field for f in filters if f.by_value}):
-        found = sorted((ns, names[field]) for ns, names in masking.hidden.items() if field in names)
-        if found:
-            ns, cls = found[0]
-            raise AuthInsufficientError(
-                f"facet field {quoted_name(field)} carries the class {quoted_name(cls)}, which "
-                f"this request does not read in namespace {quoted_name(ns)}, so it cannot be "
-                f"filtered on; drop the filter, or {_GRANT_STEP}.",
-                reason="field_class_not_granted",
-                field=field,
-            )
+    """403 `field_class_not_granted` or, where a role the class rests on could not be
+    read, 503 `field_classes_unavailable` (`_refused`), for the first field (sorted) of
+    `filters`, the facet predicates a read keeps items by, that `masking` hides in a
+    namespace and that a predicate compares values of: the items it keeps would confirm a
+    value the caller does not see. A field hidden with every role read decides first. A
+    test of whether an item holds a value is served, as a `count` of the field is, and so
+    is counting the field, as MASKED. The 403 names a field and a class the caller sees in
+    the namespace's facet rules, and a namespace it reads, so it confirms no value."""
+    compared = {f.field for f in filters if f.by_value}
+    found = sorted(
+        (ns in masking.unverified, field, ns, cls)
+        for ns, names in masking.hidden.items()
+        for field, cls in names.items()
+        if field in compared
+    )
+    if found:
+        unverified, field, ns, cls = found[0]
+        raise _refused(
+            unverified,
+            f"facet field {quoted_name(field)} carries the class {quoted_name(cls)}, which "
+            f"this request does not read in namespace {quoted_name(ns)}, so it cannot be "
+            f"filtered on; drop the filter, or {_GRANT_STEP}.",
+            field=field,
+        )
 
 
 def record_aggregate(masking: Masking, fields: Iterable[str]) -> None:
@@ -957,28 +1036,32 @@ def record_aggregate(masking: Masking, fields: Iterable[str]) -> None:
 
 
 async def refuse_classed_items(org: str, items: Iterable[Item], op: str) -> None:
-    """403 `field_class_not_granted` for a read of `op` that computes over `items`, when one
-    of them holds a value of a field class the caller does not read: a value computed
-    across items cannot be masked by the values of any one of them."""
+    """403 `field_class_not_granted` or, where a role the class rests on could not be
+    read, 503 `field_classes_unavailable` (`_refused`), for a read of `op` that computes
+    over `items`, when one of them holds a value of a field class the caller does not
+    read: a value computed across items cannot be masked by the values of any one of
+    them. A class hidden with every role read decides first."""
     found = await _items(org, items, Counter())
-    classes = sorted({c for m in found.values() for c in m.value_classes})
+    classes = sorted({(m.unverified, c) for m in found.values() for c in m.value_classes})
     if classes:
-        raise AuthInsufficientError(
-            f"{op} reads items that hold values of the field class {quoted_name(classes[0])}, "
+        unverified, cls = classes[0]
+        raise _refused(
+            unverified,
+            f"{op} reads items that hold values of the field class {quoted_name(cls)}, "
             "which this request does not read in the namespace, and cannot mask them; read "
             f"the items with knowledge.get, which masks them, or {_GRANT_STEP}.",
-            reason="field_class_not_granted",
         )
 
 
-def original_refused(item: ItemMasking) -> AuthInsufficientError:
-    """403 for an original file whose item holds a value of a class the caller does not
-    read: its bytes cannot be masked."""
-    return AuthInsufficientError(
+def original_refused(item: ItemMasking) -> LoomServerError:
+    """403 `field_class_not_granted` or, where a role the class rests on could not be
+    read, 503 `field_classes_unavailable` (`_refused`), for an original file whose item
+    holds a value of a class the caller does not read: its bytes cannot be masked."""
+    return _refused(
+        item.unverified,
         f'the original file holds values of the field class "{min(item.value_classes)}", which '
         "this request does not read in the namespace; read its text with knowledge.get, "
         f"which masks them, or {_GRANT_STEP}.",
-        reason="field_class_not_granted",
     )
 
 

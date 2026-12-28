@@ -183,7 +183,7 @@ const MISSING: SuiteDetail = {
   written_at: null,
 };
 
-const absent = () => new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" });
+const absent = () => new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" });
 
 /** A shared collection the signed-in person administers, as `collection.list` lists it. */
 const HANDBOOK: CollectionEntry = {
@@ -527,6 +527,7 @@ describe("Suites", () => {
       expect(suites).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
       const labelling = screen.getByRole("tab", { name: "Decision labelling" });
       expect(labelling).toHaveAttribute("aria-selected", "true");
+      expect(document.title).toBe("Decision labelling · Regression suites · Loom");
       expect(screen.getByRole("heading", { level: 1, name: "Regression suites" })).toBeInTheDocument();
       if (role === "viewer") {
         expect(labelling).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
@@ -561,6 +562,7 @@ describe("Suites", () => {
     page();
     await rowOf("finance");
     expect(screen.getByRole("tab", { name: "Suites" })).toHaveAttribute("aria-selected", "true");
+    expect(document.title).toBe("Suites · Regression suites · Loom");
     await waitFor(() => expect(new URLSearchParams(window.location.search).get("suites_tab")).toBeNull());
   });
 

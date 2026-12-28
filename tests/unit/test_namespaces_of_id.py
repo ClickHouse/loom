@@ -282,3 +282,88 @@ async def test_live_heads_sends_long_namespace_names_a_form_field_at_a_time() ->
     sent.clear()
     await reads.live_heads("o", [_ID], strong=False, ch=_Recording())  # type: ignore[arg-type]
     assert len(sent) == 1 and "lk_n" not in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_live_heads_keeps_the_readers_own_head_of_a_set_a_limit_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shadow set whose items' lists admit the reader and a collection limit refuses is
+    read on the reader's own rows (`LabelScope.own_only`): its head the reader wrote is
+    answered and another writer's is not, as the Postgres authority answers. Fails when
+    the statement selects no writer for that term to test, which drops the reader's own
+    head too."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.memory.store import IdHead, reads
+
+    shadow, clamped, other = "n~derived", 13, "00000000-0000-0000-0000-0000000000ee"
+    scope = LabelScope(
+        targets=("n",), org="o", own_only={shadow: frozenset({clamped})}, own_actor="sa:x"
+    )
+
+    async def loader(org: str, targets: Any) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+    class _Heads:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            rows = [
+                _head_row(shadow) | {"label_set_id": clamped, "actor": "sa:x"},
+                _head_row(shadow) | {"id": other, "label_set_id": clamped, "actor": "sa:y"},
+            ]
+            # As ClickHouse answers: a column the statement does not select is absent.
+            selected = "AS actor" in sql
+            return [r if selected else {k: v for k, v in r.items() if k != "actor"} for r in rows]
+
+    heads = await reads.live_heads("o", [_ID, other], ["n"], strong=False, ch=_Heads())  # type: ignore[arg-type]
+    assert heads == [IdHead(shadow, _ID, None, "active", False, label_set_id=clamped, actor="sa:x")]
+
+
+@pytest.mark.asyncio
+async def test_live_heads_keeps_the_requested_version_of_a_kept_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An open publication request admits its holder to one version of a kept row, named by
+    its id, label set and content hash (`LabelScope.requested`): its head is answered, and
+    the head of another row of the set or of the row under other content is not, as the
+    Postgres authority answers. Fails when the statement selects no content hash for that
+    term to test, which drops the requested head too, and so leaves its holder no
+    namespace to read the row in."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope, RequestedRow
+    from server.memory.store import IdHead, reads
+
+    shadow, kept, sha, other = "n~derived", 13, "a" * 64, "00000000-0000-0000-0000-0000000000ee"
+    scope = LabelScope(
+        targets=("n",), org="o", requested={shadow: (RequestedRow(_ID, kept, sha, "n"),)}
+    )
+
+    async def loader(org: str, targets: Any) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+    class _Heads:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            rows = [
+                # A FixedString read hands bytes padded to the column's width.
+                _head_row(shadow) | {"label_set_id": kept, "content_sha256": sha.encode()},
+                _head_row(shadow) | {"id": other, "label_set_id": kept, "content_sha256": sha},
+            ]
+            # As ClickHouse answers: a column the statement does not select is absent.
+            selected = "AS content_sha256" in sql
+            return [
+                r if selected else {k: v for k, v in r.items() if k != "content_sha256"}
+                for r in rows
+            ]
+
+    heads = await reads.live_heads("o", [_ID, other], ["n"], strong=False, ch=_Heads())  # type: ignore[arg-type]
+    assert heads == [
+        IdHead(shadow, _ID, None, "active", False, label_set_id=kept, content_sha256=sha)
+    ]
+    scope = LabelScope(
+        targets=("n",), org="o", requested={shadow: (RequestedRow(_ID, kept, "b" * 64, "n"),)}
+    )
+    assert await reads.live_heads("o", [_ID], ["n"], strong=False, ch=_Heads()) == []  # type: ignore[arg-type]

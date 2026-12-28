@@ -49,8 +49,8 @@ def test_each_view_reads_through_its_definer(view: str) -> None:
 _SCOPE_CTE = re.compile(
     r"WITH \(SELECT groupUniqArray.*?arrayJoin\(restricted_rows\) AS r\)\)\s*SELECT", re.S
 )
-# Ends with the reserved-name term: no view shows a mirror's, a code store's or a derived
-# shadow's rows, whatever the grant.
+# Ends with the reserved-name term: no view shows a mirror's, a code store's, a derived
+# shadow's or the org layer's rows, whatever the grant.
 _ADMIT = re.compile(
     r"\(\(org, namespace\) IN \(SELECT org, namespace FROM scope\).*?restricted\)"
     + re.escape(f" AND {not_reserved_sql()}"),
@@ -1111,7 +1111,7 @@ def test_a_failed_shutdown_after_the_work_is_the_dispatchers_line(
 def _store_failures() -> list[tuple[Exception, str]]:
     import asyncpg
 
-    from server.core.errors import BackendTimeoutError
+    from server.core.errors import BackendTimeoutError, OverloadedError
     from server.core.pg import PgPoolBusyError, PostgresRefusedError, PostgresUnavailableError
 
     refused = asyncpg.CheckViolationError.new(
@@ -1127,6 +1127,10 @@ def _store_failures() -> list[tuple[Exception, str]]:
         (
             BackendTimeoutError("ClickHouse write statement exceeded 60 s"),
             "✗ ClickHouse write statement exceeded 60 s",
+        ),
+        (
+            OverloadedError("ClickHouse is short of memory; retry shortly"),
+            "✗ ClickHouse is short of memory; retry shortly",
         ),
         (
             PgPoolBusyError("every pooled Postgres connection of this process is in use"),

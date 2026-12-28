@@ -1,14 +1,17 @@
-"""The fill of the migration from which a document chunk's vector is stored once, in its
-copy (`prechecks.copy_backfill_complete`). A namespace that holds chunk vectors of a model
-the copies are for, and has no `ready` copy of that model, has the copy rows its chunks
-lack copied inside ClickHouse, an access mirror's too and no derived shadow's, of the
-coded copy's width alone, under the decision settings and with lines of progress; a dry
-run copies nothing and reports, against a store from before the copy too. The runner
-calls it before the file, in a dry run too. On clickhouse-local against the real tables,
-the copy holds one row per chunk row no erasure stamped that carries a vector, a retired
-version's too, in the fresh tier, with the chunk's columns and vector, and a second run
-copies nothing more. Under the Postgres authority it reads the `ready` rows there, on a
-connection and a loop of its own, since boot runs it on its event loop's thread."""
+"""The fill before the migration past which, once every live replica runs it, a write
+stores a document chunk's vector once, in its copy, outside an access mirror and a
+derived shadow (`prechecks.copy_backfill_complete`). A namespace that holds chunk vectors
+of a model the copies are for, and has no `ready` copy of that model, has the copy rows
+its chunks lack copied inside ClickHouse, an access mirror's too and no derived shadow's,
+of the coded copy's width alone, under the decision settings and with lines of progress;
+a dry run copies nothing and reports, against a store from before the copy too. The
+runner calls it before the file, in a dry run too. On clickhouse-local against the real
+tables, the copy holds one row per chunk row no erasure stamped that carries a vector the
+copy can hold, of a model the copies are for, of each namespace but a derived shadow with
+no `ready` copy, a retired version's too, in the fresh tier, with the chunk's columns and
+vector, and a second run copies nothing more. Under the Postgres authority it reads the
+`ready` rows there, on a connection and a loop of its own, since boot runs it on its
+event loop's thread."""
 
 from __future__ import annotations
 
@@ -29,7 +32,6 @@ from server.core.paths import MIGRATIONS_DIR
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.schema import migrate, prechecks, vector_codec_ddl
 from server.core.vectors.index import pg_state
-from server.core.vectors.index.domain import COPY_NAMESPACES
 from server.knowledge.domain.vector_copy import COPY_COLUMNS, VECTORS_IN_COPY_MIGRATION
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, KeptClient, ddl
 
@@ -44,12 +46,12 @@ local = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not ins
 
 
 class _CH:
-    """The statements the fill sends: the tables present, the `ready` copy rows, the
-    models of the chunk vectors, for each model the namespaces whose live chunks hold one
-    (`COPY_NAMESPACES`, which leaves out a derived shadow), the copy's codec, the chunk
-    vectors of another width than the codec's, by namespace (`other`), and the fill's
-    walk, whose namespaces hold one chunk each, whose statement copies `written` rows.
-    Every read of the chunks and every statement of the walk sends `READS`."""
+    """The statements the fill sends: the tables present, the `ready` copy rows, by model
+    the namespaces whose live chunks hold a vector, in one read (`_MODEL_NAMESPACES`,
+    which leaves out a derived shadow), the copy's codec, the chunk vectors of another
+    width than the codec's, by namespace (`other`), and the fill's walk, whose namespaces
+    hold one chunk each, whose statement copies `written` rows. Every read of the chunks
+    and every statement of the walk sends `READS`."""
 
     def __init__(
         self,
@@ -67,7 +69,7 @@ class _CH:
         self.written = written
         self.codec = codec
         self.other = other
-        self.models_asked: list[str] = []
+        self.counted = 0
         self.sent: list[str] = []
         self.filled: list[tuple[str, str, str]] = []
         self.widths: set[int] = set()
@@ -85,9 +87,10 @@ class _CH:
             rows = list(self.ready)
         elif sql == prechecks._COPY_CODEC:
             rows = [(self.codec,)]
-        elif sql == prechecks._CHUNK_MODELS:
+        elif sql == prechecks._MODEL_NAMESPACES:
             assert settings == READS
-            rows = [(model,) for model in sorted(self.held)]
+            self.counted += 1
+            rows = [(m, o, ns, 2) for m in sorted(self.held) for o, ns in self.held[m]]
         elif sql == prechecks._OTHER_WIDTHS:
             assert settings == READS
             self.other_asked.append(params)
@@ -98,10 +101,7 @@ class _CH:
             assert (params["after"], params["after_idx"]) == ("", -1)  # one statement a scope
             rows = [(f"{params['ns']}/doc", 0, 1)]
         else:
-            assert sql == COPY_NAMESPACES, sql
-            assert settings == READS
-            self.models_asked.append(params["model"])
-            rows = [(o, ns, 2) for o, ns in self.held.get(params["model"], [])]
+            raise AssertionError(sql)
         return SimpleNamespace(result_rows=rows)
 
     def command(self, sql: str, parameters: dict[str, Any], settings: Any = None) -> Any:
@@ -169,9 +169,9 @@ def test_the_fill_writes_the_columns_a_copy_row_takes_at_its_migration() -> None
 
 
 def test_a_namespace_with_no_ready_copy_is_filled_a_mirror_too() -> None:
-    """An access mirror keeps its chunks' vectors, and every read of them is its copy's
-    from this migration on: one with no `ready` copy is filled, and one with a `ready`
-    copy is left as it is."""
+    """An access mirror keeps its chunks' vectors for its per-item read, which ranks them,
+    and this build's other reads of them take them from its copy: one with no `ready`
+    copy is filled, and one with a `ready` copy is left as it is."""
     ch = _CH({"m-2": [("acme", "docs"), ("acme", MIRROR)]}, [("acme", "docs", "m-2")])
     _fill(ch)
     assert ch.filled == [("acme", MIRROR, "m-2")]
@@ -182,7 +182,7 @@ def test_every_ready_copy_sends_no_fill() -> None:
     ready = [("acme", "docs", "m-2"), ("acme", MIRROR, "m-2")]
     ch = _CH(held, ready)
     _fill(ch)
-    assert ch.models_asked == ["m-2"] and ch.filled == []
+    assert ch.counted == 1 and ch.filled == []
 
 
 def test_the_models_are_those_the_ready_rows_name() -> None:
@@ -191,15 +191,14 @@ def test_the_models_are_those_the_ready_rows_name() -> None:
     held = {"m-1": [("acme", "old")], "m-2": [("acme", "docs")], "m-3": [("acme", "new")]}
     ch = _CH(held, [("acme", "docs", "m-2"), ("acme", "gone", "m-3")])
     _fill(ch)
-    assert ch.models_asked == ["m-2", "m-3"]
-    assert ch.filled == [("acme", "new", "m-3")]
+    assert ch.counted == 1 and ch.filled == [("acme", "new", "m-3")]
 
 
 def test_with_no_ready_copy_every_model_of_the_chunks_is_filled() -> None:
     """An upgrade from 1.4, whose builds keep no copy: every namespace of every model."""
     ch = _CH({"m-1": [("acme", "docs")], "m-2": [("beta", "notes")]}, [])
     _fill(ch)
-    assert ch.models_asked == ["m-1", "m-2"]
+    assert ch.counted == 1
     assert ch.filled == [("acme", "docs", "m-1"), ("beta", "notes", "m-2")]
 
 
@@ -223,7 +222,7 @@ def test_a_dry_run_before_the_copy_counts_every_model_of_the_chunks(
     held = {"m-1": [("acme", "docs")], "m-2": [("beta", "notes")]}
     ch = _CH(held, [], tables=("chunks",), other=(("acme", "docs", "m-1", 1536, 3),))
     _fill(ch, dry=True, new_width=WIDTH)
-    assert ch.models_asked == ["m-1", "m-2"] and ch.filled == []
+    assert ch.counted == 1 and ch.filled == []
     assert not any("JSONExtractString(detail, 'model')" in s for s in ch.sent)
     assert prechecks._COPY_CODEC not in ch.sent  # the run creates the copy at `new_width`
     out = capsys.readouterr().out
@@ -264,7 +263,7 @@ def test_a_plain_copy_takes_every_width() -> None:
 def test_a_dry_run_against_a_new_server_says_nothing(capsys: pytest.CaptureFixture[str]) -> None:
     ch = _CH({"m-2": [("acme", "docs")]}, [], tables=())
     _fill(ch, dry=True)
-    assert ch.models_asked == [] and ch.filled == [] and capsys.readouterr().out == ""
+    assert ch.counted == 0 and ch.filled == [] and capsys.readouterr().out == ""
 
 
 def test_the_fill_says_how_far_it_is_and_what_it_copied(
@@ -377,7 +376,7 @@ async def test_under_the_postgres_authority_the_ready_copies_are_postgres_rows(
     assert thread != threading.get_ident() and loop is not asyncio.get_running_loop()
     assert conn.closed == 1
     assert not any("JSONExtractString(detail, 'model')" in s for s in ch.sent)
-    assert ch.models_asked == ["m-2"] and ch.filled == [("acme", MIRROR, "m-2")]
+    assert ch.counted == 1 and ch.filled == [("acme", MIRROR, "m-2")]
 
 
 async def test_a_failed_postgres_read_refuses_the_run_and_closes_its_connection(
@@ -387,7 +386,7 @@ async def test_a_failed_postgres_read_refuses_the_run_and_closes_its_connection(
     ch = _CH({"m-2": [("acme", "docs")]}, [])
     with pytest.raises(OSError, match="connection refused"):
         _fill(ch)
-    assert conn.closed == 1 and ch.models_asked == [] and ch.filled == []
+    assert conn.closed == 1 and ch.counted == 0 and ch.filled == []
 
 
 # ---- on clickhouse-local, against the real tables ------------------------------------------
@@ -569,12 +568,13 @@ async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
     capsys: pytest.CaptureFixture[str],
     rows: int,
 ) -> None:
-    """Every chunk row no erasure stamped that carries a vector and has no copy row gets
-    one, in the fresh tier with the chunk's key, identity, labels, hidden flag, stamps and
-    vector, a retired version's too: a stub, an erased chunk, a shadow's and a namespace
-    whose copy is `ready` get none, and a key held twice gets one. The run says how many
-    it copied. A second run copies nothing more, and a walk of one or two chunk rows a
-    statement, across the address's partitions, copies the same rows."""
+    """Every chunk row no erasure stamped that carries a vector of the model the `ready`
+    rows name and has no copy row gets one, in the fresh tier with the chunk's key,
+    identity, labels, hidden flag, stamps and vector, a retired version's too: a stub, an
+    erased chunk, another model's, a shadow's and a namespace whose copy is `ready` get
+    none, and a key held twice gets one. The run says how many it copied. A second run
+    copies nothing more, and a walk of one or two chunk rows a statement, across the
+    address's partitions, copies the same rows."""
     monkeypatch.setattr(prechecks, "FILL_ROWS", rows)
     ch = await _store(tmp_path, ready=True)
     runner = cast(Any, _Counted(tmp_path))

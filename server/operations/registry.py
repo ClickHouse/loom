@@ -38,6 +38,7 @@ from server.identity.api import ops_org_admins as org_admins
 from server.identity.api import ops_org_domains as org_domains
 from server.identity.api import ops_org_identity as org_identity
 from server.identity.api import ops_org_issuers as org_issuers
+from server.identity.api import ops_org_ontology as org_ontology
 from server.identity.api import ops_org_retention as org_retention
 from server.identity.api import ops_org_scim as org_scim
 from server.identity.api import ops_org_sso as org_sso
@@ -108,6 +109,7 @@ from server.memory.api import ops_memory as memory
 from server.memory.api import ops_observe as observe
 from server.memory.api import ops_procedure as procedure
 from server.memory.api import ops_profile as profile
+from server.memory.api import ops_publish as publish
 from server.memory.api import ops_records as memory_records
 from server.memory.api import ops_session_brief as session_brief
 from server.memory.api import ops_stewardship as stewardship
@@ -125,6 +127,7 @@ from server.tracker.api import ops as tracker
 _OPERATION_MODULES = (
     memory,
     declassify,
+    publish,
     memory_brief,
     memory_records,
     knowledge,
@@ -187,6 +190,7 @@ _OPERATION_MODULES = (
     org_admin,
     org_admins,
     model_calls,
+    org_ontology,
     org_retention,
     org_identity,
     org_scim,

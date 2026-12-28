@@ -102,9 +102,10 @@ def index_rows(
     base: str, rows: Sequence[Mapping[str, Any]], targets: Mapping[str, tuple[str, int]]
 ) -> list[dict[str, Any]]:
     """The index rows of one org's base rows, for the namespaces `targets` names with the
-    model and width each takes (`state.index_targets`): a live row of that model with a
-    vector of that width and a version. A tombstone, an empty vector or a row of another
-    model or width writes none."""
+    model and width each takes (`state.IndexTargets.own`, whose one build unit of a
+    namespace is the whole of it): a live row of that model with a vector of that width
+    and a version. A tombstone, an empty vector or a row of another model or width
+    writes none."""
     spec = BASES[base]
     out: list[dict[str, Any]] = []
     for row in rows:
@@ -138,8 +139,9 @@ async def write_rows(
     found = await asyncio.gather(*(index_state.index_targets(index, org) for org in orgs))
     out: list[dict[str, Any]] = []
     for org, targets in zip(orgs, found, strict=True):
-        if targets:
-            out += index_rows(base, [r for r in rows if r["org"] == org], targets)
+        if targets is not None:
+            of_org = {ns: target for (ns, _), target in targets.own.items()}
+            out += index_rows(base, [r for r in rows if r["org"] == org], of_org)
     if not out:
         return
     client = ch or _default_client()
@@ -185,7 +187,10 @@ async def _servable_graph(
     rows of the scope; None when the scan serves."""
     index = CLASS_INDEXES[spec.cls]
     verified = await index_state.verified_states(index, org)
-    if verified is None or namespace not in verified.states:
+    # A class index builds each namespace as one unit, of scope '', whatever its reads'
+    # scopes.
+    unit = (namespace, "")
+    if verified is None or unit not in verified.states:
         return None
     if verified.refusal(namespace, model=model, width=width):
         return None
@@ -193,7 +198,7 @@ async def _servable_graph(
         return None
     if limit > settings.vector_index_candidate_ceiling:
         return None
-    state = verified.states[namespace]
+    state = verified.states[unit]
     if not warm.is_warm(state.detail, await warm.replicas()):
         return None
     return state

@@ -136,7 +136,7 @@ def fold(edges: Sequence[LineageEdge], cap: int) -> tuple[list[LineageEdge], lis
 
 def tagged(edge: LineageEdge) -> set[str]:
     """The versions `edge` names, in its record ids or on a quote; none for an edge written
-    before versions were tagged, which supports whichever version is active."""
+    with no version named and never pinned, which supports whichever version is active."""
     return {*edge.record_ids, *(q.record_id for q in edge.quotes if q.record_id)}
 
 
@@ -174,7 +174,7 @@ class EdgeRead:
     speaker: str
     speaker_keys: tuple[str, ...]
     quotes: tuple[Quote, ...]  # each with the version it supports, when tagged
-    record_ids: tuple[str, ...]  # () on an edge written before versions were tagged
+    record_ids: tuple[str, ...]  # () on an edge written with no version named and never pinned
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,8 +187,12 @@ class VersionRead:
     texts: Mapping[str, str]  # scenario, reasoning, outcome, alternatives
     people: People
     edges: tuple[EdgeRead, ...]
-    # The memory row versions that hold its text; () for a version no row stated.
+    # The memory row versions that hold its text, ascending; () for a version no row stated.
     memory_versions: tuple[int, ...]
+    # The actor of its first memory version; '' for a version no row stated.
+    changed_by: str = ""
+    # The version as its memory row states it (`stated_value`); '' for a pending proposal.
+    statement: str = ""
     source_gone: bool = False
     scrubbed: bool = False
     proposal: bool = False  # a pending proposal, listed after the versions

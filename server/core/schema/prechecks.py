@@ -24,7 +24,7 @@ from server.core.naming import (
     store_name_sql,
 )
 from server.core.schema.vector_codec_ddl import codec_width
-from server.core.vectors.index.domain import COPY_NAMESPACES, READY
+from server.core.vectors.index.domain import COPY_ROWS_SQL, READY
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -201,9 +201,13 @@ def session_backfill_fits(ch: Client) -> None:
 # Postgres's.
 _STATE_TABLE = "loom.chunk_vector_state"
 _COPY_SLOT = "copy/documents"
-# The models the chunk vectors are of, a retired ingestion's too: `COPY_NAMESPACES` lists
-# the namespaces whose live chunks hold one.
-_CHUNK_MODELS = "SELECT DISTINCT embedding_model FROM loom.chunks WHERE embedding_dim > 0"
+# The namespaces whose chunk rows the copy is to hold (`COPY_ROWS_SQL`), of every model, a
+# retired ingestion's too, and how many: `COPY_NAMESPACES` of each model, in one read of
+# the table.
+_MODEL_NAMESPACES = (
+    f"SELECT embedding_model, org, namespace, count() FROM loom.chunks WHERE {COPY_ROWS_SQL} "
+    "GROUP BY embedding_model, org, namespace ORDER BY embedding_model, org, namespace"
+)
 # The codec of the copy's vector column, which a coded install declares with its width.
 _COPY_CODEC = (
     "SELECT compression_codec FROM system.columns WHERE database = {db:String} "
@@ -317,25 +321,35 @@ def _ready_copies(ch: Client) -> set[tuple[str, str, str]]:
 
 
 def copy_backfill_complete(ch: Client, dry: bool, new_width: int | None) -> None:
-    """Complete the coded copies before the migration from which a document chunk stores no
-    vector of its own in loom.chunks, its copy row being the one place a search reads it.
+    """Fill the coded copies before migration 441, past which a chunk of a namespace that
+    drops its vector (`vector_copy.drops_vector`) is stored with none in loom.chunks once
+    every live replica of every deployment runs the migration, its copy row holding it.
     A namespace that holds chunk vectors no erasure stamped of a model the copies are for
-    (`COPY_NAMESPACES`) and has no `ready` copy of that model has the copy rows its chunks
+    (`_MODEL_NAMESPACES`) and has no `ready` copy of that model has the copy rows its chunks
     lack copied here, inside ClickHouse, about `FILL_ROWS` chunk rows a statement
     (`FILL_COPY`), with a line of progress at each `FILL_REPORT_EVERY` rows. A dry run
     reports how many namespaces it copies and how many chunk vectors they hold, against a
     store from before the copy too, where the copy is to be coded at `new_width` (None:
     plain), the width the run creates a vector table at.
 
+    When a run returns, each namespace and model it copies has a copy row at the key of each
+    of the namespace's chunk rows of that model that no erasure stamped, a retired
+    version's too, whose vector the copy can hold: an `embedding_dim` above 0, a vector that
+    long and, in a coded copy, the codec's width. The rows it writes are in the fresh tier.
+    The runner applies migration 441 only after a run returns: one that raises stops the
+    runner with the file unapplied, and the next run copies only what is still missing. A
+    `ready` copy is neither read nor written: the back-fill that wrote its row completed it.
+
     The copies are for the models their `ready` rows name: the back-fill of a build that
     had one writes them for the model that serves, and an embedding rebuild's publication
     clears every one, so they name the model the chunks were last embedded with. With no
     `ready` copy at all, as on an upgrade from 1.4, whose builds keep no copy, every model
-    the chunks hold is copied. An access mirror keeps its chunks' vectors but is copied
-    all the same: from this migration on, every read and copy of a namespace's vectors but
-    a derived shadow's reads its copy. A shadow has no copy and is not listed. A coded
-    copy holds vectors of its codec's width alone: a chunk vector of another width, an
-    earlier model's, is left out and counted (`_OTHER_WIDTHS`).
+    the chunks hold is copied. An access mirror is copied too: it keeps its chunks' vectors
+    for its per-item read, which ranks them, and this build's other reads of its vectors
+    take them from its copy, as they do for every namespace but a derived shadow. A shadow
+    has no copy and is not listed. A coded copy holds vectors of its codec's width alone:
+    a chunk vector of another width, an earlier model's, is left out and counted
+    (`_OTHER_WIDTHS`).
 
     No chunk is written without its copy row while the fill runs: the first release after
     1.4 is a full stop (docs/operations/upgrades.md), and every later build writes a
@@ -347,18 +361,14 @@ def copy_backfill_complete(ch: Client, dry: bool, new_width: int | None) -> None
     # A dry run against a store from before the copy, as from 1.4, finds no copy `ready`;
     # a run has made the copy and its state table by this file.
     copied = "chunk_ivf" in present
-    reads = _fill_settings()
     ready = _ready_copies(ch) if copied else set()
-    if ready:
-        models = {m for _, _, m in ready}
-    else:
-        models = {str(m) for (m,) in ch.query(_CHUNK_MODELS, settings=reads).result_rows}
-    todo: list[tuple[str, str, str, int]] = []
-    for model in sorted(models):
-        rows = ch.query(COPY_NAMESPACES, parameters={"model": model}, settings=reads)
-        todo += [
-            (o, ns, model, int(n)) for o, ns, n in rows.result_rows if (o, ns, model) not in ready
-        ]
+    models = {m for _, _, m in ready}
+    held = ch.query(_MODEL_NAMESPACES, settings=_fill_settings()).result_rows
+    todo: list[tuple[str, str, str, int]] = [
+        (o, ns, m, int(n))
+        for m, o, ns, n in held
+        if (not ready or m in models) and (o, ns, m) not in ready
+    ]
     if not todo:
         return
     width = (_copy_width(ch) if copied else new_width) or 0

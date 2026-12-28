@@ -184,6 +184,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_fields.py:<module>": "classification",
         "server/core/governance_journal.py:<module>": "classification",
         "server/auth/machines.py:verify_any_workload": "pg:server.auth.pg_machines.of_issuer",
+        "server/auth/machines.py:by_client_id_url": "pg:server.auth.pg_machines.by_client_id_url",
+        "server/auth/machines.py:client_id_url_registered": (
+            "pg:server.auth.pg_machines.client_id_url_registered"
+        ),
         "server/auth/machines.py:_copy_page": "copy",
         "server/auth/machines.py:orgs_of": "pg:server.auth.pg_machines.orgs_of",
         # The admin listing's bot orgs, read from the registry under Postgres.
@@ -265,7 +269,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/revocation.py:_copy_page": "copy",
         "server/core/governance_fields.py:<module>": "classification",
         "server/core/governance_journal.py:<module>": "classification",
-        # REVOKED, which `revoked_among` reads under ClickHouse-only.
+        # REVOKED, which `revoked_among` and `org_revoked` read under ClickHouse-only.
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_revocation.outright_among",
         "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",

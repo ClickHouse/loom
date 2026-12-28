@@ -200,8 +200,9 @@ def _shape(at: str, e: ShapeError, form: Mapping[str, Any] | None = None) -> lis
 
 
 def op_field(i: int, op: Operation, loc: Sequence[int | str]) -> str:
-    """The key the set sent the field at `loc` of its `i`th operation's stored definition
-    under, in the operation's object (`mapped.object_loc`)."""
+    """The path, in the spec the set sent, of the field at `loc` of the `i`th operation's
+    stored definition: under `live_ops[i]`, the key of the operation's object it was read
+    from (`mapped.object_loc`)."""
     names = [p.name for p in op.params]
     return spec_domain.field_path(("live_ops", i, *mapped.object_loc(loc, names)))
 
@@ -303,6 +304,12 @@ def parse_spec(
     return replace(out, digest=spec_digest(spec_domain.canonical(out)))
 
 
+def attested(op: Operation) -> bool:
+    """Whether the approved operation sends POST, which its admin attested only reads: a
+    spec with an unattested one is never stored (`parse_spec`)."""
+    return mapped.sends_post(op.body["live_op"])
+
+
 def spec_input(spec: Spec) -> tuple[Mapping[str, Any], tuple[str, ...]]:
     """The set that gives a stored spec again, which an approval parses against the
     source as it is now: its operations' objects, and the POSTs among them, which a stored
@@ -310,7 +317,7 @@ def spec_input(spec: Spec) -> tuple[Mapping[str, Any], tuple[str, ...]]:
     ops = [spec.operations[i] for i in sorted(spec.operations)]
     return (
         {"live_ops": [op.body["live_op"] for op in ops]},
-        tuple(op.id for op in ops if mapped.sends_post(op.body["live_op"])),
+        tuple(op.id for op in ops if attested(op)),
     )
 
 

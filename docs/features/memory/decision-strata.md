@@ -99,10 +99,11 @@ and its state, never an item.
   answers it unchanged.
 
 Each origin's progress reads the decisions drawn and those a person's review stands on
-(`precision_reviewed`), the documents drawn, the linked documents joined to sets, `short`,
-and `left`: the items whose address holds no live document now. Every answer, `none`
-included, names in `public_default_origins` the origins whose public stratum passed the
-gate, the ones Loom ships decision mining on for.
+(`precision_reviewed`), the documents drawn, the linked documents joined to sets,
+`short`, and `left`: the items whose address holds no live document the caller's own read
+serves now, so a document the caller's label leaves out, or a copy the reads withhold,
+counts as left. Every answer, `none` included, names in `public_default_origins` the
+origins whose public stratum passed the gate, the ones Loom ships decision mining on for.
 
 ## What the measurement owner sees
 
@@ -113,8 +114,14 @@ namespace keeps it, and do not withhold its copy. A document the namespace reads
 its own access list (a mirrored source's per-item copy) is listed only when the caller's
 access list admits that copy now, by the check a get of the copy runs at its exact
 address. It reads as the namespace with `access: per_item`, never as the mirror. A
-decision is listed only when the caller's reads also return its record. The page's items
-the caller's read does not admit are counted in `hidden_items`.
+decision is listed only while the caller's reads also serve the decision it sampled, as a
+read of it by memory id does: the miner's live row at its key still holds the sampled
+memory id, the caller's label admits that row, and it is not a `high` row past its
+retention. Its item is hidden once that decision is purged or deleted, whichever writer's
+record holds the key, once the miner holds the key under a new memory id, whose review
+never counts for the item, while the row carries a removal the caller does not hold, and
+once a `high` row's retention has passed. The page's items the caller's read does not
+admit are counted in `hidden_items`.
 
 ## Labelling
 
@@ -149,8 +156,9 @@ open). `list` with no open task answers `none`; every other action then answers 
 - `get`, `label`, `adjudicate` and `release` need `item_id` (422 without it).
 - `get` reads one claimed item by reference: its address, revision, set, the turns of
   its pinned revision, and the caller's label with its `label_version`. It never shows
-  a mined decision. To the adjudicator it shows the item's adjudication, and while the
-  item needs adjudication both labels, in `other_labels`.
+  a mined decision. To the adjudicator it shows the item's adjudication and, for an item
+  whose two labels disagree, both labels in `other_labels`, also once it is adjudicated:
+  the adjudicator may still replace the adjudication with `if_version`.
 - `label` stores the caller's gold decisions for one item: spans of its turns (or of its
   whole text when it has no turn map), the decision maker and owner as spans (a whole
   turn means its speaker), a due date, and pointers to where another item of the set
@@ -200,17 +208,19 @@ it was mined from. A label or adjudication of an item, or with a pointer to one,
 pinned at another revision than its `revisions` names answers 409 `item_changed` too,
 whoever's read pinned it again, with each pinned revision by item in `revisions`, since
 its spans were read in other text: read the item again and label it at that revision.
-Every row an action writes names its item's address, and pinning an item again or marking
-it drifted copies its row, with the person who drew it. So an action that would write a
-row answers 409 `ERASURE_RUNNING` while an erasure of the namespace or of the item's
-namespace, or for a copy of the person who drew it, runs or has finished since the action
-began. A claim writes its copies and its claims in one insert, so a claim refused this
-way claims nothing. A label holds spans, pointers and dates, never an item's words. The
-labeller is the person the credential stands for; a credential with no person behind it
-is refused with 403 `person_required`. Every other suite operation that reads a suite
-back keeps the admin role. Each origin's progress also counts the items a labeller holds,
-those both labellers labelled, and those the set's adjudicator wrote an adjudication of,
-which still count if the two labels later agree.
+Every row an action writes names its item's address. A claim, label or adjudication row
+also names its labeller and the writer the call reads as, and pinning an item again or
+marking it drifted copies the item's row, with the person who drew it. So an action that
+would write a row answers 409 `ERASURE_RUNNING` while an erasure of the namespace or of
+the item's namespace, of the labeller or of that writer, or for a copy of the person who
+drew it, runs or has finished since the action began. A claim writes its copies and its
+claims in one insert, so a claim refused this way claims nothing. A label holds spans,
+pointers and dates, never an item's words. The labeller is the person the credential
+stands for; a credential with no person behind it is refused with 403 `person_required`.
+Every other suite operation that reads a suite back keeps the admin role. Each origin's
+progress also counts the items a labeller holds, those both labellers labelled, and those
+the set's adjudicator wrote an adjudication of, which still count if the two labels later
+agree.
 
 ## The report
 
@@ -230,9 +240,11 @@ every figure with its counts (`hits` of `n`), its value, its Wilson 95% interval
 Precision comes from the precision sample alone: the mined decisions of a labelled
 document are not a random sample of mined decisions. A review stands on the decision, not
 on the document it was first said in, so decision precision counts every decision
-`precision_reviewed` counts, one whose document is gone included. A people field counts
-only once `decision.review` can correct it; until then its figure counts nothing and reads
-`not_measured`. Recall counts the documents with settled gold, live and not drifted; the
+`precision_reviewed` counts, one whose document is gone included. A people figure counts
+each kept decision whose mined version stated the field, and counts it as a miss when a
+standing correction (`decision.review`) changed that field on the way to the decision's
+current content. A field a correction set that the mined version did not state counts
+nothing. Recall counts the documents with settled gold, live and not drifted; the
 lineage figures count only the sets whose every document, counted or not, has it. A
 document whose pinned revision holds a passage reads leave out
 ([hidden text](../knowledge.md#hidden-text)) counts in no figure either, even once a
@@ -256,17 +268,17 @@ A mined decision pairs with a gold decision when one of its quotes overlaps one 
 gold decision's support spans: a quote's offsets, which count in the whole text of the
 pinned revision, are first made relative to the turn that holds their start. Gold relates
 documents within one set only, so a mined decision that quotes documents of several sets
-is matched in each set apart. A person a gold span marks, such as the owner
-`owner_recall` compares, is read from the item's text as two labels' names are, so none
-is read from a hidden passage.
+is matched in each set apart. A mined decision whose record the caller's reads do not
+return pairs with no gold and counts in no figure, as the draw leaves it out of the
+precision sample. A person a gold span marks, such as the owner `owner_recall` compares,
+is read from the item's text as two labels' names are, so none is read from a hidden
+passage.
 
-A figure is `pass`, `fail` (below the gate), `too_few` or `not_measured`. A figure over
-fewer than 30 items, none included, reads `too_few` and never fails, so a fresh task, or
-an origin with no reviews or settled labels, is below nothing. A people figure that no
-review can correct reads `not_measured` whatever the number of reviews, and never fails
-either. `below_gate` lists the origins with a figure that fails, and `by_source` gives
-decision precision and recall per source, gated the same way. A per-item document counts
-in the figures and is never named.
+A figure is `pass`, `fail` (below the gate) or `too_few`. A figure over fewer than 30
+items, none included, reads `too_few` and never fails, so a fresh task, or an origin with
+no reviews or settled labels, is below nothing. `below_gate` lists the origins with a
+figure that fails, and `by_source` gives decision precision and recall per source, gated
+the same way. A per-item document counts in the figures and is never named.
 
 The latest report is stored with the task, and `get` answers it as it was computed, with
 `reported_at`; before the first report the figures are empty and `reported_at` is null.
@@ -312,9 +324,9 @@ In order:
    prints them before the error and exits 1. A call cut by the network may have taken
    sets too, so `--list` prints every item you hold, page after page.
 2. `--item` alone prints the item by reference, never its text: its address and
-   revision, its set, its turn count, your label with its `label_version` and, while the
-   item needs your adjudication, both labels. `--out` writes the file `--submit` takes,
-   readable by its owner alone:
+   revision, its set, its turn count, your label with its `label_version` and, for an
+   item you adjudicate whose two labels disagree, both labels, also once you adjudicated
+   it. `--out` writes the file `--submit` takes, readable by its owner alone:
    `{"if_version": <label_version>, "revisions": {<item_id>: <revision>}, "decisions": [...]}`,
    with the revision each item of the set was read at, in whose text the decisions' spans
    count, and the decisions in the shape `label` takes.
@@ -346,9 +358,9 @@ server does not have decision labelling yet." and exits 1.
 
 ## In the dashboard
 
-Two places act on the same task: **Sample** mode of the Review queue's Meetings and chat
-tab (its **Queue** and **Sample** switch), and the **Decision labelling** tab of the
-Regression suites page. Each reads the picked namespace, or the shared collection its
+Two places act on the same task: **Sample** mode of the Review queue's Decisions tab (its
+**Queue** and **Sample** switch), and the **Decision labelling** tab of the Regression
+suites page. Each reads the picked namespace, or the shared collection its
 address names. Every control a role cannot use stays visible, unavailable with the role
 it needs.
 

@@ -7,9 +7,10 @@ A defect these fail on: a chunk written before its copy row, a chunk or an index
 written after its copy statement failed, a failed copy whose log names one namespace of its
 batch, a copy statement that takes a stub's row or another pick than the chunk copy's, a
 chunk stored without its vector before every replica runs the build that reads none, a
-mirror's or a shadow's chunk stored without its vector, and a write that empties the
-vectors of its caller's rows. CH-free; tests/unit/test_vector_copy_rows.py checks the rows
-a batch takes.
+mirror's or a shadow's chunk stored without its vector, a write that empties the
+vectors of its caller's rows, and a mirror's copy row written before its access set's row
+or in a set other than its document's list's, by a text write's own rows. CH-free;
+tests/unit/test_vector_copy_rows.py checks the rows a batch takes.
 """
 
 from __future__ import annotations
@@ -23,14 +24,17 @@ from typing import Any
 import numpy as np
 import pytest
 
+from server.core import set_ids
 from server.core.errors import BackendUnavailableError
 from server.core.schema import vector_index_ddl
+from server.core.vectors.index import access_sets, ivf
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import ivf
 from server.core.vectors.index import state as index_state
-from server.knowledge.app import chunk_writes, ivf_routers
-from server.knowledge.domain import vector_copy
+from server.knowledge.app import chunk_writes, ivf_routers, mirror_access_sets, writes
+from server.knowledge.domain import access_list, vector_copy
+from server.knowledge.domain.chunking import Chunk
 from server.knowledge.store import chunks as chunks_repo
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import vector_copy as vector_copy_repo
 
 # Each test's chunk writes insert their copy rows on the client it installs.
@@ -115,6 +119,12 @@ def _method(namespace: str) -> dict[str, Any]:
     return {"namespace": namespace, "slot": "method", "value": vi.HNSW, "detail": "{}"}
 
 
+def _built(namespace: str) -> list[dict[str, Any]]:
+    """The state of an `hnsw` namespace whose build has begun, so its writes take index
+    rows (`domain.copy_tables`)."""
+    return [_method(namespace), {**_method(namespace), "slot": "build", "value": vi.READY}]
+
+
 def _chunk(namespace: str = "docs", idx: int = 0, **over: Any) -> dict[str, Any]:
     row = {
         "org": "o",
@@ -165,7 +175,7 @@ async def test_the_copy_rows_go_in_before_the_index_rows_and_the_chunks(install:
     """A batch's copy rows are one committed insert ahead of its index rows and its
     chunks: one row for each chunk that carries a vector, a hidden one too, and none for a
     stub."""
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_built("docs")))
     rows = [_chunk(idx=0), _chunk(idx=1, hidden=1), _chunk(idx=2, embedding_dim=0, embedding=[])]
 
     assert await chunk_writes.insert_chunks(rows) == 3  # type: ignore[arg-type]
@@ -244,6 +254,76 @@ async def test_a_shadows_chunks_take_no_copy_row(install: Any) -> None:
     # beside a target's chunk in one batch, only the target's takes its row
     await chunk_writes.insert_chunks([_chunk(), _chunk("docs~derived", idx=1)])  # type: ignore[list-item]
     assert [(r["namespace"], r["chunk_idx"]) for r in ch.rows[COPY]] == [("docs", 0)]
+
+
+MIRROR = "acl-0123456789abcdef01234567"
+
+
+def _mirrored(
+    access: access_list.AccessList,
+) -> tuple[documents_repo.DocumentInsertRow, list[chunks_repo.ChunkInsertRow]]:
+    """A text write's document row in the mirror under `access`, and its chunk rows, as
+    the write builds them."""
+    doc = documents_repo.build_document_row(
+        prior=None,
+        org="o",
+        namespace=MIRROR,
+        source_uri="drive:plan#src-1",
+        content="text",
+        version=7,
+        access_json=access_list.to_json(access),
+    )
+    chunks = chunks_repo.build_chunk_rows(
+        org="o",
+        namespace=MIRROR,
+        source_uri="drive:plan#src-1",
+        title="",
+        chunks=[Chunk(idx=0, text="text")],
+        contexts=[""],
+        embeddings=[[0.5] * WIDTH],
+        tags=[],
+        metadata="{}",
+        doc_version=7,
+        revision=1,
+        doc_format="",
+        embedding_model=MODEL,
+        embedding_dim=WIDTH,
+        now=datetime(2026, 1, 2, 3, 4, 5),
+        author={"agent": "-", "user_id": "-", "session_id": "-", "source_class": ""},
+        head=doc,
+    )
+    return doc, chunks
+
+
+@pytest.mark.parametrize("kept", [True, False])
+async def test_a_mirror_writes_its_set_row_then_copy_rows_in_its_lists_set(
+    install: Any, monkeypatch: pytest.MonkeyPatch, kept: bool
+) -> None:
+    """A text write's own document and chunk rows: the list the document stores names its
+    copy rows' set, whose row goes in first; before the sets are kept, set 0 and no set
+    row."""
+
+    async def is_kept() -> bool:
+        return kept
+
+    monkeypatch.setattr(mirror_access_sets, "kept", is_kept)
+    ch = install(_CH())
+    access = access_list.AccessList(emails=("ana@example.com",), owner="ana@example.com")
+    doc, chunks = _mirrored(access)
+
+    await chunk_writes.insert_chunks(chunks, lists=writes._lists([doc]))
+
+    keys = access_list.access_keys(access)
+    set_id = set_ids.set_id(keys) if kept else 0
+    assert [r["set_id"] for r in ch.rows[COPY]] == [set_id]
+    if kept:
+        assert ch.writes()[:2] == [access_sets.TABLE, COPY]
+        hashes = access_sets.key_hashes(keys)
+        assert ch.rows[access_sets.TABLE] == [
+            {"org": "o", "namespace": MIRROR, "set_id": set_id, "key_hashes": hashes, "rows": 0}
+        ]
+    else:
+        assert ch.writes()[0] == COPY and access_sets.TABLE not in ch.writes()
 
 
 async def test_a_failed_copy_insert_fails_the_write_before_anything_else(install: Any) -> None:
@@ -360,9 +440,10 @@ async def test_a_tag_rewrite_copies_its_copy_rows_first(install: Any) -> None:
 def test_the_copy_statements_pick_the_rows_the_chunk_copy_picks() -> None:
     """Each copy statement reads the chunk rows its chunk copy reads that carry a vector,
     takes their vectors from their copy rows at their own key and width, leaves
-    `part_key` to the table's default and writes `set_id`, `cid` and `band` as 0. A
-    re-flag's hidden flag is its flags', and a relabel's label columns are the label it
-    binds."""
+    `part_key` to the table's default and writes `cid` and `band` as 0. A copy within
+    its namespace keeps its row's access set (`set_id`) and one into another takes set
+    0. A re-flag's hidden flag is its flags', and a relabel's label columns are the label
+    it binds."""
     statements = {
         vector_copy_repo.COPY_REVISION: chunks_repo.REVISION_PICK,
         vector_copy_repo.COPY_REVISION_FLAGGED: chunks_repo.REVISION_PICK,
@@ -372,7 +453,13 @@ def test_the_copy_statements_pick_the_rows_the_chunk_copy_picks() -> None:
     for sql, pick in statements.items():
         columns, selected = sql.split(" SELECT ", 1)
         assert columns.startswith(f"INSERT INTO {COPY} (") and "part_key" not in columns
-        assert selected.startswith("k.org, ") and ", k.embedding_model, 0, 0, 0, " in selected
+        set_id = (
+            "c.set_id"
+            if sql == vector_copy_repo.COPY_REVISIONS
+            else "if({to_ns:String} = {ns:String}, c.set_id, 0)"
+        )
+        assert selected.startswith("k.org, ")
+        assert f", k.embedding_model, {set_id}, 0, 0, " in selected
         assert ", c.embedding, " in selected and "FROM loom.chunk_ivf AS c INNER JOIN" in sql
         assert "FROM loom.chunks WHERE org = {org:String} AND " in sql
         assert pick in sql and "AND embedding_dim > 0" in sql
@@ -406,7 +493,7 @@ async def test_a_chunk_of_a_namespace_whose_vector_is_in_the_copy_is_written_wit
     shadow's keep theirs, as does a stub. The copy and index rows hold the vector, and the
     caller's rows keep theirs for a retry."""
     dropped(True)
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_built("docs")))
     mirror = "acl-" + "0" * 24
     rows = [
         _chunk(idx=0),

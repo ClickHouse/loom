@@ -17,11 +17,13 @@ a failure part-way leaves the rows written so far declassified, a row that chang
 the confirm's selection was read is left as it was (`declassified` then counts fewer
 rows than `count`), and the next dry run shows the rest under a new hash. The audit row
 and the journal record count the rows written, and are written for those rows even when
-a later row fails.
+a later row fails. A journal record that cannot be written is logged and counted
+(`governance_journal.record_widening`), as for any widening record written after its
+change: the rows stand, and the answer, or a row's refusal, is what the caller gets.
 
 `Reader` and `note_read` are what this op and the labelled lists share: what the caller
-reads, decided once per request, and the read receipt of a row whose title an answer
-carries.
+reads, decided once per request, the title an answer gives a row, a document's as a read
+of the document serves it, and the read receipt of a row whose title an answer carries.
 """
 
 from __future__ import annotations
@@ -46,11 +48,12 @@ from server.core.errors import (
     PreconditionFailedError,
     ScopeTooLargeError,
 )
+from server.core.field_classes import Cut
 from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope, RemovalRule
 from server.core.listed_names import quoted_name
 from server.identity.domain import widening
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, field_masking
 from server.memory.api.models_declassify import (
     LISTS_DAYS_MAX,
     DeclassifyTitle,
@@ -58,12 +61,13 @@ from server.memory.api.models_declassify import (
     GovernanceDeclassifyOutput,
     UnreadableGroup,
 )
-from server.memory.app import declassify_places, labels, read_receipts, run_reads
+from server.memory.app import declassify_places, labels, read_receipts, run_reads, webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import labels as label_rules
-from server.memory.domain.labels import ItemKind
+from server.memory.domain.labels import TITLE_MAX, ItemKind
 from server.memory.store import declassify as store
 from server.memory.store import label_removals
+from server.memory.store.rows import MemoryRow
 from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
@@ -148,7 +152,8 @@ async def declassifies(org: str, namespace: str) -> bool:
 
 async def authorize_drop(org: str, names: Iterable[str]) -> None:
     """Each of `names` is read by the caller, else 404 as a missing namespace, and its
-    declassify role is held, else 403 naming the role."""
+    declassify role is held, else 403 naming the role. The roles come from the org's
+    cached settings: the confirm reads the names' incarnations once, after this check."""
     wanted = sorted(set(names))
     for name in wanted:
         verdict = await authz.row_reach(org, name, Role.VIEWER)
@@ -156,7 +161,7 @@ async def authorize_drop(org: str, names: Iterable[str]) -> None:
             if verdict is None:
                 note_answered_unverified()
             raise NotFoundError(f"namespace {quoted_name(name)} not found")
-    roles = await namespace_labels.facts(org, wanted)
+    roles = await namespace_labels.settings_of(org, wanted)
     for name in wanted:
         role = roles[name].declassify_role
         if not await holds_role(org, name, role):
@@ -181,11 +186,18 @@ async def answers_for_target(org: str, target: str) -> bool:
 # --- What the caller reads ------------------------------------------------------------
 
 
+def _cut_title(title: str) -> bool:
+    """Whether a statement may have cut `title` at TITLE_MAX characters, so that it can end
+    inside a value."""
+    return len(title) >= TITLE_MAX
+
+
 @dataclass
 class Reader:
     """What the caller reads in one request, each fact decided once: the namespaces it
     reads, those whose declassify role it holds, its label scope of each target, and the
-    document addresses a read leaves out."""
+    document addresses a read leaves out; and the title an answer gives a row it reads
+    whole, a document's as a read of the document serves it (`titles`)."""
 
     org: str
     _reads: dict[str, bool] = field(default_factory=dict)
@@ -250,6 +262,28 @@ class Reader:
             return True
         await self.served([row])
         return not self._hidden[(row.namespace, row.item_key)]
+
+    async def titles(self, rows: Sequence[store.Selected | store.Head]) -> list[str]:
+        """The title an answer gives each of `rows`, which the caller reads whole: a
+        document's as a read of the document serves it, each spelling of a value it holds
+        under a field class hidden from the request reading MASKED, under the namespace
+        that stores it; a memory's or a block's key as stored, which holds no facet value.
+        A statement cuts a title at TITLE_MAX characters, so one that long is masked as a
+        text cut at its end. At most two reads of values (`field_masking.masked_texts`):
+        one for the titles under the bound and one for those at it, each of the documents
+        stored where a name is hidden, none elsewhere. Raises `FieldClassesUnavailable`
+        where the classes cannot be read: a list and a dry run store nothing, so they
+        serve nothing. The `loom.read.masked_values` counter counts the titles masked,
+        those of a call that is refused afterwards included."""
+        out = [r.title for r in rows]
+        documents = [i for i, r in enumerate(rows) if r.table == "loom.documents"]
+        for cut in (Cut.NONE, Cut.END):
+            at = [i for i in documents if _cut_title(rows[i].title) == bool(cut)]
+            texts = [((rows[i].namespace, rows[i].item_key), rows[i].title) for i in at]
+            masked = await field_masking.masked_texts(self.org, texts, "list", cut=cut)
+            for i, m in zip(at, masked, strict=True):
+                out[i] = m.text
+        return out
 
     async def split(self, names: Iterable[str]) -> tuple[list[str], int]:
         """`names` the caller reads, sorted, and how many others."""
@@ -394,23 +428,27 @@ def preview_hash(
 async def _view(
     org: str, rows: Sequence[store.Selected]
 ) -> tuple[list[DeclassifyTitle], bool, list[UnreadableGroup]]:
-    """The dry run's titles of the rows the caller reads whole, whether more were left out,
-    and the rest grouped by how many of their namespaces the caller does not read."""
+    """The dry run's titles of the rows the caller reads whole (`Reader.titles`), whether
+    more were left out, and the rest grouped by how many of their namespaces the caller
+    does not read."""
     reader = Reader(org)
     await reader.served(rows)
-    titles: list[DeclassifyTitle] = []
+    titled: list[store.Selected] = []
     truncated = False
     groups: Counter[int] = Counter()
     for row in rows:
         if await reader.admits(row):
-            if len(titles) < DRY_RUN_TITLES_MAX:
-                titles.append(DeclassifyTitle(kind=_kind(row), id=row.id, title=row.title))
-                note_read(row)
+            if len(titled) < DRY_RUN_TITLES_MAX:
+                titled.append(row)
             else:
                 truncated = True
             continue
         unread = await reader.unread([*row.input_namespaces, *row.reach_removed])
         groups[max(1, unread)] += 1
+    titles: list[DeclassifyTitle] = []
+    for row, title in zip(titled, await reader.titles(titled), strict=True):
+        titles.append(DeclassifyTitle(kind=_kind(row), id=row.id, title=title))
+        note_read(row)
     unreadable = [
         UnreadableGroup(unreadable_namespaces=u, rows=n) for u, n in sorted(groups.items())
     ]
@@ -647,6 +685,46 @@ async def _rewrite(
         )
 
 
+async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.LabelSet | None:
+    """A labelled memory row of `target`'s shadow disclosed in place: rewritten through
+    this op's writer (`declassify_places.place`) with its label's namespace entries and
+    removals as they are, and neither its item set nor a kept entry, its new label set
+    stored first. Once the label names nothing, the row moves to the target, read by every
+    reader of it, and is announced to the target's webhooks as a write there is. The label
+    the new version is stored with; None when the row moved since it was read, which
+    leaves it as it was."""
+    selected = store.Selected(
+        table="loom.memory",
+        key=(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key),
+        version=int(row.version),
+        id=str(row.memory_id),
+        title=row.memory_key,
+        input_namespaces=tuple(row.input_namespaces),
+        reach_removed=tuple(row.reach_removed),
+        label_set_id=int(row.label_set_id),
+        run=row.derived_from_run,
+        writer=row.actor,
+        written_at=row.updated_at or row.created_at,
+        first_written_at=row.created_at,
+    )
+    entries, removed = label_rules.declassified(
+        selected.input_namespaces, selected.reach_removed, (), drop_items=True
+    )
+    label = label_rules.LabelSet(
+        entries=entries,
+        reach_removed=removed,
+        writer_rule="person",
+        writer_kind="person",
+        derived_from_run=selected.run,
+    )
+    await labels.record_write(org, target, label, actor=writer_actor() or "")
+    landed: list[bool] = []
+    moved = await declassify_places.place(org, target, selected, label, lambda: landed.append(True))
+    if moved is not None:
+        await webhooks.announce([moved])
+    return label if landed else None
+
+
 async def _lower_summary(
     org: str, target: str, written: Sequence[store.Selected], drop_removals: Sequence[str]
 ) -> None:
@@ -712,22 +790,23 @@ async def _record(
     """The confirm's audit row, then its widening record in the governance journal, each
     counting the rows written. The audit row also names each row written by its kind and
     id, which names no content: at most `declassify_rows_max` ids, more than a journal
-    record holds."""
+    record holds. A record that fails is logged and counted and leaves the rows rewritten
+    (`governance_journal.record_widening`), so the confirm answers what it wrote, or the
+    refusal that stopped it."""
     count, moved = len(written), _moved(written)
     body = _body(input, preview, drop=drop, count=count, moved=moved)
     await _audit(input, {**body, "rows": _ids(written)})
     body.pop("reason")
-    await governance_journal.record(
-        governance_journal.Change(
-            kind=OP,
-            effect="widening",
-            org=input.org,
-            namespace=input.namespace,
-            filed_on="namespace",
-            body=body,
-            actor=writer_actor() or "",
-        )
+    change = governance_journal.Change(
+        kind=OP,
+        effect="widening",
+        org=input.org,
+        namespace=input.namespace,
+        filed_on="namespace",
+        body=body,
+        actor=writer_actor() or "",
     )
+    await governance_journal.record_widening(change, what=OP)
 
 
 __all__ = [
@@ -740,6 +819,7 @@ __all__ = [
     "answers_for_target",
     "authorize_drop",
     "declassifies",
+    "drop_items",
     "drop_terms",
     "handle_governance_declassify",
     "holds_role",

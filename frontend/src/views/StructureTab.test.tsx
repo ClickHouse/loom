@@ -447,9 +447,12 @@ describe("StructureTab", () => {
     await waitFor(() => expect(screen.getByRole("heading", { name: /^Team vocabulary/ })).toHaveFocus());
   });
 
-  it("shows the latest applied file and where a file or a starter last set each term", async () => {
-    signIn("viewer");
-    vi.mocked(api.listOntology).mockResolvedValueOnce({
+  // Fails if the file notice or a file-managed term's dialog does not warn that an edit here
+  // comes back as a conflict once the file changes the same field, or a row a file set does
+  // not say who applied it.
+  it("shows the latest applied file, where a file or a starter last set each term and who applied it, and that an edit can conflict", async () => {
+    signIn("admin");
+    vi.mocked(api.listOntology).mockResolvedValue({
       entries: [
         term("entity_type", "customer", { source: "file:acme/shop:ontology.yaml@3f2a1c9e4b7d9a1b" }),
         term("entity_type", "deal", { source: "file:" }),
@@ -467,10 +470,27 @@ describe("StructureTab", () => {
       ],
     });
     render(<StructureTab />);
-    expect(await screen.findByText("Applied from acme/shop:ontology.yaml at 3f2a1c9e4b7d")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Applied from acme/shop:ontology.yaml at 3f2a1c9e4b7d by ci-bot"),
+    ).toBeInTheDocument();
     expect(screen.getByText("Applied from a file")).toBeInTheDocument();
     expect(screen.getByText("From starter engineering@1")).toBeInTheDocument();
-    expect(screen.getByText(/^Applied from acme\/shop:ontology\.yaml at 3f2a1c9e4b7d by ci-bot, /)).toBeInTheDocument();
+    const note = "An edit here is kept until the file changes the same field; then the next apply reports a conflict.";
+    expect(screen.getByText(/^Applied from acme\/shop:ontology\.yaml at 3f2a1c9e4b7d by ci-bot, /)).toHaveTextContent(
+      note,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Edit customer" }));
+    let dialog = await screen.findByRole("dialog", { name: "Entity type customer" });
+    expect(within(dialog).getByText(note)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Applied from acme/shop:ontology.yaml at 3f2a1c9e4b7d by ci-bot"),
+    ).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // A file applied with no label records no file, so no apply compares with it.
+    await userEvent.click(screen.getByRole("button", { name: "Edit deal" }));
+    dialog = await screen.findByRole("dialog", { name: "Entity type deal" });
+    expect(within(dialog).queryByText(note)).toBeNull();
   });
 
   it("asks before retiring a parent type and retires it with its subtypes in one apply", async () => {
@@ -1036,6 +1056,15 @@ describe("StructureTab team vocabulary", () => {
   const toastAction = (text: string) => {
     const call = vi.mocked(toast).mock.calls.find((c) => c[0] === text);
     return must(call?.[2]?.action, `the action of the toast "${text}"`);
+  };
+  /** A press of the Undo of the toast `text` as the toast viewport makes it: its button
+   *  holds the focus while the Undo starts, and the toast leaves after. */
+  const pressUndo = (text: string) => {
+    const viewport = document.body.appendChild(document.createElement("div"));
+    viewport.setAttribute("data-toast-viewport", "");
+    viewport.appendChild(document.createElement("button")).focus();
+    toastAction(text).run();
+    viewport.remove();
   };
 
   it("names the section, says what it is for, and counts its terms", async () => {
@@ -1861,6 +1890,19 @@ describe("StructureTab team vocabulary", () => {
       await userEvent.click(within(await rowOf(name)).getByRole("button", { name: `Actions for ${name}` }));
       return screen.findByRole("menu");
     };
+    /** A call held until the test answers it. */
+    const held = <T,>() => {
+      let answer: (value: T) => void = () => {};
+      const promise = new Promise<T>((r) => (answer = r));
+      return { promise, answer };
+    };
+    /** An org dry run's reach: `namespaces` reached, said in `lines`. */
+    const reachOf = (namespaces: number, ...lines: string[]): api.Reach => ({
+      namespaces,
+      copied: { total: 0, names: [] },
+      hidden: { total: 0, names: [] },
+      lines,
+    });
 
     it("says whether memory facts use a seed relation, and offers its changes in the menu, not Retire", async () => {
       listed(causedBy(), causedBy({ name: "blocks", inverse: "blocked_by", memory_facts: true, copy_of: "seed" }));
@@ -1885,6 +1927,379 @@ describe("StructureTab team vocabulary", () => {
           .getAllByRole("menuitem")
           .map((i) => i.textContent),
       ).toEqual(["Follow the seed", "Stop using for memory facts", "Hide in team"]);
+    });
+
+    // Fails if a tracker's Structure reads a memory-only panel, which its namespace cannot
+    // answer, or leaves out its vocabulary.
+    it("shows a tracker namespace its vocabulary alone, reading no memory panel", async () => {
+      signIn("admin");
+      render(<StructureTab tracker />);
+      expect(await rowOf("works_at")).toBeInTheDocument();
+      for (const read of [api.listRecordSchemas, api.listCategories]) expect(read).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText("JSON Schema")).toBeNull();
+    });
+
+    // Fails if a reload loses an org admin's scope, or another role's address keeps one it
+    // has no switch for.
+    it("opens the org's vocabulary from the address for an org admin alone", async () => {
+      window.history.replaceState(null, "", "/settings?tab=structure&scope=org");
+      signIn("admin");
+      const whoami = useStore.getState().whoami as WhoAmI;
+      useStore.setState({ whoami: { ...whoami, roles: ["org_admin"] } });
+      render(<StructureTab />);
+      await waitFor(() =>
+        expect(api.listOntology).toHaveBeenCalledWith(
+          expect.objectContaining({ namespace: "_org" }),
+          expect.anything(),
+        ),
+      );
+      expect(screen.getByRole("radio", { name: "Org acme" })).toBeChecked();
+      cleanup();
+      vi.mocked(api.listOntology).mockClear();
+      signIn("admin");
+      render(<StructureTab />);
+      await rowOf("works_at");
+      expect(new URLSearchParams(window.location.search).get("scope")).toBeNull();
+      expect(api.listOntology).not.toHaveBeenCalledWith(
+        expect.objectContaining({ namespace: "_org" }),
+        expect.anything(),
+      );
+    });
+
+    // Fails if a namespace is not told what its org changed, with what each change does
+    // there, or how many more changes the notice leaves out.
+    it("lists the org's latest changes with what each does here", async () => {
+      vi.mocked(api.listOntology).mockResolvedValue({
+        ...vocabulary(term("entity_type", "invoice", { origin: "org", sha256: "absent" })),
+        orgChanges: [
+          {
+            kind: "entity_type",
+            name: "invoice",
+            change: "added",
+            effect: "extraction offers it here",
+            at: new Date().toISOString(),
+            by: "ann",
+          },
+        ],
+        orgChangesTotal: 4,
+      });
+      signIn("admin");
+      render(<StructureTab />);
+      const notice = await screen.findByRole("region", { name: "Changes by org acme" });
+      expect(notice).toHaveTextContent("Org acme changed 4 terms in the last 7 days.");
+      expect(notice).toHaveTextContent("Added invoice: extraction offers it here");
+      expect(notice).toHaveTextContent("by ann");
+      expect(notice).toHaveTextContent("3 more changes are not listed.");
+    });
+
+    // Fails if an org term's row offers Retire, or names the seed where it follows the org.
+    it("offers an org term's copy Follow the org and Hide, never Retire", async () => {
+      listed(
+        term("entity_type", "invoice", {
+          origin: "org",
+          copy_of: "org",
+          sha256: "e".repeat(64),
+        }),
+      );
+      signIn("admin");
+      render(<StructureTab />);
+      const row = await rowOf("invoice");
+      expect(row).toHaveTextContent("Org");
+      expect(row).toHaveTextContent("team's copy: later org changes do not reach it");
+      expect(within(row).queryByRole("button", { name: "Retire invoice" })).toBeNull();
+      // The entity kind is the namespace's own, which a follow of the org term keeps.
+      const menu = await menuOf("invoice");
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((i) => i.textContent),
+      ).toEqual(["Add entity kind", "Follow the org", "Hide in team"]);
+    });
+
+    /** Signs in an org admin, who has the scope switch. */
+    const signInOrgAdmin = () => {
+      signIn("admin");
+      const whoami = useStore.getState().whoami as WhoAmI;
+      useStore.setState({ whoami: { ...whoami, roles: ["org_admin"] } });
+    };
+
+    // Fails if Show them leaves a filter on that hides the changed terms, lists terms the
+    // org did not change, or leaves the focus on a button that is gone.
+    it("lists the terms the org changed on Show them, with the filters reset and the focus on the chip", async () => {
+      window.history.replaceState(null, "", "/settings?tab=structure&filter=retired&origin=seed");
+      const now = new Date().toISOString();
+      vi.mocked(api.listOntology).mockResolvedValue({
+        ...vocabulary(
+          term("entity_type", "invoice", { origin: "org", sha256: "absent", inherited_updated_at: now }),
+          term("relation_verb", "works_at", { origin: "namespace" }),
+        ),
+        orgChanges: [
+          {
+            kind: "entity_type",
+            name: "invoice",
+            change: "added",
+            effect: "extraction offers it here",
+            at: now,
+            by: "ann",
+          },
+        ],
+        orgChangesTotal: 2,
+      });
+      signIn("admin");
+      render(<StructureTab />);
+      const notice = await screen.findByRole("region", { name: "Changes by org acme" });
+      expect(notice).toHaveTextContent("1 is listed; 1 were retired or hidden at org acme, or are hidden in team.");
+      await userEvent.click(within(notice).getByRole("button", { name: "Show them" }));
+      expect(await openButton("invoice")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Edit works_at" })).toBeNull();
+      const remove = screen.getByRole("button", { name: "Remove filter: changed in the last 7 days" });
+      expect(remove).toHaveFocus();
+      expect([urlParam("changed"), urlParam("filter"), urlParam("origin")]).toEqual(["7d", null, null]);
+      cleanup();
+      // A reload keeps it; the chip's Remove lists every term again.
+      render(<StructureTab />);
+      expect(await openButton("invoice")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Edit works_at" })).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Remove filter: changed in the last 7 days" }));
+      expect(await openButton("works_at")).toBeInTheDocument();
+      expect(urlParam("changed")).toBeNull();
+    });
+
+    // Fails if a notice offers Show them over a list it would empty.
+    it("leaves Show them out when every change is retired or hidden", async () => {
+      const now = new Date().toISOString();
+      vi.mocked(api.listOntology).mockResolvedValue({
+        ...vocabulary(
+          term("entity_type", "invoice", {
+            origin: "org",
+            status: "tombstoned",
+            off_at_org: "retired",
+            inherited_updated_at: now,
+          }),
+        ),
+        orgChanges: [{ kind: "entity_type", name: "invoice", change: "retired", effect: "x", at: now, by: "ann" }],
+        orgChangesTotal: 1,
+      });
+      signIn("admin");
+      render(<StructureTab />);
+      const notice = await screen.findByRole("region", { name: "Changes by org acme" });
+      expect(notice).toHaveTextContent("0 are listed; 1 were retired or hidden at org acme, or are hidden in team.");
+      expect(within(notice).queryByRole("button", { name: "Show them" })).toBeNull();
+    });
+
+    // Fails if the org scope prints its reserved namespace, or keeps a namespace filter it
+    // does not offer, which would empty its list.
+    it("names the org at the org scope, never its reserved namespace, and lists its own terms under Set in org", async () => {
+      window.history.replaceState(null, "", "/settings?tab=structure&scope=org&origin=namespace&filter=stale");
+      listed(
+        term("entity_type", "customer", { origin: "org" }),
+        term("relation_verb", "caused_by", { origin: "seed", sha256: "absent" }),
+      );
+      signInOrgAdmin();
+      render(<StructureTab />);
+      expect(await openButton("customer")).toBeInTheDocument();
+      expect(screen.getByLabelText("Origin")).toHaveTextContent("All");
+      expect(screen.queryByRole("radio", { name: /Possibly stale/ })).toBeNull();
+      await userEvent.click(screen.getByLabelText("Origin"));
+      await userEvent.click(within(screen.getByRole("dialog")).getByText("Set in org acme"));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Edit caused_by" })).toBeNull());
+      expect(await openButton("customer")).toBeInTheDocument();
+      expect(document.body.textContent).not.toContain("_org");
+    });
+
+    // Fails if a switch to the org scope carries a filter it does not offer.
+    it("drops the filters the org scope does not offer on a switch to it", async () => {
+      window.history.replaceState(null, "", "/settings?tab=structure&origin=namespace&filter=stale&changed=7d");
+      signInOrgAdmin();
+      render(<StructureTab />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Org acme" }));
+      await waitFor(() => expect(urlParam("scope")).toBe("org"));
+      expect([urlParam("origin"), urlParam("filter"), urlParam("changed")]).toEqual([null, null, null]);
+    });
+
+    // Fails if a switch of scope, which keeps the focus on the switch, leaves a screen reader
+    // unaware the list below changed, or the org scope's help leaves the page's other
+    // sections unnamed.
+    it("announces the list a switch of scope shows, and names whose the other sections stay", async () => {
+      signInOrgAdmin();
+      render(<StructureTab />);
+      await rowOf("works_at");
+      // Opened from the address, not switched: nothing is announced.
+      expect(screen.queryByText("team: 1 term")).toBeNull();
+      const org = screen.getByRole("radio", { name: "Org acme" });
+      await userEvent.click(org);
+      const said = await screen.findByText("Org acme: 1 term");
+      expect(said.closest('[role="status"]')).not.toBeNull();
+      expect(org).toHaveFocus();
+      expect(screen.getByRole("radiogroup", { name: "Vocabulary of" })).toHaveAccessibleDescription(
+        "Every namespace of acme inherits these terms; each namespace can follow, copy or hide them. Other sections on this page are team's.",
+      );
+      await userEvent.click(screen.getByRole("radio", { name: "team" }));
+      expect((await screen.findByText("team: 1 term")).closest('[role="status"]')).not.toBeNull();
+      cleanup();
+      // A tracker namespace's Structure tab shows the vocabulary alone.
+      window.history.replaceState(null, "", "/settings?tab=structure&scope=org");
+      render(<StructureTab tracker />);
+      await rowOf("works_at");
+      expect(screen.getByRole("radiogroup", { name: "Vocabulary of" })).toHaveAccessibleDescription(
+        "Every namespace of acme inherits these terms; each namespace can follow, copy or hide them.",
+      );
+      expect(screen.queryByText("Org acme: 1 term")).toBeNull();
+    });
+
+    // Fails if the sentence a switch of scope said stays in the status line once the list
+    // under it changed, where it would give a count the list no longer has.
+    it("drops the switch's count once a filter changes the list", async () => {
+      listed(
+        term("entity_type", "customer"),
+        term("entity_type", "invoice"),
+        term("entity_type", "vendor", { status: "tombstoned" }),
+      );
+      signInOrgAdmin();
+      render(<StructureTab />);
+      await rowOf("customer");
+      await userEvent.click(screen.getByRole("radio", { name: "Org acme" }));
+      expect(await screen.findByText("Org acme: 2 terms")).toBeInTheDocument();
+      await pick("Retired, rejected and hidden");
+      expect(await openButton("vendor")).toBeInTheDocument();
+      expect(screen.getByText("1 term")).toBeInTheDocument();
+      expect(screen.queryByText(/Org acme: \d+ terms?/)).toBeNull();
+    });
+
+    it.each([
+      [
+        "the org scope",
+        "scope=org",
+        "Org acme has no terms of its own yet.",
+        ["Add term", "Apply a file", "Add a starter vocabulary"],
+      ],
+      ["a tracker namespace", "", "team has no terms of its own yet.", ["Add term", "Apply a file"]],
+    ])("offers %s its own ways to start", async (_scope, query, title, buttons) => {
+      window.history.replaceState(null, "", `/settings?tab=structure&${query}`);
+      listed(term("relation_verb", "caused_by", { origin: "seed", sha256: "absent" }));
+      signInOrgAdmin();
+      render(query ? <StructureTab /> : <StructureTab tracker />);
+      const block = must((await screen.findByRole("heading", { name: title })).parentElement, "the first-run block");
+      expect(
+        within(block)
+          .getAllByRole("button")
+          .map((b) => b.textContent),
+      ).toEqual(buttons);
+    });
+
+    // Fails if an org Use, or its Undo, is sent before its dry run's reach is confirmed, or
+    // if the Undo sends `inherit_memory_facts`, which the org op refuses.
+    it("uses a relation for memory facts at the org scope after its reach, and undoes it by Stop using", async () => {
+      window.history.replaceState(null, "", "/settings?tab=structure&scope=org");
+      const before = causedBy();
+      const after = causedBy({ memory_facts: true, sha256: "e".repeat(64) });
+      listed(before);
+      const reach = reachOf(14, "Memory facts follow this in 12 namespaces; payments and ops keep their own setting.");
+      vi.mocked(api.setInherited)
+        .mockResolvedValueOnce({ ...answered(after, before, false), reach })
+        .mockResolvedValueOnce(answered(after, before))
+        .mockResolvedValueOnce({ ...answered(before, after, false), reach })
+        .mockResolvedValueOnce(answered(before, after));
+      signInOrgAdmin();
+      render(<StructureTab />);
+      const menu = await menuOf("caused_by");
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Use for memory facts" }));
+      const done = "caused_by is used for memory facts in org acme.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      expect(vi.mocked(confirmAction).mock.calls[0][0]).toEqual({
+        title: "Use caused_by for memory facts in 14 namespaces?",
+        message: reach.lines[0],
+        confirmLabel: "Use for memory facts",
+      });
+      toastAction(done).run();
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith("caused_by is no longer used for memory facts in org acme.", "ok"),
+      );
+      expect(vi.mocked(confirmAction).mock.calls[1][0].title).toBe(
+        "Stop using caused_by for memory facts in 14 namespaces?",
+      );
+      expect(vi.mocked(api.setInherited).mock.calls.map((c) => [c[1], c[2], c[3]?.dryRun ?? false])).toEqual([
+        [before, "use_for_memory_facts", true],
+        [before, "use_for_memory_facts", false],
+        [after, "stop_using_for_memory_facts", true],
+        [after, "stop_using_for_memory_facts", false],
+      ]);
+    });
+
+    // Fails if a namespace's own memory-facts use cannot go back to the org's, or the row
+    // does not say the org's changes stop at it.
+    it("offers a namespace's own memory-facts use back to the org while the org layer is in play", async () => {
+      const own = causedBy({ memory_facts: true, memory_facts_own: true, sha256: "e".repeat(64) });
+      vi.mocked(api.listOntology).mockResolvedValue({ ...vocabulary(own), orgLayer: true });
+      vi.mocked(api.setInherited).mockResolvedValueOnce(answered(causedBy(), own));
+      signIn("admin");
+      render(<StructureTab />);
+      expect(await rowOf("caused_by")).toHaveTextContent("Set in team; org changes to it do not reach team.");
+      const menu = await menuOf("caused_by");
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Inherit memory-facts use from org acme" }));
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(
+          "team inherits caused_by's memory-facts use from org acme again.",
+          "ok",
+          expect.anything(),
+        ),
+      );
+      expect(vi.mocked(api.setInherited).mock.lastCall?.[2]).toBe("inherit_memory_facts");
+    });
+
+    /** A copy of the org's invoice the org changed after it. */
+    const changedCopy = () =>
+      term("entity_type", "invoice", {
+        origin: "org",
+        copy_of: "org",
+        description: "Billing's invoice",
+        sha256: "e".repeat(64),
+        updated_at: "2026-01-01T00:00:00Z",
+        inherited_updated_at: "2026-02-01T00:00:00Z",
+        inherited_updated_by: "ann",
+        inherited_sha256: "b".repeat(64),
+        inherited: { description: "The org's invoice", aliases: [] },
+      });
+
+    // Fails if the comparison lists fields that did not change, if Keep this copy leaves the
+    // line up or forgets the version it kept, or if the focus is lost as the dialog closes.
+    it("compares a copy with the org's changed term, and keeps the copy in this browser", async () => {
+      listed(changedCopy());
+      signIn("admin");
+      render(<StructureTab />);
+      const row = await rowOf("invoice");
+      expect(row).toHaveTextContent("The org changed invoice after this copy (by ann)");
+      await userEvent.click(within(row).getByRole("button", { name: "Review org change to invoice" }));
+      const dialog = await screen.findByRole("dialog", { name: "Org acme changed invoice" });
+      expect(
+        within(dialog)
+          .getAllByRole("row")
+          .map((r) => r.textContent),
+      ).toEqual(["FieldThis copyThe org's", "descriptionBilling's invoiceThe org's invoice"]);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Keep this copy" }));
+      expect(toast).toHaveBeenCalledWith("Kept team's copy of invoice.", "ok");
+      await waitFor(() => expect(screen.queryByText(/The org changed invoice/)).toBeNull());
+      await waitFor(async () => expect(await openButton("invoice")).toHaveFocus());
+      const kept = "loom_ontology_kept_v1:acme/team/entity_type/invoice";
+      expect(localStorage.getItem(kept)).toBe("b".repeat(64));
+      localStorage.removeItem(kept);
+    });
+
+    it("follows the org from the comparison", async () => {
+      const copy = changedCopy();
+      listed(copy);
+      vi.mocked(api.setInherited).mockResolvedValueOnce(answered({ ...copy, copy_of: null }, copy));
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(
+        within(await rowOf("invoice")).getByRole("button", { name: "Review org change to invoice" }),
+      );
+      const dialog = await screen.findByRole("dialog", { name: "Org acme changed invoice" });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Follow the org" }));
+      await waitFor(() => expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([copy, "follow"]));
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith("invoice follows the org again in team.", "ok", expect.anything()),
+      );
     });
 
     // Fails if Use writes before the person read what it changes, if the confirm says a
@@ -2096,6 +2511,41 @@ describe("StructureTab team vocabulary", () => {
       expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([after, "inherit_memory_facts"]);
     });
 
+    // Fails if an Undo pressed while another write of its row runs sends a second write of
+    // the row, or frees the row while that write still runs.
+    it("undoes nothing while another write of the row runs, and keeps the row busy", async () => {
+      const before = causedBy({ memory_facts: true });
+      const after = causedBy({ memory_facts: false, memory_facts_own: true, sha256: "e".repeat(64) });
+      listed(before);
+      const hiding = held<api.InheritedAnswer>();
+      vi.mocked(api.setInherited).mockResolvedValueOnce(answered(after, before)).mockReturnValueOnce(hiding.promise);
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(
+        within(await menuOf("caused_by")).getByRole("menuitem", { name: "Stop using for memory facts" }),
+      );
+      const done = "caused_by is no longer used for memory facts in team.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Hide in team" }));
+      await waitFor(() => expect(api.setInherited).toHaveBeenCalledTimes(2));
+      pressUndo(done);
+      expect(toast).toHaveBeenLastCalledWith("Another change to caused_by is being saved; nothing was undone.", "info");
+      expect(screen.getByRole("button", { name: "Actions for caused_by" })).toHaveFocus();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(api.setInherited).toHaveBeenCalledTimes(2);
+      /** Whether each item of the row's menu is unavailable, as while the row is busy. */
+      const unavailable = async () => {
+        const items = within(await menuOf("caused_by")).getAllByRole("menuitem");
+        const off = items.map((item) => item.getAttribute("aria-disabled") === "true");
+        await userEvent.keyboard("{Escape}");
+        return off;
+      };
+      expect(await unavailable()).toEqual([true, true]);
+      hiding.answer(answered(causedBy({ status: "tombstoned", hidden: true }), after));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith("caused_by is hidden in team.", "ok", expect.anything()));
+      expect(await unavailable()).toEqual([false, false]);
+    });
+
     it("says a server without the op does not support the change yet", async () => {
       listed(causedBy());
       vi.mocked(api.setInherited).mockRejectedValueOnce(
@@ -2135,6 +2585,467 @@ describe("StructureTab team vocabulary", () => {
       render(<StructureTab />);
       expect(await rowOf("manages")).toHaveTextContent("manages and managed are stored as the same verb.");
       expect(screen.getByText("Extraction offers up to 20 types per input.")).toBeInTheDocument();
+    });
+
+    describe("at the org scope", () => {
+      beforeEach(() => window.history.replaceState(null, "", "/settings?tab=structure&scope=org"));
+      const customer = (extra: Partial<OntologyEntry> = {}) =>
+        term("entity_type", "customer", { origin: "org", sha256: "e".repeat(64), ...extra });
+      const reach = reachOf(14, "Copied in payments.");
+      /** What `confirmAction` was asked, in order. */
+      const asked = () => vi.mocked(confirmAction).mock.calls.map((c) => c[0]);
+      /** Whether each call of `send` was a dry run. */
+      const dryRuns = (send: typeof api.registerOntologyTerm | typeof api.setInherited) =>
+        vi.mocked(send).mock.calls.map((c) => c[3]?.dryRun ?? false);
+
+      // Fails if an org term's status change, which every namespace that inherits it
+      // follows, is written before its dry run's reach is confirmed, or after a Cancel.
+      it.each([
+        ["Retire customer", {}, "", "Retire customer for 14 namespaces?", "Retire", "Retired customer."],
+        [
+          "Accept customer",
+          { status: "pending" as const },
+          "",
+          "Accept customer for 14 namespaces?",
+          "Accept",
+          "Accepted customer.",
+        ],
+        [
+          "Reject",
+          { status: "pending" as const },
+          "",
+          "Reject customer for 14 namespaces?",
+          "Reject",
+          "Rejected customer.",
+        ],
+        [
+          "Restore customer",
+          { status: "tombstoned" as const },
+          "&filter=retired",
+          "Restore customer for 14 namespaces?",
+          "Restore",
+          "Restored customer.",
+        ],
+      ])("%s asks with its reach first", async (control, extra, filter, title, confirmLabel, said) => {
+        window.history.replaceState(null, "", `/settings?tab=structure&scope=org${filter}`);
+        listed(customer(extra));
+        vi.mocked(api.registerOntologyTerm).mockResolvedValue({
+          registered: true,
+          written: true,
+          reach,
+          sha256: "f".repeat(64),
+          entry: customer({ rejected: control === "Reject" }),
+        });
+        signInOrgAdmin();
+        render(<StructureTab />);
+        const act = async () => {
+          if (control === "Reject")
+            await userEvent.click(within(await menuOf("customer")).getByRole("menuitem", { name: control }));
+          else await userEvent.click(within(await rowOf("customer")).getByRole("button", { name: control }));
+        };
+        vi.mocked(confirmAction).mockResolvedValueOnce(false);
+        await act();
+        await waitFor(() => expect(asked()).toEqual([{ title, message: "Copied in payments.", confirmLabel }]));
+        expect(dryRuns(api.registerOntologyTerm)).toEqual([true]);
+        expect(toast).not.toHaveBeenCalled();
+        await act();
+        await waitFor(() =>
+          expect(toast).toHaveBeenCalledWith(
+            said,
+            "ok",
+            ...(said.startsWith("Re") && control !== "Restore customer" ? [expect.anything()] : []),
+          ),
+        );
+        expect(dryRuns(api.registerOntologyTerm)).toEqual([true, true, false]);
+      });
+
+      // Fails if the Undo of an org retire restores the term for every namespace unasked, or
+      // leaves the focus on the page as its toast leaves.
+      it("asks with its reach before an Undo of a retire, the focus on its row", async () => {
+        listed(customer());
+        vi.mocked(api.registerOntologyTerm).mockResolvedValue({
+          registered: true,
+          written: true,
+          reach,
+          sha256: "f".repeat(64),
+        });
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await rowOf("customer")).getByRole("button", { name: "Retire customer" }));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired customer.", "ok", expect.anything()));
+        pressUndo("Retired customer.");
+        expect(await rowOf("customer")).toContainElement(document.activeElement as HTMLElement);
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored customer.", "ok"));
+        expect(await rowOf("customer")).toContainElement(document.activeElement as HTMLElement);
+        expect(asked().map((a) => a.title)).toEqual([
+          "Retire customer for 14 namespaces?",
+          "Restore customer for 14 namespaces?",
+        ]);
+        expect(vi.mocked(api.registerOntologyTerm).mock.calls.map((c) => [c[2], c[3]?.dryRun ?? false])).toEqual([
+          [{ status: "tombstoned" }, true],
+          [{ status: "tombstoned" }, false],
+          [{ status: "accepted" }, true],
+          [{ status: "accepted" }, false],
+        ]);
+      });
+
+      // Fails if a seed relation's change at the org scope, which reaches every namespace
+      // that inherits the org's state of it, is written before its dry run's reach is
+      // confirmed.
+      it.each([
+        ["Hide in org acme", {}, "", "hide", "Hide caused_by for 14 namespaces?", "caused_by is hidden in org acme."],
+        [
+          "Show caused_by again",
+          { status: "tombstoned" as const, hidden: true, sha256: "e".repeat(64) },
+          "&filter=retired",
+          "show",
+          "Show caused_by again for 14 namespaces?",
+          "caused_by applies in org acme again.",
+        ],
+        [
+          "Follow the seed",
+          { copy_of: "seed" as const, sha256: "e".repeat(64) },
+          "",
+          "follow",
+          "Follow the seed's caused_by for 14 namespaces?",
+          "caused_by follows the seed again in org acme.",
+        ],
+        [
+          "Stop using for memory facts",
+          { memory_facts: true },
+          "",
+          "stop_using_for_memory_facts",
+          "Stop using caused_by for memory facts in 14 namespaces?",
+          "caused_by is no longer used for memory facts in org acme.",
+        ],
+      ])("%s asks with its reach first", async (control, extra, filter, action, title, said) => {
+        window.history.replaceState(null, "", `/settings?tab=structure&scope=org${filter}`);
+        const before = causedBy(extra);
+        listed(before);
+        vi.mocked(api.setInherited)
+          .mockResolvedValueOnce({ ...answered(before, before, false), reach })
+          .mockResolvedValueOnce(answered(before, before));
+        signInOrgAdmin();
+        render(<StructureTab />);
+        if (control.startsWith("Show"))
+          await userEvent.click(within(await rowOf("caused_by")).getByRole("button", { name: control }));
+        else await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: control }));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
+        const confirmLabel = control.startsWith("Show") ? "Show again" : control;
+        expect(asked()).toEqual([{ title, message: "Copied in payments.", confirmLabel }]);
+        expect(vi.mocked(api.setInherited).mock.calls.map((c) => [c[2], c[3]?.dryRun ?? false])).toEqual([
+          [action, true],
+          [action, false],
+        ]);
+      });
+
+      // Fails if an org Undo, whose toast leaves as it runs, leaves the focus on the page and
+      // the row free while its dry run runs, or writes before its reach is confirmed: the row
+      // takes the focus, its menu button, where it has one, says "Checking reach…", as the
+      // status line does, every action of the row is busy, and a Cancel writes nothing.
+      it.each([
+        [
+          "Hide in org acme",
+          {},
+          { status: "tombstoned" as const, hidden: true },
+          "",
+          "caused_by is hidden in org acme.",
+          "show",
+          "Show caused_by again for 14 namespaces?",
+          "Show again",
+        ],
+        [
+          "Show again",
+          { status: "tombstoned" as const, hidden: true },
+          {},
+          "&filter=retired",
+          "caused_by applies in org acme again.",
+          "hide",
+          "Hide caused_by for 14 namespaces?",
+          "Hide in org acme",
+        ],
+        [
+          "Follow the seed",
+          { copy_of: "seed" as const, inverse: "led_to" },
+          {},
+          "",
+          "caused_by follows the seed again in org acme.",
+          "copy",
+          "Restore the copy of caused_by for 14 namespaces?",
+          "Restore the copy",
+        ],
+      ])(
+        "the Undo of %s asks with its reach, the row busy while it is checked",
+        async (control, was, now, filter, said, back, title, confirmLabel) => {
+          window.history.replaceState(null, "", `/settings?tab=structure&scope=org${filter}`);
+          const before = causedBy({ ...was, sha256: "e".repeat(64) });
+          const after = causedBy({ ...now, sha256: "f".repeat(64) });
+          listed(before);
+          vi.mocked(api.setInherited)
+            .mockResolvedValueOnce({ ...answered(after, before, false), reach })
+            .mockResolvedValueOnce(answered(after, before));
+          const check = held<api.InheritedAnswer>();
+          const copy = held<api.RegisterAnswer>();
+          if (back === "copy") vi.mocked(api.registerOntologyTerm).mockReturnValueOnce(copy.promise);
+          else vi.mocked(api.setInherited).mockReturnValueOnce(check.promise);
+          signInOrgAdmin();
+          render(<StructureTab />);
+          if (control === "Show again")
+            await userEvent.click(
+              within(await rowOf("caused_by")).getByRole("button", { name: "Show caused_by again" }),
+            );
+          else await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: control }));
+          await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
+          vi.mocked(confirmAction).mockResolvedValueOnce(false);
+          pressUndo(said);
+          const status = screen.getAllByRole("status").find((el) => el.closest(".max-w-4xl"));
+          await waitFor(() => expect(status).toHaveTextContent("Checking reach…"));
+          const row = await rowOf("caused_by");
+          expect(row).toContainElement(document.activeElement as HTMLElement);
+          const actions = within(row)
+            .getAllByRole("button")
+            .filter((b) => !b.hasAttribute("data-row-open"));
+          expect(actions.length).toBeGreaterThan(0);
+          for (const b of actions) expect(b).toHaveAttribute("aria-busy", "true");
+          const menuButton = within(row).queryByRole("button", { name: "Checking reach…" });
+          if (menuButton) {
+            expect(menuButton).toHaveFocus();
+            await userEvent.click(menuButton);
+            for (const item of within(await screen.findByRole("menu")).getAllByRole("menuitem"))
+              expect(item).toHaveAttribute("aria-disabled", "true");
+            await userEvent.keyboard("{Escape}");
+          }
+          if (back === "copy") copy.answer({ registered: true, written: false, reach, sha256: after.sha256 });
+          else check.answer({ ...answered(before, after, false), reach });
+          await waitFor(() => expect(asked()).toHaveLength(2));
+          expect(asked()[1]).toEqual({ title, message: "Copied in payments.", confirmLabel });
+          await waitFor(() => expect(status).not.toHaveTextContent("Checking reach…"));
+          for (const b of actions) expect(b).not.toHaveAttribute("aria-busy");
+          // The Undo's dry run, over the term as the change left it, and no write after the Cancel.
+          const sent = (send: typeof api.registerOntologyTerm | typeof api.setInherited) =>
+            vi.mocked(send).mock.calls.map((c) => [c[1].sha256, c[2], c[3]?.dryRun ?? false]);
+          if (back === "copy") {
+            expect(sent(api.registerOntologyTerm)).toEqual([
+              [after.sha256, expect.objectContaining({ inverse: "led_to" }), true],
+            ]);
+            expect(dryRuns(api.setInherited)).toEqual([true, false]);
+          } else {
+            expect(api.registerOntologyTerm).not.toHaveBeenCalled();
+            expect(sent(api.setInherited).slice(2)).toEqual([[after.sha256, back, true]]);
+          }
+        },
+      );
+
+      // Fails if an org retire's Undo, whose row the Show filter no longer draws, says
+      // nothing while its reach is checked.
+      it("says Checking reach… in the status line while the row of an Undo is not drawn", async () => {
+        listed(customer());
+        const check = held<api.RegisterAnswer>();
+        vi.mocked(api.registerOntologyTerm)
+          .mockResolvedValueOnce({ registered: true, written: false, reach, sha256: "e".repeat(64) })
+          .mockResolvedValueOnce({ registered: true, written: true, sha256: "f".repeat(64) })
+          .mockReturnValueOnce(check.promise);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        const retire = within(await rowOf("customer")).getByRole("button", { name: "Retire customer" });
+        // Read again after the retire, the term is retired: Accepted and pending leaves it out.
+        listed(customer({ status: "tombstoned" }));
+        await userEvent.click(retire);
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired customer.", "ok", expect.anything()));
+        await waitFor(() => expect(screen.queryByRole("button", { name: "Edit customer" })).toBeNull());
+        vi.mocked(confirmAction).mockResolvedValueOnce(false);
+        toastAction("Retired customer.").run();
+        const status = screen.getAllByRole("status").find((el) => el.closest(".max-w-4xl"));
+        await waitFor(() => expect(status).toHaveTextContent("Checking reach…"));
+        check.answer({ registered: true, written: false, reach, sha256: "f".repeat(64) });
+        await waitFor(() => expect(asked().at(-1)?.title).toBe("Restore customer for 14 namespaces?"));
+        expect(status).not.toHaveTextContent("Checking reach…");
+        expect(dryRuns(api.registerOntologyTerm)).toEqual([true, false, true]);
+      });
+
+      // Fails if the drop of a shadowed decision relation's copy at the org scope asks the
+      // namespace's confirm, which names no reach, or follows before its reach is confirmed.
+      it("drops a decision relation's copy at the org scope once its reach is confirmed", async () => {
+        const supersedes = causedBy({
+          name: "supersedes",
+          inverse: "superseded_by",
+          reserved: true,
+          shadowed: true,
+          copy_of: "seed",
+          sha256: "d".repeat(64),
+        });
+        listed(supersedes);
+        const dry = { ...answered(supersedes, supersedes, false), reach };
+        vi.mocked(api.setInherited)
+          .mockResolvedValueOnce(dry)
+          .mockResolvedValueOnce(dry)
+          .mockResolvedValueOnce(answered(supersedes, supersedes));
+        vi.mocked(confirmAction).mockResolvedValueOnce(false);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        const drop = async () => {
+          await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
+          await userEvent.click(await screen.findByRole("menuitem", { name: "Drop this namespace's copy" }));
+        };
+        await drop();
+        await waitFor(() =>
+          expect(asked()).toEqual([
+            {
+              title: "Follow the seed's supersedes for 14 namespaces?",
+              message: "Copied in payments.",
+              confirmLabel: "Follow the seed",
+            },
+          ]),
+        );
+        expect(dryRuns(api.setInherited)).toEqual([true]);
+        await drop();
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Dropped this namespace's copy of supersedes", "ok"));
+        expect(asked()).toHaveLength(2);
+        expect(vi.mocked(api.setInherited).mock.calls.map((c) => [c[2], c[3]?.dryRun ?? false])).toEqual([
+          ["follow", true],
+          ["follow", true],
+          ["follow", false],
+        ]);
+      });
+
+      // Fails if a dry run's refusal opens a confirm, or is not said as the change's own.
+      it("opens no confirm when the dry run is refused, and says who changed the term", async () => {
+        listed(causedBy());
+        vi.mocked(api.setInherited).mockRejectedValueOnce(
+          new ApiError({
+            status: 409,
+            code: "PRECONDITION_FAILED",
+            message: "caused_by changed since it was read",
+            detail: { reason: "ontology_entry_moved", changed_by: "ann@acme.com", changed_at: "" },
+          }),
+        );
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Hide in org acme" }));
+        await waitFor(() =>
+          expect(toast).toHaveBeenCalledWith(expect.stringContaining("ann@acme.com changed caused_by"), "info"),
+        );
+        expect(confirmAction).not.toHaveBeenCalled();
+        expect(dryRuns(api.setInherited)).toEqual([true]);
+      });
+
+      /** The org's `service` over its live subtypes, exported and planned with `reach`. */
+      const typeTree = (status: OntologyEntry["status"] = "accepted") => {
+        const service = customer({ name: "service", status });
+        const micro = customer({ name: "microservice", status, parent_type: "service" });
+        listed(service, micro);
+        vi.mocked(api.exportOntology).mockResolvedValue({
+          document: JSON.stringify({
+            format: "loom-ontology/1",
+            terms: [
+              { kind: "entity_type", name: "service", status },
+              { kind: "entity_type", name: "microservice", status, parent_type: "service" },
+            ],
+          }),
+          format: "json",
+          terms: 2,
+          partial: { code_refs_hidden: 0, unreadable: [] },
+        });
+        const planned = { rows: [], totals: {}, plan_sha256: "x", expect: [], reach };
+        vi.mocked(api.planOntology).mockResolvedValue(planned);
+        vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
+      };
+
+      // Fails if the parent-type dialog's action applies for every namespace before the
+      // plan's reach is confirmed, says nothing while that reach is checked, disables the
+      // button pressed meanwhile (which drops the focus from it in a browser), or a Cancel
+      // there closes the dialog it was asked from.
+      it("retires a parent type and its subtypes once the plan's reach is confirmed", async () => {
+        typeTree();
+        const plan = held<api.OntologyPlan>();
+        vi.mocked(api.planOntology).mockReturnValueOnce(plan.promise);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await rowOf("service")).getByRole("button", { name: "Retire service" }));
+        const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
+        vi.mocked(confirmAction).mockResolvedValueOnce(false);
+        const detach = within(dialog).getByRole("button", { name: "Make it top-level, then retire" });
+        await userEvent.click(detach);
+        await waitFor(() => expect(within(dialog).getByRole("status")).toHaveTextContent("Checking reach…"));
+        expect(detach).toHaveAttribute("aria-busy", "true");
+        expect(detach).toBeEnabled();
+        expect(detach).toHaveFocus();
+        plan.answer({ rows: [], totals: {}, plan_sha256: "x", expect: [], reach });
+        await waitFor(() =>
+          expect(asked()).toEqual([
+            {
+              title: "Make microservice top-level, then retire service, for 14 namespaces?",
+              message: "Copied in payments.",
+              confirmLabel: "Make it top-level, then retire",
+            },
+          ]),
+        );
+        expect(api.applyOntology).not.toHaveBeenCalled();
+        expect(screen.getByRole("dialog", { name: "Retire service?" })).toBeInTheDocument();
+        expect(within(dialog).getByRole("status")).toBeEmptyDOMElement();
+        await waitFor(() => expect(detach).not.toHaveAttribute("aria-busy"));
+        expect(detach).toHaveFocus();
+        await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired service and its subtype.", "ok"));
+        expect(asked().at(-1)?.title).toBe("Retire service and its subtype for 14 namespaces?");
+        expect(api.applyOntology).toHaveBeenCalledTimes(1);
+      });
+
+      // Fails if closing the parent-type dialog while its reach is checked leaves the action
+      // running: the reach confirm then opens after the dialog closed, and a yes applies.
+      it.each(["Cancel", "Escape"])(
+        "ends the parent-type dialog's action on %s while its reach is checked",
+        async (how) => {
+          typeTree();
+          // The plan ends as a fetch does when its signal aborts.
+          vi.mocked(api.planOntology).mockImplementationOnce(
+            (_id, _request, opts) =>
+              new Promise((_answer, fail) => opts?.signal?.addEventListener("abort", () => fail(opts.signal?.reason))),
+          );
+          signInOrgAdmin();
+          render(<StructureTab />);
+          await userEvent.click(within(await rowOf("service")).getByRole("button", { name: "Retire service" }));
+          const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
+          await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
+          await waitFor(() => expect(within(dialog).getByRole("status")).toHaveTextContent("Checking reach…"));
+          if (how === "Cancel") await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+          else await userEvent.keyboard("{Escape}");
+          await waitFor(() => expect(screen.queryByRole("dialog", { name: "Retire service?" })).toBeNull());
+          expect(vi.mocked(api.planOntology).mock.calls[0][2]?.signal?.aborted).toBe(true);
+          const status = screen.getAllByRole("status").find((el) => el.closest(".max-w-4xl"));
+          await waitFor(() => expect(status).not.toHaveTextContent("Checking reach…"));
+          expect(confirmAction).not.toHaveBeenCalled();
+          expect(api.applyOntology).not.toHaveBeenCalled();
+          expect(toast).not.toHaveBeenCalled();
+          expect(toastError).not.toHaveBeenCalled();
+        },
+      );
+
+      // Fails if Accept {parent} too asks the namespace's confirm, which names no reach,
+      // applies before the plan's reach is confirmed, or says nothing while it is checked.
+      it("accepts a pending subtype with its parent type once the plan's reach is confirmed", async () => {
+        typeTree("pending");
+        const plan = held<api.OntologyPlan>();
+        vi.mocked(api.planOntology).mockReturnValueOnce(plan.promise);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        const accept = await screen.findByRole("button", { name: "Accept microservice and its parent type service" });
+        const row = must(accept.closest("li"), "the row of microservice");
+        await userEvent.click(accept);
+        const status = screen.getAllByRole("status").find((el) => el.closest(".max-w-4xl"));
+        await waitFor(() => expect(status).toHaveTextContent("Checking reach…"));
+        expect(within(row).getByRole("button", { name: "Checking reach…" })).toHaveAttribute("aria-busy", "true");
+        plan.answer({ rows: [], totals: {}, plan_sha256: "x", expect: [], reach });
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted service and microservice.", "ok"));
+        expect(status).not.toHaveTextContent("Checking reach…");
+        expect(asked()).toEqual([
+          {
+            title: "Accept service and microservice for 14 namespaces?",
+            message: "Copied in payments.",
+            confirmLabel: "Accept",
+          },
+        ]);
+      });
     });
   });
 
