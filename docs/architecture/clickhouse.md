@@ -5220,9 +5220,9 @@ reads of legal holds that only fill an answer, those with a statement of their o
 (the holds an admin's document and source reads show, a hold's counts by source and by
 repository, the pages of the hold ops, the head tags of the document targets in the answer
 of a get, a list or a release that writes no hold row, the count of a source's held
-documents that a source removal reports, the rest of what an update or a release previews:
-the documents it lets go, the first addresses its decision counts read and the addresses
-another hold or a target left still keeps), and so does the version of a namespace's holds,
+documents that a source removal reports, the documents an update or a release lets go), and
+so do the first addresses its decision counts read, the addresses another hold or a target
+left still keeps and the version of a namespace's holds,
 which only tells a leg where to look again; the head tags of the document targets in the
 answer of a place, an update or a release that writes one, the title of the one document
 an admin's refusal names and, for the documents a hold lists, the erasures waiting on them
