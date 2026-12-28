@@ -1,23 +1,27 @@
 """The ClickHouse statements of a mined decision moved from one store of its collection to
 the other (`server/memory/app/decision_moves.py`): the read of the decisions a source's
-documents hold edges to, the reads of what a move copies through a writer's own path
-(versions, embeddings, chunks, proposals), and the copies no other writer owns, each an
-`INSERT ... SELECT` of the source namespace's rows with the namespace replaced and every
-other column kept, the memory id among them.
+documents hold edges to, the read of the keys whose copy already landed, the reads of what
+a move copies through a writer's own path (versions, embeddings, chunks, proposals), and
+the copies no other writer owns, each an `INSERT ... SELECT` of the source namespace's rows
+with the namespace replaced and every other column kept, the memory id among them.
 
-Each copy is keyed: the `ReplacingMergeTree` tables keep one row a key and version, so a
-repeat lands on the rows it wrote, and the review records, a plain `MergeTree`, are
-copied only where the target holds no review of that id. The edges are copied last, in one
-statement, so a target that holds edges of the key holds every other copied row too."""
+Each copy reads its rows in an inner query, so the replaced namespace never stands in for
+the stored one in its filter, and is counted first: a copy whose insert wrote fewer rows
+than the count is named, and the move stops before the source is purged. Each copy is
+keyed: the `ReplacingMergeTree` tables keep one row a key and version, so a repeat lands on
+the rows it wrote, and the review records, a plain `MergeTree`, are copied only where the
+target holds no review of that id. The edges are copied last, in one statement, so a target
+that holds the decision's edges holds every other copied row too."""
 
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Final
 
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_rederive import PENDING as REDERIVE_PENDING
-from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_ROWS_SQL
+from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_ROWS_SQL, SUPPORTING_STATES
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 
 # not a setting: the decisions one source's documents hold edges to in one store; a store
@@ -46,7 +50,19 @@ FROM loom.memory_versions FINAL
 WHERE {_OWN_KEY}
 ORDER BY version
 LIMIT {{lim:UInt32}}"""
-_EDGES_HELD: Final = f"SELECT count() AS n FROM loom.decision_sources FINAL WHERE {_OWN_KEY}"
+# The keys of `keys` whose target namespace ({to}) holds a live or kept edge under a memory
+# id the source namespace's edges of the key name: a copy that landed.
+_COPIED: Final = f"""
+SELECT DISTINCT memory_key
+FROM loom.decision_sources FINAL
+WHERE org = {{org:String}} AND namespace = {{to:String}} AND {EXTRACTOR_ROWS_SQL}
+  AND memory_key IN {{keys:Array(String)}}
+  AND state IN {{states:Array(String)}}
+  AND (memory_key, memory_id) IN (
+    SELECT memory_key, memory_id
+    FROM loom.decision_sources FINAL
+    WHERE {_FROM} AND {EXTRACTOR_ROWS_SQL} AND memory_key IN {{keys:Array(String)}})
+LIMIT {{lim:UInt32}}"""
 _EMBEDDINGS: Final = f"SELECT * FROM loom.memory_embeddings FINAL WHERE {_OWN_KEY}"
 # A long value's chunks carry the session of their memory.set and its key as their parent.
 _CHUNKS: Final = f"""
@@ -56,30 +72,48 @@ WHERE {_FROM} AND agent = '{EXTRACTOR_AGENT}' AND user_id = '-'
 _PROPOSALS: Final = f"SELECT * FROM loom.decision_proposals FINAL WHERE {_OWN_KEY}"
 
 
-def _copy(table: str, where: str, *, final: bool = True) -> str:
+@dataclass(frozen=True, slots=True)
+class _Copy:
     """The rows of `table` that `where` names in the source namespace, again in the target
-    ({to}), every other column kept."""
-    return (
-        f"INSERT INTO {table} SELECT * REPLACE ({{to:String}} AS namespace) "
-        f"FROM {table}{' FINAL' if final else ''} WHERE {where}"
-    )
+    ({to}) with `replace` (the namespace, and the scope for the edges), every other column
+    kept: `count` counts them, `insert` copies them, filtering in an inner query."""
+
+    table: str
+    where: str
+    replace: str = "{to:String} AS namespace"
+    final: bool = True
+
+    @property
+    def _rows(self) -> str:
+        return f"FROM {self.table}{' FINAL' if self.final else ''} WHERE {self.where}"
+
+    @property
+    def count(self) -> str:
+        return f"SELECT count() AS n {self._rows}"
+
+    @property
+    def insert(self) -> str:
+        return (
+            f"INSERT INTO {self.table} SELECT * REPLACE ({self.replace}) "
+            f"FROM (SELECT * {self._rows})"
+        )
 
 
 # The rows copied by the decision's key: its lexical statistics and its pending
 # re-derivations (an ended one stays with its removal's counts at the source), and its
 # reinforcement row, which names no session.
 _BY_KEY: Final = (
-    _copy("loom.memory_doc_stats", _OWN_KEY),
-    _copy(
+    _Copy("loom.memory_doc_stats", _OWN_KEY),
+    _Copy(
         "loom.memory_reinforcement",
         f"{_FROM} AND agent = '{EXTRACTOR_AGENT}' AND user_id = '-'"
         " AND memory_key = {key:String}",
     ),
-    _copy("loom.decision_rederivations", f"{_OWN_KEY} AND state = '{REDERIVE_PENDING}'"),
+    _Copy("loom.decision_rederivations", f"{_OWN_KEY} AND state = '{REDERIVE_PENDING}'"),
 )
 # The reference rows copied by every memory id the key held.
 _BY_IDS: Final = tuple(
-    _copy(table, _OF_IDS)
+    _Copy(table, _OF_IDS)
     for table in (
         "loom.memory_code_links",
         "loom.memory_event_refs",
@@ -89,17 +123,30 @@ _BY_IDS: Final = tuple(
     )
 )
 # Review records, a plain MergeTree: only those the target holds no copy of.
-_REVIEWS: Final = _copy(
+_REVIEWS: Final = _Copy(
     "loom.decision_reviews",
     f"{_OF_IDS} AND review_id NOT IN (SELECT review_id FROM loom.decision_reviews"
     " WHERE org = {org:String} AND namespace = {to:String} AND memory_id IN {ids:Array(UUID)})",
     final=False,
 )
 # The edges, last, with the scope the moved records name.
-_EDGES: Final = (
-    "INSERT INTO loom.decision_sources SELECT * REPLACE ({to:String} AS namespace,"
-    f" {{scope:String}} AS scope) FROM loom.decision_sources FINAL WHERE {_OWN_KEY}"
+_EDGES: Final = _Copy(
+    "loom.decision_sources",
+    _OWN_KEY,
+    replace="{to:String} AS namespace, {scope:String} AS scope",
 )
+
+
+async def _whole(client: _CHClient, copy: _Copy, params: Mapping[str, Any]) -> bool:
+    """Run `copy`; whether its insert wrote at least the rows its count read (its
+    materialized views' rows count too), True with none to copy."""
+    row = await client.query_one(copy.count, dict(params))
+    n = int(row["n"]) if row else 0
+    if not n:
+        return True
+    # No deduplication token: a retry after a cut attempt selects again what that one left.
+    written = await client.execute(copy.insert, dict(params), dedup=False)
+    return int(written or 0) >= n
 
 
 def _params(org: str, namespace: str, memory_key: str) -> dict[str, Any]:
@@ -139,14 +186,32 @@ async def memory_versions(
     return [int(r["version"]) for r in rows]
 
 
-async def holds_edges(
-    org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
-) -> bool:
-    """Whether `namespace` holds an edge of the extractor's key, in any state."""
+async def copied_keys(
+    org: str,
+    memory_keys: Collection[str],
+    *,
+    from_namespace: str,
+    to_namespace: str,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """The extractor's keys of `memory_keys` whose copy into `to_namespace` landed: the
+    target holds a live or kept edge of the key under a memory id the edges of the key in
+    `from_namespace` name."""
+    keys = sorted(set(memory_keys))
+    if not keys:
+        return set()
     rows = await (ch or _default_client()).query_all(
-        _EDGES_HELD, _params(org, namespace, memory_key)
+        _COPIED,
+        {
+            "org": org,
+            "ns": from_namespace,
+            "to": to_namespace,
+            "keys": keys,
+            "states": list(SUPPORTING_STATES),
+            "lim": len(keys),
+        },
     )
-    return bool(rows and int(rows[0]["n"]))
+    return {str(r["memory_key"]) for r in rows}
 
 
 async def embedding_rows(
@@ -191,18 +256,18 @@ async def copy_rows(
     from_namespace: str,
     to_namespace: str,
     ch: _CHClient | None = None,
-) -> None:
+) -> list[str]:
     """The rows of the key no writer's own path copies, again in `to_namespace`: its review
     records, lexical statistics, reinforcement row, pending re-derivations and the
-    reference rows of every id in `memory_ids`."""
+    reference rows of every id in `memory_ids`. The tables whose copy wrote fewer rows
+    than the source holds."""
     client = ch or _default_client()
     params = _params(org, from_namespace, memory_key) | {"to": to_namespace}
-    for sql in _BY_KEY:
-        await client.execute(sql, params)
     ids = sorted(set(memory_ids))
+    copies = [(c, params) for c in _BY_KEY]
     if ids:
-        for sql in (*_BY_IDS, _REVIEWS):
-            await client.execute(sql, params | {"ids": ids})
+        copies += [(c, params | {"ids": ids}) for c in (*_BY_IDS, _REVIEWS)]
+    return [c.table for c, p in copies if not await _whole(client, c, p)]
 
 
 async def copy_edges(
@@ -213,22 +278,21 @@ async def copy_edges(
     to_namespace: str,
     scope: str,
     ch: _CHClient | None = None,
-) -> None:
+) -> bool:
     """Every edge of the extractor's key, in any state, again in `to_namespace` with
-    `scope`: one statement, the move's last copy."""
-    await (ch or _default_client()).execute(
-        _EDGES, _params(org, from_namespace, memory_key) | {"to": to_namespace, "scope": scope}
-    )
+    `scope`: one statement, the move's last copy. Whether it wrote every edge."""
+    params = _params(org, from_namespace, memory_key) | {"to": to_namespace, "scope": scope}
+    return await _whole(ch or _default_client(), _EDGES, params)
 
 
 __all__ = [
     "KEY_VERSIONS_MAX",
     "SOURCE_KEYS_MAX",
     "chunk_rows",
+    "copied_keys",
     "copy_edges",
     "copy_rows",
     "embedding_rows",
-    "holds_edges",
     "insert_proposals",
     "memory_versions",
     "proposal_rows",

@@ -805,8 +805,8 @@ async def handle_knowledge_source_worker_assign(
     if ack.acknowledged:
         # After the lease: a grant that landed since the readers were counted stamps it.
         await collection_wide_ack.recheck(plan.row)
-    if plan.switch is not None and plan.switch.way == "widen":
-        await _move_decisions(plan.switch.held)
+    if not plan.created and plan.row.access != MIRRORED_ACCESS:
+        await _move_decisions(plan.row)
     contract = (
         contract_view.view(
             plan.row,
@@ -1111,28 +1111,28 @@ async def _switch_from(held: KnowledgeSource, row: KnowledgeSource) -> None:
         await source_controls.cancel_pending_retention(held)
 
 
-async def _move_decisions(held: KnowledgeSource) -> None:
-    """After a widening of `held`, a per-item source, is stored: the decisions mined from
-    its copies in the namespace's mirror retire, or, when a person stood behind them, move
-    into the namespace with their ids and keys (`decision_moves.widen`). One that could not
-    is logged and named `decisions_left` in `degraded`: the switch stands, and the
-    retirement of the old copies judges what is left as for any removed document."""
-    mirror = await mirrors.assigned_home(held)
-    if not mirror:
+async def _move_decisions(row: KnowledgeSource) -> None:
+    """After an assignment of `row`, a collection-wide source, is stored: the decisions
+    mined from its copies in the namespace's mirror, while it was per item, retire, or,
+    when a person stood behind them, move into the namespace with their ids and keys
+    (`decision_moves.widen`), so a widening moves them and a later assignment moves what
+    an earlier one left. One that could not is logged and named `decisions_left` in
+    `degraded`: the assignment stands, and the next one tries it again."""
+    mirror = await mirrors.live_mirror(row.org, row.namespace)
+    # The moves read and write the mirror's rows: only on a request marked as one that does.
+    if not mirror or not request_work.mark_mirrored():
         return
-    # The moves read and write the mirror's rows: the request is marked as one that does.
-    request_work.mark_mirrored()
     try:
         with private_work():
             out = await decision_moves.widen(
-                held.org, mirror=mirror, collection=held.namespace, source_name=held.name
+                row.org, mirror=mirror, collection=row.namespace, source_name=row.name
             )
-    except Exception as e:  # noqa: BLE001 — the switch is stored; its decisions stay put
-        log.warning("source %s: decisions not moved: %s", held.name, e)
+    except Exception as e:  # noqa: BLE001 — the assignment is stored; its decisions stay put
+        log.warning("source %s: decisions not moved: %s", row.name, e)
         degradations.partial("knowledge.source.worker_assign", "decisions_left", e)
         return
     if out.left:
-        log.warning("source %s: decisions left in the mirror: %s", held.name, sorted(out.left))
+        log.warning("source %s: decisions left in the mirror: %s", row.name, sorted(out.left))
         degradations.partial("knowledge.source.worker_assign", "decisions_left")
 
 

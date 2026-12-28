@@ -18,7 +18,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import reach
 from server.core import audit_label, label_scope, pg, pg_lease, request_work
-from server.core.ch import caller_shaped, get_client, own_write_reads
+from server.core.ch import caller_shaped, decision_reads, get_client, own_write_reads
 from server.core.datetimes import naive_utc_now, utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -1687,6 +1687,13 @@ class CopyRefused(ValueError):
     at the key."""
 
 
+def restamped_record(record_json: Any, set_keys: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored record JSON with every key of `set_keys` set, held or not: the one rule a
+    decision's records and proposals are restamped by when it moves between the two
+    stores of its collection."""
+    return {**parse_record_json(record_json), **set_keys}
+
+
 async def copy_records(
     org: str,
     memory_key: str,
@@ -1697,19 +1704,20 @@ async def copy_records(
 ) -> int:
     """Copy every decision record the extractor holds at `memory_key` of `from_namespace`
     into `to_namespace`, each with its record id, status, validity and label, and its
-    field rows, at one version drawn now, the record JSON's `set_keys` replaced (a
-    decision's `scope` and `origin_item` when it moves between the two stores of its
-    collection). A record the target already holds is left as it is, so a repeat copies
-    only what an earlier call did not. Under the Postgres authority the key's record lock
-    is taken in both namespaces and the source's head copied as the target's in that
-    transaction, and the copies go to ClickHouse through a held `record.publish` job
-    (`pg_records.copy_heads`). OverloadedError while a job still owes ClickHouse a row of
-    the source's key or its head moved since the read; CopyRefused when the target holds
-    another active record at the key. The target's schema must be active. Answers the
-    records copied."""
+    field rows, at one version drawn now, the record JSON restamped with `set_keys`
+    (`restamped_record`: a decision's `scope` and `origin_item` when it moves between the
+    two stores of its collection). A record the target already holds is left as it is, so
+    a repeat copies only what an earlier call did not. Under the Postgres authority the
+    key's record lock is taken in both namespaces and the source's head copied as the
+    target's in that transaction, and the copies go to ClickHouse through a held
+    `record.publish` job (`pg_records.copy_heads`). OverloadedError while a job still owes
+    ClickHouse a row of the source's key or its head moved since the read; CopyRefused
+    when the target holds another active record at the key. The target's schema must be
+    active. Answers the records copied."""
     schema = decision_schema.SCHEMA_NAME
-    # Read on this replica's writes: a schema the caller just registered is found.
-    with own_write_reads():
+    # Decision reads on this replica's writes: what they find is what moves, and a schema
+    # the caller just registered is found.
+    with decision_reads(), own_write_reads():
         ids = await record_store.writer_record_ids(
             org, from_namespace, schema, memory_key, EXTRACTOR_WRITER
         )
@@ -1731,7 +1739,7 @@ async def copy_records(
     rows: dict[str, dict[str, Any]] = {}
     field_rows: dict[str, list[dict[str, Any]]] = {}
     for rid, held in sorted(stored.items()):
-        record_json = {**parse_record_json(held.row["record_json"]), **set_keys}
+        record_json = restamped_record(held.row["record_json"], set_keys)
         rows[rid] = {
             **held.row,
             "namespace": to_namespace,

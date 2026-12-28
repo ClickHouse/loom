@@ -48,9 +48,11 @@ class _World:
     first) and the caller's role on each, the people they admit (`readers`), the decisions
     mined from the source's copies that people stand behind (`frozen`) and that nobody
     reviewed (`unreviewed`), the places their dry run read (`counted`), each widening's
-    moves (`widened`), its mirror ('' for none), each full turn asked for, each source whose
-    pending retention change was cancelled, the stale copies `count_stale_lists` answers per
-    source, and how many times the lineage's grants were read."""
+    moves (`widened`) and the keys it leaves (`left`), whether the request may read a
+    mirror (`marked`), each `decisions_left` noted, its mirror ('' for none), each full turn
+    asked for, each source whose pending retention change was cancelled, the stale copies
+    `count_stale_lists` answers per source, and how many times the lineage's grants were
+    read."""
 
     grants: list[tuple[str, str]] = field(
         default_factory=lambda: [("alice", "reader"), (HOST, "admin")]
@@ -63,6 +65,9 @@ class _World:
     counted: list[str] = field(default_factory=list)
     widened: list[tuple[str, str, str]] = field(default_factory=list)
     grant_reads: int = 0
+    left: dict[str, str] = field(default_factory=dict)
+    marked: bool = True
+    noted: list[tuple[str, str]] = field(default_factory=list)
     mirror: str = ""
     full: list[KnowledgeSource] = field(default_factory=list)
     retention_cancelled: list[KnowledgeSource] = field(default_factory=list)
@@ -104,7 +109,11 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
         org: str, *, mirror: str, collection: str, source_name: str
     ) -> decision_moves.Widened:
         state.widened.append((mirror, collection, source_name))
-        return decision_moves.Widened()
+        return decision_moves.Widened(left=dict(state.left))
+
+    def partial(op: str, reason: str, *_: Any) -> None:
+        if reason == "decisions_left":
+            state.noted.append((op, reason))
 
     async def full(src: KnowledgeSource) -> None:
         state.full.append(src)
@@ -129,6 +138,8 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(sharing, "roles", roles)
     monkeypatch.setattr(decision_moves, "dry_run", dry_run)
     monkeypatch.setattr(decision_moves, "widen", widen)
+    monkeypatch.setattr(request_work, "mark_mirrored", lambda: state.marked)
+    monkeypatch.setattr(assigned.degradations, "partial", partial)
     monkeypatch.setattr(source_ops, "request_full_turn", full)
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     monkeypatch.setattr(source_controls, "cancel_pending_retention", cancel_pending_retention)
@@ -215,6 +226,30 @@ def test_a_widening_needs_the_hash_of_its_preview(registry: _Registry, world: _W
     assert (entry.home, entry.reason) == (MIRROR, ACCESS_CHANGED)
     assert world.retention_cancelled == []
     assert world.widened == [(MIRROR, HOME, "notes")]
+
+
+def test_an_assignment_after_a_widening_moves_the_decisions_it_left(
+    registry: _Registry, world: _World
+) -> None:
+    """Fails when a widening that leaves decisions in the mirror is not noted
+    `decisions_left`, when a later assignment of the collection-wide source does not move
+    them again, or when moves run for a namespace with no mirror or on a request that may
+    not read one."""
+    _mirrored(registry, world)
+    world.left = {"decision:k1": "busy"}
+    preview = _preview(access="namespace")
+    _assign(access="namespace", preview_sha256=preview.preview_sha256)
+    assert world.widened == [(MIRROR, HOME, "notes")]
+    assert world.noted == [("knowledge.source.worker_assign", "decisions_left")]
+    world.left = {}
+    _assign()
+    assert world.widened == [(MIRROR, HOME, "notes")] * 2
+    assert len(world.noted) == 1
+    world.marked = False
+    _assign()
+    world.marked, world.mirror = True, ""
+    _assign()
+    assert len(world.widened) == 2
 
 
 def test_a_reassignment_keeps_the_reads_as_mapping_and_a_widening_drops_it(

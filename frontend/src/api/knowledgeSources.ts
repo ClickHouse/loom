@@ -952,15 +952,17 @@ export interface MailboxVerdict {
   owner: string;
 }
 
-/** What an assignment would do: whether it makes or changes the source, who reads the
- *  copies, whether a copy is stored, whether later matches are included and how many
- *  items it names. A mirrored plan also answers the deployment's limits on its bound,
- *  0 otherwise and from a server that does not send them. */
+/** The decisions mined from a source's copies that a switch of its access concerns: those
+ *  people confirmed, pinned or edited (`move`) and the unreviewed ones (`retire`). */
 export interface DecisionSwitchPreview {
   move: number;
   retire: number;
 }
 
+/** What an assignment would do: whether it makes or changes the source, who reads the
+ *  copies, whether a copy is stored, whether later matches are included and how many
+ *  items it names. A mirrored plan also answers the deployment's limits on its bound,
+ *  0 otherwise and from a server that does not send them. */
 export interface AssignmentPreview {
   name: string;
   source_id: string;

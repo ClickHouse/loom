@@ -3895,9 +3895,11 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a mined decision moved between the two stores of its collection
     (`server.memory.store.decision_moves`): the read of the decisions a source's documents
-    hold edges to, the reads of what the move copies through a writer's own path, every
-    keyed copy and the edges' copy, and the read of the record ids the extractor holds at
-    the key (`records.writer_record_ids`)."""
+    hold edges to, the read of the keys whose copy landed, the reads of what the move
+    copies through a writer's own path, every keyed copy and the edges' copy with the
+    count each is checked against (each count answers a row, so each insert is rendered),
+    and the read of the record ids the extractor holds at the key
+    (`records.writer_record_ids`)."""
     from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.domain.lineage import EXTRACTOR_WRITER
     from server.memory.store import decision_moves as store
@@ -3905,7 +3907,7 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await store.source_keys(ORG, NS, "drive", ("live", "kept"), ch=ch)
     await store.memory_versions(ORG, NS, "k1", ch=ch)
-    await store.holds_edges(ORG, NS, "k1", ch=ch)
+    await store.copied_keys(ORG, ["k1"], from_namespace=NS, to_namespace="ns2", ch=ch)
     await store.embedding_rows(ORG, NS, "k1", ch=ch)
     await store.chunk_rows(ORG, NS, "k1", ch=ch)
     await store.proposal_rows(ORG, NS, "k1", ch=ch)
@@ -5595,7 +5597,15 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("record_rewrites", "server.memory.store.record_rewrites", _record_rewrites, {}))
-    out.append(Case("decision_moves", "server.memory.store.decision_moves", _decision_moves, {}))
+    out.append(
+        Case(
+            "decision_moves",
+            "server.memory.store.decision_moves",
+            _decision_moves,
+            {},
+            rows=rows_by_substring({"SELECT count() AS n FROM": [{"n": 1}]}),
+        )
+    )
     out.append(
         Case(
             "record_query.at",

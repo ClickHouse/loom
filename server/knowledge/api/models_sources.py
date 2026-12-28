@@ -6121,21 +6121,23 @@ LOSING_REACH_MAX = 200  # not a setting: a wire bound clients validate against
 
 
 class DecisionSwitchPreview(BaseModel):
-    """The decisions mined from a source's copies that a switch of its access concerns,
-    counted from their lineage: those only the source's copies support."""
+    """The decisions mined from a source's copies that a switch of its access concerns.
+
+    Counted from their lineage: only decisions the source's copies alone support."""
 
     move: int = Field(
         0,
         ge=0,
         description="Decisions mined from the source's copies that a person confirmed, "
-        "pinned or edited, or whose outcome was recorded: they move with the copies and "
-        "keep their ids and keys.",
+        "pinned or edited, or whose outcome was recorded. A widening moves them into the "
+        "namespace with their ids and keys; a narrowing keeps them in the namespace.",
     )
     retire: int = Field(
         0,
         ge=0,
-        description="Decisions mined from the source's copies that nobody reviewed: they "
-        "are removed and mined again from the copies at their new place.",
+        description="Decisions mined from the source's copies that nobody reviewed. A "
+        "widening removes them and the namespace's copies are mined again; a narrowing "
+        "retires them with the namespace's copies, and the mirror's copies are mined again.",
     )
 
 
@@ -6152,12 +6154,12 @@ class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields, Audienc
     knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
     `reason` `preview_required` without it, `preview_changed` when the preview no longer
     holds), and then moves the decisions people confirmed, pinned or edited into the
-    namespace and removes the unreviewed ones; a switch while the previous one's copies
-    are being retired answers SOURCE_RETIRING, and one that waits for every live process
-    to read a switch answers 503 OVERLOADED `rollout_incomplete`. A namespace
-    administrator other than the worker subject assigns, and the subject's kind decides
-    the namespace (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own
-    namespace;
+    namespace and removes the unreviewed ones (any later assignment moves those it left,
+    named `decisions_left` in `degraded`); a switch while the previous one's copies are
+    being retired answers SOURCE_RETIRING, and one that waits for every live process to
+    read a switch answers 503 OVERLOADED `rollout_incomplete`. A namespace administrator
+    other than the worker subject assigns, and the subject's kind decides the namespace
+    (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
     any other subject, a service account that runs a worker for a team, syncs only a
     shared namespace, one that is no agent's own and takes a shared source. Only a
     service account calling as itself is ever given a sync pass, so a source that names

@@ -4196,8 +4196,9 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
     """What a previewed switch of a held source's access does, as of the preview: which
     way, the copies the source holds now, of a mirrored source's those whose list is past
     its bound; for a widening the people who then read them through grants on the
-    namespace and the collections above it, and for a narrowing the grant subjects who
-    lose reach and the decisions it keeps, each where the answer carries it (an older
+    namespace and the collections above it and the decisions mined from the copies that
+    move or are mined again (`_decision_lines`), and for a narrowing the grant subjects
+    who lose reach and the decisions it keeps, each where the answer carries it (an older
     server's answers neither). None for an answer with no switch."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)

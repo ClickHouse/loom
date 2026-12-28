@@ -33830,7 +33830,7 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
 
 
 class DecisionSwitchPreview(TypedDict, total=False):
-    "The decisions mined from a source's copies that a switch of its access concerns,"
+    "The decisions mined from a source's copies that a switch of its access concerns."
 
     move: NotRequired[int]
     retire: NotRequired[int]

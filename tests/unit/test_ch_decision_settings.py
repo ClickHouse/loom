@@ -278,6 +278,7 @@ from server.memory.app import (
     decision_gates,
     decision_lineage_links,
     decision_lineage_write,
+    decision_moves,
     decision_people_read,
     decision_purge,
     decision_sample,
@@ -289,6 +290,7 @@ from server.memory.app import (
     labels,
     link_ends,
     person_identity,
+    records,
     run_reads,
     speaker_decisions,
 )
@@ -2479,6 +2481,25 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
 
 
+async def _decision_move_reads(client: _SettingsRecorder) -> None:
+    """What decides which decisions a source's switch moves or retires and what a move
+    copies: the keys a source's documents hold edges to, their heads and edges, a key with
+    no row at the source and no copy at the target, the keys whose copy landed, the key's
+    memory versions, every keyed copy's count and the record ids a copy writes."""
+    m = decision_moves
+    stores = {"from_store": "team-items", "to_store": "team"}
+    assert await m._judged("acme", "team-items", "notes") == {}
+    assert await m._judge("acme", "team-items", "notes", ["k"]) == {}
+    assert await m._copy("acme", "k", **stores, set_keys=m.WIDENED) == ("gone", [])
+    assert await m._residue("acme", ["k"], **stores) == set()
+    assert await m._copy_versions("acme", "k", **stores) == set()
+    await m._copy_keyed("acme", "k", ["00000000-0000-4000-8000-00000000000a"], **stores, scope="")
+    copied = await records.copy_records(
+        "acme", "k", from_namespace="team-items", to_namespace="team", set_keys=m.WIDENED
+    )
+    assert copied == 0
+
+
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:
     """Whether a decision sample lists a precision item, or releases a claim on it: the
     read of the sampled rows by id, which locates their keys and reads those keys' heads."""
@@ -3005,6 +3026,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
+    "decision move reads": _decision_move_reads,
     "decision sample rows": _decision_sample_rows,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds

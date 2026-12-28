@@ -1,14 +1,16 @@
 """A widening on the real schema: the unreviewed decision mined from the source's documents
 retires in its store, the one a person pinned moves into the collection with its memory
 id, key, versions and records, its record's scope fields emptied, and leaves the store;
-a decision of another source stays. A repeat after the copies and before the purge
-copies nothing twice and finishes the move.
+a decision of another source stays. A moved decision reads its review records, History
+and search as it did, and two decisions moved into the collection stay two rows. A repeat
+after the copies and before the purge copies nothing twice and finishes the move.
 
-A defect these fail on: a moved decision under a new id or key, a version or record left
-behind or written twice, a record that keeps its scope, an id that no longer answers, a
-retired decision still served, or a decision of another source moved or retired.
-Documents, mining and reads run in-process with the fleet gates open. Skips without
-LOOM_CH_HOST.
+A defect these fail on: a moved decision under a new id or key, a version, record or
+review record left behind or written twice, a record that keeps its scope, an id that no
+longer answers, a moved decision that search no longer finds, two moved decisions folded
+into one, a retired decision still served, or a decision of another source moved or
+retired. Documents, mining and reads run in-process with the fleet gates open. Skips
+without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from server.memory.app import decision_moves
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration import _decision_moves as dm
 from tests.integration import _lineage as lineage
+from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -145,3 +148,77 @@ async def test_a_repeat_after_the_copies_finishes_the_move_and_copies_nothing_tw
 
     head = (await memory_rows_by_identity_keys([ident], sequential=True))[ident]
     assert str(head.memory_id) == w.ids[w.kept]
+
+
+async def _history(org: str, namespace: str, key: str) -> Any:
+    from server.memory.api.models_temporal import MemoryHistoryInput
+    from server.memory.app.curation import handle_memory_history
+
+    return await handle_memory_history(
+        MemoryHistoryInput(org=org, namespace=namespace, agent=EXTRACTOR_AGENT, memory_key=key)
+    )
+
+
+async def test_a_moved_decision_reads_its_reviews_history_and_search_as_before(
+    org: str,
+) -> None:
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.api.models_decision import DecisionReviewInput
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.decision_review import handle_decision_review
+    from server.memory.app.handlers import handle_memory_get_by_id
+    from server.memory.app.search.handler import handle_memory_search
+
+    w = await dm.world(org)
+    memory_id = w.ids[w.kept]
+
+    async def read() -> Any:
+        got = MemoryGetByIdInput(org=org, memory_id=memory_id, include_reviews=True)
+        return await handle_memory_get_by_id(got)
+
+    def review(action: str, **body: Any) -> DecisionReviewInput:
+        return DecisionReviewInput(
+            org=org, namespace=dm.STORE, memory_id=memory_id, action=action, **body
+        )
+
+    held = await read()
+    with lineage.as_person(org, [dm.STORE], lineage.ANA):
+        await handle_decision_review(review("confirm", if_match_sha256=held.content_sha256))
+        await handle_decision_review(review("withdraw"))
+    withdrawn = await read()
+    assert [r.action for r in withdrawn.reviews][-2:] == ["confirm", "withdraw"]
+    history = await _history(org, dm.STORE, w.kept)
+
+    out = await _widen(org)
+    assert (out.moved, out.left) == ([w.kept], {})
+
+    # The review records, the History of memory and decision versions and the search
+    # documents moved with it.
+    moved = await read()
+    assert (moved.namespace, moved.memory_key) == (dm.COLLECTION, w.kept)
+    assert [r.model_dump() for r in moved.reviews] == [r.model_dump() for r in withdrawn.reviews]
+    assert moved.confirmation == withdrawn.confirmation
+    after = await _history(org, dm.COLLECTION, w.kept)
+    assert [r.version for r in after.rows] == [r.version for r in history.rows]
+    assert [x.version_id for x in after.decision_versions] == [
+        x.version_id for x in history.decision_versions
+    ]
+
+    async def found() -> bool:
+        query = MemorySearchInput(
+            org=org, namespace=dm.COLLECTION, query="settle the retries plan", auto_touch=False
+        )
+        return w.kept in {h.memory_key for h in (await handle_memory_search(query)).results}
+
+    assert await eventually(found, max_wait=30, description="search to find the moved decision")
+
+
+async def test_two_decisions_moved_into_the_collection_stay_two_rows(org: str) -> None:
+    w = await dm.world(org)
+    await lineage.pin(org, dm.STORE, w.unreviewed)
+
+    out = await _widen(org)
+    assert (out.retired, sorted(out.moved), out.left) == ([], sorted([w.kept, w.unreviewed]), {})
+    held = await lineage.rows(org, dm.COLLECTION)
+    assert set(held) == {w.kept, w.unreviewed}
+    assert {k: held[k]["memory_id"] for k in held} == {k: w.ids[k] for k in (w.kept, w.unreviewed)}
