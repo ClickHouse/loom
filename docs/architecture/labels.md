@@ -4365,9 +4365,9 @@ privacy removal's whole purge of a document deletes the item reads of its addres
 
 Publication requests go with their shadow's namespace erasure (`label_state.delete`, which
 deletes the shadow's requests before its label sets), and with the user erasure of a person
-they name as their person or as a holder, under any spelling the directory ties to the user,
-in both stores; the residue census counts both. A request holds no row content: it names a
-version by its id, label set and content hash.
+they name as their person or as a holder, under any spelling the directory ties to the user
+that their account alone holds, in both stores; the residue census counts both. A request
+holds no row content: it names a version by its id, label set and content hash.
 
 ## Rolling upgrades
 

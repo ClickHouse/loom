@@ -471,8 +471,8 @@ async def _step_delete_decision_strata_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_presenters_by_user(org: str, user_id: str) -> int:
-    """The user's presenter rows on the org's observed sources, under any spelling the
-    directory ties to the user: a source lists no item for them after it."""
+    """The user's presenter rows on the org's observed sources, under any of the user's
+    spellings: a source lists no item for them after it."""
     return await ledger_steps.delete_presenters_by_user(org, await folded_spellings(org, user_id))
 
 

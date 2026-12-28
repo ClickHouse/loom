@@ -23346,8 +23346,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      and the `audience`. Each build's step runs its own statement and both builds read a
      rewritten column or entry as any other value: nothing is gated. Where N's form is
      wanted for an erasure, request it once every replica runs N: a request made after
-     an erasure of the same user selects by the spellings the directory ties to the user
-     when its step runs. A rollback needs no step and rewrites nothing back.
+     an erasure of the same user selects by the spellings its step reads when it runs. A
+     rollback needs no step and rewrites nothing back.
      `tests/unit/test_ledger_scrub_args.py`, `tests/unit/test_alias_erasure.py` and
      `tests/integration/test_erasure.py` check N; the mixed-version gate does not check
      this rule.
