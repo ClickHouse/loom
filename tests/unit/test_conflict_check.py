@@ -1170,6 +1170,15 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
             "The limit changed from 20 to 40. The deadline changed from 3/8/2027 to 3/12/2027.",
         ),
         ("The latency went from 800 ms to 1100 ms.", "The latency went from 900 ms to 1100 ms."),
+        *[
+            (template.format("is 2ms"), template.format("changed from 1ms to 2ms"))
+            for template in [
+                "The limit changed from 20 to 40. The delay {}. The gate is open.",
+                "The delay {}. The limit changed from 20 to 40. The gate is open.",
+                "The delay {}. The gate is open. The limit changed from 20 to 40.",
+                "The gate is open. The delay {}. The limit changed from 20 to 40.",
+            ]
+        ],
     ],
 )
 async def test_newest_wins_does_not_retire_a_change_that_agrees_on_the_present(

@@ -2791,6 +2791,15 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
             "The temperature at station 1 is 5 degrees, up from 4 degrees.",
             "The temperature at station 1 is 5 degrees.",
         ),
+        *[
+            (template.format("is 2ms"), template.format("changed from 1ms to 2ms"))
+            for template in [
+                "The limit changed from 20 to 40. The delay {}. The gate is open.",
+                "The delay {}. The limit changed from 20 to 40. The gate is open.",
+                "The delay {}. The gate is open. The limit changed from 20 to 40.",
+                "The gate is open. The delay {}. The limit changed from 20 to 40.",
+            ]
+        ],
     ],
 )
 async def test_a_restatement_of_the_current_claim_is_not_another_update(
@@ -3959,6 +3968,27 @@ async def test_a_shared_change_stays_intact_when_the_deadline_quotes_an_old_date
         assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if verdict == "unrelated" else [])
     else:
         assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("verdict", ["contradiction", "update"])
+@pytest.mark.parametrize("current", ["2ms", "3ms"])
+async def test_a_shared_middle_change_preserves_the_first_reading(
+    row_env: NS, reverse: bool, verdict: str, current: str
+) -> None:
+    tail = "The limit changed from 20 to 40. The gate is open."
+    a = f"The delay is 2ms. {tail}"
+    b = f"The delay changed from 1ms to {current}. {tail}"
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if current == "2ms":
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "same_current_value"
+    elif verdict == "update":
+        assert row_env.acted == [(cr.RETIRE, "m1", "m2")]
+    else:
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
 
 
 def test_a_fraction_is_not_the_date_of_a_separate_event() -> None:

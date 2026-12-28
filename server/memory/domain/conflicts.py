@@ -1280,17 +1280,17 @@ def _current_readings(text: str, peer: str) -> str:
     value, previous = _stated_values(text, peer)
     if not previous or not _CHANGE_WORD.search(value) or not _SENTENCE_GAP.search(value):
         return value
+    # A change in a later statement can trigger this pass on just one
+    # side. Skip only the opening shared before either side was parsed.
+    shared, _ = _shared_intro(text, peer)
+    first = sum(gap.end() <= shared for gap in _READING_GAP.finditer(text)) if shared else 0
     sentences = _READING_GAP.split(value)
     counterparts = _READING_GAP.split(peer)
-    for i, sentence in enumerate(sentences):
+    for i in range(first, len(sentences)):
+        sentence = sentences[i]
         if not _CHANGE_WORD.search(sentence) or not _LIMIT_TERM.search(sentence):
             continue
-        counterpart = counterparts[i] if i < len(counterparts) else ""
-        # A later change can trigger this pass on only one side. Keep
-        # the shared opening statement intact on both sides.
-        if sentence == counterpart:
-            continue
-        current, prior = _stated_values(sentence, counterpart)
+        current, prior = _stated_values(sentence, counterparts[i] if i < len(counterparts) else "")
         if prior:
             # Removing “, up from 9.” also consumes the full stop.
             sentences[i] = current.rstrip(".") + "." if sentence.endswith(".") else current
