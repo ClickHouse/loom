@@ -22,10 +22,10 @@ its namespace's holds in one Postgres statement and refuses what a hold keeps; (
 its batch log, waited, on the cell's service, while its lease is held; (4) inserts every row
 a version needs, in parallel, then (5) its heads, guarded by the namespace's placement, the
 commit point; (6) re-checks its lease, answering `outcome_unknown` when it was lost; (7)
-inserts its sync entries. Every insert is sent under the lease (`rmt_carry.under_lease`),
-and a send left unanswered keeps the bucket from running anything else until it can no
-longer run. A batch whose heads did not land is closed by the holder before its next batch
-or release.
+inserts its sync entries, whose failure is logged: the batch is committed by then. Every
+insert is sent under the lease (`rmt_carry.under_lease`), and a send left unanswered keeps
+the bucket from running anything else until it can no longer run. A batch whose heads did
+not land is closed by the holder before its next batch or release.
 
 The embedder returns each vector to its bucket's writer (`submit_vectors`), whose next
 batch inserts it as a `vectors` row while its version's head, read in step 1, is `live`,
@@ -59,8 +59,9 @@ from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple, NoReturn
 
 from server.core import ch, content_directory, content_placement, leases, pg, rmt_carry
-from server.core.ch_errors import is_throw_if_refusal
+from server.core.ch_errors import is_throw_if_refusal, retry_may_pass
 from server.core.content_directory import WRITER_LEASE
+from server.core.errors import LoomServerError
 from server.knowledge.app import content_vectors, model_switch, writer_client
 from server.knowledge.app.writer_client import NamespaceMoved, OutcomeUnknown, WriterStarting
 from server.knowledge.domain import content_batch as cb
@@ -92,6 +93,9 @@ LEASE_KINDS: Final = ("content-writer",)
 # Not a setting: one shutdown step, well inside the lifespan drains' budget. A lease still
 # being released then expires on its own.
 SHUTDOWN_RELEASE_S: Final = 10.0
+# The writer's own answers, which `_unsent` passes as they are though their class is a
+# store failure's: the lease's refusal, and a placement refusal or a restoring namespace.
+_OWN_ANSWERS: Final = (WriterStarting, NamespaceMoved, content_directory.NamespaceRestoring)
 
 
 class NotHolder(Exception):
@@ -289,7 +293,7 @@ async def _release_quietly(b: Bucket) -> None:
     try:
         await release(b)
     except Exception as e:  # noqa: BLE001 — a failed release stops the renewals: the row expires
-        log.warning("content writer %s: release failed: %s", b.name, type(e).__name__)
+        log.warning("content writer %s: release failed: %s: %s", b.name, type(e).__name__, e)
 
 
 async def _renew_loop() -> None:
@@ -298,7 +302,7 @@ async def _renew_loop() -> None:
         try:
             await renew_once()
         except Exception as e:  # noqa: BLE001 — a failed tick must not stop the renewals
-            log.warning("content writer renewal failed: %s", type(e).__name__)
+            log.warning("content writer renewal failed: %s: %s", type(e).__name__, e)
         await asyncio.sleep(_ttl() / 6)
 
 
@@ -452,7 +456,12 @@ async def release(b: Bucket, *, to: tuple[str, uuid.UUID, str] | None = None) ->
                         b.name,
                     )
                 except Exception as e:  # noqa: BLE001 — the next holder writes the record
-                    log.warning("content writer %s: closing record failed: %s", b.name, e)
+                    log.warning(
+                        "content writer %s: closing record failed: %s: %s",
+                        b.name,
+                        type(e).__name__,
+                        e,
+                    )
                 # The close's own inserts end before the row goes.
                 await _sends_over(b)
         finally:
@@ -565,7 +574,9 @@ async def change_buckets(org: str, namespace: str, count: int) -> content_direct
             try:
                 await hand_back(org, namespace, bucket)
             except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
-                log.warning("content writer bucket change: hand-back failed: %s", e)
+                log.warning(
+                    "content writer bucket change: hand-back failed: %s: %s", type(e).__name__, e
+                )
 
 
 def _raise_first(answers: Iterable[object]) -> None:
@@ -581,7 +592,9 @@ def _raise_first(answers: Iterable[object]) -> None:
 async def ready(b: Bucket, wait_s: float) -> None:
     """Wait out `b`'s take, then start its epoch: WriterStarting when that is more than
     `wait_s` away, once `b`'s release began, which may already have let the row go to a
-    holder that waits for nothing, or when its lease was lost before it started."""
+    holder that waits for nothing, or when its lease was lost before it started. A start
+    that fails sent none of the batch: a store's failure answers as `_unsent` says, and the
+    next call starts the bucket again."""
     if b.stopping:
         raise WriterStarting(_ttl() / 6)
     left = b.starts_at - time.monotonic()
@@ -592,8 +605,9 @@ async def ready(b: Bucket, wait_s: float) -> None:
     if not b.started:
         if not b.lease.held:
             raise WriterStarting(_ttl() / 6)
-        await _sends_over(b)
-        await _start(b)
+        with _unsent(b, "start"):
+            await _sends_over(b)
+            await _start(b)
 
 
 async def _start(b: Bucket) -> None:
@@ -764,6 +778,36 @@ async def _sends_over(b: Bucket) -> None:
 
 
 @contextlib.contextmanager
+def _unsent(b: Bucket, step: str) -> Iterator[None]:
+    """A store failure (`_store_failed`) of `step`, which runs before the batch's log and
+    so has sent none of its entries, answers WriterStarting with the store's own wait, at
+    least 1 s, and the next call runs the step again. Any other failure, a refusal or a
+    bug, raises as it is, as do the writer's own answers (`_OWN_ANSWERS`)."""
+    try:
+        yield
+    except _OWN_ANSWERS:
+        raise
+    except Exception as e:
+        if not _store_failed(e):
+            raise
+        # The error is logged here: the answer names only writer_starting.
+        log.warning("content writer %s: %s failed: %s: %s", b.name, step, type(e).__name__, e)
+        wait = e.extra.get("retry_after_s") if isinstance(e, LoomServerError) else None
+        raise WriterStarting(wait or 1) from e
+
+
+def _store_failed(e: Exception) -> bool:
+    """Whether `e` says a store could not answer now, which a retry may pass: ClickHouse
+    past a deadline, unreachable, busy or in a state of its own that clears
+    (`retry_may_pass`), a Postgres outage, or a close whose own outcome is unknown."""
+    return (
+        retry_may_pass(e)
+        or isinstance(e, (OutcomeUnknown, pg.PostgresUnavailableError))
+        or pg.is_outage(e)
+    )
+
+
+@contextlib.contextmanager
 def _sending(b: Bucket) -> Iterator[None]:
     """Inserts under `b`'s lease (`rmt_carry.claim_writes`): a send the server left
     unanswered keeps the bucket from running anything else until it can no longer run
@@ -918,22 +962,46 @@ async def _batch(
 ) -> tuple[list[Refusal | None], list[bool]]:
     """One batch of `entries` and of the returned `vectors` under `b`'s lock, erasure steps
     first: each entry's refusal, or None for written, and whether each vector landed.
-    Raises, having written nothing, when the batch log is not written; OutcomeUnknown when
-    the lease was lost by the head insert."""
+    Before its log is written it has sent none of its entries (`_plan`), and a store's
+    failure answers as `_unsent` says. Raises, having written nothing, when the batch log
+    is not written; OutcomeUnknown when the lease was lost by the head insert."""
+    order = sorted(range(len(entries)), key=lambda i: not entries[i].erasure)
+    with _unsent(b, "batch"):
+        results, landed, plan = await _plan(b, [entries[i] for i in order], vectors)
+    if plan is not None:
+        await _commit(b, plan.shard, plan.built, plan.version, erasure=plan.erasure)
+        _observe_vectors(b, plan.kept)
+    out: list[Refusal | None] = [None] * len(entries)
+    for i, r in zip(order, results, strict=True):
+        out[i] = r
+    return out, landed
+
+
+class _Plan(NamedTuple):
+    """What a batch commits once its log is written: its rows at head version `version`,
+    whether it is an erasure step's alone, and the returned vectors that land."""
+
+    shard: ch.ContentShardClient
+    built: _Built
+    version: int
+    erasure: bool
+    kept: list[Embedded]
+
+
+async def _plan(
+    b: Bucket, ordered: list[Entry], vectors: list[Embedded]
+) -> tuple[list[Refusal | None], list[bool], _Plan | None]:
+    """A batch's steps before its log, none of which sends its entries: the close of the
+    bucket's unclosed batch, the directory refresh, steps 1 and 2 and the rows. Each
+    entry's refusal, whether each vector lands, and what to commit, None for nothing."""
     await _sends_over(b)
     if b.stopping:
         raise WriterStarting(_ttl() / 6)
     _refuse_unless_held(b)
     b.used_at = time.monotonic()
-    order = sorted(range(len(entries)), key=lambda i: not entries[i].erasure)
-    ordered = [entries[i] for i in order]
     shard = await _shard(b)
     if b.unclosed is not None:
-        try:
-            await _close_own(b, shard)
-        except OutcomeUnknown as unknown:
-            # Only the close's outcome is unknown: this batch sent nothing.
-            raise WriterStarting(_ttl() / 6) from unknown
+        await _close_own(b, shard)
     await _refresh(b)
     # Step 1: the heads, of the returned vectors' documents too.
     wanted = {e.doc_key for e in ordered} | {k for e in ordered for k, _ in e.built_from}
@@ -953,23 +1021,19 @@ async def _batch(
     # The models of the row `_refresh` just read: a switch narrows them within the
     # directory cache's bound.
     landed = cb.landing(vectors, heads, b.entry.models)
-    if todo or any(landed):
-        version = await _next_version(b, shard)
-        landing = [v for v, k in zip(vectors, landed, strict=True) if k]
-        built = await _build(b, shard, todo, docs, keys, version, landing)
-        written = built.rows["heads"]
-        landed = cb.landing(vectors, heads, b.entry.models, written)
-        kept = [v for v, k in zip(vectors, landed, strict=True) if k]
-        built.rows["vectors"] += [_vector_row(b, v) for v in kept]
-        again = vector_lists.recoded(written, heads)
-        await _code(b, shard, built, again, vector_lists.group_of(written, heads))
-        erasure = bool(todo) and all(e.op is Op.ERASE for e in todo)
-        await _commit(b, shard, built, version, erasure=erasure)
-        _observe_vectors(b, kept)
-    out: list[Refusal | None] = [None] * len(entries)
-    for i, r in zip(order, results, strict=True):
-        out[i] = r
-    return out, landed
+    if not todo and not any(landed):
+        return results, landed, None
+    version = await _next_version(b, shard)
+    landing = [v for v, k in zip(vectors, landed, strict=True) if k]
+    built = await _build(b, shard, todo, docs, keys, version, landing)
+    written = built.rows["heads"]
+    landed = cb.landing(vectors, heads, b.entry.models, written)
+    kept = [v for v, k in zip(vectors, landed, strict=True) if k]
+    built.rows["vectors"] += [_vector_row(b, v) for v in kept]
+    again = vector_lists.recoded(written, heads)
+    await _code(b, shard, built, again, vector_lists.group_of(written, heads))
+    erasure = bool(todo) and all(e.op is Op.ERASE for e in todo)
+    return results, landed, _Plan(shard, built, version, erasure, kept)
 
 
 def _vector_row(b: Bucket, v: Embedded) -> dict[str, Any]:
@@ -1515,7 +1579,8 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
     """Steps 4 to 7: the rows a version needs, in parallel, every one answered before the
     heads, the commit point; the recount mark; the lease re-check; the sync entries. Every
     send goes under the lease, and one left unanswered blocks the bucket (`_sends_over`).
-    A head insert that fails other than by the placement guard raises OutcomeUnknown."""
+    A head insert that fails other than by the placement guard raises OutcomeUnknown. A
+    sync entries insert that fails is logged: the batch is committed by then."""
     rows = built.rows
     # The generations read just before the code rows go out: a batch that codes into one
     # generation alone was sent before the next one's centres were visible.
@@ -1529,7 +1594,9 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
             refused = await _insert_heads(b, shard, rows["heads"], erasure=erasure)
         except Exception as e:
             # A cut connection or a driver error: the heads may have landed.
-            log.warning("content writer %s: head insert failed: %s", b.name, e)
+            log.warning(
+                "content writer %s: head insert failed: %s: %s", b.name, type(e).__name__, e
+            )
             raise OutcomeUnknown() from e
         if refused:
             await _placement_refused(b)
@@ -1540,10 +1607,20 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
                 await mark_recount(shard, **b.ids(), **b.names())
             b.unclosed = None
         except Exception as e:  # noqa: BLE001 — the heads landed; the batch's close marks it
-            log.warning("content writer %s: recount mark failed: %s", b.name, type(e).__name__)
+            log.warning(
+                "content writer %s: recount mark failed: %s: %s", b.name, type(e).__name__, e
+            )
         await _recheck(b)
-        for group in _same_columns(rows.get("sync_entries", [])):
-            await shard_writes.insert(shard, "sync_entries", group)
+        try:
+            for group in _same_columns(rows.get("sync_entries", [])):
+                await shard_writes.insert(shard, "sync_entries", group)
+        except Exception as e:  # noqa: BLE001 — the batch committed; the next sync resends
+            log.warning(
+                "content writer %s: sync entries insert failed: %s: %s",
+                b.name,
+                type(e).__name__,
+                e,
+            )
 
 
 async def _send_before_heads(shard: ch.ContentShardClient, built: _Built) -> None:

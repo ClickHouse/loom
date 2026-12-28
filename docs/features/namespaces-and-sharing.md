@@ -1374,7 +1374,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, decisions that wait for review, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, channels waiting for their notice, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                    |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind in a fixed order that starts with the conflicts, each kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                                                     |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong. `keys` scopes the report to at most 200 memory keys, and a list that renders past 64 KiB (200 keys that average more than about 323 bytes) is refused with 422: send fewer or shorter keys.                                                                                                                                                           |
@@ -1628,7 +1628,11 @@ a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)), and the `labelled_output` kind the
 runs whose labelled rows, or whose Declared complete writes into a target that asks for
-review, wait for the caller's review ([below](#labelled-outputs-in-the-worklist)), and the
+review, wait for the caller's review ([below](#labelled-outputs-in-the-worklist)), the
+`publication_requested` kind the memories kept for a person who asks the caller to publish
+them to this namespace, the `publication_declined` kind the caller's own requests to
+publish that were declined
+([publication requests](../architecture/labels.md#publication-requests)), and the
 `label_item_gone` and `kept_person_inactive` kinds the memories that read for nobody, as an
 item of their label left Loom or as they are kept for a person who left
 ([below](#memories-that-read-for-nobody-in-the-worklist)). The
@@ -1644,12 +1648,13 @@ every answer keeps it: conflicts, disputed definitions, memories contradicted by
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
 sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
 decisions that wait for review, decisions whose owner left, proposals, link suggestions,
-change requests, duplicates, learnings, drafted answers, skill drafts, document drafts,
-suite drafts, extractor audits, channels waiting for their notice, channels a propose item
-offered, questions, corrections, labelled outputs, publication requests, declined
-publications, memories whose items left, memories kept for people who left, then memories
-that name something of a replaced decision, so what is served wrong comes first, then what
-waits unserved, then what may only need a look.
+change requests, duplicates, learnings, drafted answers, proposed live operations, skill
+drafts, document drafts, suite drafts, extractor audits, channels waiting for their notice,
+channels a propose item offered, observed sources where people wait, questions, corrections,
+labelled outputs, publication requests, declined publications, memories whose items left,
+memories kept for people who left, then memories that name something of a replaced decision,
+so what is served wrong comes first, then what waits unserved, then what may only need a
+look.
 The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1697,11 +1702,11 @@ read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
-`skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`entity_suggestion`, `stale_term`, `report`, `answer_report`, `duplicate`,
-`curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
-`channel_pending_notice`, `channel_proposed` and `observed_waiting`, which are listed to
-an admin.
+`decision_owner_inactive`, `skill_draft`, `document_draft` and `correction`, which are
+listed to a writer, and `entity_suggestion`, `stale_term`, `report`, `answer_report`,
+`duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
+`channel_pending_notice`, `channel_proposed`, `observed_waiting` and
+`kept_person_inactive`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit,
 read scope and label scope (two under the Postgres memory authority, where a call that

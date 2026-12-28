@@ -1000,12 +1000,7 @@ async def test_with_every_index_turned_off_a_retire_takes_its_turns_and_no_build
     world.copy = [_row(0, "a", [1.0, 0.0]), _row(1, "b", [1.0, 0.1], cid=10)]
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
     _pass_seams(monkeypatch)
-    read: list[str] = []
-
-    async def flights() -> budget.Flights:
-        read.append("flights")
-        return budget.Flights()
-
+    flights, read = _flights_reader()
     after = build.AfterPass([], time.monotonic(), [], flights)
     assert await app.run_once(after) == {"shadow_ivf.retiring": 1}
     assert all(r["cid"] == 0 for r in world.copy)
@@ -1018,6 +1013,26 @@ async def test_with_every_index_turned_off_a_retire_takes_its_turns_and_no_build
     assert len(world.writes) == written and not read
 
 
+async def test_a_pass_over_a_ready_shadow_reads_no_builds_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A served shadow's steady state, a ready build younger than the hourly look, takes
+    no build slot, so its turn writes nothing and the pass never reads the builds in
+    flight."""
+    world = _World(
+        monkeypatch,
+        **{
+            methods.SHADOW_BUILD_SLOT: _build(vi.READY, generation=4, sets=SETS),
+            methods.SHADOW_GENERATION_SLOT: _named(4),
+        },
+    )
+    _pass_seams(monkeypatch)
+    flights, read = _flights_reader()
+    after = build.AfterPass([], time.monotonic(), [], flights)
+    assert await app.run_once(after) == {"shadow_ivf.ready": 1}
+    assert not world.writes and not read
+
+
 async def test_a_build_reads_the_builds_in_flight_when_it_begins(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1027,14 +1042,8 @@ async def test_a_build_reads_the_builds_in_flight_when_it_begins(
     monkeypatch.setattr(settings, "vector_index_builds_in_flight_per_org", 1)
     world = _World(monkeypatch)
     _pass_seams(monkeypatch)
-    read: list[str] = []
-
-    async def flights() -> budget.Flights:
-        read.append("flights")
-        if len(read) == 1:
-            raise ConnectionError("the builds in flight could not be read")
-        return _held_by(ORG, 1)
-
+    failed = ConnectionError("the builds in flight could not be read")
+    flights, read = _flights_reader(failed, _held_by(ORG, 1))
     after = build.AfterPass([], time.monotonic(), [], flights)
     assert await app.run_once(after) == {"shadow_ivf.errors": 1}
     assert not world.writes
@@ -1057,6 +1066,24 @@ def _pass_seams(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app, "get_client", lambda: None)
     monkeypatch.setattr(app, "get_embedder", lambda: types.SimpleNamespace(model_name=MODEL, dim=2))
     monkeypatch.setattr(instances, "read_below", none_below)
+
+
+def _flights_reader(
+    *answers: budget.Flights | Exception,
+) -> tuple[build.PassFlights, list[str]]:
+    """A pass's reader of the builds in flight, and the list each of its calls appends
+    to. The nth call raises or returns the nth of `answers`, the last one after them, and
+    no builds in flight without any."""
+    read: list[str] = []
+
+    async def flights() -> budget.Flights:
+        read.append("flights")
+        answer = answers[min(len(read), len(answers)) - 1] if answers else budget.Flights()
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return flights, read
 
 
 async def test_a_build_whose_generation_an_erasure_deleted_trains_again(
