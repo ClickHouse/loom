@@ -183,8 +183,8 @@ class _Account:
         self.permits = asyncio.Semaphore(permits) if permits > 0 else None
         # The context its claims and renewals run in: while the search runs they wait for
         # Postgres as the search does, also when a deferred task of it sends one
-        # (`background.outside_request`); `counting` lets them wait as background work
-        # does once the search has answered.
+        # (`background.outside_request`); `counting` lets them wait as background work does
+        # once the search has answered.
         self.context = contextvars.copy_context()
 
     async def _held(self) -> None:
@@ -287,10 +287,10 @@ class Statement:
         self.account.finish(self.permit)
 
 
-# The request's account: every task the request starts sees the same object, a deferred
-# one included (`background.outside_request`). A load other requests join starts without
-# it (`ch.shared_context`, `ch.shared_work`, `background.detached_task`, or a context with
-# it cleared, as the mentor's profile read does): one request's refusal is never theirs.
+# The request's account: every task the request starts sees the same object, a deferred one
+# included (`background.outside_request`). A load other requests join starts without it
+# (`ch.shared_context`, `ch.shared_work`, `background.detached_task`, or a context with it
+# cleared, as the mentor's profile read does): one request's refusal is never theirs.
 ACCOUNT: contextvars.ContextVar[_Account | None] = contextvars.ContextVar(
     "loom_scan_account", default=None
 )

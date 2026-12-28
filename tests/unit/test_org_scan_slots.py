@@ -741,8 +741,8 @@ async def test_a_deferred_tasks_claim_waits_as_its_search_does_until_the_search_
         _search(), context=contextvars.copy_context()
     )
     assert waits == [("claim", 0.25), ("renew", 0.25)]
-    # A child that reads while the claim lingers renews it, one that reads after the
-    # release claims again; both wait as background work does.
+    # A child that reads while the claim lingers renews it, one that reads after the release
+    # claims again; both wait as background work does.
     account.confirmed_at -= scan_slots.RENEW_AFTER_S
     lingering.set()
     await in_linger
@@ -792,8 +792,8 @@ async def test_the_per_process_share_refuses_nothing_under_postgres(
 async def test_the_per_process_share_counts_a_deferred_scan_on_its_request(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The ClickHouse authority's bound: a task the request starts keeps the request's
-    # scans, so a scan it runs takes the request's slot.
+    # The ClickHouse authority's bound: a task the request starts keeps the request's scans,
+    # so a scan it runs takes the request's slot.
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     held: list[int] = []
 

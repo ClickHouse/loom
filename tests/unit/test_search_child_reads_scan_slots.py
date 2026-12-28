@@ -1,14 +1,14 @@
-"""Under the Postgres authority every task a search starts for its own reads counts them
-on the search's scan slot account, and a load other searches join, started outside the
-account, counts on none (server/core/background.py `outside_request`,
-server/core/scan_slots.py `ACCOUNT`). Each case starts its tasks through their real start
-sites inside `scan_slots.counting` and records the account the task's read would count on
+"""Under the Postgres authority every task a search starts for its own reads counts them on
+the search's scan slot account, and a load other searches join, started outside the account,
+counts on none (server/core/background.py `outside_request`, server/core/scan_slots.py
+`ACCOUNT`). Each case starts its tasks through their real start sites inside
+`scan_slots.counting` and records the account the task's read would count on
 (`scan_slots.current_account`), as `scan_slots.start` reads it. Under the ClickHouse
 authority no task sees an account.
 
-A defect these fail on: a side leg, a scope read or another read a search spawns that
-counts on no account (its statements run beside the org's slots), or a load every caller
-joins that counts on the search that started it (one org's refusal answered to all)."""
+A defect these fail on: a side leg, a scope read or another read a search spawns that counts
+on no account (its statements run beside the org's slots), or a load every caller joins that
+counts on the search that started it (one org's refusal answered to all)."""
 
 from __future__ import annotations
 

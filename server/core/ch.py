@@ -1113,9 +1113,9 @@ def shared_context() -> Context:
     shared beyond it: a load other requests join, a deferred write. Its statements hold
     none of a best-effort claim's slots, are never refused for them and keep no deadline of
     the claim's, take no slot of the pool's share or of the org's scan slots, are sent as
-    any read and are counted in no search's leg; a `statement_timeout()` around the block
-    (a claim's bound) still applies. A deferred task (`background.outside_request`) starts
-    from it with the scan slot account put back: its reads are its request's."""
+    any read and are counted in no search's leg; a `statement_timeout()` around the block (a
+    claim's bound) still applies. A deferred task (`background.outside_request`) starts from
+    it with the scan slot account put back: its reads are its request's."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
@@ -1132,8 +1132,8 @@ def shared_work() -> Iterator[None]:
     snapshot, whose answer every request reads. Its statements run outside the
     `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, read checks, scan slot
     account and search leg, so a refusal is never kept as everyone's answer, the fill never
-    queues behind one request's share or slot, and its cost is charged to no search's leg.
-    A deferred task started inside the block (`background.create_deferred_task`) starts
+    queues behind one request's share or slot, and its cost is charged to no search's leg. A
+    deferred task started inside the block (`background.create_deferred_task`) starts
     outside the scan slot account too: a load every caller joins, started there, counts on
     no request's slots."""
     token = _best_effort_var.set(None)
