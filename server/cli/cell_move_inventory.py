@@ -113,6 +113,7 @@ _PG_FENCED = (
     "org_scim_tokens",
     "org_usage_counts",
     "person_aliases",
+    "publication_requests",
     "record_schemas",
     "records",
     "run_read_items",
@@ -189,7 +190,10 @@ POSTGRES: Mapping[str, Table] = {
     ),
     # The content directory: an org whose documents live in content shards, which a move
     # does not carry.
-    **_all("refused", "content_namespaces content_orgs content_shards"),
+    **_all(
+        "refused",
+        "content_namespaces content_orgs content_shards content_source_keys content_speaker_keys",
+    ),
     "content_warehouses": Table("cell", finder=_CELL),
 }
 
@@ -205,6 +209,10 @@ _CH_FENCED = (
     "chunk_supersessions",
     "chunk_vector_state",
     "chunk_vectors",
+    "chunk_vectors_2",
+    "chunk_vectors_3",
+    "chunk_vectors_4",
+    "citation_credits",
     "code_answers",
     "code_backport_gaps",
     "code_call_sites_unresolved",
@@ -253,7 +261,10 @@ _CH_FENCED = (
     "corrections",
     "dataset_rows",
     "datasets",
+    "decision_mining",
+    "decision_mining_spend",
     "decision_proposals",
+    "decision_rederivations",
     "decision_reviews",
     "decision_sources",
     "decision_strata",
@@ -314,6 +325,7 @@ _CH_FENCED = (
     "knowledge_suite_results",
     "knowledge_suites",
     "label_item_sets",
+    "label_items_gone",
     "label_removals",
     "label_sets",
     "learnings_queue",
@@ -385,6 +397,7 @@ _CH_FENCED = (
     "principal_groups",
     "procedure_runs",
     "profile_schemas",
+    "publication_requests",
     "qa_fail_hours",
     "qa_item_embeddings",
     "qa_link_candidates",
@@ -417,6 +430,7 @@ _CH_FENCED = (
     "tracker_hnsw",
     "tracker_vector_state",
     "user_state",
+    "vector_access_sets",
     "vector_centroids",
     "working_memory",
 )
@@ -492,6 +506,9 @@ CLICKHOUSE: Mapping[str, Table] = {
     "loom.revoked_tokens": Table("predicate", finder="the keys of X's subjects and X's own keys"),
     "loom.memory_webhook_outbox": Table("drained"),
     "loom.memory_webhook_attempts": Table("drained", finder="the ids of X's memory_webhooks"),
+    # `observe.record` queues a capture here only under ClickHouse-only
+    # (`capture_landing.may_queue`), and a cell runs Postgres.
+    "loom.capture_inbox": Table("empty"),
     **{f"loom.{n}": Table("cache") for n in ("llm_response_cache", "embedding_cache")},
     # context.pack's stored advice and a mentor read under a label scope, which a process
     # that finds no row computes.
