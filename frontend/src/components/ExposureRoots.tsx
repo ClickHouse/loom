@@ -1,8 +1,17 @@
 import { fmtInt } from "../lib/format";
 import type { SourceExposure } from "../lib/knowledgeSources";
 
-// The roots the table names; the rest are counted below it.
+// The roots an acknowledgement names; the rest are counted.
 const ROOTS_SHOWN = 10;
+
+/** The roots an acknowledgement names, the largest first as the server orders them, and
+ *  how many more top-level ones it counts: those past ROOTS_SHOWN and those the server
+ *  left out. */
+export function shownRoots(exposure: SourceExposure | null): { shown: SourceExposure["roots"]; more: number } {
+  const roots = exposure?.roots ?? [];
+  const shown = roots.slice(0, ROOTS_SHOWN);
+  return { shown, more: (exposure?.more_roots ?? 0) + roots.length - shown.length };
+}
 
 /** Said of a page store, which reports no space that fewer people open than its
  *  integration, so the acknowledgement never names one. */
@@ -16,8 +25,7 @@ const pages = (n: number) => `${fmtInt(n)} ${n === 1 ? "page" : "pages"}`;
  *  orders them, the pages the check placed under none, and that the store flags no
  *  narrower space. */
 export function ExposureRoots({ exposure }: { exposure: SourceExposure }) {
-  const shown = exposure.roots.slice(0, ROOTS_SHOWN);
-  const more = exposure.more_roots + exposure.roots.length - shown.length;
+  const { shown, more } = shownRoots(exposure);
   return (
     <div className="space-y-2">
       {shown.length > 0 && (

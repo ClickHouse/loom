@@ -1,9 +1,6 @@
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { ExposureRoots } from "../components/ExposureRoots";
+import { ExposureRoots, shownRoots } from "../components/ExposureRoots";
 import type { SourceExposure } from "../lib/knowledgeSources";
-
-// The roots the panel names; the rest are counted.
-const ACK_ROOTS_SHOWN = 10;
 
 /** The acknowledgement a collection-wide source whose upstream could restrict its items
  *  takes, as Add a source and an assignment's review show it: what it exposes, who reads
@@ -26,8 +23,7 @@ export function AcknowledgementPanel({
   disabled?: boolean;
   kind?: string;
 }) {
-  const roots = exposure?.roots ?? [];
-  const more = (exposure?.more_roots ?? 0) + Math.max(0, roots.length - ACK_ROOTS_SHOWN);
+  const { shown, more } = shownRoots(exposure);
   const readers = readerCount ?? 0;
   return (
     <div className="space-y-2">
@@ -38,9 +34,9 @@ export function AcknowledgementPanel({
       {kind === "notion" && exposure ? (
         <ExposureRoots exposure={exposure} />
       ) : (
-        roots.length > 0 && (
+        shown.length > 0 && (
           <ul className="list-disc pl-5">
-            {roots.slice(0, ACK_ROOTS_SHOWN).map((r) => (
+            {shown.map((r) => (
               <li key={r.id}>
                 {r.title || r.id}
                 {typeof r.items === "number" ? ` · ${r.items.toLocaleString("en-US")} items` : ""}

@@ -14,23 +14,33 @@ source refused; and an update checked, which takes no `access`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.auth import machines
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
-from server.knowledge.app import collection_wide_ack, conformance, mirror_readiness, source_paths
+from server.knowledge.app import (
+    collection_wide_ack,
+    conformance,
+    connected_sources,
+    mirror_readiness,
+    source_paths,
+)
 from server.knowledge.app import sources as app
 from server.knowledge.domain import native_proof
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import Exposure
 from server.knowledge.domain.native_proof import NativePersonListing
 from server.settings import settings
+from tests.unit.connected_account_fake import checked
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
@@ -169,11 +179,48 @@ def test_a_sent_access_is_left_to_its_own_check(
     assert fake.rows == {} and fake.probes == []
 
 
-def test_a_connected_source_takes_no_path(world: dict[str, Any]) -> None:
-    connected = domain.KnowledgeSource(
-        ORG, NS, "mine", "notion", "s-1", credential_mode="connected"
+def _never_checked(monkeypatch: pytest.MonkeyPatch, what: str) -> None:
+    """`source_paths.require_path` fails the case when `what` calls it."""
+
+    async def _checked(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError(f"{what} checked a permission path")
+
+    monkeypatch.setattr(source_paths, "require_path", _checked)
+
+
+def test_a_connected_add_is_stored_with_no_path(
+    fake: _Store, world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's own account reads the source for them alone: its add names no path and
+    is never checked for one."""
+    _never_checked(monkeypatch, "a connected add")
+
+    @contextlib.asynccontextmanager
+    async def _lease(*args: Any, **kwargs: Any) -> AsyncIterator[None]:
+        yield
+
+    accounts = connected_sources.accounts
+    monkeypatch.setattr(connected_sources.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(connected_sources, "source_store", fake)
+    monkeypatch.setattr(accounts, "client", lambda kind: None)
+    monkeypatch.setattr(accounts, "own_subject", AsyncMock(return_value=(ORG, "ana")))
+    monkeypatch.setattr(accounts, "account_lease", _lease)
+    monkeypatch.setattr(accounts, "checked_for", AsyncMock(return_value=checked("notion")))
+    account = SimpleNamespace(connection_id="conn-ana")
+    monkeypatch.setattr(connected_sources.account_store, "get", AsyncMock(return_value=account))
+    page = {"type": "page", "id": PAGE}
+    added = _add(
+        name="wiki",
+        kind="notion",
+        config=None,
+        items=[page],
+        credential="",
+        credential_mode="connected",
     )
-    asyncio.run(source_paths.require_path(connected, access=None, collection_wide_ack=None))
+    asyncio.run(app.handle_knowledge_source_add(added))
+    src = fake.rows[KEY]
+    assert (src.credential_mode, src.access, src.owner_subject) == ("connected", "mirrored", "ana")
+    assert (src.collection_wide_ack, src.ack_due_at) == ({}, "")
 
 
 def test_a_kind_that_states_no_paths_is_not_checked(fake: _Store, world: dict[str, Any]) -> None:
@@ -181,30 +228,29 @@ def test_a_kind_that_states_no_paths_is_not_checked(fake: _Store, world: dict[st
     assert fake.rows[(ORG, NS, "design-decks")].access == domain.NAMESPACE_ACCESS
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"collection_wide_ack": HASH},
-        {"collection_wide_ack": HASH, "dry_run": True},
-        {"paused": True},
-    ],
-    ids=["acknowledgement", "acknowledgement-dry-run", "no-path"],
-)
 def test_an_update_never_checks_a_path(
-    fake: _Store,
-    world: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-    change: dict[str, Any],
+    fake: _Store, world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An update takes no `access`, and an acknowledgement it sends names its path."""
+    """An update takes no `access`, and an acknowledgement it sends names its path: a
+    person's acknowledgement with the hash its dry run answers is stored, and so is a
+    change of anything else."""
     asyncio.run(app.handle_knowledge_source_add(_wiki(collection_wide_ack=HASH)))
+    assert fake.rows[KEY].ack_due_at  # no person's acknowledgement: stored due
+    _never_checked(monkeypatch, "an update")
+    rules = collection_wide_ack.document_rules
+    monkeypatch.setattr(rules, "person_over_http", lambda **_: True)
+    monkeypatch.setattr(rules, "require_person", lambda *args, **kwargs: None)
+    monkeypatch.setattr(collection_wide_ack, "_write", fake.insert_source)
+    named = {"org": ORG, "namespace": NS, "name": "wiki"}
 
-    async def _checked(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("an update checked a permission path")
+    def update(**change: Any) -> Any:
+        sent = KnowledgeSourceUpdateInput(**named, **change)
+        return asyncio.run(app.handle_knowledge_source_update(sent))
 
-    monkeypatch.setattr(source_paths, "require_path", _checked)
-    sent = KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="wiki", **change)
-    try:
-        asyncio.run(app.handle_knowledge_source_update(sent))
-    except LoomServerError:
-        pass  # refused for what it is, never for a path
+    shown = update(dry_run=True)
+    assert shown.ack_hash
+    update(collection_wide_ack=shown.ack_hash)
+    src = fake.rows[KEY]
+    assert src.collection_wide_ack["preview_sha256"] == shown.ack_hash and not src.ack_due_at
+    update(paused=True)
+    assert fake.rows[KEY].paused

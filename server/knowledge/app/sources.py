@@ -169,6 +169,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog_admin,
+    collection_wide_ack,
     conformance,
     contract_admin,
     contract_view,
@@ -1437,8 +1438,6 @@ def _access_rule(
     takes a recheck age (`domain.takes_recheck`) answers it, and any other None. A
     collection-wide source answers its acknowledgement state (`collection_wide_ack.
     card_state`), a source assigned to a worker's counting the `mail` its card names."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -3707,7 +3706,17 @@ async def _add_shared(
     private = domain.private_access(kind, options)
     attendees = _recording_attendees(input, kind)
     members = private == "members" or attendees
-    observed_add, per_item = await _added_path(input, kind, name, source_id, members=members)
+    pending = KnowledgeSource(
+        input.org,
+        input.namespace,
+        name,
+        kind,
+        source_id,
+        config=config,
+        items=items,
+        kind_options=options,
+    )
+    observed_add, per_item = await _added_path(input, pending, members=members)
     # Per-item access keeps each copy in the namespace's mirror for the readers its
     # upstream list admits, member access for the channel's or the team's current
     # members, and a participants audience each meeting's for its attendees.
@@ -3860,8 +3869,6 @@ async def _acknowledged_add(
     """`src` as the add stores it: with the acknowledgement `collection_wide_ack` sent, or
     stamped due (`collection_wide_ack.register`), which the answer names in `applied` and
     its `access_rule`."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     registered = await collection_wide_ack.register(
         src,
         sent=input.collection_wide_ack,
@@ -3878,8 +3885,6 @@ async def _after_add(src: KnowledgeSource) -> None:
     """Once the add landed: its index starts, then a source stored with an acknowledgement
     reads its readers again (`collection_wide_ack.recheck`, which fails nothing), so a
     grant between the dry run and the write stamps it due."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     catalog_admin.start_index(src)
     await collection_wide_ack.recheck(src)
 
@@ -3891,8 +3896,6 @@ async def _who_reads(
     when an offer needs the acknowledgement (with no offers, when the source as the add
     would store it does), what it exposes, its readers and the hash that acknowledges
     both. The hash depends on no path, so a later pick of any offer sends it."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     offers = await collection_wide_ack.add_paths(src) if offered else None
     if offers is not None:
         out.paths = collection_wide_ack.wire_paths(offers)
@@ -3914,20 +3917,20 @@ def _added_access(*, observed_add: bool, per_item: bool) -> str:
 
 
 async def _added_path(
-    input: KnowledgeSourceAddInput, kind: str, name: str, source_id: str, *, members: bool
+    input: KnowledgeSourceAddInput, pending: KnowledgeSource, *, members: bool
 ) -> tuple[bool, bool]:
     """Whether a shared add is observed (`_observed_add`) and read per item
-    (`_per_item_add`), each checked for what it needs; then, unless a dry run, that the
-    add names a permission path its kind offers (`source_paths.require_path`). All run
+    (`_per_item_add`), each checked for what it needs; then that the add names a
+    permission path its kind offers for `pending`, the source with its parsed items, config
+    and options (`source_paths.require_path`), where its dry run offers any. All run
     before the probe."""
-    observed_add = await _observed_add(input, kind)
-    per_item = _per_item_add(input, kind, members=members)
-    if not input.dry_run:
-        # A dry run answers the offers and the hash an acknowledgement sends.
+    observed_add = await _observed_add(input, pending.kind)
+    per_item = _per_item_add(input, pending.kind, members=members)
+    # A dry run answers the offers and the hash an acknowledgement sends, and a source
+    # whose options keep its copies for their members takes no pick (`_dry_run_answer`).
+    if not (input.dry_run or members):
         await source_paths.require_path(
-            KnowledgeSource(input.org, input.namespace, name, kind, source_id),
-            access=input.access,
-            collection_wide_ack=input.collection_wide_ack,
+            pending, access=input.access, collection_wide_ack=input.collection_wide_ack
         )
     return observed_add, per_item
 
@@ -5185,8 +5188,6 @@ async def _set_acknowledgement(
     declaration that leaves the source needing an acknowledgement it lacks refused 422
     acknowledgement_required (`collection_wide_ack.acknowledge`). None when the call sends
     neither."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     acking = input.collection_wide_ack is not None or input.upstream_rights is not None
     if not acking and not (
         input.dry_run and domain.changed_fields(input) <= {"dry_run", "audience"}

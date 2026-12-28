@@ -10,7 +10,7 @@
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addKnowledgeSource,
   listKnowledgeSources,
@@ -56,9 +56,19 @@ const DB_LINK = `https://www.notion.so/acme/Tasks-${DB.replaceAll("-", "")}`;
 const HELD = ["44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555"];
 const PERSON = "66666666-6666-4666-8666-666666666666";
 
+// An admin of the org, signed in, to whom Add a source offers a connected account beside
+// the shared credential each case picks.
+beforeEach(() => {
+  useStore.setState({
+    authed: true,
+    identity: { ...NS, agent: "loom-ui" },
+    whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] },
+  });
+});
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  useStore.setState({ authed: false, whoami: null });
 });
 
 function open() {
@@ -69,9 +79,7 @@ function open() {
 
 async function fillWorkspace(dataSources: string) {
   fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
-  // Offered beside a connected account to a signed-in admin, whom an earlier case signs in.
-  const shared = screen.queryByRole("radio", { name: "Shared credential" });
-  if (shared) fireEvent.click(shared);
+  fireEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
   fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "wiki" } });
   fireEvent.change(screen.getByLabelText(/^Integration token/), { target: { value: "ntn_token_for_tests" } });
   fireEvent.click(screen.getByRole("switch", { name: "Workspace: everything shared with the integration" }));
@@ -163,11 +171,6 @@ describe("a page store workspace source's items", () => {
   };
 
   it("adds exclusions beside the held ones, counted together", async () => {
-    useStore.setState({
-      authed: true,
-      identity: { ...NS, agent: "loom-ui" },
-      whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] },
-    });
     vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({ links: [] });
     vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [source] });
     vi.mocked(updateKnowledgeSource).mockResolvedValue({

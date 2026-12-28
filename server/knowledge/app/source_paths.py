@@ -1,10 +1,5 @@
 """The permission path an add of a source holding its own credential names, for a kind
-that states the paths it offers (`KindSpec.permission_paths`): collection-wide reading
-with the acknowledgement of what the source exposes, or another `access` it offers. An
-add that names none is refused before its probe, naming the offers a dry run of it
-answers. A dry run is never refused, since it answers the hash the acknowledgement sends,
-and an update is not checked, since it takes no `access` and an acknowledgement it sends
-names its path."""
+that states the paths it offers (`require_path`)."""
 
 from __future__ import annotations
 
@@ -22,8 +17,6 @@ from server.knowledge.domain.sources import (
     OBSERVED_ACCESS,
     KnowledgeSource,
 )
-
-PERMISSION_PATH_MISSING: Final = "permission_path_missing"
 
 # How the refusal names each offer it lists.
 _NAMED: Final[Mapping[str, str]] = {
@@ -44,7 +37,7 @@ _UNSERVED: Final = (
 )
 
 
-def missing_text(kind: str, offers: Sequence[PathOffer]) -> str:
+def _missing_text(kind: str, offers: Sequence[PathOffer]) -> str:
     """The refusal of an add of `kind` that names none of `offers`: each offer as the call
     names it, then, when observed access is not among them, why."""
     named = " or ".join(_NAMED[o.access] for o in offers)
@@ -58,22 +51,25 @@ def missing_text(kind: str, offers: Sequence[PathOffer]) -> str:
 async def require_path(
     src: KnowledgeSource, *, access: str | None, collection_wide_ack: str | None
 ) -> None:
-    """422 `permission_path_missing` for an add of `src` whose kind states the paths it
-    offers when the call names none: it sends no `collection_wide_ack`, and its `access`,
-    left out or `namespace`, asks for collection-wide reading, which no offer takes without
-    the acknowledgement. Any other `access` names its own path, which its own checks take
-    or refuse. The detail's `paths` are the offers a dry run of the add answers
-    (`collection_wide_ack.add_paths`); none, as for a connected source, refuses nothing."""
+    """422 `permission_path_missing` for an add of `src`, as it stands before its probe,
+    whose kind states the paths it offers when the call names none: it sends no
+    `collection_wide_ack`, and its `access`, left out or `namespace`, asks for
+    collection-wide reading. Any other `access` names its own path, which its own checks
+    take or refuse. The detail's `paths` are the offers a dry run of the add answers
+    (`collection_wide_ack.add_paths`); none, as for a connected source, refuses nothing.
+    The add calls it before its probe and never on a dry run, which answers the hash the
+    acknowledgement sends; an update takes no `access` and is not checked."""
     spec = kinds.spec(src.kind)
     if spec is None or spec.permission_paths is None or collection_wide_ack is not None:
         return
     if (access or NAMESPACE_ACCESS) != NAMESPACE_ACCESS:
         return
     offers = await add_paths(src)
+    # Collection-wide reading that needs no acknowledgement is a path the call named.
     if not offers or any(o.access == NAMESPACE_ACCESS and not o.needs_ack for o in offers):
         return
     raise ValidationError(
-        missing_text(src.kind, offers),
-        reason=PERMISSION_PATH_MISSING,
+        _missing_text(src.kind, offers),
+        reason="permission_path_missing",
         paths=[p.model_dump() for p in wire_paths(offers)],
     )
