@@ -339,13 +339,105 @@
           "cause": "x",
           "category": "input",
           "retryable": false,
-          "next_step": "Start a new run only for work unrelated to the restricted items read."
+          "next_step": "For a write, start a new run only for work unrelated to the restricted items read; for a share, open the memory in the dashboard and use Publish or Request publication, and the row stays kept."
         }
       },
       "expect": {
         "class": "LabelRefused",
         "reason": "per_item_label_over_limit",
         "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "audience_person_entry",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: audience_person_entry",
+          "reason": "audience_person_entry",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Keep the row in its person's own scope."
+        }
+      },
+      "expect": {
+        "class": "LabelRefused",
+        "reason": "audience_person_entry",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "disclosure_incomplete",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: disclosure_incomplete",
+          "reason": "disclosure_incomplete",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Preview again and confirm with every item it names."
+        }
+      },
+      "expect": {
+        "class": "LabelRefused",
+        "reason": "disclosure_incomplete",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "disclosure_not_allowed",
+      "kind": "http",
+      "status": 403,
+      "body": {
+        "detail": {
+          "code": "AUTH_INSUFFICIENT",
+          "message": "refused: disclosure_not_allowed",
+          "reason": "disclosure_not_allowed",
+          "category": "auth",
+          "retryable": false,
+          "next_step": "Publish from the dashboard where you hold the rights, else keep the row in your own scope or use Request publication in the memory drawer."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "disclosure_not_allowed",
+        "code": "AUTH_INSUFFICIENT",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "no_publisher",
+      "kind": "http",
+      "status": 409,
+      "body": {
+        "detail": {
+          "code": "PRECONDITION_FAILED",
+          "message": "refused: no_publisher",
+          "reason": "no_publisher",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Name a target that a holder of the declassify role writes, or ask a collection admin to give that role to someone on the items' lists who writes the target."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "no_publisher",
+        "code": "PRECONDITION_FAILED",
         "consent_link": "",
         "namespaces": [],
         "terminal": false

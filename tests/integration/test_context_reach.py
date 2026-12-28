@@ -147,6 +147,7 @@ async def test_a_named_set_reads_only_its_names_and_counts_an_unreadable_one_as_
         assert out["namespaces_unread_count"] == 1
         for leg in (out.get("coverage") or {}).get("legs") or []:
             leg.pop("ms", None)
+            leg.pop("tier", None)  # a time too: `cold` once a statement took long enough
         return out
 
     def over_mcp(text: str) -> dict[str, Any]:

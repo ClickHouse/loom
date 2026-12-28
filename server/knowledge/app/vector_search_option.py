@@ -88,7 +88,7 @@ that replica holds the graph loaded (`replicas`, from the build's warm-ups:
 `server/core/vectors/index/warm.py`), and a ready graph some replica has not loaded is
 in phase `warming`; a host name is deployment data, so only a platform admin reads it,
 and anyone else the replica's place in host-name order. It names the index table the
-graph is in (`table`), and to a platform admin that table's active parts against the
+graph is in (`table`), and to a platform admin that table's active parts against its
 part budget (`part_budget`), or for a namespace not placed yet those of the table it
 would take. A move off the graph names the table of the graph it keeps serving, with
 those figures, until that graph stops serving. Clusters that follow the class default
@@ -288,11 +288,11 @@ async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
 def _placed_facts(facts: rules.Facts, chosen: placement.Placement | None) -> rules.Facts:
     """`facts` for the documents class: the part refusal of `chosen`, where the
     namespace's index is or a new placement of it would go, None when it could not be
-    read."""
+    read, and the part budget of the tables it read."""
     if chosen is None:
         return facts._replace(part_refusal=None)
-    service = budget.service_part_budget() if chosen.service_parts is not None else 0
-    return facts._replace(part_refusal=chosen.limit, service_part_budget=service)
+    limit = max(chosen.budgets.values(), default=facts.part_budget)
+    return facts._replace(part_refusal=chosen.limit, part_budget=limit)
 
 
 def _placed(index: vi.IndexState) -> str | None:
@@ -363,14 +363,12 @@ async def _part_budget(
     parts = None if chosen is None else chosen.parts.get(table)
     if parts is None:
         parts = await _read("vector index parts", budget.table_parts(DOCUMENT_INDEX, table))
+    limit = await reads.part_budget(table)
     share = await reads.parts_share(table)
-    if parts is None or share is None:
+    if parts is None or limit is None or share is None:
         return None
     return VectorPartBudget(
-        table=table.removeprefix("loom."),
-        parts=parts,
-        budget=settings.vector_index_part_budget,
-        share=share,
+        table=table.removeprefix("loom."), parts=parts, budget=limit, share=share
     )
 
 
@@ -574,7 +572,6 @@ async def _graph(
         "detail_facts": {
             "limit": limit,
             "recall": built.get("checked_recall"),
-            "service": vi.SERVICE_PARTS in index.detail,
         },
         "progress": progress,
         "recall": _recall(built.get("checked_recall")),
@@ -780,20 +777,11 @@ async def _scope(
             move is not None and move.target == state.configured and docs.index.build != vi.READY
         )
         if state.configured == vi.IVF and state.source == "default" and not checking:
-            # A search reads clusters only for a `method` row that names `ivf`, and no
-            # build reads the class default: the scope is scanned, and a generation or
-            # build an earlier `ivf` row left is none of its own. A move to it whose
-            # check has not passed keeps the method it moves from serving, as
-            # `method_for` says. With every index switched off, no set of `ivf` begins
-            # one either.
-            fields.update(
-                serving=methods.class_scan(cls),
-                phase="queued",
-                reason=(
-                    rules.REASON_DISABLED
-                    if budget.switched_off()
-                    else rules.REASON_DEFAULT_NOT_BUILT
-                ),
+            # `method_for` serves the class's scan, since no build reads the class
+            # default: a generation or build an earlier `ivf` row left is none of its
+            # own. With every index switched off, no set of `ivf` begins one either.
+            fields["reason"] = (
+                rules.REASON_DISABLED if budget.switched_off() else rules.REASON_DEFAULT_NOT_BUILT
             )
         elif state.serving == vi.IVF or (state.configured == vi.IVF and not checking):
             fields.update(await _clusters(org, namespace, docs))
@@ -823,7 +811,6 @@ async def _scope(
         setting=thresholds.setting(cls),
         read=facts.get("read", ""),
         deletes=facts.get("deletes", ""),
-        service=facts.get("service", False),
     )
     return ScopeStatus(
         scope=scope,
@@ -989,9 +976,9 @@ async def _scopes(
 @dataclass
 class _AdminReads:
     """What an admin's status reads beyond a viewer's: the memory budget, None when
-    unread, and the deployment states that refuse a method and the org's parts of a
-    graph table, each read once when first asked for: an answer with no documents scope
-    and a change that asks for no graph or clusters read none."""
+    unread, and the deployment states that refuse a method and the org's parts and the
+    part budget of a graph table, each read once when first asked for: an answer with no
+    documents scope and a change that asks for no graph or clusters read none."""
 
     org: str
     namespace: str
@@ -1000,6 +987,15 @@ class _AdminReads:
     _chosen: placement.Placement | None = None
     _chose: bool = False
     _org_parts: dict[str, int | None] = field(default_factory=dict)
+    _budgets: dict[str, int | None] = field(default_factory=dict)
+
+    async def part_budget(self, table: str) -> int | None:
+        """The part budget of the documents graph table `table` (`budget.part_budget`),
+        read once; None when unread."""
+        if table not in self._budgets:
+            reading = budget.table_budget(DOCUMENT_INDEX, table)
+            self._budgets[table] = await _read("vector index part budget", reading)
+        return self._budgets[table]
 
     async def parts_share(self, table: str) -> float | None:
         """The share of the org's part allowance in the documents graph table `table`
@@ -1008,10 +1004,10 @@ class _AdminReads:
             reading = budget.org_parts(DOCUMENT_INDEX, table, self.org)
             self._org_parts[table] = await _read("vector index parts", reading)
         mine = self._org_parts[table]
-        if mine is None:
+        limit = await self.part_budget(table)
+        if mine is None or limit is None:
             return None
-        limit, share = settings.vector_index_part_budget, settings.vector_index_parts_per_org_max
-        return rules.parts_share(limit, share, mine)
+        return rules.parts_share(limit, settings.vector_index_parts_per_org_max, mine)
 
     async def chosen(self, docs: _Documents) -> placement.Placement | None:
         """Where a set of a graph keeps the namespace's index (`_kept_table`), or else
@@ -1128,7 +1124,8 @@ async def _dry_run(
     by the rows of both scopes, which the namespace's one coded copy takes
     (`vector_index_build.copy_rows`), and a graph of another class by the live rows of
     the build's width of its base tables, every agent's of a conversation
-    (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more. A
+    (`class_index_build.graph_rows`); a scan reads none, as it costs nothing more. The
+    table whose parts it counts gives the part budget too (`budget.part_budget`). A
     cleared override whose class default is a graph or clusters costs the class's scan,
     which reads the scope (`reference.unbuilt_default`), but where it leaves the
     documents default's graph asked for, or the namespace's graph that fills the scope's
@@ -1136,7 +1133,8 @@ async def _dry_run(
     clusters, or as a graph but those, and a namespace that follows that default with
     none asked for gets its graph from the build's discovery, past the graph minimum. A
     set of the fallback alone (`sets_method` false) meets none of a method's refusals, so
-    a count of the graph table's parts it cannot read leaves the table's other parts out."""
+    a count of the graph table's parts it cannot read leaves the table's other parts out,
+    and a part budget it cannot read is vector_index_part_budget."""
     cls, method = change.cls, change.method
     unbuilt = change.unbuilt_default or (change.value == vi.DEFAULT and method == vi.IVF)
     if unbuilt:
@@ -1144,6 +1142,7 @@ async def _dry_run(
     dims = docs.dims if docs is not None else get_embedder().dim
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
+    part_table = ""
     if method == vi.HNSW and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(
             org, namespace, change.scope, chunks=bool(_rebuilt(change))
@@ -1164,14 +1163,20 @@ async def _dry_run(
                 own_parts = int(own["parts"])
             if docs.days:
                 grace_s = await read_ttl_grace_s(graph)
-        table = graph.removeprefix("loom.")
+        part_table = graph.removeprefix("loom.")
         if counted is None and sets_method:
-            counted = await budget.parts_used(table)
+            counted = await budget.parts_used(part_table)
         elif counted is None:
-            counted = await _read("vector index parts", budget.parts_used(table))
+            counted = await _read("vector index parts", budget.parts_used(part_table))
         table_parts = own_parts if counted is None else counted
     elif method == vi.IVF and (copy := CLASS_TABLES[cls][0].copy):
-        table_parts = await budget.parts_used(copy.removeprefix("loom."))
+        part_table = copy.removeprefix("loom.")
+        table_parts = await budget.parts_used(part_table)
+    part_budget = settings.vector_index_part_budget
+    if part_table:
+        reading = budget.part_budget(part_table)
+        read = await reading if sets_method else await _read("vector index part budget", reading)
+        part_budget = part_budget if read is None else read
     memory = cls == "memory"
     scope = reference.Scope(
         cls=cls,
@@ -1197,7 +1202,7 @@ async def _dry_run(
         scope,
         budget=held,
         platform_admin=_platform(),
-        part_budget=settings.vector_index_part_budget,
+        part_budget=part_budget,
         min_chunks=settings.knowledge_vector_index_min_chunks,
         scan_rows=thresholds.scan_rows(cls),
         scan_setting=thresholds.setting(cls),

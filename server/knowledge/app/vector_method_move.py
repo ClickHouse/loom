@@ -22,7 +22,8 @@ turn per namespace and pass, after the graph turns over the same state read
   settings' multiplier. Under a cleared override, whose searches route by no cluster
   (`vector_index_read.plan`), the copy read of the class's scan, as for `codes_first`.
 
-At the floor the row is `ready` with the target serving and the recall, audited as
+At the floor the row is `ready` with the recall and what the target serves, the class's
+scan for a cleared override's `ivf` (`methods.serves_once_ready`), audited as
 `vector_index.method_serving`: searches move to it, and the graph build drops the old
 graph's partitions and writes `off` once no search reads them (`build.end_move`); an
 `ivf` build begins after that. Below the floor it is `failed` with the reason
@@ -37,8 +38,9 @@ the reads of the sample so far (`READS`), and goes on in the next pass.
 Each turn reads the namespace's state again first, and checks nothing for a row that
 is no longer a move still to check, for a `method` row that configures another method,
 or while an erasure's drop is to come. It reads the state again before its write too,
-and writes nothing over a row that is no longer the move it checked: a set made while
-it read the copy stands, and is checked in a later pass.
+and writes nothing over a row that is no longer the move it checked
+(`domain.same_move`): a set made while it read the copy stands, and a move it writes is
+checked in a later pass.
 """
 
 from __future__ import annotations
@@ -50,7 +52,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Final
 
 from server.core import org_registry
-from server.core.ch import own_write_reads, set_query_tag
+from server.core.ch import set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.vectors.index import build, methods
@@ -131,7 +133,7 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
 async def turn(state: IndexState, *, model: str, spent: Callable[[], bool]) -> str:
     """Check the namespace's move, read again now, of the serving `model`: what it left
     the row as, or `waiting` when it wrote nothing."""
-    now = await _now(state.org, state.namespace)
+    now = await index_state.fresh_build_state(DOCUMENT_INDEX, state.org, state.namespace)
     move = to_check(now)
     if move is None or now.reset_pending:
         return "waiting"
@@ -144,17 +146,11 @@ async def turn(state: IndexState, *, model: str, spent: Callable[[], bool]) -> s
         recall = await _recall(now, held, model, spent)
     if recall is None:
         kept = {key: held.get(key) for key in (vector_ivf_build.RECALL_REFERENCE, READS)}
-        return vi.VERIFYING if await _write(now, move, vi.VERIFYING, kept) else "waiting"
+        return vi.VERIFYING if await _write(now, vi.VERIFYING, kept) else "waiting"
     checked = {"recall": recall, vector_ivf_build.RECALL_REFERENCE: None, READS: None}
     if recall >= vi.RECALL_FLOOR_METHOD:
         return await _serve(now, move, checked)
     return await _fail(now, move, checked)
-
-
-async def _now(org: str, namespace: str) -> IndexState:
-    """The namespace's state, read now with sequential consistency."""
-    with own_write_reads():
-        return await index_state.build_state(DOCUMENT_INDEX, org, namespace)
 
 
 async def _recall(
@@ -286,17 +282,19 @@ def _whole(
 
 
 async def _serve(state: IndexState, move: vi.Move, checked: dict[str, Any]) -> str:
-    """Write the move `ready` with its target serving, and audit it, naming what served
-    before as the status did (`methods.served`)."""
+    """Write the move `ready` with what its target serves once ready
+    (`methods.serves_once_ready`: the class's scan for a cleared override's `ivf`), and
+    audit it, naming what served before as the status did (`methods.served`)."""
     recall = checked["recall"]
-    if not await _write(state, move, vi.READY, {**checked, vi.SERVING: move.target}, vi.READY_AT):
+    serves = methods.serves_once_ready(move.target, state.method, "documents")
+    if not await _write(state, vi.READY, {**checked, vi.SERVING: serves}, vi.READY_AT):
         return "waiting"
     moved_from = methods.served(move.serving, "documents")
     log.info(
         "vector method move %s/%s: %s serves after %s, recall %s",
         log_value(state.org),
         log_value(state.namespace),
-        move.target,
+        serves,
         moved_from,
         recall,
     )
@@ -307,7 +305,7 @@ async def _serve(state: IndexState, move: vi.Move, checked: dict[str, Any]) -> s
         actor=DOCUMENT_INDEX.actor,
         subject={
             "index": DOCUMENT_INDEX.index_name,
-            "method": move.target,
+            "method": serves,
             "recall": recall,
             "moved_from": moved_from,
         },
@@ -320,7 +318,7 @@ async def _fail(state: IndexState, move: vi.Move, checked: dict[str, Any]) -> st
     count it under the copy table and audit it, naming what serves as the status does
     (`methods.served`)."""
     recall = checked["recall"]
-    if not await _write(state, move, vi.FAILED, {**checked, "reason": vi.RECALL_CHECK_FAILED}):
+    if not await _write(state, vi.FAILED, {**checked, "reason": vi.RECALL_CHECK_FAILED}):
         return "waiting"
     build.record_failed(vector_ivf_build.COPY_TABLE_NAME, vi.RECALL_CHECK_FAILED)
     serving = methods.served(move.serving, "documents")
@@ -348,17 +346,15 @@ async def _fail(state: IndexState, move: vi.Move, checked: dict[str, Any]) -> st
     return vi.FAILED
 
 
-async def _write(
-    state: IndexState, move: vi.Move, value: str, changes: Mapping[str, Any], *stamp: str
-) -> bool:
+async def _write(state: IndexState, value: str, changes: Mapping[str, Any], *stamp: str) -> bool:
     """Write the namespace's `build` row as `value`, the row read now with `changes`
     over it (a key whose change is None leaves), its times kept, unless the pass was
-    stopped or that row is no longer the move the turn checked: a set, or a graph turn
-    of another process, wrote it meanwhile. Whether it wrote."""
+    stopped or that row is no longer the move the turn checked in `state`
+    (`domain.same_move`): a set, or a turn of another process, wrote it meanwhile.
+    Whether it wrote."""
     pass_context.check_stop()
-    now = await _now(state.org, state.namespace)
-    began = now.detail.get(vi.STARTED_AT) == state.detail.get(vi.STARTED_AT)
-    if to_check(now) != move or not began or now.reset_pending:
+    now = await index_state.fresh_build_state(DOCUMENT_INDEX, state.org, state.namespace)
+    if to_check(now) is None or not vi.same_move(state, now) or now.reset_pending:
         return False
     detail = {k: v for k, v in {**now.detail, **changes}.items() if v is not None}
     await build.rewrite(DOCUMENT_INDEX, now, value, detail, *stamp)

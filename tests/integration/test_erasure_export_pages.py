@@ -140,7 +140,9 @@ def test_a_user_export_followed_to_its_last_page_holds_each_row_once(
     ns, user = f"eng-{uuid.uuid4().hex[:8]}", f"ana-{uuid.uuid4().hex[:6]}"
     for i in range(7):
         scope = {"org": org, "namespace": ns, "agent": "w", "user_id": user}
-        _post(url, admin, "memory.set", {**scope, "memory_key": f"k{i}", "value": f"v{i}"})
+        # `labels: []` declares content from outside Loom, which a bot's write must.
+        row = {**scope, "memory_key": f"k{i}", "value": f"v{i}", "labels": []}
+        _post(url, admin, "memory.set", row)
     body = {"org": org, "scope_type": "user_id", "scope_value": user, "requester": REQUESTER}
 
     whole = _post(url, admin, "erasure.export", {**body, "section_limit": 1000})
@@ -170,9 +172,13 @@ def test_a_continuation_is_refused_to_a_requester_who_lost_the_namespace(
     url = control_plane_url
     org = unique_org("export-demoted")
     ns, other = f"eng-{uuid.uuid4().hex[:8]}", f"ops-{uuid.uuid4().hex[:8]}"
-    writer = mint_test_token(org=org, namespaces=["*"], roles=["writer"])
     for namespace, key in ((ns, "k0"), (ns, "k1"), (other, "k0")):
-        scope = {"org": org, "namespace": namespace, "agent": "w"}
+        # A writer per namespace: `labels: []` declares content from outside Loom, which a
+        # bot's write must, and a run that read another namespace cannot declare it.
+        writer = mint_test_token(
+            org=org, namespaces=[namespace], roles=["writer"], subject=f"writer-{namespace}"
+        )
+        scope = {"org": org, "namespace": namespace, "agent": "w", "labels": []}
         _post(url, writer, "memory.set", {**scope, "memory_key": key, "value": "v"})
     body = {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": REQUESTER}
     body["section_limit"] = 1

@@ -54,7 +54,7 @@ export const DECLINED = "Declined: the decision stays as it is.";
 export const ACCEPT_LINE = "Accepting makes this the current decision, confirmed as written.";
 export const DECLINE_QUESTION = "Decline this proposed revision? The decision stays as it is.";
 export const PERSON_HELP =
-  "An email of someone with a Loom account, or a person's address, links the person. Other text is kept as a name and is not linked.";
+  "An email a Loom account holds verified, or a person address you can read, links the person. Other text is kept as a name and is not linked.";
 export const CONFIRMS_LINE =
   "Saving confirms this decision as written. Loom stops changing it from its sources; later changes wait as proposed revisions.";
 export const LINKED = "Linked to a person";

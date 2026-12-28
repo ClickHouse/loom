@@ -2,10 +2,10 @@
 (`server/knowledge/app/vector_search_option.py`): what `knowledge.vector_search_set`
 writes, weighs and refuses, and what `knowledge.vector_search_status` answers.
 
-A defect these fail on: a refusal with another status, reason or sentence, or one that an
-unreadable fact lets through; a refused or dry-run call that writes a row; a `method` row
-written before the build row that keeps the old method serving, or a graph queued with no
-reset before it; a set that plans from, or answers with, state rows read without
+A defect these fail on: a refusal with another status, reason or sentence, or one that
+an unreadable fact lets through; a refused or dry-run call that writes a row; a `method`
+row written before the build row that keeps the old method serving, or a graph queued
+with no reset before it; a set that plans from, or answers with, state rows read without
 sequential consistency, or plans from a state that could not be read; a method set again
 that writes, or a failed build set again that is not queued; `brute_force` or `default`
 served as another method than the class's scan or default, or not named in `applied`; a
@@ -15,16 +15,18 @@ the status lists and no set writes; a memory class listed with other scopes than
 three; a class without its default, or a class that
 lists scopes where the namespace holds none of its vectors; a dry run's answer with
 another class; a deployment share shown to anyone but a platform admin; a budget refusal
-answered as a deployment state, or one of a router of no bytes; a move from a graph to
-a scan or to clusters that does not keep the graph serving until its check passes, or a
-failed one that does not name its recall; a dry run that prices a build no change starts, or another table's
-parts; a set that reads the budget again for its answer, or a failed write that leaves the
-cached state; a graph that follows the class default reported as coming; a status field
-left outside its one home; a scope listed for the memory chunk index, which no setting
-names; a reason without its sentence, or a sentence that names a method by its id; a
-status whose `serving` disagrees with what a search does; a graph that waits for its
-copy's clusters reported in another phase, progress, recall or limit than their build's;
-and a copy whose progress is another figure than the one the CLI and the dashboard print.
+answered as a deployment state, or one of a router of no bytes; a move from a graph to a
+scan or to clusters that does not keep the graph serving until its check passes, or a
+failed one that does not name its recall; a set of a scope that follows a class default
+of `ivf` that moves from clusters its searches do not read; a dry run that prices a
+build no change starts, or another table's parts; a set that reads the budget again for
+its answer, or a failed write that leaves the cached state; a graph that follows the
+class default reported as coming; a status field left outside its one home; a scope
+listed for the memory chunk index, which no setting names; a reason without its
+sentence, or a sentence that names a method by its id; a status whose `serving`
+disagrees with what a search does; a graph that waits for its copy's clusters reported
+in another phase, progress, recall or limit than their build's; and a copy whose
+progress is another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ from server.knowledge.api.models_vector_search import (
 )
 from server.knowledge.app import (
     copy_freshness,
+    ivf_routers,
     knowledge_search,
     search,
     vector_index_read,
@@ -1266,49 +1269,41 @@ async def test_an_org_at_its_share_of_the_parts_is_refused_hnsw(
     assert refused.message == rules.ORG_PARTS_REFUSAL.format(share=0.5)
 
 
-async def test_a_managed_service_at_four_times_the_budget_refuses_hnsw(
+async def test_index_tables_at_half_their_part_limit_refuse_hnsw_at_that_budget(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On a managed service whose tables together hold four times
-    vector_index_part_budget, a namespace not placed yet is refused with the service's
-    own sentence, though its class's index tables have room."""
-    monkeypatch.setattr(settings, "vector_index_part_budget", 1_000)
-    world.managed, world.service_parts = True, 4_000
+    """Index tables whose part budget half their max_parts_in_total holds under
+    vector_index_part_budget refuse a namespace not placed yet at that budget, which the
+    sentence and a platform admin's figures name; a table under it takes the index."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 8_000)
+    world.part_budgets = {t.removeprefix("loom."): 5_000 for t in DOCUMENT_INDEX.tables}
+    world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 5_000)
     refused = await _refused(world, PreconditionFailedError, "not_eligible")
-    assert refused.message == rules.SERVICE_PARTS_REFUSAL.format(budget="4,000")
-    assert "4,000 active parts" in refused.message
+    assert refused.message == rules.PART_BUDGET_REFUSAL.format(budget="5,000")
 
-    world.service_parts = 3_999
+    world.platform = True
+    world.graph_parts[DOCUMENT_INDEX.tables[1]] = 4_999
+    figures = _scope(await _status()).part_budget
+    assert figures is not None
+    assert (figures.table, figures.parts, figures.budget) == ("chunk_vectors_2", 4_999, 5_000)
     assert (await _set()).changed is True
 
 
-def test_a_build_held_by_the_service_says_so() -> None:
-    """A build held for the part budget names the index tables it could be placed in,
-    and one the managed service's parts hold names the service instead."""
-    limit, serving = "vector_index_part_budget", rules.words("codes_first")
-    tables = rules.HELD_FOR_PARTS.format(limit=limit, serving=serving)
-    service = rules.HELD_FOR_SERVICE_PARTS.format(serving=serving)
-    assert rules.detail(vi.HELD, serving="codes_first", limit=limit) == tables
-    assert rules.detail(vi.HELD, serving="codes_first", limit=limit, service=True) == service
-    assert "service" in rules.HELD_FOR_SERVICE_PARTS and "service" not in rules.HELD_FOR_PARTS
-
-
-@pytest.mark.parametrize("service", [False, True])
-async def test_the_status_of_a_build_held_for_parts_names_what_holds_it(
-    world: World, service: bool
+@pytest.mark.parametrize("kept", [{}, {"service_parts": 4_000}])
+async def test_the_status_of_a_build_held_for_parts_names_the_index_tables(
+    world: World, kept: dict[str, int]
 ) -> None:
-    """The status of a build held for the part budget gives the sentence of what holds
-    it: the index tables, or the managed service when its row records the service's
-    parts."""
+    """The status of a build held for the part budget names the index tables it could
+    be placed in, of a row the release before this one wrote with its service's parts
+    too."""
     limit = "vector_index_part_budget"
-    held = {vi.SERVICE_PARTS: 4_000} if service else {}
-    world.indexed(vi.HELD, reason=vi.REASON_PARTS, limit=limit, parts=2_500, **held)
+    world.indexed(vi.HELD, reason=vi.REASON_PARTS, limit=limit, parts=2_500, **kept)
 
     scope = _scope(await _status())
 
     assert (scope.phase, scope.reason, scope.budget_limit) == ("held", vi.HELD, limit)
-    sentence = rules.HELD_FOR_SERVICE_PARTS if service else rules.HELD_FOR_PARTS
-    assert scope.detail == sentence.format(limit=limit, serving=rules.words(scope.serving))
+    serving = rules.words(scope.serving)
+    assert scope.detail == rules.HELD_FOR_PARTS.format(limit=limit, serving=serving)
 
 
 async def test_unreadable_part_counts_refuse_hnsw(world: World) -> None:
@@ -1969,6 +1964,45 @@ async def test_clusters_that_follow_the_class_default_say_the_scope_is_scanned(
     assert scope.detail.startswith("Graph and cluster indexes are switched off")
 
 
+async def test_a_set_on_the_clusters_default_moves_from_the_scan(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace that follows a class default of `ivf` is scanned, so `ivf` set for it
+    is a move from that scan: the scan keeps serving while the move is queued and once
+    its check failed, and its writers file no row into the clusters a generation an
+    earlier `ivf` row left names. `codes_first` serves at once: it is the scan already."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    world.slots[(NS, "generation")] = "3:a1"
+
+    answer = await _set(vi.IVF)
+
+    _table, _ns, _slot, value, detail, _actor = world.written[-2]
+    assert (value, detail) == (vi.QUEUED, {"method": vi.IVF, vi.SERVING: "codes_first"})
+    scope = _scope(answer)
+    assert (scope.configured, scope.serving, scope.phase, scope.reason) == (
+        "ivf",
+        "codes_first",
+        "queued",
+        "moving",
+    )
+    assert await ivf_routers.serving_value(ORG, NS) == ""
+    failed = {**detail, "recall": 0.81, "reason": vi.RECALL_CHECK_FAILED}
+    world.row.update(build=vi.FAILED, build_detail=json.dumps(failed))
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason) == (
+        "codes_first",
+        "failed",
+        vi.RECALL_CHECK_FAILED,
+    )
+    assert await ivf_routers.serving_value(ORG, NS) == ""
+
+    world.row.update(method="", build="", build_detail="{}")
+    world.written.clear()
+    answer = await _set(vi.CODES_FIRST)
+    assert world.written[0][3:5] == (vi.QUEUED, {"method": "codes_first", "serving": "codes_first"})
+    assert (_scope(answer).serving, _scope(answer).reason) == ("codes_first", "")
+
+
 async def test_a_move_to_the_clusters_default_keeps_the_graph_serving_until_it_passes(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2445,7 +2479,6 @@ _TEMPLATES = [
     rules.HELD_UNNAMED,
     rules.HELD_FOR_SLOT,
     rules.HELD_FOR_PARTS,
-    rules.HELD_FOR_SERVICE_PARTS,
     rules.INVALID_SCOPE,
     rules.CHUNKS_NOT_SETTABLE,
     rules.METHOD_UNAVAILABLE,
@@ -2457,7 +2490,6 @@ _TEMPLATES = [
     rules.BUDGET_UNREAD,
     rules.PARTS_UNREAD,
     rules.PART_BUDGET_REFUSAL,
-    rules.SERVICE_PARTS_REFUSAL,
     rules.ORG_PARTS_REFUSAL,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
@@ -2819,7 +2851,8 @@ async def test_a_fallback_alone_answers_while_its_graph_tables_parts_are_unread(
 ) -> None:
     """A set of the fallback alone meets none of a method's refusals: a count of its
     graph table's parts that cannot be read leaves the table's other parts out of the
-    dry run of the configured graph, and the set answers and writes its row."""
+    dry run of the configured graph, a part budget that cannot be read is the setting,
+    and the set answers and writes its row."""
     world.indexed(vi.READY)
     world.searches = (1_000, 250)
 
@@ -2827,9 +2860,11 @@ async def test_a_fallback_alone_answers_while_its_graph_tables_parts_are_unread(
         raise OverloadedError("busy")
 
     monkeypatch.setattr(budget, "parts_used", unread)
+    monkeypatch.setattr(budget, "part_budget", unread)
 
     dry = (await _set_fallback("exact", dry_run=True)).dry_run
     assert dry.fallback_cost is not None and dry.table_parts == dry.parts == 1
+    assert dry.part_budget == settings.vector_index_part_budget
     assert (await _set_fallback("exact")).changed
     assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
 

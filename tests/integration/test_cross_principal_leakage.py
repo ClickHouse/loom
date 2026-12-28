@@ -1660,7 +1660,9 @@ def test_a_named_set_that_lists_namespace_a_counts_it_and_reads_nothing_of_it(
             for name in ("memory", "knowledge", "profile", "conversations")
             if (section := (out.get(name) or {}).get("results"))
         }
-        legs = [{k: v for k, v in leg.items() if k != "ms"} for leg in out["coverage"]["legs"]]
+        # `tier` is a time too: `cold` once a statement of the leg took long enough.
+        timed = ("ms", "tier")
+        legs = [{k: v for k, v in leg.items() if k not in timed} for leg in out["coverage"]["legs"]]
         return {"hits": hits, "legs": legs, "complete": out["coverage"].get("complete")}
 
     assert answer(seed.ns_a) == answer(f"no-such-{uuid.uuid4().hex[:8]}")
@@ -2985,7 +2987,7 @@ def test_a_default_answer_set_names_no_namespace_its_reader_cannot_read(
     ):
         r = _post(control_plane_url, admin, op, {**at, **body})
         assert r.status_code == 200, f"{op} {r.status_code}: {r.text[:200]}"
-        if op in ACL_OPS:  # the creator's grant on the collection is one such change
+        if op in ACL_OPS:  # the new collection and its creator's grant are such changes
             acl_change_adopted()
     for name in (ns, col):
         r = _post(control_plane_url, admin, "namespace.get", {**at, "namespace": name})
@@ -13852,10 +13854,17 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
 
     # The server reads the method row once its cached state of the org expires.
     wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
-    mine = search("u-a")
-    assert methods(mine) == ["hnsw"], mine["coverage"]
-    assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
-    assert nonce not in json.dumps(mine).replace(theirs, "")
+    # Another web process answers u-a from the state of the org it cached before the
+    # build: each answer on the way to the graph read is checked as the last one is.
+    deadline = time.monotonic() + 90
+    while True:
+        mine = search("u-a")
+        assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
+        assert nonce not in json.dumps(mine).replace(theirs, "")
+        if methods(mine) == ["hnsw"]:
+            break
+        assert time.monotonic() < deadline, mine["coverage"]
+        time.sleep(2.0)
 
 
 def test_a_chunk_graph_serves_no_other_users_row(
@@ -13930,10 +13939,16 @@ def test_a_chunk_graph_serves_no_other_users_row(
     )
     # The server reads the method row and the chunk build once its cached state expires.
     wait_until(lambda: theirs_found(True), max_wait=90, interval=2.0, description="u-b's chunk")
-    mine, read = search("u-a")
-    assert read, "u-a's search read no chunk graph"
-    assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
-    assert nonce not in json.dumps(mine).replace(deep, "")
+    # As for a memory graph: each answer on the way to u-a's graph read is checked.
+    deadline = time.monotonic() + 90
+    while True:
+        mine, read = search("u-a")
+        assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
+        assert nonce not in json.dumps(mine).replace(deep, "")
+        if read:
+            break
+        assert time.monotonic() < deadline, "u-a's search read no chunk graph"
+        time.sleep(2.0)
 
 
 def test_the_postings_leg_returns_no_row_of_another_scope(
@@ -27192,12 +27207,15 @@ _ASKED = "What changed in the renewal plan this week?"
 _CHAT = "/v1/assistant/chat/completions"
 # What differs between two answers to one question, by where it sits: the answer's or
 # event's own id and run id, and the `duration_ms` of a streamed `loom.model`,
-# `loom.context` or `loom.tool` event; the ids and timings its `completion` holds; and
-# how long each of an event's steps took.
+# `loom.context` or `loom.tool` event; the ids and timings its `completion` holds; how
+# long each of an event's steps took; and what a coverage leg says of the time its read
+# took (`timings._LEG_TIMES`): its `ms`, and the `tier` of a vector read, which is `cold`
+# once one of its statements took `vector_cold_read_ms`, whatever rows it served.
 _PER_ANSWER = {
     "": ("id", "run_id", "duration_ms"),
     "completion": ("run_id", "request_id", "duration_ms", "queue_ms"),
     "steps": ("duration_ms",),
+    "legs": ("ms", "tier"),
 }
 
 
@@ -27251,8 +27269,8 @@ def _echo(answers: dict[str, httpx.Response]) -> list[tuple[Any, ...]]:
 
 def _comparable(answers: dict[str, httpx.Response]) -> list[Any]:
     """Each surface's answer, every streamed event included, without the ids and timings
-    two answers never share: its own, its `completion`'s and those of an event's `steps`,
-    and no field of that name anywhere else."""
+    two answers never share: its own, its `completion`'s, those of an event's `steps` and
+    those of a coverage leg, and no field of that name anywhere else."""
 
     def bare(value: Any, under: str = "") -> Any:
         if isinstance(value, dict):

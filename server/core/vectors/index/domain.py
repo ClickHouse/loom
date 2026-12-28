@@ -361,11 +361,10 @@ LIMIT: Final = "limit"
 # The reason of a build held before it was placed in a graph table: every table it could
 # take was at the part budget when it was to begin
 # (`server/core/vectors/index/placement.py`). Its `detail` holds the active parts of each
-# of those tables, and on a managed service whose tables together held it, the service's
-# parts too. Such a row holds no partition, and no write copies a row for it.
+# of those tables; a `service_parts` key the release before this one wrote beside them is
+# not read. Such a row holds no partition, and no write copies a row for it.
 REASON_PARTS: Final = "vector_index_parts"
 PARTS: Final = "parts"
-SERVICE_PARTS: Final = "service_parts"
 # The keys of a `build` row's `detail` that hold its graphs' loaded bytes and how they
 # were counted: `observed` (the cache's growth when the build loaded them) or
 # `block_capacity` (the allocator's block model of their parts).
@@ -1070,6 +1069,19 @@ def kept_graph(state: IndexState) -> dict[str, Any]:
     if facts is not d and json_text(d, STARTED_AT):
         kept[STARTED_AT] = json_text(d, STARTED_AT)
     return kept
+
+
+def same_move(read: IndexState, now: IndexState) -> bool:
+    """Whether `now`, the namespace's state read again, still has the `build` row of the
+    move `read` held (`IndexState.move`): the same value, target, method serving
+    meanwhile and start. A set since, or a turn of another process that moved the row
+    on, wrote another row, which a writer of the move leaves."""
+    move = read.move()
+    return (
+        move is not None
+        and (now.build, now.move()) == (read.build, move)
+        and now.detail.get(STARTED_AT) == read.detail.get(STARTED_AT)
+    )
 
 
 def _ms(value: Any) -> int | None:

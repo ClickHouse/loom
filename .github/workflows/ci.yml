@@ -1496,9 +1496,9 @@ jobs:
           curl -fsS http://localhost:7780/v1/health >/dev/null || { tail -100 server-bucket.log; exit 1; }
           pytest -q tests/integration/test_governance_outbox.py
       # The tenant-isolation gates against a server that enforces auth. The numbered
-      # parts run them with auth off, where a call without a token is refused nothing and
-      # no write is labelled. The checks of the isolation gates part are independent: a
-      # failure in one does not skip the next (`!cancelled()`).
+      # parts run them with auth off, where no role or grant is asked of a call without a
+      # token and no write is labelled. The checks of the isolation gates part are
+      # independent: a failure in one does not skip the next (`!cancelled()`).
       - name: Boot control plane with auth on
         id: auth_on
         if: >-
@@ -1672,6 +1672,7 @@ jobs:
           tests/integration/test_compliance_sections.py
           tests/integration/test_compliance_residency.py
           tests/integration/test_compliance_scale.py
+          tests/integration/test_search_namespaces.py
       # A new mirrored assignment needs mirrored sources on, which the server above leaves
       # off as a deployment does by default: the cases that make one run against a second
       # auth-on server on the same database with the setting on.

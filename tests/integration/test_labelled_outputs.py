@@ -309,7 +309,7 @@ async def test_a_read_serves_the_label_to_a_reader_of_its_namespaces_only(
     await _remember(w, "lo-read", "plan")
     doc = {"namespace": NS, "source_uri": "notes/plan.md", "content": f"# Plan\n\n{TEXT}\n"}
     await w.ok(w.x, "knowledge.upsert", {**doc, "derived_from_run": "lo-read"})
-    # p1 holds no declassify role and the row is kept for nobody: nothing to disclose or share.
+    # No dashboard session and no item in the label: a read offers neither Publish nor Share.
     label = {
         "namespaces": ["r1"],
         "person_only": False,
