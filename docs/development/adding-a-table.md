@@ -56,8 +56,8 @@ Erasure is a saga (`server/erasure/app/saga.py`). Its last step is a residue cen
 
 For a `_CENSUS` table:
 
-- The census counts every row in scope, a tombstoned one too, with no `FINAL`. When readers
-  go on adding rows of a scope behind its owner step, that scope's predicate also stops at
+- The census counts every row in scope, a tombstoned one too, with no `FINAL`. When reads,
+  runs or other activity go on adding rows of a scope behind its owner step, that scope's predicate also stops at
   the second the erasure was recorded in: the `*_UP_TO` predicates of
   `server/erasure/store/predicates.py`. A row the erased scope can no longer produce still
   counts whenever it was written, as a namespace's item rows of `loom.run_reads` do.
