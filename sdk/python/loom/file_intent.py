@@ -6,6 +6,8 @@ import re
 from collections.abc import Collection
 from typing import NamedTuple
 
+IDENTIFIER_PART = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
+
 _REQUEST = re.compile(r"\b(?:where|which|what|why|how|who)\b", re.I)
 _LOCATION = re.compile(
     r"(?:where|(?:which|what) (?:function|method|check|rule|code|line|(?:java )?(?:file|class))) ",

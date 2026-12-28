@@ -211,6 +211,18 @@ pub struct SearchHit {
     /// A meeting decision's words to check against the recording.
     #[serde(default)]
     pub check_flags: Vec<crate::wire_models::CheckFlagOut>,
+    /// Who decided; None when no one is known and on any other row.
+    pub decision_maker: Option<String>,
+    /// How the decision maker is known: stated, field, asserted, reviewed or self.
+    pub decision_maker_basis: Option<String>,
+    /// Who carries the decision out; None when no one is named.
+    pub owner: Option<String>,
+    /// How the owner is known.
+    pub owner_basis: Option<String>,
+    /// The date the owner committed to (YYYY-MM-DD); None when none is.
+    pub due: Option<String>,
+    /// How the due date is known.
+    pub due_basis: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

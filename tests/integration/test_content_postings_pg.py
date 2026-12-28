@@ -2,16 +2,17 @@
 under the Postgres authority (docs/architecture/content-shards.md#postings-and-term-counts):
 a retried delta adds nothing; the marked namespace's recount corrects a delta counted twice,
 in one term range or several and with heavy terms read in document slices, finds nothing in
-exact counts, and repeats a pass killed before it clears the mark; a batch in flight at a
-read holds back only the keys its document holds; the statistics leave out what a reader of
-the namespace may not see; and the lexical leg reads a bounded range of a term at any number
-of parts, a stale posting count changes only what it reads, and a narrow reader's leg finds
-its best rows."""
+exact counts, and repeats a pass killed before it clears the mark; a pass whose lease went
+stale after its reads writes nothing; a batch in flight at a read holds back only the keys
+its document holds; the statistics leave out what a reader of the namespace may not see; and
+the lexical leg reads a bounded range of a term at any number of parts, a stale posting
+count changes only what it reads, and a narrow reader's leg finds its best rows."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,6 +26,7 @@ from server.knowledge.domain.content_postings import Chunk
 from server.knowledge.domain.hidden_text import ChunkMark
 from server.knowledge.store import content_postings as store
 from server.settings import settings
+from server.workers import leader, pass_context
 from tests.integration import _content_documents as documents
 from tests.integration._content_shards import Shards, own_shards
 from tests.integration._resources import ch_client_from_env, unique_org
@@ -202,6 +204,69 @@ async def test_heavy_terms_read_in_document_slices_end_exact(
 
 async def test_a_recount_killed_before_it_clears_its_mark_is_repeated(shards: Shards) -> None:
     assert await recount_cases.recount_killed_midway(shards.pooled[0]) == []
+
+
+async def _stale_pass(shard: int) -> None:
+    """A supervised pass that ends because its lease went stale."""
+    pass_context.begin("content_recount")
+    try:
+        with pytest.raises(pass_context.PassStopped):
+            await content_recount.recount([shard])
+    finally:
+        pass_context.clear()
+
+
+async def test_a_runner_whose_lease_went_stale_after_its_reads_writes_nothing(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass whose workers lease goes stale after a step's reads leaves `term_df` and the
+    mark as they are. When the next runner reads the same drift meanwhile, it corrects the
+    drift and clears the mark, and the stale runner then adds nothing: one correction."""
+    shard = shards.pooled[0]
+    c, ns = await _namespace(shard, "tp-stale")
+    plain = await documents.write(c, ns, "plain", ["alpha beta"])
+    twice = postings.term_counts(plain, chunk_sign=1, posting_sign=1)
+    await store.insert_term_counts(c, twice, f"{ns.org}:retried")
+    drifted = await documents.term_df(c, ns)
+    await _mark(c, ns)
+    await _quiet()
+    stale = False
+    monkeypatch.setattr(
+        leader, "current", lambda: SimpleNamespace(fresh=lambda: False) if stale else None
+    )
+    written_since = store.written_since
+
+    async def stale_after_the_reads(*args: Any) -> bool:
+        nonlocal stale
+        stale = True
+        return await written_since(*args)
+
+    monkeypatch.setattr(store, "written_since", stale_after_the_reads)
+    await _stale_pass(shard)
+    assert await documents.term_df(c, ns) == drifted and await _marked(c, ns)
+
+    async def next_runner() -> content_recount.Result:
+        pass_context.clear()  # this task's copy of the context: outside the stale pass
+        return await content_recount.recount([shard])
+
+    # Asserted after the stale pass: an assertion inside the patched read would be caught
+    # as that namespace's failure and hidden.
+    next_result: content_recount.Result | None = None
+
+    async def next_runner_reads_the_same_drift(*args: Any) -> bool:
+        nonlocal stale, next_result
+        if not stale:
+            stale = True
+            next_result = await asyncio.create_task(next_runner())
+        return await written_since(*args)
+
+    stale = False
+    monkeypatch.setattr(store, "written_since", next_runner_reads_the_same_drift)
+    await _stale_pass(shard)
+    assert next_result is not None
+    assert next_result.recounted == 1 and next_result.corrections == len(twice)
+    assert await documents.term_df(c, ns) == documents.expected((plain, True))
+    assert not await _marked(c, ns)
 
 
 async def test_a_batch_in_flight_at_a_read_holds_back_the_keys_its_document_holds(

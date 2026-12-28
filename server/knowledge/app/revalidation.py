@@ -171,8 +171,8 @@ def revalidator_for(kind: str) -> Revalidator | None:
 async def run_phase(
     src: KnowledgeSource, state: Mapping[str, str], run: Pass, turn: TurnResult
 ) -> None:
-    """The source's revalidation pass, the last phase of its turn that reads the upstream,
-    from the sync state `state` the turn started on: hand up to the rotation's `take` of
+    """The source's revalidation pass, the last phase of its turn that reads its items
+    upstream, from the sync state `state` the turn started on: hand up to the rotation's `take` of
     due copies (the setting's count at most) to the kind's revalidator, retire what a pass
     it went all through reported gone or moved (`_apply`), and record the rotation in
     `turn.kind_state`. Nothing runs for a kind with no revalidator, for a source it does

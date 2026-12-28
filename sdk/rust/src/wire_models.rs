@@ -76238,6 +76238,12 @@ pub struct KnowledgeSourceAccessRule {
     pub recheck_after_s: Option<Integer>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceTermsAttestation {
+    pub reference: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourcePrivateAccessAccess {
@@ -76273,6 +76279,8 @@ pub struct KnowledgeSourceKindOptions {
     pub rolling_days: Option<Integer>,
     #[serde(default = "default_knowledge_source_kind_options_rolling_rederive")]
     pub rolling_rederive: Option<bool>,
+    #[serde(default = "default_knowledge_source_kind_options_terms_attestation")]
+    pub terms_attestation: Option<KnowledgeSourceTermsAttestation>,
     #[serde(default = "default_knowledge_source_kind_options_private_channels")]
     pub private_channels: Option<KnowledgeSourcePrivateAccess>,
     #[serde(default = "default_knowledge_source_kind_options_audience_attested")]
@@ -76704,6 +76712,19 @@ impl KnowledgeSourceMiningOptions {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAddInputKnowledgeSourceTermsAttestation {
+    pub reference: String,
+}
+impl KnowledgeSourceAddInputKnowledgeSourceTermsAttestation {
+    pub fn new(reference: impl Into<String>) -> Self {
+        Self {
+            reference: reference.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceAddInputKnowledgeSourcePrivateAccessAccess {
@@ -76760,6 +76781,12 @@ pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub rolling_rederive: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub terms_attestation: Option<Option<KnowledgeSourceAddInputKnowledgeSourceTermsAttestation>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -76827,6 +76854,7 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
             include_comments: None,
             rolling_days: None,
             rolling_rederive: None,
+            terms_attestation: None,
             private_channels: None,
             audience_attested: None,
             private_repositories_attested: None,
@@ -76868,6 +76896,17 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     }
     pub fn rolling_rederive_null(mut self) -> Self {
         self.rolling_rederive = Some(None);
+        self
+    }
+    pub fn terms_attestation(
+        mut self,
+        terms_attestation: KnowledgeSourceAddInputKnowledgeSourceTermsAttestation,
+    ) -> Self {
+        self.terms_attestation = Some(Some(terms_attestation));
+        self
+    }
+    pub fn terms_attestation_null(mut self) -> Self {
+        self.terms_attestation = Some(None);
         self
     }
     pub fn private_channels(
@@ -82579,6 +82618,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub kind_options: Option<KnowledgeSourceKindOptions>,
     #[serde(default = "default_knowledge_source_inspect_output_author_tag_types")]
     pub author_tag_types: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_inspect_output_terms_attested_at")]
+    pub terms_attested_at: String,
+    #[serde(default = "default_knowledge_source_inspect_output_removal_purges")]
+    pub removal_purges: bool,
     #[serde(default = "default_knowledge_source_inspect_output_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
     #[serde(default = "default_knowledge_source_inspect_output_assignment")]
@@ -82980,6 +83023,10 @@ pub struct KnowledgeSourceEntry {
     pub kind_options: Option<KnowledgeSourceKindOptions>,
     #[serde(default = "default_knowledge_source_entry_author_tag_types")]
     pub author_tag_types: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_entry_terms_attested_at")]
+    pub terms_attested_at: String,
+    #[serde(default = "default_knowledge_source_entry_removal_purges")]
+    pub removal_purges: bool,
     #[serde(default = "default_knowledge_source_entry_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
     #[serde(default = "default_knowledge_source_entry_excluded")]
@@ -85623,6 +85670,19 @@ pub struct KnowledgeSourceUpdateOutput {
     pub boards_removed: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceUpdateInputKnowledgeSourceTermsAttestation {
+    pub reference: String,
+}
+impl KnowledgeSourceUpdateInputKnowledgeSourceTermsAttestation {
+    pub fn new(reference: impl Into<String>) -> Self {
+        Self {
+            reference: reference.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceUpdateInputKnowledgeSourcePrivateAccessAccess {
@@ -85679,6 +85739,13 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub rolling_rederive: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub terms_attestation:
+        Option<Option<KnowledgeSourceUpdateInputKnowledgeSourceTermsAttestation>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -85746,6 +85813,7 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
             include_comments: None,
             rolling_days: None,
             rolling_rederive: None,
+            terms_attestation: None,
             private_channels: None,
             audience_attested: None,
             private_repositories_attested: None,
@@ -85787,6 +85855,17 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     }
     pub fn rolling_rederive_null(mut self) -> Self {
         self.rolling_rederive = Some(None);
+        self
+    }
+    pub fn terms_attestation(
+        mut self,
+        terms_attestation: KnowledgeSourceUpdateInputKnowledgeSourceTermsAttestation,
+    ) -> Self {
+        self.terms_attestation = Some(Some(terms_attestation));
+        self
+    }
+    pub fn terms_attestation_null(mut self) -> Self {
+        self.terms_attestation = Some(None);
         self
     }
     pub fn private_channels(

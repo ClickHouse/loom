@@ -1,7 +1,8 @@
 # dev/docker-compose.ch-replicas-2.yml with a release per replica, as a rolling upgrade
 # leaves a pair: dev/clickhouse_mixed_pair.sh runs the two files together. ch-1 takes
 # LOOM_CH_IMAGE_A and ch-2 LOOM_CH_IMAGE_B; both read `compatibility` from
-# LOOM_CH_COMPATIBILITY (compatibility.xml). Paths are relative to dev/, the first file's.
+# LOOM_CH_COMPATIBILITY and one `join_algorithm` list (compatibility.xml). Paths are
+# relative to dev/, the first file's.
 services:
   ch-1:
     image: ${LOOM_CH_IMAGE_A:-clickhouse/clickhouse-server:latest}

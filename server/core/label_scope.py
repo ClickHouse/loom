@@ -2572,6 +2572,11 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         "loom.memory_chunk_vectors": _INDEX_COPY,
         "loom.memory_chunk_vectors_staging": _INDEX_COPY,
+        "loom.content_batch_logs": (
+            "a content writer's batches, read only by a writer that takes a bucket, to close "
+            "the epoch before its own: no reply carries one, and its rows are served only from "
+            "the shard, through heads that carry their label sets"
+        ),
         "loom.memory_ivf": _CLUSTERED_COPY,
         "loom.memory_chunk_ivf": _CLUSTERED_COPY,
         "loom.vector_centroids": (

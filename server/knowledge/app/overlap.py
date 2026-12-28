@@ -114,7 +114,7 @@ async def _counted(
     from server.knowledge.app import mirrors  # it imports this module through sources
 
     if found is None:
-        found = await source_covering.registrations_of(src.org, tenant)
+        found = await source_covering.tenant_registrations(src.org, tenant)
     others = [r for r in found if r.source_id != src.source_id][:MAX_REGISTRATIONS]
     homes = await mirrors.single_live_mirrors(
         src.org, (r.namespace for r in others if r.access in MIRROR_ACCESS)

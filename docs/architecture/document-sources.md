@@ -3011,8 +3011,10 @@ since mirror ownership goes by source id, and it counts toward no source quota w
 waits; its pending retirement shows to a platform admin only. `remove` with
 `delete_documents` removes the source's documents for good, and without it they stay as
 kept documents, which `add` of the same name refuses to take over
-(`SOURCE_DOCUMENTS_KEPT`). A mirrored source's documents always go: retired, or removed
-for good from the mirror with `delete_documents` ([below](#the-mirror)).
+(`SOURCE_DOCUMENTS_KEPT`), unless the source was rolling: its removal purges them, and
+`add` answers `SOURCE_DELETE_PENDING` until the purge is done. A mirrored source's documents
+always go: retired, or removed for good from the mirror with `delete_documents`
+([below](#the-mirror)).
 
 ## Credentials
 
@@ -6010,6 +6012,18 @@ clock stopped, whether a newer clock runs or none: a rotation, a passing token o
 refusal with another word came in between, and a newer clock's purge hands the document
 again once it is due. It keeps the record while the sync state cannot be read.
 
+A shared Drive source runs the same clock on its token exchange, with
+`source_revocation.TOKEN_REFUSED` as the word when the folder store's token endpoint
+refuses the credential (`source_sync.open_listing` sets `TurnResult.token_answer`; a
+listing's or a file's 401 or 403 is an item's access, never the source's). It reads
+`credential_revoked` after 10 minutes, or a quarter of `LOOM_ROLLING_REVOCATION_PURGE_S`
+when that is less (`source_revocation.rolling_after`), and then queues the revocation
+purge of its copies rather than handing them itself
+([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
+It shows `sync.revoked_since` and no `sync.revoked_purge_at`, which is the Slack purge's.
+A mirrored source's turn writes its clock to the namespace's sync state, and its
+answers show `sync.revoked_since` too, a time alone, as they show `sync.last_full_at`.
+
 ### Turns side by side
 
 A Slack source's turns share the pass's concurrency with every other kind's
@@ -7756,6 +7770,14 @@ statements and census keys against these, and its tests pin each one:
   clock keeps running. The status `credential_revoked` needs no gate: an older build
   counts it as failing, shows its default badge, and counts the turn as failed rather
   than refused.
+- **A Drive source's terms attestation and its copies' purge wait for N everywhere.**
+  `update` answers 503 `OVERLOADED` for `kind_options.terms_attestation`, a removal queues
+  no rolling source's purge, and a refused token starts no clock, until every live process
+  runs `510_terms_attestation_gate.sql` (`TERMS_ATTESTATION_MIGRATION`, rule 1034 of
+  [rolling upgrades](rolling-upgrades.md)): an older build's card keeps the 30-day limit
+  over an attested source, its purge leg reads a shared source's card and ends a refused
+  token's entry `not_rolling` and skips a removal's, whose cause it does not know, and it
+  shows a running clock as a chat source's deletion date.
 - **A GitHub source waits for N everywhere.** `add` and `update` of a `github` source
   answer 503 `OVERLOADED` until every live process runs `345_github_source_gate.sql`
   (`GITHUB_SOURCE_MIGRATION`, rule 657 of [rolling upgrades](rolling-upgrades.md)): an

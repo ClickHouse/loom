@@ -64,7 +64,8 @@ def test_the_rows_keep_their_order_and_add_the_contract_fields_after() -> None:
 
 def test_an_unpinned_op_keeps_its_explicit_row() -> None:
     """An op with no contract gets its row and, after it, only the continuation field and
-    the audience echo where they apply: `memory.list` gets both after its decision filters."""
+    the audience echo where they apply: `memory.list` gets both after its decision filters
+    and `kept_only`."""
     table = applied_fields()
     for op in ALL_OPERATIONS:
         if op.contract:
@@ -77,6 +78,7 @@ def test_an_unpinned_op_keeps_its_explicit_row() -> None:
         assert table.get(op.name, {}) == expected, op.name
     assert table["memory.list"] == {
         **dict.fromkeys(DECISION_FILTER_FIELDS, ""),
+        "kept_only": "",
         "reply_offset": "",
         "audience": "audience",
     }

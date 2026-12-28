@@ -398,7 +398,7 @@ async def _requests(client: httpx.AsyncClient, bases: list[str], org: str, token
         written = await client.post(
             f"{base}/v1/memory.set",
             headers=headers,
-            json={**key, "memory_type": "semantic", "value": value},
+            json={**key, "memory_type": "semantic", "value": value, "labels": []},
         )
         assert written.status_code == 200, written.text
         for reader in bases:

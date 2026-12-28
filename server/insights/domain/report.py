@@ -2,6 +2,8 @@
 
 A report names one catalog source or a request's document sets. There is no
 node for SQL text. Aliases label the response and resolve to projection indexes.
+A field over a document set can sort its members into categories: each takes the
+label of the first of several sets that holds it, else a last label.
 """
 
 from __future__ import annotations
@@ -52,6 +54,10 @@ class Field:
     column: str
     functions: tuple[str, ...] = ()
     alias: str = ""
+    # A categorisation: (set, label) in order, the first set that holds a member's
+    # `source_uri` naming its label, and `other` the label of a member no set holds.
+    cases: tuple[tuple[str, str], ...] = ()
+    other: str = ""
 
     def label(self) -> str:
         name = self.column
@@ -70,6 +76,7 @@ class Filter:
 @dataclass(frozen=True)
 class Report:
     table: analysis.Table | None = None
+    # Every set the report reads, its source first.
     sets: tuple[str, ...] = ()
     fields: tuple[Field, ...] = ()
     distinct: bool = False
@@ -145,10 +152,36 @@ class _Parser:
             return float(token) if "." in token else int(token)
         raise _invalid()
 
+    def text(self) -> str:
+        value = self.value()
+        if not isinstance(value, str):
+            raise _invalid()
+        return value
+
     def alias(self) -> str:
         return self.word() if self.take("AS") else ""
 
+    def categories(self) -> Field:
+        """`multiIf(source_uri IN docs_a, 'a', ..., 'other') AS name`, the alias required:
+        a member takes the label of the first set that holds it, else the last label."""
+        self.need("(")
+        cases = []
+        while self.take("source_uri"):
+            self.need("IN")
+            name = self.set_name()
+            self.need(",")
+            cases.append((name, self.text()))
+            self.need(",")
+        other = self.text()
+        self.need(")")
+        alias = self.alias()
+        if not cases or not alias:
+            raise _invalid()
+        return Field("source_uri", alias=alias, cases=tuple(cases), other=other)
+
     def field(self) -> Field:
+        if self.take("multiIf"):
+            return self.categories()
         functions: list[str] = []
         while True:
             name = self.word()
@@ -223,10 +256,11 @@ class _Parser:
                 raise _invalid()
             columns.append("tag")
         for field in fields:
-            if "groupArray" in field.functions and not sets:
+            if (field.cases or "groupArray" in field.functions) and not sets:
                 raise _invalid()
             if field.column and field.column not in columns:
                 raise _invalid()
+        sets = tuple(dict.fromkeys([*sets, *(name for f in fields for name, _ in f.cases)]))
         return self.clauses(Report(table, sets, tuple(fields), distinct, by_tag), columns)
 
     def predicate(self, columns: list[str]) -> Filter:

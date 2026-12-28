@@ -402,6 +402,7 @@ def test_chunk_repairs_use_the_user_recorded_in_the_source_evidence(writers, mon
         org="acme",
         namespace=AGENT_NS,
         agent="a",
+        projection="memory_chunks",
         memory_keys=["k"],
         source_resource_id="memory.set_from_messages:s1:source",
     )

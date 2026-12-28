@@ -6,6 +6,7 @@ import re
 from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom import file_class_choices
 from loom.file_intent import class_subject, sentences, simple_report
 from loom.file_scoped_pairs import (
     OTHER_CLASS_TARGET,
@@ -241,11 +242,17 @@ class Question(NamedTuple):
     owner: _Declaration
     action: str
     report: str
+    choice: file_class_choices.Choice | None = None
 
     def supports(
-        self, methods: tuple[Method, ...], terms: Callable[[str], Iterator[bytes]]
+        self,
+        methods: tuple[Method, ...],
+        terms: Callable[[str], Iterator[bytes]],
+        choices: frozenset[tuple[_Declaration, file_class_choices.Choice]],
     ) -> bool:
         """Match the action, or the observation a pronoun refers to, inside the requested class."""
+        if self.choice:
+            return (self.owner, self.choice) in choices
         members = [
             m
             for m in methods
@@ -422,11 +429,16 @@ def request(catalog: FileCatalog, query: str) -> Question | None:
     role = class_subject(question.action)
     if (
         not role
-        or not re.fullmatch("[a-z][a-zA-Z -]+", role.action)
         or _OTHER_OWNER.search(query)
         or _OTHER_INTENT.search(question.text)
         or _EXCLUSION.search(query)
         or _SCOPE.search(query)
+        or _ordered_anchors(role.action)
+    ):
+        return None
+    choice = file_class_choices.action(role.name, role.action)
+    if not choice and (
+        not re.fullmatch("[a-z][a-zA-Z -]+", role.action)
         or OTHER_CLASS_TARGET.search(role.action)
         or _EXTRA.search(role.action)
         or re.search(
@@ -434,12 +446,11 @@ def request(catalog: FileCatalog, query: str) -> Question | None:
             role.action,
             re.I,
         )
-        or _ordered_anchors(role.action)
     ):
         return None
     # The live preview checks explicit action names in a simple report.
     # Conditional requests with a leading report use the branch validator.
-    if not parts[0].asked and (class_report(lead.text) or question.has("when")):
+    if not choice and not parts[0].asked and (class_report(lead.text) or question.has("when")):
         return None
     names = [word for word in re.findall(r"\b[A-Z]\w*\b", query) if word in catalog._owners]
     if len(names) != 2 or len(set(names)) != 2 or role.name not in names:
@@ -451,7 +462,10 @@ def request(catalog: FileCatalog, query: str) -> Question | None:
         context not in lead.words
         or not anchors
         or set(anchors) - {context, role.name}
-        or not _observation(lead.text, context)
+        or not (
+            _observation(lead.text, context)
+            or (choice and choice.setup(lead.text, context, role.name))
+        )
     ):
         return None
     owner = indexed_class(catalog, role.name)
@@ -465,4 +479,4 @@ def request(catalog: FileCatalog, query: str) -> Question | None:
     ):
         return None
     report = re.sub(rf"\b{re.escape(context)}\b(?: test\b)?", "", lead.text)
-    return Question(owner, role.action, report)
+    return Question(owner, role.action, report, choice)

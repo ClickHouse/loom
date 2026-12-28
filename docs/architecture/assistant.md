@@ -1890,6 +1890,23 @@ subqueries are counts comparing named sets, for example
 Unsupported syntax including `WITH`, general joins and `SETTINGS` returns
 `VALIDATION_FAILED` before any report runs.
 
+Counts of two sets overlap where a document is in both. A report over a set can
+instead sort its documents into categories, each document under the first of
+several sets that holds it:
+
+```sql
+SELECT multiIf(source_uri IN docs_bug, 'bug', source_uri IN docs_ops, 'ops', 'other') AS kind,
+       count() AS n
+FROM docs_all GROUP BY kind ORDER BY n DESC
+```
+
+Each `source_uri IN docs_<name>` test is followed by its label, a single-quoted
+string, and the last string labels a document no tested set holds, so the counts
+sum to the documents of the set after `FROM`. The field takes an `AS` alias, and the
+report reads, and `doc_sets` must define, every set it tests. Loom binds each label
+as a parameter and tests a set through a subquery on that set's generated table
+(`_field` in `server/insights/store/report.py`).
+
 Turning SQL off leaves existing ClickHouse users, profiles, policies and views in
 place. Wait until every replica has stopped serving SQL before removing analyst
 objects. Drop the analyst user first so it retains its row restrictions for as long
