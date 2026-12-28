@@ -3,7 +3,7 @@
 -- set (SHADOW_COPY_MIGRATION in server/knowledge/domain/vector_copy.py). An older build
 -- writes a shadow's chunks with no copy row, and ranks a shadow's copy rows beside its
 -- chunks, so only while every live process of every deployment runs this version
--- (instances.fleet_at_cached) does a chunk write copy a shadow's chunks, the index worker
--- copy the rows each shadow's copy lacks (server/knowledge/app/shadow_copy.py), and a
--- search read a shadow it filled from the copy, by the label sets the reader holds as key
--- ranges; until then a search scans a shadow's chunks, which keep their vectors.
+-- (instances.fleet_state_cached) does a chunk write copy a shadow's chunks, the index
+-- worker copy the rows each shadow's copy lacks (server/knowledge/app/shadow_copy.py),
+-- and a search read a shadow it filled from the copy, by the label sets the reader holds
+-- as key ranges; until then a search scans a shadow's chunks, which keep their vectors.
