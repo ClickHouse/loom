@@ -194,7 +194,6 @@ def test_a_head_change_acts_only_on_the_head_it_read() -> None:
         assert cb.check([Entry(URI, op, over=head, content_version=100)], heads) == [
             Refusal.MOVED
         ], op
-        assert cb.check([Entry(URI, op, content_version=200)], heads) == [Refusal.MOVED], op
     # An erasure step acts on any version with a head.
     erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
     assert cb.check([erase], heads) == [None]
@@ -226,6 +225,9 @@ def test_a_take_back_leaves_its_document_with_no_head() -> None:
     assert cb.current(heads) is None
     assert cb.check([_write()], heads) == [None]
     assert cb.check([_write(over=Read(100, cb.head_version(1, 2)))], heads) == [Refusal.MOVED]
+    # A head change of V1 that read no head is refused too: a RESTORE would head V1 again.
+    for op in (Op.METADATA, Op.DELETE, Op.RESTORE, Op.TAKE_BACK):
+        assert cb.check([Entry(URI, op, content_version=100)], heads) == [Refusal.MOVED], op
     # Only an erasure step acts on the version taken back.
     over = Read(200, cb.head_version(1, 2))
     acts = [

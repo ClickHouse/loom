@@ -462,10 +462,10 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
             continue
         head = current(own)
         read = None if head is None else Read(head.content_version, head.head_version)
-        other_version = e.op is not Op.WRITE and (
-            e.over is None or e.over.content_version != e.content_version
+        elsewhere = e.op is not Op.WRITE and (
+            head is None or head.content_version != e.content_version
         )
-        if read != e.over or other_version or e.doc_key in taken:
+        if read != e.over or elsewhere or e.doc_key in taken:
             out.append(Refusal.MOVED)
             continue
         if e.expected_revision is not None and e.expected_revision != live_revision(own):
