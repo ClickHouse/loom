@@ -1622,10 +1622,10 @@ session reach (`server/knowledge/app/session_reach.py`):
   sessions an audience's members read is not looked up, so elsewhere `memory.recall`,
   `conversation.search_saved_messages`, `conversation.list_saved_messages` and the reads
   `memory.ask` makes inside the session reach (its dated turns, the turns that state a counted
-  value, a waiting batch's turns) serve such a read no turn, the caller's own included.
-  `conversation.saved_status` answers message ids and no content, so no audience narrows it: it
-  reads inside the caller's own session reach. That is the rule and no failed read: the read is
-  not refused, and no answer's `degraded` names the turns left out.
+  value, a waiting batch's turns) serve such a read no turn, the caller's own included. That is
+  the rule and no failed read: the read is not refused, and no answer's `degraded` names the
+  turns left out. `conversation.saved_status` answers message ids and no content, so no
+  audience narrows it: it reads inside the caller's own session reach.
 - A namespace's derived shadow is reached with it: it holds the namespace's turns drawn from
   per-item reads, which the label condition every such read takes admits to their readers
   alone ([labels](labels.md#a-conversation-turn-drawn-from-per-item-reads)).

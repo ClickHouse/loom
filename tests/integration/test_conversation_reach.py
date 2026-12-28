@@ -250,14 +250,15 @@ def test_the_saved_listing_and_status_follow_the_session_reach(team: _Team) -> N
     """Fails when `conversation.list_saved_messages` or `conversation.saved_status` answers
     from a saved turn outside the caller's session reach: with recording off a member
     reads only the saved turns they wrote, and with recording on every saved turn of the
-    user. Fails too when an unsave no longer withdraws a saved turn outside that reach."""
+    user. Fails too when a save of a saved turn outside that reach lists it, or an unsave
+    no longer withdraws it."""
     mine = {"agent": "a", "user_id": f"user-{team.nonce}", "conversation_id": f"saved-{team.nonce}"}
     both = {"m-ana", "m-ben"}
 
-    def save(token: str, message_id: str) -> None:
+    def save(token: str, message_id: str) -> dict[str, Any]:
         text = f"{message_id} keeps the rollout note {team.nonce}"
         turn = {**mine, "message_id": message_id, "role": "assistant", "content": text}
-        team.ok(token, "conversation.save_message", turn)
+        return team.ok(token, "conversation.save_message", turn)
 
     def answered(token: str) -> tuple[set[str], set[str]]:
         """(listed, reported saved) message ids."""
@@ -271,7 +272,11 @@ def test_the_saved_listing_and_status_follow_the_session_reach(team: _Team) -> N
     team.recording(False)
     assert answered(team.ana) == ({"m-ana"}, {"m-ana"})
     assert answered(team.ben) == ({"m-ben"}, {"m-ben"})
-    # A saved turn outside the caller's reach stays stored: its unsave still withdraws it.
+    # A save of a turn outside the caller's reach answers as any save, and stays unlisted.
+    again = save(team.ben, "m-ana")
+    assert (again["indexed"], again["reason"]) == (True, "duplicate"), again
+    assert answered(team.ben) == ({"m-ben"}, {"m-ben"})
+    # Such a turn stays stored: its unsave still withdraws it.
     withdrawn = team.ok(team.ben, "conversation.unsave_message", {**mine, "message_id": "m-ana"})
     assert withdrawn["found"] is True, withdrawn
     team.recording(True)
