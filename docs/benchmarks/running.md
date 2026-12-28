@@ -2080,12 +2080,13 @@ verdict exits 1.
 capacity class and can store them ([results](./results.md#class-run)). It spends: the
 server embeds every probe query with the corpus's model, and the legs beside the load mix
 replay its `assistant.ask` answers, so the run takes a spend cap. A run that will store
-settings needs a listed corpus at its own width:
+settings needs a listed corpus at its own width, and one for admission the report of a
+passed restore drill ([below](#a-class-runs-restore-drill)):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
     --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
-    --spend-cap-usd <cap> --admission
+    --spend-cap-usd <cap> --admission --drill-report drill.json
 ```
 
 Point it at a ClickHouse the run may load, and at a server from source that reads that
@@ -2163,8 +2164,40 @@ admissible until legs measure them. Only when a report reads
 `admit: set capacity_class to <class> through settings.set`; a platform admin of a
 deployment of that release then sets `capacity_class`
 ([capacity class](../operations/monitoring.md#capacity-class)). A report that is not
-admissible names the targets not met or not measured and the legs that did not pass,
-leaves the setting as it is, and exits with status 3 even when every row passed.
+admissible names the targets not met or not measured, the legs that did not pass and the
+drill's verdict, leaves the setting as it is, and exits with status 3 even when every row
+passed.
+
+#### A class run's restore drill
+
+The recovery time of a class is one of its objectives, so an admission run takes
+`--drill-report`: the report of a [restore drill](../operations/backup-and-recovery.md#the-restore-drill)
+of the class-run deployment's own backups, at the class, by the build the server under
+test serves. The run reads it before it stages the corpus, and exits with status 3,
+naming the reason, when the flag or the file is missing, when the file is no drill
+report, or when the drill is of another class, did not pass, or ran another build: its
+`loom_version` older or newer than the `version` the server's `/v1/health` answers. The
+`admission` block records the drill as `restore_drill`: its verdict, its end, its build,
+its total time against the class's bound (`total_s`, `bound_s`), the vector indexes the
+reconcile reset (`index_resets`) and each vector class's rebuild (`index_rebuild`). The
+block is admissible only with a drill that passed.
+
+The drill needs, on the class-run deployment, a
+[governance journal store](../operations/backup-and-recovery.md#governance-journal-store),
+which the drill reconciles from, and a `backup_destination`
+([native backups](../operations/backup-and-recovery.md#native-backups)); and a drill
+deployment with a ClickHouse of its own, whose Keeper or `keeper_map_path_prefix` is its
+own, and the other stores the drill lists. Then, in this order:
+
+1. Load the class's corpus on the class-run deployment: a run of the class without
+   `--admission` loads its scopes and the load mix's corpus, which stay for the next run.
+2. Back up every group there with `loom backup run`.
+3. On the drill deployment, restore those backups with
+   `loom restore-drill run --capacity-class <class> --report drill.json`, naming the path
+   `loom backup run` printed for each group.
+4. Start the class run with `--admission --drill-report drill.json`.
+
+The drill so times the restore of the corpus the class run measures.
 
 ### Web CPU a call
 

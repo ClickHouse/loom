@@ -44,9 +44,8 @@ TARGETS: Final[Mapping[VectorClass, Target]] = MappingProxyType(
 # not a setting: the capacity class's target, which the report's words name as 200 ms
 CONFLICT_P95_MS: Final = 200.0
 
+# Every class; the built ones, which a class run admits, are `backup_groups.CapacityClass`.
 ClassName = Literal["10m", "100m", "1b", "10b", "100b"]
-# The classes a class run admits, and so the values `capacity_class` takes.
-Admitted = Literal["10m", "100m"]
 State = Literal["none_admitted", "within", "near_bound", "above_class"]
 Mark = Literal["admitted", "not_admitted"]
 BoundKind = Literal["vectors", "documents", "namespaces"]

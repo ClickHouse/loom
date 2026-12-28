@@ -92,11 +92,14 @@ stores the measured values as those settings with `--apply-settings`
 `admission` block: the class, the reference shape it ran on
 ([documents class run](./running.md#documents-class-run)), each target the class
 publishes with the figure the leg that measured it recorded and whether it meets the
-target, and the verdict of each leg that runs at the class (`ivf-vs-scan` runs at `100m`
-only). A target no leg measured reads `measured: null` and is not met. Some targets are read
-from no leg yet ([the list](./running.md#documents-class-run)), so no class
-run reads admissible until legs measure them. The block is `admissible` only when every leg
-that runs at the class passed and every target was measured and met; the run then prints
+target, the verdict of each leg that runs at the class (`ivf-vs-scan` runs at `100m`
+only), and the restore drill the run takes with `--drill-report`: its recovery time
+against the class's bound, its reset count and its rebuild per vector class
+([a class run's restore drill](./running.md#a-class-runs-restore-drill)). A target no leg
+measured reads `measured: null` and is not met. Some targets are read from no leg yet
+([the list](./running.md#documents-class-run)), so no class run reads admissible until
+legs measure them. The block is `admissible` only when every leg that runs at the class
+passed, every target was measured and met and the drill passed; the run then prints
 the `capacity_class` value a platform admin sets
 ([capacity class](../operations/monitoring.md#capacity-class)), and otherwise exits with
 status 3. The bench never sets it.

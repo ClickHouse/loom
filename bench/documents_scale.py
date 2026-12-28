@@ -851,12 +851,14 @@ def run_case(
 
 
 def free_server(base_url: str, corpus: CorpusSpec | None = None) -> dict[str, Any]:
-    """The build and embedder of the server under test. Without `corpus` its embedder
-    must be the fake one the random vectors are loaded for, so the run calls no provider.
-    With `corpus` it must be the corpus's model at the corpus's width: the server embeds
-    the held-out query texts, and a fake embedder would rank nothing the corpus holds."""
+    """The build, version and embedder of the server under test. Without `corpus` its
+    embedder must be the fake one the random vectors are loaded for, so the run calls no
+    provider. With `corpus` it must be the corpus's model at the corpus's width: the
+    server embeds the held-out query texts, and a fake embedder would rank nothing the
+    corpus holds."""
     health = httpx.get(f"{base_url}/v1/health", timeout=30).json()
     model, dims = health.get("embedding_model"), health.get("embedding_dim_configured")
+    build = {"build": health.get("build_commit"), "version": health.get("version")}
     if corpus is None:
         # The fake embedder takes its width from LOOM_EMBEDDING_DIM, not from its name.
         if (model, dims) != (EMBED_MODEL, EMBED_DIM):
@@ -864,14 +866,14 @@ def free_server(base_url: str, corpus: CorpusSpec | None = None) -> dict[str, An
                 f"the server embeds with {model!r} at {dims} dimensions: start it with "
                 f"LOOM_EMBEDDING_MODEL={EMBED_MODEL} and LOOM_EMBEDDING_DIM={EMBED_DIM}"
             )
-        return {"build": health.get("build_commit"), "embedding_model": EMBED_MODEL}
+        return {**build, "embedding_model": EMBED_MODEL}
     if health.get("fake_embedding") or (model, dims) != (corpus.model, corpus.dims):
         raise SystemExit(
             f"the server embeds with {model!r} at {dims} dimensions"
             f"{' (a fake embedder)' if health.get('fake_embedding') else ''}; corpus "
             f"{corpus.name} holds {corpus.model!r} at {corpus.dims}"
         )
-    return {"build": health.get("build_commit"), "embedding_model": model, "embedding_dim": dims}
+    return {**build, "embedding_model": model, "embedding_dim": dims}
 
 
 def auth_on(base_url: str) -> bool:

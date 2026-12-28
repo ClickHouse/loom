@@ -13,6 +13,7 @@ import yaml
 from pydantic import ValidationError
 
 from server.core import capacity_class as cc
+from server.core.backup_groups import CapacityClass
 from server.core.vectors.index.classes import (
     SIZED_TABLES,
     UNSIZED,
@@ -48,13 +49,13 @@ def test_the_bounds_pin_each_class_and_only_the_two_smallest_are_built() -> None
         "100b": (100_000_000_000, 10_000_000_000, None, None, False),
     }
     assert cc.ORDER == get_args(cc.ClassName)
-    assert get_args(cc.Admitted) == tuple(n for n, b in cc.BOUNDS.items() if b.built)
+    assert get_args(CapacityClass) == tuple(n for n, b in cc.BOUNDS.items() if b.built)
 
 
 def test_the_setting_takes_the_built_classes_alone() -> None:
     field = Settings.model_fields["capacity_class"]
     assert Settings().capacity_class == ""
-    assert set(get_args(field.annotation)) == {"", *get_args(cc.Admitted)}
+    assert set(get_args(field.annotation)) == {"", *get_args(CapacityClass)}
     with pytest.raises(ValidationError):
         Settings(capacity_class="1b")  # type: ignore[arg-type]
 

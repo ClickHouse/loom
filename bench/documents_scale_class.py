@@ -13,18 +13,24 @@ Admission. Only a listed corpus of real vectors at its own width is evidence
 With `--admission` a corpus that does not admit stops the run (exit 3), and so does
 `--apply-settings`; without them the run goes on and every row says "not evidence". An
 admission run also takes the reference shape, the load mix's `full` corpus
-(`REFERENCE_SHAPE`): `--admission` with another `--shape` stops the run (exit 3). The
-report's header records the class, the reference shape, the corpus, its width and rows,
-the server's build and the spend: the provider cost of the bench org's calls since the
-start, the compute at `--compute-usd-per-hour` over the run's hours, and the cap. Once
-the spend reaches `--spend-cap-usd` the leg in progress stops, and its row and every
-later one are withheld. With `--admission` the report's `admission` also carries each
-target a capacity class publishes (`server/core/capacity_class.py`) with the figure of
-the leg row that measured it (`SOURCES`) and whether it meets it, and the verdict of
-each leg that runs at the class (`class_legs`), the worst of its rows that count. It is
-admissible only when every one of those legs passed and every target was measured and
-met; the run then prints the `capacity_class` value a platform admin sets, and otherwise
-the targets and legs that keep it from admitting its class. The bench never sets it.
+(`REFERENCE_SHAPE`), and `--drill-report`, the report of a passed `loom restore-drill
+run` of the class-run deployment at its class by the build the server serves
+(`drill_report`). Another `--shape`, or a drill report that is missing, is no such
+report, or is of another class, of a drill that did not pass or of another build, stops
+the run before any leg (exit 3). The report's header records the class, the reference
+shape, the corpus, its width and rows, the server's build and version and the spend:
+the provider cost of the bench org's calls since the start, the compute at
+`--compute-usd-per-hour` over the run's hours, and the cap. Once the spend reaches
+`--spend-cap-usd` the leg in progress stops, and its row and every later one are
+withheld. With `--admission` the report's `admission` also carries each target a
+capacity class publishes (`server/core/capacity_class.py`) with the figure of the leg
+row that measured it (`SOURCES`) and whether it meets it, the verdict of each leg that
+runs at the class (`class_legs`), the worst of its rows that count, and the restore
+drill's recovery time against its bound, reset count and rebuild per vector class
+(`drill_block`). It is admissible only when every one of those legs passed, every target
+was measured and met and the drill passed; the run then prints the `capacity_class`
+value a platform admin sets, and otherwise the targets, legs and drill that keep it from
+admitting its class. The bench never sets it.
 
 The legs (`LEGS`), each a row per class or per measurement with a verdict:
 
@@ -175,7 +181,7 @@ whatever its rows.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \\
         --corpus <listed> --corpus-dir <dir> --dim <width> --spend-cap-usd 1500 \\
-        --tokens tokens.json --admission
+        --tokens tokens.json --admission --drill-report drill.json
 """
 
 from __future__ import annotations
@@ -233,9 +239,12 @@ from bench.scale_load import (
     saturated_qps,
     schedule,
 )
+from server.cli._model_files import read_model
+from server.cli.restore_drill import DrillReport
 from server.code.app.search.state import _POOL as CODE_POOL
 from server.core import capacity_class
 from server.core.bm25 import MIN_TERM_LEN, words_sql
+from server.core.backup_groups import CapacityClass
 from server.core.ch_errors import error_code
 from server.core.event_source import ALL_EVENTS
 from server.core.leg_work import SearchLeg
@@ -265,7 +274,7 @@ from server.memory.app.retrieval.fact_sql import fact_limit
 from server.memory.domain.vector_index import MEMORY_INDEX, fact_candidates
 from server.memory.store import vector_index as memory_graph
 
-CAPACITY_CLASSES: Final[tuple[capacity_class.Admitted, ...]] = get_args(capacity_class.Admitted)
+CAPACITY_CLASSES: Final[tuple[CapacityClass, ...]] = get_args(CapacityClass)
 
 
 @dataclass(frozen=True)
@@ -282,7 +291,7 @@ def _size(bounds: capacity_class.ClassBounds) -> ClassSize:
     return ClassSize(bounds.vectors, bounds.largest_collection, bounds.namespaces)
 
 
-CLASS_SIZES: Final[Mapping[capacity_class.Admitted, ClassSize]] = MappingProxyType(
+CLASS_SIZES: Final[Mapping[CapacityClass, ClassSize]] = MappingProxyType(
     {cls: _size(capacity_class.BOUNDS[cls]) for cls in CAPACITY_CLASSES}
 )
 
@@ -505,6 +514,11 @@ REFERENCE_SHAPE: Final = "full"
 class SetupRefused(Exception):
     """The server, a token or the store refuses the run's setup (exit 2): checked before
     the legs run."""
+
+
+class AdmissionRefused(Exception):
+    """An admission run's shape or restore drill is no evidence for its class (exit 3):
+    checked before the legs run."""
 
 
 class SettingRefused(Exception):
@@ -867,7 +881,7 @@ def limits_over(statements: Iterable[tuple[str, int]], ceiling: int) -> list[int
     return out
 
 
-def class_legs(cls: capacity_class.Admitted) -> tuple[str, ...]:
+def class_legs(cls: CapacityClass) -> tuple[str, ...]:
     """The legs that run at the class: the scan comparison runs at `100m` only."""
     return LEGS if cls == "100m" else tuple(leg for leg in LEGS if leg != "ivf-vs-scan")
 
@@ -1089,7 +1103,7 @@ class ClassRun:
     base_url: str
     env: dict[str, str]
     ch: Any
-    cls: capacity_class.Admitted
+    cls: CapacityClass
     corpus: cf.CorpusSpec
     dim: int
     shape: ds.Shape
@@ -5189,10 +5203,57 @@ def leg_verdicts(result: Mapping[str, Any]) -> dict[str, Verdict]:
     }
 
 
-def admission(result: Mapping[str, Any]) -> dict[str, Any]:
+def drill_report(path: Path | None, cls: CapacityClass, version: str | None) -> DrillReport:
+    """The restore drill an admission run records (`--drill-report`): a passed drill of
+    the class-run deployment at its class, by the build the server under test serves
+    (`version`, the one its `/v1/health` answers). AdmissionRefused naming why the file
+    is not one."""
+    if path is None:
+        raise AdmissionRefused(
+            "a class run for admission needs --drill-report, the report of a passed "
+            f"`loom restore-drill run --capacity-class {cls}` of this deployment"
+        )
+    try:
+        report = read_model(path, DrillReport, "restore drill report")
+    except ValueError as e:
+        raise AdmissionRefused(f"--drill-report {path}: {e}") from None
+    if report.capacity_class != cls:
+        raise AdmissionRefused(
+            f"--drill-report {path}: a drill of class {report.capacity_class}, not {cls}"
+        )
+    if report.verdict != "passed":
+        reasons = "; ".join(report.reasons) or "no reason recorded"
+        raise AdmissionRefused(f"--drill-report {path}: the drill {report.verdict}: {reasons}")
+    if report.loom_version != version:
+        raise AdmissionRefused(
+            f"--drill-report {path}: the drill ran build {report.loom_version}, and the "
+            f"server under test serves {version}: drill the build the class run measures"
+        )
+    return report
+
+
+def drill_block(drill: DrillReport) -> dict[str, Any]:
+    """What the admission block records of the restore drill: its recovery time against
+    its class's bound, the indexes the reconcile reset and each vector class's rebuild."""
+    return {
+        "verdict": drill.verdict,
+        "ended_at": drill.ended_at.isoformat(),
+        "loom_version": drill.loom_version,
+        "total_s": drill.timings.total_s,
+        "bound_s": drill.bound_s,
+        "index_resets": drill.index_resets,
+        "index_rebuild": {
+            cls: {"reset": r.reset, "rebuilt": r.rebuilt, "seconds": r.seconds}
+            for cls, r in drill.index_rebuild.items()
+        },
+    }
+
+
+def admission(result: Mapping[str, Any], drill: DrillReport) -> dict[str, Any]:
     """The report's admission block: per published target its measured value and whether
-    it meets it, and the verdict of each leg that runs at the class. Admissible only when
-    every one of those legs passed and every target was measured and met."""
+    it meets it, the verdict of each leg that runs at the class, and the restore drill.
+    Admissible only when every one of those legs passed, every target was measured and
+    met, and the drill passed: the recovery time is a class objective too."""
     legs = result.get("legs") or {}
     targets = []
     for slo in capacity_class.SLOS:
@@ -5214,22 +5275,25 @@ def admission(result: Mapping[str, Any]) -> dict[str, Any]:
         "class": result["class"],
         "shape": result["shape"],
         "admissible": all(v == "pass" for v in verdicts.values())
-        and all(t["met"] for t in targets),
+        and all(t["met"] for t in targets)
+        and drill.verdict == "passed",
         "targets": targets,
         "legs": verdicts,
+        "restore_drill": drill_block(drill),
     }
 
 
 def admission_line(block: Mapping[str, Any]) -> str:
     """What the run prints of its admission block: the value a platform admin sets, or the
-    targets and legs that keep the class from being admitted."""
+    targets, legs and drill that keep the class from being admitted."""
     if block["admissible"]:
         return f"admit: set capacity_class to {block['class']} through settings.set"
     missed = [t["key"] for t in block["targets"] if not t["met"]]
     failed = [f"{leg} ({v})" for leg, v in block["legs"].items() if v != "pass"]
     return (
         f"not admissible: targets not met or not measured: {', '.join(missed) or 'none'}; "
-        f"legs not passed: {', '.join(failed) or 'none'}"
+        f"legs not passed: {', '.join(failed) or 'none'}; "
+        f"restore drill: {block['restore_drill']['verdict']}"
     )
 
 
@@ -5345,12 +5409,12 @@ def run_class(args: argparse.Namespace) -> int:
     legs = list(dict.fromkeys(args.leg or at_class))
     if off := [leg for leg in legs if leg not in at_class]:
         raise SetupRefused(f"not run at class {args.capacity_class}: {', '.join(off)}")
+    if args.drill_report and not args.admission:
+        raise SetupRefused("--drill-report goes with --admission")
     if args.admission and args.shape != REFERENCE_SHAPE:
-        print(
-            f"a class run for admission runs on the reference shape, --shape {REFERENCE_SHAPE}",
-            file=sys.stderr,
+        raise AdmissionRefused(
+            f"a class run for admission runs on the reference shape, --shape {REFERENCE_SHAPE}"
         )
-        return 3
     corpus = corpus_for(args)
     refusal = admits(corpus, args.dim) if corpus else f"{args.corpus} is not a listed corpus"
     if refusal and (args.admission or args.apply_settings):
@@ -5367,6 +5431,11 @@ def run_class(args: argparse.Namespace) -> int:
         raise SetupRefused("no server: pass --base-url or set LOOM_BASE_URL")
     tokens = dsl.read_tokens(args.tokens)
     server = ds.free_server(base_url, None if corpus.random else corpus)
+    drill = (
+        drill_report(args.drill_report, args.capacity_class, server.get("version"))
+        if args.admission
+        else None
+    )
     if not ds.auth_on(base_url):
         raise SetupRefused(dsl.AUTH_OFF)
     ch = ch_client(env)
@@ -5423,8 +5492,8 @@ def run_class(args: argparse.Namespace) -> int:
     verdict = run_verdict(run, verdicts)
     run.keep("verdict", verdict)
     refused = False
-    if args.admission:
-        block = admission(run.result)
+    if drill is not None:
+        block = admission(run.result, drill)
         run.keep("admission", {**summary, **block})
         print(admission_line(block), flush=True)
         refused = not block["admissible"]
@@ -5468,6 +5537,14 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="refuse a corpus that is no evidence (exit 3); write the admission block and "
         "print the capacity_class value to set, or why the run does not admit its class",
+    )
+    p.add_argument(
+        "--drill-report",
+        type=Path,
+        metavar="FILE",
+        help="with --admission, required: the report of a passed loom restore-drill run of "
+        "this deployment at its class, by the build the server serves; refused (exit 3) "
+        "before any leg runs otherwise",
     )
     p.add_argument("--apply-settings", action="store_true", help="store the measured settings")
     p.add_argument(
@@ -5530,6 +5607,9 @@ def main(argv: list[str] | None = None) -> int:
     except (SetupRefused, dsl.SetupRefused) as e:
         print(f"setup refused: {e}", file=sys.stderr)
         return 2
+    except AdmissionRefused as e:
+        print(f"admission refused: {e}", file=sys.stderr)
+        return 3
     except SystemExit as e:
         if not isinstance(e.code, str):
             raise
