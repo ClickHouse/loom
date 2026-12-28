@@ -5356,9 +5356,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "with the last (org, namespace) it copied; no content."
     ),
     "loom.mode_step_passes": (
-        "a one-time step's name and when it passed; while it runs, the last key its copy "
-        "committed, which may name a user, cleared when it passes, and no saga runs until "
-        "then; no content."
+        "a one-time step's name and when it passed; while a boot step runs, the last key its "
+        "copy committed, which may name a user, cleared when it passes, and no saga runs "
+        "until then; while the record relabel runs, the last org, namespace and record id it "
+        "read, the orgs whose heads it skipped and the time the jobs it waits out predate; no "
+        "content."
     ),
     "loom.runtime_overrides": (
         "operator rate-limit, latency-budget, setting and org-limit overrides: numbers and "

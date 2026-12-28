@@ -11,7 +11,7 @@ from concurrent.futures import Future
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from hashlib import sha256
-from itertools import pairwise
+from itertools import chain, pairwise
 from math import log
 from threading import Lock
 from types import MappingProxyType
@@ -1185,6 +1185,59 @@ class _Pair(NamedTuple):
     anchors: set[str]
 
 
+_FILENAME = re.compile(
+    r"(?<!\S)file ?name (?:ending (?:in|with)|like|such as) "
+    r"(?P<value>[a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z][a-z0-9]*)(?= |,|[.?]?$)"
+)
+
+
+def _filename_context(
+    catalog: FileCatalog, query: str, paths: tuple[str, ...]
+) -> tuple[str, tuple[set[bytes], set[bytes]]] | None:
+    """Set aside a data example only when a call independently identifies the pair."""
+    sample = _FILENAME.search(query)
+    if not sample or "-" not in sample["value"] or _FILENAME.search(query, sample.end()):
+        return None
+    # The input describes the caller. A filename mentioned only in the
+    # target operation cannot corroborate the first declaration.
+    if not (stages := _stages(query)) or sample[0] not in stages[0]:
+        return None
+    value = sample["value"]
+    names = _ordered_anchors(value)
+    if (
+        not names
+        or catalog._locals is None
+        or any(m.path.endswith(value) for m in catalog._modules)
+    ):
+        return None
+    # Include the whole name. A file stem can itself contain a hyphen.
+    suffixes = tuple("." + name for name in (value, *names))
+    declarations = (d.qualified for group in catalog._owners.values() for d in group)
+    scoped = (d.qualified for d in catalog._locals)
+    if any(
+        ("." + name.replace("::", ".")).endswith(suffixes) for name in chain(declarations, scoped)
+    ):
+        return None
+    # Keep the subject of "trace ... from" even when it is just the
+    # example. The pronoun carries no terms. Other mentions stay intact.
+    prose = query[: sample.start()] + "it" + query[sample.end() :]
+    if not (parts := _stage_terms(prose)):
+        return None
+    left, right = parts
+    callers, targets = left - right, right - left
+    # A single matching word needs a caller that explicitly handles the named input.
+    subject = set(_terms("filename")) - right
+    pairs = {
+        frozenset((link.caller.path, link.target.path))
+        for link in catalog._links
+        if link.kind == "calls"
+        and not callers.isdisjoint(caller := set(_terms(link.caller.name)))
+        and len((callers | subject) & caller) >= 2
+        and not targets.isdisjoint(_terms(link.target.name))
+    }
+    return (prose, parts) if pairs == {frozenset(paths)} else None
+
+
 def _pair_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
 ) -> _Pair | None:
@@ -1201,6 +1254,8 @@ def _pair_request(
         return None
     if files.keys() - {module.path for module in catalog._modules}:
         return None
+    if context := _filename_context(catalog, query, paths):
+        query, stages = context
     anchors = set(_ordered_anchors(query))
     # "Trace how" is a command even in a project with a function named Trace.
     # Keep any later occurrence and every explicit identifier in the request.

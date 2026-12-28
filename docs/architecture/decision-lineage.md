@@ -1865,7 +1865,9 @@ node keyed by namespace, key and version: a decision of another scope serves its
 rows there, read and labelled as the walk's rows are, and names its `namespace`; a
 version serves the decision's mined row with that version's outcome as its text, and
 names its `version_id`. A link's sentence names a decision end by its mined row, which
-holds the link, not by a newer row of another writer at the key. A version's outcome
+holds the link, not by a newer row of another writer at the key, and the end's node shows
+that row: where the key holds more live rows than a node shows, it takes the place of the
+oldest of the newer ones. A version's outcome
 passes the checks `memory.history` applies to its statement: the versions are read again,
 without their sources (`decision_versions_read.versions`), with the key's current life
 (`past_time.served_lives`: the head check and the erasure fence, read in the caller's

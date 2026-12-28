@@ -967,6 +967,19 @@ you ask for two locations, as in `Where does a job enter the queue, and
 where is it dispatched?` Requests for tests or documentation keep their
 ranked files.
 
+For a question such as “Which file handles dispatch and which file saves
+the receipt?”, a test named after the leading function can give up its
+place. A request to exercise or check the first operation keeps the
+test. The next distinct file must contain a function whose name matches
+the second part of the question. Both searches must find the functions
+and the test in the same directory. All three must use the same extension.
+Loom can also recognize an abbreviated object in a Go helper name.
+It checks both indexed locations together. A call to a function in the
+same Go package must pass the requested object. When the argument also
+uses the short name, a comment immediately above the call must describe
+the operation on that object.
+When the request has a deadline the test keeps its slot.
+
 A Python function that forwards a call to an earlier method can give up its slot.
 Both must have the same name and matching documentation. The next distinct
 file on the page must contain a method on a class the question names, and
