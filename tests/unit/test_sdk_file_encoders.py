@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -131,3 +132,25 @@ def test_a_matching_function_name_cannot_verify_the_first_input() -> None:
     files = {**_FILES, _PATH: _SOURCE.replace("if text is not None:", "if text is None:")}
     assert _catalog(files, ()).shortlist(query, expected_commit=_REV) == (_PATH,)
     _check(files, query, (), links=())
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="type parameter syntax")
+def test_a_type_parameter_can_hide_an_encoder() -> None:
+    source = _SOURCE.replace("def encode_message(", "def encode_message[encode_xml](")
+    _check({**_FILES, _PATH: source}, _ASK, (), links=())
+
+
+def test_a_class_body_can_redirect_a_module_encoder() -> None:
+    source = _SOURCE + "\nclass Options:\n    global encode_xml\n    encode_xml = encode_json\n"
+    _check({**_FILES, _PATH: source}, _ASK, (), links=())
+
+
+@pytest.mark.parametrize("signature", ["*, xml", "xml, another", "xml, *, other", ""])
+def test_the_encoder_call_must_fit_the_helper_signature(signature: str) -> None:
+    source = _SOURCE.replace("def encode_xml(xml):", f"def encode_xml({signature}):")
+    _check({**_FILES, _PATH: source}, _ASK, (), links=())
+
+
+def test_an_optional_encoder_setting_is_not_a_missing_argument() -> None:
+    source = _SOURCE.replace("def encode_xml(xml):", "def encode_xml(xml, /, *, pretty=False):")
+    _check({**_FILES, _PATH: source}, _ASK, (_PATH,), links=())

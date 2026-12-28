@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom.file_intent import sentences
 from loom.file_lookups import _body, _function, _params
 from loom.file_selection import _OTHER_INTENT, _locations
+from loom.file_subjects import _scope
 from loom.file_validators import _bindings, _digest
 
 if TYPE_CHECKING:
@@ -55,7 +56,6 @@ def _owner(catalog: FileCatalog, name: str) -> str:
         row.kind != "function"
         or not row.path.endswith(".py")
         or row.qualified != row.path[:-3].replace("/", ".") + "::" + name
-        or not 0 < row.start <= row.end
     ):
         return ""
     return row.path
@@ -99,7 +99,8 @@ def _order(fn: ast.FunctionDef) -> tuple[str, ...]:
     """Every guarded return must pass the tested parameter to its own encoder."""
     params = _params(fn)
     if (
-        not 2 <= len(params) <= 16
+        getattr(fn, "type_params", ())
+        or not 2 <= len(params) <= 16
         or len(fn.args.defaults) != len(params)
         or not all(isinstance(d, ast.Constant) and d.value is None for d in fn.args.defaults)
     ):
@@ -135,6 +136,17 @@ def _order(fn: ast.FunctionDef) -> tuple[str, ...]:
     return tuple(order)
 
 
+def _accepts_value(fn: ast.FunctionDef) -> bool:
+    """The guarded call supplies one positional argument and no keywords."""
+    args = fn.args
+    total = len(args.posonlyargs) + len(args.args)
+    return (
+        (total > 0 or args.vararg is not None)
+        and total - len(args.defaults) <= 1
+        and all(value is not None for value in args.kw_defaults)
+    )
+
+
 def sites(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
 ) -> tuple[Site, ...]:
@@ -155,7 +167,7 @@ def sites(
             continue
         tree = trees[path]
         counts = _bindings(tree, namespace_only=True)
-        if counts["*"]:
+        if counts["*"] or not _scope(tree).redirected.isdisjoint(names):
             continue
         helpers = {
             name: fn
@@ -166,7 +178,10 @@ def sites(
         }
         for name, fn in helpers.items():
             if (order := _order(fn)) and all(
-                "encode_" + arg in helpers and "encode_" + arg != name for arg in order
+                "encode_" + arg in helpers
+                and "encode_" + arg != name
+                and _accepts_value(helpers["encode_" + arg])
+                for arg in order
             ):
                 found.append(Site(path, name, tuple(_digest(arg) for arg in order)))
     return tuple(found)
