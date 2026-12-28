@@ -368,7 +368,7 @@ async def test_operator_changes_write_the_row_and_its_audit(dsn: str) -> None:
         ).credential_next_sha256 == new
         assert await row(a) == {**before, "credential_next_sha256": new, "updated_at": ANY}
         assert (await directory.credentials())[a] == (hashlib.sha256(a.encode()).hexdigest(), new)
-        with pytest.raises(directory.OperatorRefused, match="already cell .* next credential"):
+        with pytest.raises(directory.OperatorRefused, match="already the next credential of cell"):
             await directory.rotate_credential(
                 a, "next", new, expected=await _observed(a)
             )  # this change, retried
@@ -558,7 +558,7 @@ async def test_prepare_registers_a_cell_once_and_refuses_what_another_holds(own_
         # A rerun needs no upstream: only a new row copies it.
         again, wrote = await directory.register(reg(first, upstream_url=""))
         assert (again.cell, wrote) == (first, False)
-        with pytest.raises(directory.OperatorRefused, match="not cell"):
+        with pytest.raises(directory.OperatorRefused, match="does not belong to cell"):
             await directory.register(reg(first, credential_sha256="c" * 64))
         # During a rotation the cell's next credential reruns it too.
         await conn.execute(
