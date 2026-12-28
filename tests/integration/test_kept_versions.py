@@ -296,16 +296,20 @@ async def test_the_same_revision_sent_labelled_is_the_keys_one_current_version(
     # r reads `eng` and `P`'s list leaves r out.
     assert (out["withheld"], out["withheld_from_readers"]) == (None, 1), out
     assert await _sides(writes, "close") == [(SHADOW, "x", f"{KEPT} Shared.", False)]
-    assert await _value(writes, "l", "close", user_id="x") == f"{KEPT} Shared."
-    assert await _value(writes, "r", "close", user_id="x") is None
+    # x wrote the row, so a read that asks for no per-item rows serves it to x alone
+    # (`client_build.EARLIER_AUTOMATIC_READS`): l and r ask for every row their check
+    # admits, and `P`'s list decides.
+    every = {"user_id": "x", "include_per_item": True}
+    assert await _value(writes, "l", "close", **every) == f"{KEPT} Shared."
+    assert await _value(writes, "r", "close", **every) is None
 
 
 DOC = "notes/close.md"
 
 
-async def _document(ws: Writes, who: str) -> str:
+async def _document(ws: Writes, who: str, **more: Any) -> str:
     """The content `who`'s `knowledge.get` of `DOC` in `eng` serves, '' for none."""
-    got = await ws.w.ok(who, "knowledge.get", {"namespace": ENG, "source_uri": DOC})
+    got = await ws.w.ok(who, "knowledge.get", {"namespace": ENG, "source_uri": DOC, **more})
     return str(got["content"]) if got["found"] else ""
 
 
@@ -331,7 +335,10 @@ async def test_a_kept_document_stays_beside_the_shared_one_and_a_later_upsert_le
     assert out["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, out
     assert await _documents(writes) == [(ENG, False), (SHADOW, True)]
     assert SHARED in await _document(writes, "r")
-    assert KEPT in await _document(writes, "xw")
+    # A document names no writer, so a `knowledge.get` that asks for no per-item rows
+    # serves none of its caller's own (docs/architecture/access-lists.md, "Which reads
+    # serve per-item content"): x asks for every row x's check admits.
+    assert KEPT in await _document(writes, "xw", include_per_item=True)
     # Bot w's content comes from outside Loom: no item attributes it.
     later = "Invoices close on the second working day."
     await w.ok("w", "knowledge.upsert", {**address, "content": later, "labels": []})
