@@ -25068,7 +25068,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `source_worker/tests/test_client_credentials.py` check N's side; the mixed-version
      gate does not check this rule.
 
-1001. **A derived shadow takes its own scan method as the scope `derived`** (no migration,
+1007. **A derived shadow takes its own scan method as the scope `derived`** (no migration,
      no setting, no wire field added or removed). N reads a shadow's method from the
      `method/<class>/derived` row under its target, which only a set of N writes, for
      documents and conversations alone, and ranks the shadow's rows by it, or with no row
