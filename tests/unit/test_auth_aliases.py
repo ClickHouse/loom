@@ -190,7 +190,8 @@ async def test_spellings_past_their_bound_raise_and_answer_no_part_of_them(
     with pytest.raises(al.TooManySpellings) as over:
         await al.spellings("acme", "avery@example.com", ch=past)
     # The bound counts pairs, and the read names nothing as revoked.
-    assert f"more than {al.WHOLE_TIE_ROWS} pairs" in str(over.value) and over.value.revoked == ()
+    assert f"more than {al.WHOLE_TIE_ROWS:,} pairs" in str(over.value)
+    assert over.value.revoked == ()
     at_bound = _directory_of(monkeypatch, authority, [*pairs[:-1], *pairs[:-1]])
     found = await al.spellings("acme", "avery@example.com", ch=at_bound)
     assert found == ["avery@example.com", *(p["owner_email"] for p in pairs[:-1])]
@@ -211,6 +212,34 @@ async def test_spellings_are_one_distinct_statement_bound_by_parameters() -> Non
         f" OR lower({{sub:String}}) = lower(contact_email)) LIMIT {al.WHOLE_TIE_ROWS + 1}"
     )
     assert sent.params == {"org": "acme", "sub": "jdoe"}
+
+
+@pytest.mark.asyncio
+async def test_the_verified_spellings_are_the_whole_statement_over_verified_pairs() -> None:
+    """Fails when the read of a subject's verified pairs, which a revocation past the
+    bound of all its pairs records, is not the whole statement with the verified
+    predicate, or drops a stored spelling that equals the subject in another case: the
+    token check reads a revocation by the exact subject."""
+    from server.core.grant_sql import VERIFIED_EMAIL_SQL
+
+    stored = [{"owner_email": "U-Lee", "contact_email": "Lee@Acme.io"}]
+    ch = RecordingCH().on("FROM loom.namespaces FINAL", stored)
+    found = await al.spellings("acme", "lee@acme.io", ch=ch, verified_only=True)
+    assert found == ["lee@acme.io", "Lee@Acme.io", "U-Lee"]
+    (sent,) = ch.calls
+    assert " ".join(sent.sql.split()) == (
+        "SELECT DISTINCT owner_email, contact_email FROM loom.namespaces FINAL"
+        " WHERE org = {org:String} AND ifNull(active, true) = true AND contact_email != ''"
+        f" AND {VERIFIED_EMAIL_SQL} AND (lower({{sub:String}}) = lower(owner_email)"
+        f" OR lower({{sub:String}}) = lower(contact_email)) LIMIT {al.WHOLE_TIE_ROWS + 1}"
+    )
+    pairs = [
+        {"owner_email": f"handle-{i:04}", "contact_email": "lee@acme.io"}
+        for i in range(al.WHOLE_TIE_ROWS + 1)
+    ]
+    past = RecordingCH().on("FROM loom.namespaces FINAL", pairs)
+    with pytest.raises(al.TooManySpellings):
+        await al.spellings("acme", "lee@acme.io", ch=past, verified_only=True)
 
 
 def _accounts_at(address: str, count: int) -> list[dict[str, str]]:
@@ -581,6 +610,31 @@ async def test_under_postgres_the_spellings_a_revocation_reaches_are_one_head_st
     with pytest.raises(ConnectionError):
         await al.spellings("acme", "jdoe")
     ch.query_all.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_verified_spellings_are_the_whole_statement_too(
+    monkeypatch,
+) -> None:
+    """Under the Postgres authority the read of a subject's verified pairs is the whole
+    statement of `spellings` with the verified predicate: each pair once, one pair past
+    the bound."""
+    from server.core import pg, pg_grants
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append((" ".join(sql.split()), args))
+        return [{"owner_email": "U-Lee", "contact_email": "lee@acme.io"}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    found = await al.spellings("acme", "u-lee", verified_only=True)
+    assert found == ["u-lee", "U-Lee", "lee@acme.io"]
+    verified = _UNVERIFIED_TIES.replace(
+        "AND n.contact_email <> ''", f"AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}"
+    )
+    assert verified != _UNVERIFIED_TIES and asked == [(verified, ("acme", "u-lee"))]
 
 
 # The Postgres statement of a list's ties (`aliases._ties_in_postgres`), whole: the
@@ -996,3 +1050,71 @@ async def test_a_failed_grant_read_is_no_grant_at_the_gate_and_raises_for_a_writ
     assert await authz.grant_role_for("acme", "team", "jdoe") is None
     with pytest.raises(ConnectionError):
         await authz.read_grant_role("acme", "team", ["jdoe"])
+
+
+async def _past_the_bound(*_: Any, **__: Any) -> list[str]:
+    raise al.TooManySpellings
+
+
+@pytest.mark.asyncio
+async def test_a_grant_revoke_of_an_address_past_the_bound_with_no_row_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `grants.revoke` of an address no verified account holds, with no row of
+    its own in the namespace, that more pairs name than the spellings read takes answers
+    anything but 409 `too_many_spellings`: it takes no row on a part of the accounts."""
+    from server.core.errors import PreconditionFailedError
+    from server.identity.app import grants
+    from server.identity.store import grants as grants_repo
+
+    async def unheld(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
+        return [subject], False
+
+    async def none_stored(*_: Any, **__: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(al, "verified_tie", unheld)
+    monkeypatch.setattr(al, "spellings", _past_the_bound)
+    monkeypatch.setattr(grants_repo, "stored_spellings", none_stored)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await grants._live_grant_rows("acme", "team", "lee@acme.io")
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"]) == (409, "too_many_spellings")
+    assert f"more than {al.WHOLE_TIE_ROWS:,} pairs" in detail["message"]
+
+
+@pytest.mark.asyncio
+async def test_an_erasure_fence_counts_a_person_past_the_bound_as_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the check of whether a user erasure names a person raises, or answers
+    no, for a person more pairs name than the spellings read takes: the read cannot
+    tell, so the caller refuses. No erasure to compare with reads nothing."""
+    from server.erasure.app import ledger_reads
+
+    monkeypatch.setattr(al, "spellings", _past_the_bound)
+    assert await ledger_reads.names_a_person("acme", {"someone"}, ["Lee@Acme.io"]) is True
+    assert await ledger_reads.names_a_person("acme", set(), ["Lee@Acme.io"]) is False
+
+
+@pytest.mark.asyncio
+async def test_a_token_cascade_past_the_bound_goes_on_under_the_subject_as_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the token cascade of a grant revoke stops, or reads tokens under
+    anything but the rows the revoke took and the address as written, an email under its
+    lower case too, for an address more pairs name than the spellings read takes."""
+    from server.identity.app import token_grants
+
+    asked: list[list[str]] = []
+
+    async def tokens_of(org: str, creators: list[str], *, ch: Any) -> list[str]:
+        asked.append(creators)
+        return []
+
+    monkeypatch.setattr(al, "spellings", _past_the_bound)
+    monkeypatch.setattr(token_grants, "_unrevoked_tokens_of", tokens_of)
+    touched = await token_grants.cascade_revoke_to_created_tokens(
+        "acme", "team", "Lee@Acme.io", unheld=True, taken=("u-lee",), ch=object()
+    )
+    assert touched == 0 and asked == [["u-lee", "Lee@Acme.io", "lee@acme.io"]]

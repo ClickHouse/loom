@@ -187,16 +187,17 @@ class _Store:
                 raise ConnectionError("ClickHouse is away")
             if not p:  # the directory's orgs, which bind nothing: those of the accounts
                 return [{"org": org} for org in sorted({a["org"] for a in self.accounts})]
-            sub = p["sub"].lower()  # the spellings tied to a subject
+            sub = p["sub"].lower()  # the spellings tied to a subject, matched in any case
             named = [
                 a
                 for a in self.accounts
-                if a["org"] == p["org"] and sub in (a["owner_email"], a["contact_email"])
+                if a["org"] == p["org"]
+                and sub in (a["owner_email"].lower(), a["contact_email"].lower())
             ]
+            if "password_hash = ''" in sql:  # the pairs whose email is verified
+                named = [a for a in named if a.get("verified", True)]
             if "SELECT DISTINCT" in sql:
                 named = [dict(pair) for pair in dict.fromkeys(tuple(a.items()) for a in named)]
-            else:  # every other read of a tie takes the pairs whose email is verified
-                named = [a for a in named if a.get("verified", True)]
             # No more rows than the statement's LIMIT, as the store answers it.
             limit = re.search(r"LIMIT (\d+)", sql)
             assert limit is not None, sql
@@ -1080,6 +1081,78 @@ def test_a_subject_past_the_read_still_reaches_the_accounts_that_verified_it(
     assert not revocation.revoked_in("u-lee-0000", "acme", issued_at=None)
 
 
+@pytest.mark.parametrize(
+    ("subject", "account", "reached"),
+    [
+        (
+            "lee@acme.io",
+            {"owner_email": "Lee@Acme.io", "contact_email": "lee@acme.io"},
+            ["lee@acme.io", "Lee@Acme.io"],
+        ),
+        (
+            "U-Lee",
+            {"owner_email": "u-lee", "contact_email": "lee-sso@acme.io"},
+            ["U-Lee", "lee-sso@acme.io", "u-lee"],
+        ),
+    ],
+)
+def test_a_subject_past_the_read_reaches_a_verified_account_as_it_is_stored(
+    store: _Store, subject: str, account: dict[str, str], reached: list[str]
+) -> None:
+    """Fails when a revocation whose subject more pairs name than one read takes leaves
+    out a spelling of a verified account that equals the subject in another case: the
+    token check reads a revocation by the exact subject, and the account's tokens carry
+    the spelling it stores."""
+    from server.auth import aliases, subject_revocation
+
+    store.accounts.append({"org": "acme", **account})
+    _named_past_the_whole_read(store)
+    with pytest.raises(aliases.TooManySpellings) as over:
+        asyncio.run(subject_revocation.revoke_in_org("acme", subject, by="admin:ops"))
+    assert list(over.value.revoked) == reached
+    assert sorted(store.revoked()) == sorted(_in_acme(s) for s in reached)
+    assert all(revocation.revoked_in(s, "acme", issued_at=None) for s in reached)
+
+
+def test_a_subject_past_the_read_reaches_every_account_that_verified_it(
+    store: _Store,
+) -> None:
+    """Fails when a revocation whose subject more pairs name than one read takes reaches
+    the verified accounts through a read of `TIE_ROWS` of them: each one holds a row."""
+    from server.auth import aliases, subject_revocation
+
+    handles = [f"u-lee-sso-{i:02}" for i in range(aliases.TIE_ROWS + 4)]
+    store.accounts += [
+        {"org": "acme", "owner_email": h, "contact_email": "lee@acme.io"} for h in handles
+    ]
+    _named_past_the_whole_read(store)
+    with pytest.raises(aliases.TooManySpellings) as over:
+        asyncio.run(subject_revocation.revoke_in_org("acme", "lee@acme.io", by="admin:ops"))
+    assert list(over.value.revoked) == ["lee@acme.io", *handles]
+    assert all(revocation.revoked_in(h, "acme", issued_at=None) for h in handles)
+    assert not revocation.revoked_in("u-lee-0000", "acme", issued_at=None)
+
+
+def test_a_subject_more_verified_pairs_name_than_the_read_takes_is_revoked_as_written(
+    store: _Store,
+) -> None:
+    """Fails when a revocation whose subject more verified pairs name than one read takes
+    records a part of them or nothing: the subject as written holds a row, no handle
+    does, and the call raises, naming what it recorded."""
+    from server.auth import aliases, subject_revocation
+
+    store.accounts += [
+        {"org": "acme", "owner_email": f"u-lee-sso-{i:04}", "contact_email": "lee@acme.io"}
+        for i in range(aliases.WHOLE_TIE_ROWS + 1)
+    ]
+    with pytest.raises(aliases.TooManySpellings) as over:
+        asyncio.run(subject_revocation.revoke_in_org("acme", "Lee@Acme.io", by="admin:ops"))
+    written = ["Lee@Acme.io", "lee@acme.io"]
+    assert list(over.value.revoked) == written
+    assert sorted(store.revoked()) == sorted(_in_acme(s) for s in written)
+    assert not revocation.revoked_in("u-lee-sso-0000", "acme", issued_at=None)
+
+
 def test_a_cutoff_past_the_read_ends_what_came_before_it_under_what_is_reached(
     store: _Store,
 ) -> None:
@@ -1150,7 +1223,7 @@ def test_the_route_refuses_a_subject_more_pairs_name_than_the_read_takes(store: 
     detail = answer.json()["detail"]
     assert (answer.status_code, detail["code"]) == (409, "PRECONDITION_FAILED")
     assert detail["retryable"] is False
-    assert f"more than {aliases.WHOLE_TIE_ROWS} pairs" in detail["message"]
+    assert f"more than {aliases.WHOLE_TIE_ROWS:,} pairs" in detail["message"]
     assert "it is revoked as written" in detail["message"]
     assert "by its exact spelling" in detail["message"]
     assert detail["reason"] == "too_many_spellings"

@@ -266,7 +266,9 @@ async def cascade_revoke_to_created_tokens(
     (the tokens an unverified account made while the address's grant admitted it),
     less any account that still holds an active grant of its own there; otherwise
     the verified ones only, since an unverified account naming the email may be
-    someone else's. Returns tokens touched."""
+    someone else's. When the spellings cannot be read, or more pairs name the address
+    than the read takes, the tokens made under the stored subjects and the subject as
+    written still go. Returns tokens touched."""
     if ch is None:
         from server.core.ch import get_client
 
@@ -276,6 +278,7 @@ async def cascade_revoke_to_created_tokens(
         account_spellings,
         spellings,
         verified_spellings,
+        written_spellings,
     )
 
     # The rows this revoke took go unasked: a read of them now may still see them live.
@@ -301,7 +304,7 @@ async def cascade_revoke_to_created_tokens(
             creators = await verified_spellings(org, subject, ch=ch)
     except Exception as e:  # noqa: BLE001 — the tokens made under the exact subject still go
         log.warning("token grant cascade: spellings of %r unread: %s", subject, e)
-        creators = [subject]
+        creators = written_spellings(subject)
     creators = list(dict.fromkeys([*taken, *creators]))
     touched = 0
     for sa in await _unrevoked_tokens_of(org, creators, ch=ch):

@@ -232,24 +232,23 @@ async def revoke_in_org(
     (and its lower case) reaches the login handle of the account naming it, a
     handle its email. Raises, revoking nothing, when the directory cannot be read.
     A subject that more pairs name than that read takes is revoked as written, an
-    email under its lower case too, and under the spellings of the accounts that
-    hold it as their handle or verified email (`aliases.verified_tie`), as any
-    spelling is, and under no other spelling the directory pairs with it: the call
-    then raises `aliases.TooManySpellings`, which names what it revoked."""
-    from server.auth.aliases import TooManySpellings, spellings, verified_tie, written_spellings
+    email under its lower case too, and under each spelling, as stored, of the
+    accounts that hold it as their handle or verified email (the same read of the
+    verified pairs alone; past its bound too, as written alone), as any spelling
+    is, and under no other spelling the directory pairs with it: the call then
+    raises `aliases.TooManySpellings`, which names what it revoked."""
+    from server.auth.aliases import TooManySpellings, spellings, written_spellings
 
     subject = subject.strip()
     over: TooManySpellings | None = None
     try:
         reached = await spellings(org, subject)
     except TooManySpellings as e:
-        # What is reached with no whole read: the subject as written, and the accounts
-        # whose handle or verified email it is (a bounded read). The raise after them
-        # says no other pair was reached.
         over = e
-        reached = written_spellings(subject)
-        tied, _ = await verified_tie(org, subject, with_aliases=False)
-        reached += [s for s in tied if s not in reached]
+        try:
+            reached = await spellings(org, subject, verified_only=True)
+        except TooManySpellings:
+            reached = written_spellings(subject)
     recorded = []
     errors = []
     for s in reached:

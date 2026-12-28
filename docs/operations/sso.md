@@ -1305,9 +1305,9 @@ accounts, their grants and their data stay; this is not erasure.
 
 A subject that more than 1,000 pairs of handle and address name in the org answers 409
 `PRECONDITION_FAILED` with `reason: "too_many_spellings"`. Loom has then revoked the subject
-as written, an email under its lower case too, and the accounts that hold it as their handle
-or verified email (the answer's `subjects`), and no other handle or address the directory
-pairs with it: revoke each of those by its exact spelling.
+as written, an email under its lower case too, and each spelling of the accounts that hold it
+as their handle or verified email (the answer's `subjects`), and no other handle or address
+the directory pairs with it: revoke each of those by its exact spelling.
 
 `issued_before` (RFC 3339, with its offset) limits the revocation to what was
 issued before that instant, for good: a platform deprovisioning someone sends the
@@ -1456,6 +1456,8 @@ Loom answers 202 to an event it took, 400 with the RFC 8935 error code (`invalid
 retries), and 404 while the setting is unset. An event older than a day is refused, and so
 is one whose `event_timestamp` is later than its `iat`. Loom remembers each event it
 handled for that day, by its issuer and `jti`, so a replay changes nothing.
+`loom.auth.security_events` counts events by `outcome`; a rising `unverifiable` count
+usually means the provider's keys URL or audience changed.
 
 An email that more than 1,000 pairs of handle and address name in a listed org answers 503
 with `Retry-After: 3600`, once Loom has revoked in each listed org the email as written and
@@ -1463,8 +1465,6 @@ the accounts that hold it as their handle or verified email. The event is not re
 each delivery repeats that revocation. To end the rest, send `/v1/admin/revoke_subject` with
 `issued_before` at the event's time for each other handle or address the directory pairs
 with the email.
-`loom.auth.security_events` counts events by `outcome`; a rising `unverifiable` count
-usually means the provider's keys URL or audience changed.
 
 With several cells, each cell revokes only for the orgs it holds: register the receiver of
 every cell with the provider, with the same setting on each.

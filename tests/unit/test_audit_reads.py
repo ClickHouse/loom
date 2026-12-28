@@ -822,7 +822,7 @@ async def test_a_person_more_pairs_name_than_the_directory_read_takes_is_refused
         await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n1", person="ben"))
     detail = refused.value.to_detail()
     assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "too_many_spellings")
-    assert f"more than {aliases.WHOLE_TIE_ROWS} pairs" in detail["message"]
+    assert f"more than {aliases.WHOLE_TIE_ROWS:,} pairs" in detail["message"]
     assert "`actor`" in detail["message"]
     assert world.pages == []
 

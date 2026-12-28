@@ -2942,17 +2942,23 @@ such an account instead.
 A subject revocation, a user erasure and each other change keyed by exact spelling take
 the spellings from one read of every account that names the subject (`aliases.spellings`):
 each pair of handle and address once, its email verified or not, the subject first, then
-an email's lower case, then the tied spellings sorted. The read takes 1000 pairs, and a
+an email's lower case, then the tied spellings sorted. The read takes 1,000 pairs, and a
 subject that more pairs name raises (`aliases.TooManySpellings`). A subject revocation
-then records the subject as written, an email under its lower case too, and the spellings
-of the accounts that hold it as their handle or verified email, and fails:
-`/v1/admin/revoke_subject` answers 409 `PRECONDITION_FAILED` with `reason:
+then records the subject as written, an email under its lower case too, and each spelling,
+as stored, of the accounts that hold it as their handle or verified email (the same read
+over the verified pairs alone; past its bound too, the subject as written alone), and
+fails: `/v1/admin/revoke_subject` answers 409 `PRECONDITION_FAILED` with `reason:
 "too_many_spellings"` and the `subjects` it revoked, and a session-revoked security event
 revokes in each of its orgs, answers 503 and is not marked handled, so the transmitter
-delivers it again. `audit.reads` answers the same 409 to a `person` filter. Every other
-caller of `aliases.spellings` changes nothing, as for a directory that cannot be read: a
-user erasure's attempt fails, so release the accounts that store the address without
-holding it ([SSO](../operations/sso.md#accounts)) and request the erasure again.
+delivers it again. `audit.reads` answers the same 409 to a `person` filter, and
+`grants.revoke` to an address that holds no grant of its own in the namespace, taking no
+row. A `grants.revoke` that takes the address's own row revokes the grants of the tokens
+made under that row and under the address as written, and of no token the other accounts
+naming the address made. While a user erasure of the org is unfinished, a check of
+whether it names such a person answers that it does, so `assistant.feedback.close` is
+refused with `ERASURE_RUNNING`. No other caller acts on a part of the spellings: a user
+erasure's attempt fails, so release the accounts that store the address without holding
+it ([SSO](../operations/sso.md#accounts)) and request the erasure again.
 
 The mirrored-reader identity resolver reads verified contact rows without an alias
 cache. A canonical owner remains identifiable without a verified email; neither a raw

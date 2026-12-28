@@ -239,8 +239,9 @@ async def receipt_filters(input: AuditReadsInput) -> tuple[str, dict[str, Any]]:
             person = sorted({s.lower() for s in await aliases.spellings(input.org, input.person)})
         except aliases.TooManySpellings as e:
             raise PreconditionFailedError(
-                f"more than {aliases.WHOLE_TIE_ROWS} pairs of handle and address name this "
-                "person, more than the read matches: filter by the exact readers in `actor`",
+                f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name this "
+                "person, more than the read matches: filter by the exact readers in `actor`; "
+                "no filter matches the other places a read names such a person",
                 reason="too_many_spellings",
             ) from e
     return receipts.filter_where(

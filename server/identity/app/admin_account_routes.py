@@ -611,13 +611,15 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     subject's own revocation and only ever moves later. The spellings `org`'s
     directory pairs with the subject, its email verified or not, are revoked with
     it: a person's email and the login handle of each account naming it. A subject
-    that more than 1000 pairs of handle and address name there is revoked as
-    written, an email under its lower case too, and under no other spelling: the
-    request answers 409 `PRECONDITION_FAILED`, to be followed by one request for
-    each handle and address the directory pairs with the subject. `org` is also
-    where the audit rows land; an end user's subject, `<org>/user:<id>`, must name
-    it. `sessions` and `tokens` count the sign-in sessions and the tokens made by
-    those subjects that the revocation ends, so a repeat answers the same.
+    that more than 1,000 pairs of handle and address name there is revoked as
+    written, an email under its lower case too, and under each spelling of the
+    accounts that hold it as their handle or verified email, and under no other
+    spelling: the request answers 409 `PRECONDITION_FAILED` with the `subjects` it
+    revoked, to be followed by one request for each other handle and address the
+    directory pairs with the subject. `org` is also where the audit rows land; an
+    end user's subject, `<org>/user:<id>`, must name it. `sessions` and `tokens`
+    count the sign-in sessions and the tokens made by those subjects that the
+    revocation ends, so a repeat answers the same.
 
     A subject is revoked with auth off, or for a caller every org admits
     (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the same for
@@ -659,7 +661,7 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
             )
         except aliases.TooManySpellings as e:
             raise PreconditionFailedError(
-                f"more than {aliases.WHOLE_TIE_ROWS} pairs of handle and address name this "
+                f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name this "
                 "subject: it is revoked as written, an email under its lower case too, and "
                 "under the spellings of the accounts that hold it as their handle or verified "
                 "email (`subjects`), and under no other handle or address the directory pairs "

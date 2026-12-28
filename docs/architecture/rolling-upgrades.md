@@ -26090,18 +26090,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1045. **A change keyed by exact spelling reads every spelling of its subject on N only**
       (no migration, no stored form; the statement of `aliases.spellings`): N reads every
       pair of handle and address the directory ties to a subject, each once and at most
-      1000, and records a subject revocation (`/v1/admin/revoke_subject`, a
+      1,000, and records a subject revocation (`/v1/admin/revoke_subject`, a
       session-revoked security event) under each spelling, in one order: the subject, an
       email's lower case, the tied spellings sorted. A user erasure and the other callers
       of `aliases.spellings` take their spellings from the same list. A subject that more
-      than 1000 pairs name raises `aliases.TooManySpellings` on N: a subject revocation
-      records the subject as written, an email under its lower case too, and the spellings
-      of the accounts that hold it as their handle or verified email, and then fails (409
-      `PRECONDITION_FAILED` with `reason: "too_many_spellings"` on the route; a security
-      event revokes in each of its orgs, answers 503 and is delivered again),
-      `audit.reads` answers that 409 to a `person` filter, and every other caller of
-      `aliases.spellings` changes nothing. N-1, as each build before it, reads eight of
-      the accounts that name the subject, in no order, and its change reaches the
+      than 1,000 pairs name raises `aliases.TooManySpellings` on N: a subject revocation
+      records the subject as written, an email under its lower case too, and each stored
+      spelling of the accounts that hold it as their handle or verified email, and then
+      fails (409 `PRECONDITION_FAILED` with `reason: "too_many_spellings"` on the route; a
+      security event revokes in each of its orgs, answers 503 and is delivered again).
+      `audit.reads` answers that 409 to a `person` filter, and `grants.revoke` to an
+      address with no grant of its own in the namespace. A `grants.revoke` that takes the
+      address's own row reaches the tokens made under that row and the address as written
+      alone, a check of whether a user erasure names the person answers that it does, and
+      no other caller acts on a part of the spellings. N-1, as each build before it, reads
+      eight of the accounts that name the subject, in no order, and its change reaches the
       spellings of those eight. Both builds store a revocation as one row a spelling, and
       the token check of either build reads it by the exact subject, so the rows of one
       build hold on the other. A revocation a build before N recorded for a subject that
