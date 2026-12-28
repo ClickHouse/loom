@@ -290,11 +290,13 @@ def test_list_prints_one_line_per_term_of_every_status(
 def test_list_retired_keeps_only_the_retired_and_rejected_terms(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when `--retired` prints a seed relation hidden here or at the org: the wire's
-    tombstoned holds both, but STATUS calls them hidden and hidden at org, not retired."""
+    """Fails when `--retired` prints a term hidden here or a seed relation the org hides:
+    the wire's tombstoned holds both, but STATUS calls them hidden and hidden at org, not
+    retired. `--hidden` keeps every term hidden here, an org term's too."""
     rejected = _term("draft", status="tombstoned", rejected=True)
     org_hidden = _term("blocks", "relation_verb", "tombstoned", origin="seed", off_at_org="hidden")
-    server = wired(CUSTOMER, RETIRED, rejected, HIDDEN_COPY, org_hidden)
+    hidden_org_term = _term("invoice", status="tombstoned", origin="org", hidden=True)
+    server = wired(CUSTOMER, RETIRED, rejected, HIDDEN_COPY, org_hidden, hidden_org_term)
     for flags in (["--retired"], ["--status", "retired"]):
         code, out, _ = _run(capsys, "list", *flags)
         assert code == 0
@@ -305,6 +307,8 @@ def test_list_retired_keeps_only_the_retired_and_rejected_terms(
         ]
     code, out, _ = _run(capsys, "list", "--retired", "--json")
     assert [e["name"] for e in json.loads(out)["entries"]] == ["customers", "draft"]
+    code, out, _ = _run(capsys, "list", "--hidden", "--json")
+    assert [e["name"] for e in json.loads(out)["entries"]] == ["caused_by", "invoice"]
 
 
 def test_list_counts_prints_about_how_many_entities_each_type_holds(
