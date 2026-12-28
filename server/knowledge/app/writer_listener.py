@@ -62,19 +62,19 @@ def _refused(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({"detail": {"code": code, "message": message}}, status_code=status)
 
 
-# What a held bucket answers a forward: from its (org, namespace, bucket) and what its
-# route read from the body.
-_Answer = Callable[[str, str, int, Any], Awaitable[dict[str, Any]]]
 # What the codecs raise for a body they cannot read.
 _MALFORMED: Final = (KeyError, TypeError, ValueError)
 
 
-async def _held(
-    request: Request, parse: Callable[[dict[str, Any]], Any], answer: _Answer
+async def _held[T](
+    request: Request,
+    parse: Callable[[dict[str, Any]], T],
+    answer: Callable[[str, str, int, T], Awaitable[dict[str, Any]]],
 ) -> JSONResponse:
     """A forward to a bucket this process holds: its body read by `parse`, whole, before
     the writer runs, so a malformed one answers 400 having written nothing, and a failure
-    of the writer's own is never taken for one; then answered by `answer`."""
+    of the writer's own is never taken for one; then answered by `answer`, from the
+    bucket's (org, namespace, bucket) and what `parse` read."""
     if not _authorized(request):
         return _refused(401, "AUTH_INVALID", "the writer listener's secret is required")
     try:
@@ -98,32 +98,27 @@ async def _held(
         return _refused(500, "INTERNAL_ERROR", "the namespace's writer failed")
 
 
-def _entries(body: dict[str, Any]) -> tuple[list[Entry], bool]:
-    return [entry_from_wire(v) for v in body["entries"]], bool(body["sync"])
-
-
-async def _written(
-    org: str, namespace: str, bucket: int, parsed: tuple[list[Entry], bool]
-) -> dict[str, Any]:
-    entries, sync = parsed
-    found = await content_writer.write(org, namespace, bucket, entries, sync=sync)
-    return {"results": [None if r is None else r.value for r in found]}
-
-
-def _vectors_of(body: dict[str, Any]) -> list[Embedded]:
-    return [vector_from_wire(v) for v in body["vectors"]]
-
-
-async def _landed(org: str, namespace: str, bucket: int, vectors: list[Embedded]) -> dict[str, Any]:
-    return {"landed": await content_writer.take_vectors(org, namespace, bucket, vectors)}
-
-
 async def _write(request: Request) -> JSONResponse:
-    return await _held(request, _entries, _written)
+    def parse(body: dict[str, Any]) -> tuple[list[Entry], bool]:
+        return [entry_from_wire(v) for v in body["entries"]], bool(body["sync"])
+
+    async def written(
+        org: str, namespace: str, bucket: int, parsed: tuple[list[Entry], bool]
+    ) -> dict[str, Any]:
+        entries, sync = parsed
+        found = await content_writer.write(org, namespace, bucket, entries, sync=sync)
+        return {"results": [None if r is None else r.value for r in found]}
+
+    return await _held(request, parse, written)
 
 
 async def _vectors(request: Request) -> JSONResponse:
-    return await _held(request, _vectors_of, _landed)
+    async def landed(
+        org: str, namespace: str, bucket: int, vectors: list[Embedded]
+    ) -> dict[str, Any]:
+        return {"landed": await content_writer.take_vectors(org, namespace, bucket, vectors)}
+
+    return await _held(request, lambda body: [vector_from_wire(v) for v in body["vectors"]], landed)
 
 
 async def _hand_over(request: Request) -> JSONResponse:

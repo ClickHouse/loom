@@ -268,8 +268,8 @@ async def take(org: str, namespace: str, bucket: int) -> Bucket:
     """Take bucket `bucket` of `namespace`'s writer lease: NotHolder when another live
     process holds it, or when this process has no listener to be forwarded to;
     NamespaceMoved for a bucket past the namespace's count, which a sender that read the
-    count before a change of it names. The bucket starts once its take's wait has passed
-    (`ready`)."""
+    count before a change of it names, and for a count that changed before the row was
+    taken. The bucket starts once its take's wait has passed (`ready`)."""
     entry = await content_directory.read_for_write(org, namespace)
     if bucket >= entry.writer_buckets:
         # Never taken: a held bucket past the count would refuse every write of the bucket
@@ -286,7 +286,16 @@ async def take(org: str, namespace: str, bucket: int) -> Bucket:
     if not await leases.take_writer_row(lease, found, _writers.pod_address):
         now = await leases.writer_row(name)
         raise NotHolder(name, None if now is None else now.pod_address)
-    b = Bucket(entry, bucket, lease, starts_at=time.monotonic() + take_wait_s(found))
+    # A change of count may have committed and handed the row back since the first read.
+    # Read while the row is held, the count is current: a change takes the lease first.
+    held = await content_directory.read_for_write(org, namespace)
+    if (held.ns_id, held.writer_buckets) != (entry.ns_id, entry.writer_buckets):
+        if found is None or found.released:
+            # Nothing ran under the row: its next take needs no wait. A row taken from a
+            # holder that stopped unheard expires instead, keeping that wait.
+            await leases.release_writer_row(lease)
+        raise NamespaceMoved("this namespace's writer buckets changed: retry")
+    b = Bucket(held, bucket, lease, starts_at=time.monotonic() + take_wait_s(found))
     _writers.buckets[b.key] = b
     _start_renewer()
     return b
@@ -417,9 +426,12 @@ async def change_buckets(org: str, namespace: str, count: int) -> content_direct
 
     async def close(bucket: int, lease: leases.RowLease) -> None:
         stopped = Bucket(entry, bucket, lease)
-        await _open_epoch(stopped, await _shard(stopped))
-        # The close's own inserts end before the lease is handed back.
-        await _sends_over(stopped)
+        try:
+            await _open_epoch(stopped, await _shard(stopped))
+        finally:
+            # The close's own inserts end before the lease is handed back, a failed
+            # close's too.
+            await _sends_over(stopped)
 
     buckets = range(entry.writer_buckets)
     try:
@@ -660,9 +672,9 @@ async def _ready(org: str, namespace: str, bucket: int, doc_keys: Sequence[bytes
 
 def _check_bucket(b: Bucket, doc_keys: Iterable[bytes]) -> None:
     """Refuse a change to a document of another bucket: its sender placed it by a bucket
-    count read before a change of it. A holder's count is current, since a change takes
-    every lease of the namespace from its holder first, and no bucket past the count is
-    taken (`take`)."""
+    count read before a change of it. A holder's count is current: a change takes every
+    lease of the namespace from its holder first, and a take reads the count again once it
+    holds the row (`take`)."""
     count = b.entry.writer_buckets
     if any(content_directory.doc_bucket(k, count) != b.bucket for k in doc_keys):
         raise NamespaceMoved("this namespace's writer buckets changed: retry")
@@ -816,8 +828,8 @@ async def _refresh(b: Bucket) -> None:
     """`b`'s directory row as this process caches it now, so a change of model that
     started or flipped since the take reaches its queued chunks within the cache's bound.
     A row of another `ns_id` or generation leaves the take's: the head guard decides. A row
-    of another writer-bucket count, which only a stale cache holds, leaves it too: the
-    take's count is current, since a change of it takes every lease first."""
+    of another writer-bucket count, which only a stale cache holds, leaves it too: the take
+    read its count while it held the row, and a change of count takes every lease first."""
     found = (await content_directory.resolve(b.entry.org, [b.entry.namespace])).placed
     entry = found.get(b.entry.namespace)
     if entry is not None and (entry.ns_id, entry.generation, entry.writer_buckets) == (
@@ -1246,9 +1258,11 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         for a in answers:
             if isinstance(a, BaseException):
                 raise a
+        refused = False
         try:
-            # A batch of returned vectors alone has no head, and inserts none.
-            refused = await _insert_heads(b, shard, rows["heads"], erasure=erasure)
+            # A batch of returned vectors alone has no head to insert.
+            if rows["heads"]:
+                refused = await _insert_heads(b, shard, rows["heads"], erasure=erasure)
         except Exception as e:
             # A cut connection or a driver error: the heads may have landed.
             log.warning("content writer %s: head insert failed: %s", b.name, e)

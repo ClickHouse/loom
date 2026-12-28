@@ -11,7 +11,8 @@ request stops the holder until the hand-back; an idle lease is released; the lea
 keeps writer rows; a vector the embedder returned lands while its version is live and is
 dropped once it ended; and a change of bucket count takes every lease of the namespace, after
 which each bucket starts above the namespace's epochs, closes the epoch of a holder that
-stopped unheard, and leaves a bucket a smaller count dropped untaken."""
+stopped unheard, and leaves a bucket a smaller count dropped untaken, even by a take that
+read the count before the change."""
 
 from __future__ import annotations
 
@@ -547,7 +548,7 @@ async def test_a_bucket_change_closes_the_epoch_of_a_holder_that_stopped_unheard
 ) -> None:
     entry = await _namespace(shards, "cw-unheard")
     _failing_head_insert(monkeypatch)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(cw.OutcomeUnknown):
         await cw.write(entry.org, entry.namespace, 0, [_write(entry, "never committed")])
     # Its holder stops without a word: the row expires, and no handover is answered.
     gone = cw._writers.buckets.pop((entry.org, entry.namespace, 0))
@@ -594,3 +595,32 @@ async def test_a_bucket_a_smaller_count_dropped_is_never_taken(
     assert cw._writers.buckets[key].entry.writer_buckets == 2
     [head] = await _heads(entry, upper)
     assert head.state == "live" and head.row["writer_bucket"] == 1
+
+
+async def test_a_take_that_held_the_row_after_a_change_of_count_lets_it_go(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A change from two buckets to one commits and hands bucket 1's row back between a
+    take's directory read and its take of the row: the take reads the count again, lets
+    the row go and refuses, so no holder keeps bucket 1 under the old count."""
+    _hand_over_in_place(monkeypatch)
+    entry = await _namespace(shards, "cw-race")
+    await cw.change_buckets(entry.org, entry.namespace, 2)
+    read = content_directory.read_for_write
+    changed = False
+
+    async def read_then_change(org: str, namespace: str) -> content_directory.Entry:
+        nonlocal changed
+        found = await read(org, namespace)
+        if not changed:
+            changed = True
+            # The take read two buckets: the change to one lands before it takes the row.
+            assert (await cw.change_buckets(org, namespace, 1)).writer_buckets == 1
+        return found
+
+    monkeypatch.setattr(content_directory, "read_for_write", read_then_change)
+    with pytest.raises(writer_client.NamespaceMoved):
+        await cw.take(entry.org, entry.namespace, 1)
+    assert (entry.org, entry.namespace, 1) not in cw._writers.buckets
+    row = await leases.writer_row(cw.lease_name(entry.org_id, entry.ns_id, 1))
+    assert row is not None and row.released

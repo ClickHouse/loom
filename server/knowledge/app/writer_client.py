@@ -112,7 +112,9 @@ def _timeout(total_s: float) -> httpx.Timeout:
 
 def error(status: int, detail: Any) -> LoomServerError:
     """The error a holder answered, as the forward raises it. A server error (500) is an
-    outcome the sender cannot know: the holder may have inserted rows before it failed."""
+    outcome the sender cannot know: the holder may have inserted rows before it failed. A
+    body the holder could not read (400) wrote nothing and fails again when sent again: a
+    server error that names no retry."""
     detail = detail if isinstance(detail, dict) else {}
     code, message = str(detail.get("code", "")), str(detail.get("message", ""))
     reason = detail.get("reason")
@@ -124,6 +126,11 @@ def error(status: int, detail: Any) -> LoomServerError:
         return OutcomeUnknown()
     if reason == "namespace_moved":
         return NamespaceMoved(message)
+    if status == 400:
+        return LoomServerError(
+            message or "the namespace's writer could not read the forward",
+            operation="content_writer",
+        )
     if code in _ERRORS:
         return _ERRORS[code](message)
     retry = detail.get("retry_after_s")

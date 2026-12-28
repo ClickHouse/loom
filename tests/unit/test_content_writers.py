@@ -25,7 +25,7 @@ from server import boot
 from server.core import ch, content_directory, content_placement, leases, pg, rmt_carry
 from server.core.content_directory import Entry as Directory
 from server.core.content_directory import Resolution, ShardRange
-from server.core.errors import BackendUnavailableError, ErasureRunningError
+from server.core.errors import BackendUnavailableError, ErasureRunningError, LoomServerError
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import writer_client, writer_listener
 from server.knowledge.domain import content_batch as cb
@@ -1415,6 +1415,15 @@ def test_a_holders_answer_is_raised_as_its_error() -> None:
     moved = writer_client.error(503, {"reason": "namespace_moved", "retry_after_s": 1})
     assert isinstance(moved, writer_client.NamespaceMoved)
     assert moved.extra["reason"] == "namespace_moved" and moved.extra["retry_after_s"] == 1
+    # A body the holder could not read wrote nothing, and the same body fails again.
+    unread = writer_client.error(400, {"code": "BAD_REQUEST", "message": "malformed: KeyError"})
+    assert not isinstance(unread, BackendUnavailableError)
+    assert (unread.status_code, unread.code, unread.message) == (
+        500,
+        "INTERNAL_ERROR",
+        "malformed: KeyError",
+    )
+    assert "retry_after_s" not in unread.extra and unread.headers() is None
 
 
 # -- returned vectors ------------------------------------------------------------------------
@@ -1630,6 +1639,54 @@ async def test_a_take_refuses_a_bucket_past_the_count_before_it_takes_the_row(
     assert sent == [] and cw._writers.buckets == {}
 
 
+@pytest.mark.parametrize("released", [True, False])
+async def test_a_take_that_held_the_row_after_a_change_of_count_lets_it_go(
+    monkeypatch: pytest.MonkeyPatch, released: bool
+) -> None:
+    """A change from two buckets to one commits and hands bucket 1's row back between the
+    take's directory read and its take of the row: the take reads the count again, lets
+    the row go and refuses, so no holder keeps bucket 1 under the old count. A row taken
+    from a holder that stopped unheard is left to expire, keeping the next take's wait."""
+    found = (
+        leases.WriterRow("", uuid.uuid4(), None, True)
+        if released
+        else leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.9:7001", True)
+    )
+    sent = _rows(monkeypatch, found)
+    reads = iter([TWO, DIRECTORY])
+
+    async def read_for_write(_org: str, _ns: str) -> Directory:
+        return next(reads)
+
+    async def release(lease: leases.RowLease) -> bool:
+        sent.append(f"release:{lease.name}")
+        return True
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
+    monkeypatch.setattr(leases, "release_writer_row", release)
+    with pytest.raises(writer_client.NamespaceMoved) as e:
+        await cw.take("acme", "team", 1)
+    assert e.value.extra["reason"] == "namespace_moved"
+    let_go = [f"release:{cw.lease_name(7, NS_ID, 1)}"] if released else []
+    assert sent == ["state", "take:10.0.0.1:7001", *let_go]
+    assert cw._writers.buckets == {}
+
+
+async def test_a_take_keeps_the_directory_row_it_read_while_holding_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _rows(monkeypatch, leases.WriterRow("", uuid.uuid4(), None, True))
+    newer = Directory(**{**TWO.__dict__, "models": ("m", "n")})
+    reads = iter([TWO, newer])
+
+    async def read_for_write(_org: str, _ns: str) -> Directory:
+        return next(reads)
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
+    b = await cw.take("acme", "team", 1)
+    assert b.entry is newer and cw._writers.buckets[b.key] is b
+
+
 async def test_submit_times_a_synchronous_write_and_routes_vectors_by_bucket(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1773,12 +1830,14 @@ async def test_the_listener_refuses_vectors_without_its_secret_or_bucket_or_a_re
             answer = await client.post(path, headers=ok, **sent)
             assert answer.status_code == 400
             assert answer.json()["detail"]["code"] == "BAD_REQUEST"
-    # The sender raises the refusal as the holder's error: nothing was written.
+    # The sender raises the refusal as a server error that names no retry: nothing was
+    # written, and the same body fails again.
     refusal = {"detail": {"code": "BAD_REQUEST", "message": "the forward's body is malformed"}}
     _through(monkeypatch, handler=lambda _r: httpx.Response(400, json=refusal))
-    with pytest.raises(BackendUnavailableError) as e:
+    with pytest.raises(LoomServerError) as e:
         await writer_client.forward_vectors(HOLDER_ADDRESS, "acme", "team", 0, [_vector(1)])
-    assert not isinstance(e.value, cw.OutcomeUnknown)
+    assert not isinstance(e.value, BackendUnavailableError)
+    assert e.value.status_code == 500 and "retry_after_s" not in e.value.extra
 
 
 # -- epochs and a change of bucket count -----------------------------------------------------
@@ -1968,3 +2027,41 @@ async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_rel
     with pytest.raises(cw.WriterStarting):
         await cw.change_buckets("acme", "team", 4)
     assert steps == [("take", 0), ("take", 1), ("release", 0)]
+
+
+async def test_a_bucket_changes_close_that_fails_unanswered_ends_before_any_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A close whose insert failed with its send unanswered, as a cut connection leaves it,
+    waits until that send can no longer run before the lease is handed back."""
+    steps: list[str] = []
+
+    async def read_for_write(_org: str, _ns: str) -> Directory:
+        return DIRECTORY
+
+    async def take_for_operation(_org: str, _ns: str, bucket: int) -> leases.RowLease:
+        return leases.RowLease(cw.lease_name(7, NS_ID, bucket), ttl_s=30)
+
+    async def open_epoch(b: cw.Bucket, _shard: Any) -> None:
+        b.unanswered = cw._Unanswered(["q1"], time.monotonic())
+        raise ConnectionResetError
+
+    async def sends_over(b: cw.Bucket) -> None:
+        steps.append(f"over:{b.unanswered is not None}")
+        b.unanswered = None
+
+    async def shard(_b: Any) -> Any:
+        return "shard"
+
+    async def hand_back(_org: str, _ns: str, bucket: int) -> None:
+        steps.append(f"release:{bucket}")
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
+    monkeypatch.setattr(cw, "take_for_operation", take_for_operation)
+    monkeypatch.setattr(cw, "_open_epoch", open_epoch)
+    monkeypatch.setattr(cw, "_sends_over", sends_over)
+    monkeypatch.setattr(cw, "_shard", shard)
+    monkeypatch.setattr(cw, "hand_back", hand_back)
+    with pytest.raises(ConnectionResetError):
+        await cw.change_buckets("acme", "team", 2)
+    assert steps == ["over:True", "release:0"]

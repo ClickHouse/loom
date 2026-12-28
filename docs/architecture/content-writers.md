@@ -220,9 +220,11 @@ indexes it again, names the writer's bucket on the head, since the group's index
 bucket's. A process that still holds the old count sends a change to the wrong bucket: the
 holder refuses it with `reason: "namespace_moved"`, and the caller retries once its
 directory cache has the new count. A take refuses a bucket past the count the same way,
-before it takes the row, so a bucket left over after a smaller count keeps its released
-row, which no writer holds when a larger count makes the bucket again, until the
-namespace's deletion deletes it.
+before it takes the row. Once it holds the row, which a change must take first, it reads the
+count again, and refuses when the count changed between the two reads: it releases the row,
+or leaves one it took from a holder that stopped unheard to expire, so the next take still
+waits. A bucket left over after a smaller count keeps its row until the namespace's deletion
+deletes it, and a larger count that makes the bucket again takes that row as any other.
 
 ## Unanswered sends
 
@@ -275,11 +277,12 @@ caller, from its token. A process that does not hold the bucket, such as one tha
 lease go after the sender read the row, answers so (409 `NOT_HOLDER`): the sender reads the
 row once more and sends there, or takes the lease, and a second such answer is
 `writer_starting`. A forward whose body the holder cannot read is refused (400) before its
-writer runs, having written nothing. A holder that cannot be reached, its connection refused
-or not accepted within 2 seconds, is waited out by its lease's expiry, and the sender answers
-`writer_starting`, since nothing was sent. A forward that was sent and not answered, or that
-the holder failed with an error it did not expect, answers `outcome_unknown`. The sending
-side is `writer_client`.
+writer runs, having written nothing, and the sender answers a server error (500
+`INTERNAL_ERROR`) that names no retry, since the same body fails again. A holder that cannot
+be reached, its connection refused or not accepted within 2 seconds, is waited out by its
+lease's expiry, and the sender answers `writer_starting`, since nothing was sent. A forward
+that was sent and not answered, or that the holder failed with an error it did not expect,
+answers `outcome_unknown`. The sending side is `writer_client`.
 
 ## Settings
 
