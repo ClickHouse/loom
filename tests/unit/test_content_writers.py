@@ -1304,6 +1304,30 @@ async def test_a_forward_reaches_a_pod_no_allowlist_lists_and_follows_it_nowhere
     assert sent == [base + writer_client.WRITE_PATH, base + writer_client.HAND_OVER_PATH]
 
 
+async def test_a_forward_and_a_handover_request_pass_through_no_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a proxy the environment names is sent the writer's secret and the rows."""
+    monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
+    proxied: list[int] = []
+
+    class _Client(httpx.AsyncClient):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)  # as built: which requests a proxy would take
+            proxied.append(sum(t is not None for t in self._mounts.values()))
+            self._mounts = {}
+            self._transport = httpx.MockTransport(
+                lambda _request: httpx.Response(200, json={"results": [None], "token": 4})
+            )
+
+    monkeypatch.setattr(writer_client.httpx, "AsyncClient", _Client)
+    await writer_client.forward(HOLDER_ADDRESS, "acme", "team", 0, [_write()], sync=True)
+    lease = leases.RowLease("content-writer", ttl_s=30)
+    assert await writer_client.ask_hand_over(HOLDER_ADDRESS, lease, "10.0.0.9:1") == 4
+    assert proxied == [0, 0]
+
+
 async def test_a_forward_reads_a_holders_unexpected_failure_as_an_outcome_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -190,6 +190,26 @@ def test_only_the_two_factories_build_an_httpx_client() -> None:
     )
 
 
+def test_only_the_canary_and_the_content_writer_send_to_an_address_of_their_own() -> None:
+    """`own_address_client` takes the place of the allowlist: a new caller must send to an
+    address of this deployment, never one a request names."""
+    name = "own_address_client"
+    named = {
+        path
+        for path, tree in _modules()
+        if path != "server/clients/_http.py"
+        and any(
+            (isinstance(n, ast.alias) and n.name == name)
+            or (isinstance(n, ast.Attribute) and n.attr == name)
+            for n in ast.walk(tree)
+        )
+    }
+    assert named == {
+        "server/insights/app/security_canary.py",
+        "server/knowledge/app/writer_client.py",
+    }
+
+
 def _sni_values(node: ast.AST) -> list[ast.expr]:
     """Each value `node` sets the `sni_hostname` extension to."""
     out: list[ast.expr] = []

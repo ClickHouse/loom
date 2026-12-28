@@ -82,7 +82,10 @@ def serves() -> bool:
 
 
 async def stop_bound_s() -> float:
-    """D: the largest pass deadline of the enabled workers, now or in their last passes."""
+    """D: the largest pass deadline of the enabled workers, now or in their last passes,
+    and, where content writers run, how long after such a pass's last write one may still
+    append a batch log row (`content_writer.last_log_bound_s`)."""
+    from server.knowledge.app import content_writer
     from server.workers import registry, status_store
 
     names = set(registry.enabled_worker_names())
@@ -90,7 +93,8 @@ async def stop_bound_s() -> float:
     for row in await status_store.latest_rows(strict=True):
         if row.get("worker") in names:
             deadlines.append(float(row.get("deadline_s") or 0.0))
-    return max(deadlines, default=0.0)
+    tail = content_writer.last_log_bound_s() if settings.content_writer_port else 0.0
+    return max(deadlines, default=0.0) + tail
 
 
 class _Pass:
@@ -284,7 +288,6 @@ async def _erase_one(record: Deletion) -> bool:
         record.final_sums = await store.meter_totals(org)
     await drop_instance_transfers(org, org)
     await delete_check_cursors_by_org(org)
-    await org_scope.delete_batch_logs(org)
     await org_scope.delete_objects(org)
     names = await store.org_namespaces(org)
     if names:
@@ -463,8 +466,6 @@ async def _count(work: _Pass) -> None:
         return
     for record in batch:
         found = left[record.org]
-        if logs := await org_scope.count_batch_logs(record.org):
-            found["loom.content_batch_logs"] = logs
         if not org_admins.local():
             found.update(await org_scope.pg_counts(record.org))
         if copy is not None:

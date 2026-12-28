@@ -7,7 +7,8 @@ bucket's lease, and an operation asks a holder to hand its lease over. Postgres 
 Every request carries the listener's own secret (`content_writer_secret`). A forward's
 (org, namespace) are the sending process's caller's, from its token. It goes only to the
 address the lease's row names, a pod of this deployment that no outbound host allowlist
-lists (`own_address_client`).
+lists (`own_address_client`), and never through a proxy the environment names, which would
+read the secret and the rows.
 """
 
 from __future__ import annotations
@@ -169,7 +170,7 @@ async def _post(address: str, path: str, body: dict[str, Any]) -> dict[str, Any]
     not answer, or failed, OutcomeUnknown."""
     try:
         async with own_address_client(
-            f"http://{address}", timeout=_timeout(_timeout_s())
+            f"http://{address}", timeout=_timeout(_timeout_s()), trust_env=False
         ) as client:
             answer = await client.post(path, json=body, headers=headers())
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol):
@@ -224,7 +225,7 @@ async def ask_hand_over(address: str, lease: RowLease, own_address: str) -> int 
     }
     try:
         async with own_address_client(
-            f"http://{address}", timeout=_timeout(float(lease.ttl_s))
+            f"http://{address}", timeout=_timeout(float(lease.ttl_s)), trust_env=False
         ) as client:
             answer = await client.post(HAND_OVER_PATH, json=body, headers=headers())
         token = answer.json().get("token") if answer.status_code == 200 else None

@@ -365,10 +365,11 @@ _IMPORTS = re.compile(
 )
 
 
-def test_no_server_module_but_their_own_imports_the_segment_reads() -> None:
+def test_only_the_content_writer_imports_the_segments_and_nothing_their_reads() -> None:
     """ClickHouse-only and Loom Lite send no new statement: no server module imports the
-    segment reads but the one that defines them. The content writer and its batch, which
-    split and seal segments and read none, run under the Postgres authority alone."""
+    segment reads (`shard_segments`) but the one that defines them. The content writer,
+    which runs under the Postgres authority alone, seals a write's segments and joins their
+    text for its index and embeddings; its batch takes only the `Segment` type."""
     importers = {
         str(p.relative_to(ROOT))
         for p in (ROOT / "server").rglob("*.py")

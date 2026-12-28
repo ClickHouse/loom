@@ -71,7 +71,7 @@ DELETE_SITES: dict[str, str] = {
     "server.core.jobs:withdraw": "store.settled",
     "server.erasure.store.hold_waits:delete_done": "store.settled",
     "server.erasure.store.org_scope:_batch_sql": "org.delete",
-    "server.erasure.store.org_scope:delete_batch_logs": "org.delete",
+    "server.erasure.store.org_scope:_delete_batch_logs": "org.delete",
     "server.erasure.store.outside_rows:delete_namespace": "erasure.request",
     "server.erasure.store.outside_rows:delete_user": "erasure.request",
     "server.erasure.store.speaker_code_rows:strip_text_rows": "erasure.request",

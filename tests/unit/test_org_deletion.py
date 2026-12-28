@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from server.auth import local_orgs, tenancy
-from server.core import authority_copy, instances, org_registry, pg
+from server.core import authority_copy, instances, org_registry, pg, rmt_carry
 from server.core.errors import (
     BackendUnavailableError,
     OrgDeleteGraceError,
@@ -32,7 +32,7 @@ from server.core.errors import (
 )
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app import org_delete
-from server.erasure.store import mutations, org_deletions, org_scope
+from server.erasure.store import org_deletions, org_scope
 from server.erasure.store.mutations import MutationFailed, MutationStillRunning
 from server.erasure.store.org_deletions import Deletion
 from server.identity.api.models_org import OrgDeleteInput
@@ -620,8 +620,6 @@ def job(local: _Reads, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Store
     monkeypatch.setattr(authority_copy, "marker", _no_copy)  # no `loom authority migrate` copy
     monkeypatch.setattr(org_scope, "object_residue", _no_objects)
     monkeypatch.setattr(org_scope, "delete_objects", _none)
-    monkeypatch.setattr(org_scope, "delete_batch_logs", _none)
-    monkeypatch.setattr(org_scope, "count_batch_logs", _none)
     monkeypatch.setattr(org_delete, "drop_instance_transfers", _none)
     monkeypatch.setattr(org_delete, "delete_check_cursors_by_org", _none)
     monkeypatch.setattr(org_delete.backends, "all_backends", lambda: [])
@@ -1525,65 +1523,126 @@ async def test_on_a_cell_an_org_that_finishes_its_batches_keeps_a_share_for_its_
     assert steps == [("acme", "count", 0), ("beta", "pg", 0)]
 
 
-async def test_an_orgs_batch_logs_are_deleted_by_its_directory_id(
+# The module's own functions, which the `job` fixture replaces.
+_COUNT_ORGS = org_scope.count_orgs
+_DELETE_RUNNING = org_scope.delete_running
+_DELETE_ORGS = org_scope.delete_orgs
+
+
+class _BatchLogs:
+    """`loom.content_batch_logs` by org id, on the cell's ClickHouse, whose deletes run
+    until `finish`."""
+
+    def __init__(self, engine: str = "SharedMergeTree") -> None:
+        self.engine = engine
+        self.held = {7: 3, 8: 2}
+        self.running: list[int] = []
+        self.sent: list[str] = []
+        self.waits: list[float | None] = []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any]:
+        if "system.mutations" in sql:
+            return {"n": len(self.running), "reason": ""}
+        assert "FROM system.tables" in sql
+        return {"engine": self.engine}
+
+    async def query_all(
+        self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        self.sent.append(f"count {settings}")
+        ids = params["org_ids"]
+        return [{"org_id": i, "n": self.held[i]} for i in ids if i in self.held]
+
+    async def execute(self, sql: str, **_: Any) -> None:
+        self.sent.append(sql)
+
+    async def delete(
+        self, table: str, *, where: str, params: dict[str, Any], ch: Any, wait_s: float | None
+    ) -> None:
+        assert org_scope._MARK in where  # what `delete_running` and an operator find it by
+        self.sent.append(f"delete {table} {params['org_ids']}")
+        self.waits.append(wait_s)
+        self.running = list(params["org_ids"])
+        raise MutationStillRunning(table)
+
+    def finish(self) -> None:
+        for i in self.running:
+            self.held.pop(i)
+        self.running = []
+
+
+def _content_ids(monkeypatch: pytest.MonkeyPatch, logs: _BatchLogs) -> None:
+    async def _ids(sql: str, orgs: list[str]) -> list[dict[str, Any]]:
+        assert "FROM loom.content_orgs WHERE org = ANY($1::text[])" in sql
+        ids = {"acme": 7, "beta": 8}
+        return [{"org": o, "org_id": ids[o]} for o in orgs if o in ids]
+
+    monkeypatch.setattr(pg, "fetch", _ids)
+    monkeypatch.setattr(org_scope, "_default_client", lambda: logs)
+    monkeypatch.setattr(org_scope, "run_lightweight_delete", logs.delete)
+
+
+@pytest.mark.parametrize("engine", ["SharedMergeTree", "ReplicatedMergeTree"])
+async def test_batch_logs_are_counted_by_directory_id_once_every_acknowledged_row_shows(
+    monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    """Fails when a count reads another org's rows, or a replica that has not fetched an
+    acknowledged row."""
+    logs = _BatchLogs(engine)
+    _content_ids(monkeypatch, logs)
+    assert await org_scope.count_orgs(org_scope.BATCH_LOGS, ["unplaced"]) == {}
+    assert logs.sent == []
+    assert await org_scope.count_orgs(org_scope.BATCH_LOGS, ["acme", "unplaced"]) == {"acme": 3}
+    if engine == "ReplicatedMergeTree":
+        sync = "SYSTEM SYNC REPLICA loom.content_batch_logs LIGHTWEIGHT"
+        assert logs.sent == [sync, "count None"]
+    else:
+        assert logs.sent == ["count {'select_sequential_consistency': 1}"]
+
+
+async def test_the_job_reaches_the_batch_logs_under_the_postgres_authority_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The content writers' batch logs hold document rows and no org name. Fails when the
-    deletion leaves them to their TTL, or reads another org's id."""
-    held = {7: 3, 8: 2}
-    sent: list[str] = []
-
     class _Ch:
-        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, int]:
-            assert "FROM loom.content_batch_logs WHERE org_id = {org_id:UInt64}" in sql
-            return {"n": held.get(params["org_id"], 0)}
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            return []
 
-    async def _delete(table: str, *, where: str, params: dict[str, Any], ch: Any) -> None:
-        sent.append(f"{table} {where}")
-        held.pop(params["org_id"])
-
-    async def _id(sql: str, org: str) -> int | None:
-        assert "FROM loom.content_orgs WHERE org = $1" in sql
-        return {"acme": 7, "beta": 8}.get(org)
-
-    monkeypatch.setattr(mutations, "run_lightweight_delete", _delete)
-    monkeypatch.setattr(pg, "fetchval", _id)
     ch: Any = _Ch()
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    assert await org_scope.delete_batch_logs("acme", ch=ch) == 0 and not sent
+    assert org_scope.BATCH_LOGS not in await org_scope.org_tables(ch=ch)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    assert await org_scope.delete_batch_logs("unplaced", ch=ch) == 0 and not sent
-    assert await org_scope.count_batch_logs("acme", ch=ch) == 3
-    assert await org_scope.delete_batch_logs("acme", ch=ch) == 3
-    assert sent == ["loom.content_batch_logs org_id = {org_id:UInt64}"]
-    assert await org_scope.count_batch_logs("acme", ch=ch) == 0
-    assert held == {8: 2}
+    assert org_scope.BATCH_LOGS in await org_scope.org_tables(ch=ch)
 
 
-async def test_a_deletion_with_batch_logs_left_runs_another_round(
+async def test_a_batch_log_delete_that_outlasts_its_pass_is_waited_for_and_sent_once(
     job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A batch log written after the erase step is counted, and the next round deletes it."""
+    """Fails when the delete waits past the pass, a later pass sends it again while it runs,
+    a round is counted for it, or another org's rows go."""
     store, _chs = job
+    logs = _BatchLogs()
+    _content_ids(monkeypatch, logs)
+
+    async def _only() -> dict[str, str]:
+        return {org_scope.BATCH_LOGS: "MergeTree"}
+
+    async def _count(table: str, orgs: list[str]) -> dict[str, int]:
+        return await _COUNT_ORGS(table, orgs) if table == org_scope.BATCH_LOGS else {}
+
+    monkeypatch.setattr(org_scope, "org_tables", _only)
+    monkeypatch.setattr(org_scope, "delete_running", _DELETE_RUNNING)
+    monkeypatch.setattr(org_scope, "delete_orgs", _DELETE_ORGS)
+    monkeypatch.setattr(org_scope, "count_orgs", _count)
     store.states = {"acme": "deleting"}
-    left = [2]
-    deletes: list[str] = []
-
-    async def _delete(org: str) -> int:
-        deletes.append(org)
-        if len(deletes) > 1:
-            left[0] = 0
-        return 0
-
-    async def _count(_org: str) -> int:
-        return left[0]
-
-    monkeypatch.setattr(org_scope, "delete_batch_logs", _delete)
-    monkeypatch.setattr(org_scope, "count_batch_logs", _count)
     await _passes(store, 0, 4200, 4300)
-    assert (store.records["acme"].step, store.records["acme"].rounds) == ("erase", 1)
+    assert (store.records["acme"].step, store.records["acme"].rounds) == ("delete", 0)
+    deletes = [s for s in logs.sent if s.startswith("delete")]
+    assert deletes == ["delete loom.content_batch_logs [7]"]
+    (wait,) = logs.waits
+    assert wait is not None and 0 < wait <= 600  # the pass's budget
+    logs.finish()
     await _passes(store, 4400, 4500)
-    assert deletes == ["acme", "acme"] and store.records["acme"].step == "done"
+    assert store.records["acme"].step == "done" and logs.held == {8: 2}
 
 
 async def test_one_orgs_failed_erase_stops_no_other_org(
@@ -1702,6 +1761,12 @@ async def test_the_stop_bound_is_the_largest_deadline_of_the_enabled_workers(
 
     monkeypatch.setattr(status_store, "latest_rows", _rows)
     assert await org_delete.stop_bound_s() == 1800.0
+    # A content writer appends its closing record at its idle release, after the last write.
+    monkeypatch.setattr(settings, "content_writer_idle_release_seconds", 7200)
+    assert await org_delete.stop_bound_s() == 1800.0  # no writer listener, no writer
+    monkeypatch.setattr(settings, "content_writer_port", 7800)
+    bound = await org_delete.stop_bound_s()
+    assert bound > 1800 + 7200 + settings.content_writer_batch_seconds + rmt_carry.send_bound_s()
 
 
 def test_the_job_runs_hourly_and_never_more_often_than_every_ten_minutes() -> None:

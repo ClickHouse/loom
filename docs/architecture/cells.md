@@ -2314,7 +2314,10 @@ the org active again, and its name is never given to another org.
   `stop_from + S + D`: `stop_from` is the store's clock after the read that found the
   org, S is `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, past which every process refuses the
   org, and D is the largest pass deadline of the enabled workers and of their last passes,
-  which ends any pass that took an item of the org before. A larger D read when the wait
+  which ends any pass that took an item of the org before. Where content writers run
+  (`LOOM_CONTENT_WRITER_PORT`), D adds how long after such a pass's last write a writer may
+  still append to its batch log: its batch's delay, `LOOM_CONTENT_WRITER_IDLE_RELEASE_SECONDS`
+  and its release (`content_writer.last_log_bound_s`). A larger D read when the wait
   ends extends it (`tests/unit/test_org_stop_model.py`). When the wait ends, the worker
   writes the deletion's restrictive record to the governance outbox before the org's first
   erase step, so a restore to a point after it erases the org again ([governance
@@ -2331,12 +2334,12 @@ the org active again, and its name is never given to another org.
   the record. A removed delivery's publisher is waited out, and the audit rows it still owed
   move to the outbox, which the worker publishes for the org, since every other pass refuses
   it; a row parked after its attempts is left for the count to find. Then the steps no `org`
-  column reaches (instance transfers, the link target check worker's cursors, the content
-  writers' [batch logs](content-writers.md#the-batch-log), the document bucket, the external
-  backends), the org's usage meter totals, kept in the record, and one
+  column reaches (instance transfers, the link target check worker's cursors, the document
+  bucket, the external backends), the org's usage meter totals, kept in the record, and one
   delete a ClickHouse table naming every org due, up to 1,000, never while the table's last
-  one runs. While a `loom authority migrate` pre-copy exists, each org is then deleted from
-  its Postgres too, refusals included
+  one runs; the content writers' [batch logs](content-writers.md#the-batch-log), with no
+  `org` column, take theirs by the orgs' ids in the content directory. While a
+  `loom authority migrate` pre-copy exists, each org is then deleted from its Postgres too, refusals included
   ([authority migration](authority-migration.md)), in transactions of at most
   `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share of
   the pass's time, never less than one Postgres statement's bound

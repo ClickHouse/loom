@@ -1615,7 +1615,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # takes its rows back); no saga step runs it yet (see `CONTENT_DROP`), so a dropped
     # namespace's batch logs leave with their 8-day TTL
     # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the batch
-    # logs by `org_id` (`org_scope.delete_batch_logs`) and the term statistics by `org`
+    # logs by `org_id` (`org_scope.BATCH_LOGS`) and the term statistics by `org`
     # (docs/architecture/content-shards.md#term-statistics).
     CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
