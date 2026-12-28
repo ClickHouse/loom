@@ -97,11 +97,11 @@ describe("toastDryRunFailed", () => {
     expect(vi.mocked(toastErrorLine).mock.calls).toEqual([[said, lost]]);
   });
 
-  // Fails if the failed dry run of an Undo, whose toast left as it ran, offers no Retry, or
-  // a Retry that runs other than the caller's retry.
-  it("offers Retry, which runs the caller's retry", () => {
-    const retry = vi.fn();
+  // Fails if the failed dry run of an Undo, whose toast left as it ran, drops the caller's
+  // Retry or the `onLeave` that gives the focus back, or changes them.
+  it("offers the caller's Retry as it was given", () => {
+    const retry = { action: { label: "Retry", run: vi.fn(), focus: true }, onLeave: vi.fn() };
     toastDryRunFailed("Could not check where blocks reaches. Nothing was saved.", lost, retry);
-    expect(vi.mocked(toastErrorLine).mock.calls).toEqual([[said, lost, { action: { label: "Retry", run: retry } }]]);
+    expect(vi.mocked(toastErrorLine).mock.calls).toEqual([[said, lost, retry]]);
   });
 });

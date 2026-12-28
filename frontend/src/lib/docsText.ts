@@ -716,6 +716,9 @@ export const DOCS_TEXT = {
   "ui.structure.undo": "Undo",
   // An Undo pressed while another write of its row runs: a row takes one write at a time.
   "ui.structure.undo_busy": "Another change to {name} is being saved; nothing was undone.",
+  // The action of an Undo's failure that saved nothing and may pass when sent again: the
+  // same Undo, since the Undo's own toast left as it ran.
+  "ui.structure.undo_retry": "Retry",
   "ui.structure.change_failed": "Couldn't change {name}",
   // A row action or a save the term already stood as: nothing was written (`written: false`).
   "ui.structure.unchanged": "{name} is already stored this way; nothing changed.",
@@ -1220,10 +1223,8 @@ export const DOCS_TEXT = {
   // confirm opens once the reach is in.
   "ui.structure.reach_checking": "Checking reach…",
   // That dry run failed short of a refusal: only it was sent. The failure's words follow,
-  // worded as a read; the control that asked is the retry, or for an Undo `reach_retry`.
+  // worded as a read; the control that asked is the retry, or for an Undo `undo_retry`.
   "ui.structure.reach_failed_named": "Could not check where {name} reaches. Nothing was saved.",
-  // That toast's action for an Undo, whose own toast left as it ran: the same Undo again.
-  "ui.structure.reach_retry": "Retry",
   // The status line after a switch of scope: the vocabulary listed now, and its terms.
   "ui.structure.scope_listed": "{scope}: {n} terms",
   "ui.structure.scope_listed_one": "{scope}: 1 term",

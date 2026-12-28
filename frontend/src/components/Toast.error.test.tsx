@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/errors";
 import { axeViolations } from "../test/axe";
-import { ToastViewport, errorToastMs, toastError, toastErrorLine } from "./Toast";
+import { ToastViewport, errorToastMs, toast, toastError, toastErrorLine } from "./Toast";
 import { committedAnyway } from "../lib/errorWords";
 
 afterEach(() => {
@@ -103,6 +103,33 @@ describe("toastError", () => {
     await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(retry).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails if toastError drops a caller's action or `onLeave`, if an action raised with
+  // `focus` (an Undo's Retry, the one control that can send it again) leaves the focus where
+  // it was, or if one raised without it takes the focus.
+  it("gives the focus to an action raised with it, and runs the caller's onLeave", async () => {
+    render(
+      <>
+        <button type="button">Actions for blocks</button>
+        <ToastViewport />
+      </>,
+    );
+    const row = screen.getByRole("button", { name: "Actions for blocks" });
+    row.focus();
+    act(() => void toast("Retired blocks.", "ok", { action: { label: "Undo", run: () => {} } }));
+    expect(row).toHaveFocus();
+    const rollout = new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } });
+    const onLeave = vi.fn(() => row.focus());
+    const action = { label: "Retry", run: () => {}, focus: true };
+    act(() => toastError("Couldn't change blocks", rollout, { action, onLeave }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(retry).toHaveFocus();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't change blocks: Loom is finishing an upgrade on its servers");
+    await userEvent.click(within(alert).getByRole("button", { name: "Dismiss notification" }));
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(row).toHaveFocus();
   });
 
   it("words a failed read as a read: no may-have-committed warning", async () => {

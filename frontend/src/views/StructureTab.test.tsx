@@ -1102,15 +1102,17 @@ describe("StructureTab team vocabulary", () => {
     const call = vi.mocked(toast).mock.calls.find((c) => c[0] === text);
     return must(call?.[2]?.action, `the action of the toast "${text}"`);
   };
-  /** A press of a toast's `action` as the toast viewport makes it: its button holds the
-   *  focus while the action starts, and the toast leaves after. */
-  const pressInToast = (action: ToastAction) => {
+  /** `run` as a toast's button runs it in the toast viewport: the button holds the focus
+   *  while `run` starts, and the toast leaves after. */
+  const inToast = (run: () => void) => {
     const viewport = document.body.appendChild(document.createElement("div"));
     viewport.setAttribute("data-toast-viewport", "");
     viewport.appendChild(document.createElement("button")).focus();
-    action.run();
+    run();
     viewport.remove();
   };
+  /** A press of a toast's `action`. */
+  const pressInToast = (action: ToastAction) => inToast(action.run);
   /** A press of the Undo of the toast `text`. */
   const pressUndo = (text: string) => pressInToast(toastAction(text));
 
@@ -1539,7 +1541,12 @@ describe("StructureTab team vocabulary", () => {
       moved,
       () => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^ann@acme.com changed Customer/), "info"),
     ],
-    ["by a server error", broken, () => expect(toastError).toHaveBeenCalledWith("Couldn't change Customer", broken)],
+    // A write that failed this way may have saved: no Retry.
+    [
+      "by a server error",
+      broken,
+      () => expect(toastError).toHaveBeenCalledWith("Couldn't change Customer", broken, undefined),
+    ],
   ])("gives the focus of an Undo refused %s to the row drawn where the retired row was", async (_, refused, said) => {
     const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
     const order = term("entity_type", "Order");
@@ -2416,7 +2423,8 @@ describe("StructureTab team vocabulary", () => {
       render(<StructureTab />);
       const menu = await menuOf("caused_by");
       await userEvent.click(within(menu).getByRole("menuitem", { name: "Use for memory facts" }));
-      await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't change caused_by", rollout));
+      // Use itself stays in the row's menu: no Retry.
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't change caused_by", rollout, undefined));
       expect(toastErrorLine).not.toHaveBeenCalled();
       expect(confirmAction).not.toHaveBeenCalled();
       expect(api.setInherited).toHaveBeenCalledTimes(1);
@@ -2489,6 +2497,37 @@ describe("StructureTab team vocabulary", () => {
       );
       expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([pending, "follow"]);
       expect(api.registerOntologyTerm).not.toHaveBeenCalled();
+    });
+
+    // Fails if a namespace's Undo of Follow the seed refused until every server runs the
+    // release offers no Retry, though nothing was saved and no other control registers the
+    // dropped copy's fields again.
+    it("offers Retry when an Undo of Follow the seed meets an unfinished upgrade", async () => {
+      const before = causedBy({ copy_of: "seed", inverse: "led_to", sha256: "e".repeat(64) });
+      const after = causedBy({ sha256: "f".repeat(64) });
+      const rollout = new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } });
+      listed(before);
+      vi.mocked(api.setInherited).mockResolvedValueOnce(answered(after, before));
+      vi.mocked(api.registerOntologyTerm)
+        .mockRejectedValueOnce(rollout)
+        .mockResolvedValueOnce({ registered: true, written: true, sha256: "a".repeat(64), entry: before });
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Follow the seed" }));
+      const said = "caused_by follows the seed again in team.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
+      toastAction(said).run();
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith("Couldn't change caused_by", rollout, expect.anything()),
+      );
+      const retry = must(vi.mocked(toastError).mock.lastCall?.[2]?.action, "the Retry");
+      expect(retry).toMatchObject({ label: "Retry", focus: true });
+      retry.run();
+      await waitFor(() => expect(toast).toHaveBeenCalledWith("caused_by keeps its copy in team again.", "ok"));
+      expect(vi.mocked(api.registerOntologyTerm).mock.calls.map((c) => [c[1].sha256, c[2]])).toEqual([
+        [after.sha256, { ...api.RELATION_DEFAULTS, inverse: "led_to" }],
+        [after.sha256, { ...api.RELATION_DEFAULTS, inverse: "led_to" }],
+      ]);
     });
 
     it("says who changed a seed term after the list was read, and reads the list again", async () => {
@@ -2627,6 +2666,7 @@ describe("StructureTab team vocabulary", () => {
         expect(toast).toHaveBeenCalledWith(
           "This server does not support hiding, showing or following inherited terms yet; try again after its upgrade.",
           "info",
+          undefined,
         ),
       );
     });
@@ -3092,7 +3132,8 @@ describe("StructureTab team vocabulary", () => {
         const retry = await retryOf(
           "Could not check where caused_by reaches. Nothing was saved. Lost connection to Loom.",
         );
-        expect(retry.label).toBe("Retry");
+        // Retry takes the focus from the row, where the Undo left it, as the toast shows.
+        expect(retry).toMatchObject({ label: "Retry", focus: true });
         expect(await rowOf("caused_by")).toContainElement(document.activeElement as HTMLElement);
         expect(asked()).toHaveLength(1);
         pressInToast(retry);
@@ -3143,6 +3184,93 @@ describe("StructureTab team vocabulary", () => {
           ["f".repeat(64), { status: "accepted" }, false],
         ]);
       });
+
+      // Fails if the toast of a failed Undo's Retry, once dismissed, drops the focus to the
+      // page rather than giving it back to the Undo's row.
+      it("gives the focus back to the row when the toast of an Undo's Retry is dismissed", async () => {
+        listed(customer());
+        vi.mocked(api.registerOntologyTerm)
+          .mockResolvedValueOnce({ registered: true, written: false, reach, sha256: "e".repeat(64) })
+          .mockResolvedValueOnce({ registered: true, written: true, sha256: "f".repeat(64) })
+          .mockRejectedValueOnce(lost);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await rowOf("customer")).getByRole("button", { name: "Retire customer" }));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired customer.", "ok", expect.anything()));
+        pressUndo("Retired customer.");
+        const text = "Could not check where customer reaches. Nothing was saved. Lost connection to Loom.";
+        await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith(text, lost, expect.anything()));
+        const opts = vi.mocked(toastErrorLine).mock.calls.find((c) => c[0] === text)?.[2];
+        inToast(must(opts?.onLeave, "the onLeave of the Retry's toast"));
+        expect(await rowOf("customer")).toContainElement(document.activeElement as HTMLElement);
+      });
+
+      // Fails if the Retry of a failed Undo takes the focus from a control the person moved
+      // to while the Undo's dry run ran, rather than only from the Undo's row.
+      it("leaves the focus where the person moved it while the dry run of an Undo ran", async () => {
+        listed(customer());
+        let fail: (err: unknown) => void = () => {};
+        vi.mocked(api.registerOntologyTerm)
+          .mockResolvedValueOnce({ registered: true, written: false, reach, sha256: "e".repeat(64) })
+          .mockResolvedValueOnce({ registered: true, written: true, sha256: "f".repeat(64) })
+          .mockImplementationOnce(() => new Promise<never>((_, reject) => (fail = reject)));
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await rowOf("customer")).getByRole("button", { name: "Retire customer" }));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired customer.", "ok", expect.anything()));
+        pressUndo("Retired customer.");
+        expect(await rowOf("customer")).toContainElement(document.activeElement as HTMLElement);
+        const find = screen.getByLabelText("Find a term");
+        find.focus();
+        fail(lost);
+        const retry = await retryOf(
+          "Could not check where customer reaches. Nothing was saved. Lost connection to Loom.",
+        );
+        expect(retry.focus).toBe(false);
+        expect(find).toHaveFocus();
+      });
+
+      const unsupported =
+        "This server does not support hiding, showing or following inherited terms yet; try again after its upgrade.";
+      // Fails if an Undo of Follow the seed refused until every server runs the release, or
+      // by a server without the op, offers no Retry: nothing was saved, and no other control
+      // registers the dropped copy's fields again.
+      it.each([
+        [
+          "until every server runs the release",
+          new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } }),
+          () => vi.mocked(toastError).mock.calls.find((c) => c[0] === "Couldn't change caused_by")?.[2]?.action,
+        ],
+        [
+          "by a server without the op",
+          new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no" }),
+          () => vi.mocked(toast).mock.calls.find((c) => c[0] === unsupported)?.[2]?.action,
+        ],
+      ])(
+        "offers Retry when an Undo of Follow the seed is refused %s, and restores the copy",
+        async (_, refused, offered) => {
+          const before = causedBy({ copy_of: "seed", inverse: "led_to", sha256: "e".repeat(64) });
+          const after = causedBy({ sha256: "f".repeat(64) });
+          listed(before);
+          vi.mocked(api.setInherited)
+            .mockResolvedValueOnce({ ...answered(after, before, false), reach })
+            .mockResolvedValueOnce(answered(after, before));
+          vi.mocked(api.registerOntologyTerm)
+            .mockRejectedValueOnce(refused)
+            .mockResolvedValueOnce({ registered: true, written: false, reach, sha256: after.sha256 })
+            .mockResolvedValueOnce({ registered: true, written: true, sha256: "a".repeat(64), entry: before });
+          signInOrgAdmin();
+          render(<StructureTab />);
+          await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Follow the seed" }));
+          const said = "caused_by follows the seed again in org acme.";
+          await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
+          pressUndo(said);
+          await waitFor(() => expect(offered()).toMatchObject({ label: "Retry", focus: true }));
+          pressInToast(must(offered(), "the Retry"));
+          await waitFor(() => expect(toast).toHaveBeenCalledWith("caused_by keeps its copy in org acme again.", "ok"));
+          expect(dryRuns(api.registerOntologyTerm)).toEqual([true, true, false]);
+        },
+      );
 
       // Fails if Accept all on the org's pending starter terms drops the focus while the
       // export and plan of its reach run (Click UI's `loading` disables the button), or says
@@ -4214,6 +4342,7 @@ describe("StructureTab team vocabulary", () => {
         expect(toast).toHaveBeenCalledWith(
           "This server does not support hiding, showing or following inherited terms yet; try again after its upgrade.",
           "info",
+          undefined,
         ),
       );
       expect(toastError).not.toHaveBeenCalled();
@@ -4227,7 +4356,7 @@ describe("StructureTab team vocabulary", () => {
       render(<StructureTab />);
       await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
       await userEvent.click(await screen.findByRole("menuitem", { name: "Drop this namespace's copy" }));
-      await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't change supersedes", refused));
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't change supersedes", refused, undefined));
       expect(toast).not.toHaveBeenCalled();
     });
   });

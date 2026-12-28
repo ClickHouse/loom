@@ -61,7 +61,7 @@ import { parseChTime } from "../lib/chTime";
 import { useAbortableEffect } from "../lib/hooks";
 import { ApiError } from "../lib/errors";
 import { isOpAbsent } from "../lib/opAbsent";
-import { humanizeError } from "../lib/errorWords";
+import { humanizeError, isRolloutIncomplete } from "../lib/errorWords";
 import { callReason } from "../lib/callReason";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { confirmAction } from "../components/ConfirmDialog";
@@ -89,6 +89,7 @@ import {
   confirmPlanReach,
   type DryRun,
   ReachUnread,
+  type Retry,
   reachConfirmed,
   toastDryRunFailed,
 } from "./structure/ReachConfirm";
@@ -1161,13 +1162,34 @@ function Vocabulary({
   // drawn when its action ran (`index`). The name is the open button, or a decision
   // relation's name, which has none; both carry `data-key`. The focus is given back as a
   // closing menu gives it: no tooltip covers the row's inline action. A focus on a toast
-  // is lost too: the toast's Undo button holds it while the Undo starts, and leaves.
-  const focusUndone = (key: string, index: number) => {
-    if (!focusLost() && !document.activeElement?.closest("[data-toast-viewport]")) return;
+  // is lost too (`focusFree`): the toast's Undo button holds it while the Undo starts, and
+  // leaves.
+  const focusFree = () => focusLost() || !!document.activeElement?.closest("[data-toast-viewport]");
+  const undoTarget = (key: string, index: number) => {
     const name = list.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
     const menu = name?.closest(".list-row")?.querySelector<HTMLElement>('[aria-haspopup="menu"]');
-    const target = menu ?? name ?? placeAt(index);
+    return menu ?? name ?? placeAt(index);
+  };
+  const focusUndone = (key: string, index: number) => {
+    if (!focusFree()) return;
+    const target = undoTarget(key, index);
     if (target) giveFocusBack(target);
+  };
+  // The Retry of an Undo of the row of `key` that saved nothing for a reason that may pass:
+  // a dry run that failed short of a refusal, a release not yet on every server, or a server
+  // without the op, as during an upgrade. The Undo's own toast left as it ran, and for the
+  // Undo of Follow the seed no other control registers the dropped copy again. A refusal
+  // would meet the Undo again, and any other failure of its write may have saved it: no
+  // Retry. Retry takes the focus where the Undo left it (its row, or nowhere), never from a
+  // control the person moved to while the Undo ran, and its toast, dismissed, gives the
+  // focus back to the row.
+  const undoRetry = (err: unknown, key: string, index: number, undo: () => Promise<void>): Retry | undefined => {
+    if (!(err instanceof ReachUnread || isRolloutIncomplete(err) || isOpAbsent(err))) return undefined;
+    const focus = focusFree() || document.activeElement === undoTarget(key, index);
+    return {
+      action: { label: docsText("ui.structure.undo_retry"), run: () => void undo(), focus },
+      onLeave: () => focusUndone(key, index),
+    };
   };
   // Whether an Undo of the row of `key`, drawn at `index` when its action ran, goes ahead,
   // the row then busy until the Undo is written. A row takes one write at a time: an Undo
@@ -1292,8 +1314,9 @@ function Vocabulary({
       // it, and the list is read again, so a retry sends the term's new digest. A list read
       // before a subtype was added opens the subtypes dialog from the refusal, and a restore
       // past the namespace's live terms names the limit. An org dry run that failed short of
-      // a refusal saved nothing, and says so, with `retry` for an Undo, whose toast left.
-      const failed = (err: unknown, retry?: () => void) => {
+      // a refusal saved nothing, and says so. `retry` is an Undo's (`undoRetry`), given only
+      // with a failure that saved nothing and may pass.
+      const failed = (err: unknown, retry?: Retry) => {
         if (err instanceof ReachUnread) return toastDryRunFailed(err.message, err.cause, retry);
         if (
           err instanceof ApiError &&
@@ -1306,7 +1329,7 @@ function Vocabulary({
         const full = entriesMax(err, where);
         if (full) return toast(full, "info");
         const moved = termMoved(err);
-        if (!moved) return toastError(docsText("ui.structure.change_failed", { name }), err);
+        if (!moved) return toastError(docsText("ui.structure.change_failed", { name }), err, retry);
         toast(movedWords("ui.structure.moved_row", moved, name), "info");
         refresh();
       };
@@ -1345,7 +1368,7 @@ function Vocabulary({
               undoneRow.current = { key, index: at };
               refresh();
             } catch (err) {
-              failed(err, () => void undo());
+              failed(err, undoRetry(err, key, at, undo));
               focusUndone(key, at);
             } finally {
               busy.current.delete(key);
@@ -1371,9 +1394,10 @@ function Vocabulary({
   // list was read says who changed it and reads the list again, so a retry sends the new
   // digest; a server without the op says it does not support the change yet, a show past
   // the namespace's live terms names the limit, and an org dry run that failed short of a
-  // refusal says nothing was saved, with `retry` for an Undo, whose toast left as it ran.
+  // refusal says nothing was saved. `retry` is an Undo's (`undoRetry`), given only with a
+  // failure that saved nothing and may pass.
   const inheritedFailed = useCallback(
-    (name: string, sent: InheritedAction | "copy", retry?: () => void) => (err: unknown) => {
+    (name: string, sent: InheritedAction | "copy", retry?: Retry) => (err: unknown) => {
       if (err instanceof ReachUnread) return toastDryRunFailed(err.message, err.cause, retry);
       const moved = termMoved(err);
       if (moved) {
@@ -1388,10 +1412,11 @@ function Vocabulary({
               : "ui.structure.inherited_unsupported",
           ),
           "info",
+          retry,
         );
       const full = entriesMax(err, where);
       if (full) return toast(full, "info");
-      toastError(docsText("ui.structure.change_failed", { name }), err);
+      toastError(docsText("ui.structure.change_failed", { name }), err, retry);
     },
     [where, refresh],
   );
@@ -1607,7 +1632,7 @@ function Vocabulary({
       setBusyKeys(new Set(busy.current));
       const at = drawnAt(key);
       const words = { name: e.name, namespace: where, org: identity.org };
-      const failed = (sent: InheritedAction | "copy", retry?: () => void) => inheritedFailed(e.name, sent, retry);
+      const failed = (sent: InheritedAction | "copy", retry?: Retry) => inheritedFailed(e.name, sent, retry);
       // A pending copy shown again is pending, not applying; an org term follows the org;
       // while the org layer is in play, an inherited memory-facts use is the org's.
       const doneKey = (sent: InheritedAction | "copy", entry?: OntologyEntry) => {
@@ -1642,9 +1667,7 @@ function Vocabulary({
             if (!asked) return;
             done(back, (await send(false)).entry ?? undefined);
           } catch (err) {
-            // A failed dry run's toast offers this Undo again: its own toast left, and no row
-            // control registers the copy a follow dropped.
-            failed(back, () => void undo())(err);
+            failed(back, undoRetry(err, key, at, undo))(err);
             focusUndone(key, at);
           } finally {
             busy.current.delete(key);

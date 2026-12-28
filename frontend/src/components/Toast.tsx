@@ -24,7 +24,9 @@ import { isPublicationPending, PUBLICATION_PENDING, writeWarning, errorRequestId
  * either: it says something to read after its surface closed, and leaves the same ways.
  * `onLeave` runs once when a toast leaves by any way but its action: dismissed (its close
  * button or `dismissToast`), pushed off the stack, or replaced under its key. A write held
- * while its Undo is on screen is sent then.
+ * while its Undo is on screen is sent then. An action raised with `focus` (a Retry no control
+ * on the page can stand in for) takes the focus as its toast shows, and the caller's
+ * `onLeave` gives it back, so a dismissed toast does not drop it to the page.
  *
  * Announcement: the viewport is a persistent `aria-live="polite"` region,
  * so success and info toasts inserted into it are read; an error toast
@@ -68,6 +70,8 @@ export interface ToastItem {
 export interface ToastAction {
   label: string;
   run: () => void;
+  /** The button takes the focus as the toast shows. */
+  focus?: boolean;
 }
 
 export interface ToastOpts {
@@ -108,8 +112,12 @@ export function dismissToast(id: number): void {
 /** An error toast for a thrown value: `context: <the server's words>` (the context is the
  *  lead-in, so humanizeError's own is left out) with the request id underneath when the
  *  failure carried one. It stays up long enough to read: 8 s plus 50 ms a character, at
- *  most 20 s, and hovering or focusing it holds it. */
-export function toastError(context: string, err: unknown, opts: { read?: boolean } = {}): void {
+ *  most 20 s, and hovering or focusing it holds it, or with an `action` (a retry) until it runs. */
+export function toastError(
+  context: string,
+  err: unknown,
+  { read, ...opts }: { read?: boolean } & Pick<ToastOpts, "action" | "onLeave"> = {},
+): void {
   // A write that committed while only lists and search lag: not a failure, so no
   // "<context>:" in front of it. Said before the wording loads, so a chunk that cannot load
   // never turns it into "failed".
@@ -120,21 +128,23 @@ export function toastError(context: string, err: unknown, opts: { read?: boolean
   // The wording is a lazy chunk (the boot chunk's budget), loaded by the viewport soon
   // after paint; this import then resolves at once.
   import("../lib/errorWords")
-    .then(({ humanizeError }) =>
-      toastErrorLine(`${context}: ${humanizeError(err, { bare: true, read: opts.read })}`, err),
-    )
+    .then(({ humanizeError }) => toastErrorLine(`${context}: ${humanizeError(err, { bare: true, read })}`, err, opts))
     // The wording could not load (a deploy replaced the chunk, the network dropped): the
     // context alone still says what failed.
     .catch(() => {
-      const warning = opts.read ? "" : writeWarning(err);
-      toastWithId(warning ? `${context}: ${warning}` : `${context}.`, "error", err);
+      const warning = read ? "" : writeWarning(err);
+      toastWithId(warning ? `${context}: ${warning}` : `${context}.`, "error", err, opts);
     });
 }
 
 /** An error toast whose caller built its own sentence (how much of a batch went through):
  *  the request id underneath and the reading time, as toastError gives every error toast.
  *  An `action` (a retry) stays until it runs, as every action toast does. */
-export function toastErrorLine(msg: string, err: unknown, opts: Pick<ToastOpts, "key" | "action"> = {}): void {
+export function toastErrorLine(
+  msg: string,
+  err: unknown,
+  opts: Pick<ToastOpts, "key" | "action" | "onLeave"> = {},
+): void {
   toastWithId(msg, "error", err, opts);
 }
 
@@ -144,7 +154,7 @@ export function toastWithId(
   msg: string,
   kind: ToastKind,
   err: unknown,
-  opts: Pick<ToastOpts, "key" | "action"> = {},
+  opts: Pick<ToastOpts, "key" | "action" | "onLeave"> = {},
 ): void {
   const rid = errorRequestId(err);
   // An id the line already says (an internal error's) is not printed a second time.
@@ -292,6 +302,7 @@ function ToastCard({
             <Button
               type="secondary"
               htmlType="button"
+              autoFocus={action.focus}
               onClick={() => {
                 onAction(item.id);
                 action.run();
