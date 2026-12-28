@@ -546,7 +546,7 @@ function PresentToSources({
                       Present to {row.name} to stop keeping your own copy
                     </p>
                   )}
-                  {!joined && (
+                  {!joined && row.single_presenter_offered !== false && (
                     <div className="mt-2">
                       <Checkbox
                         label={`Store the items of ${row.name} that no other presenter lists`}

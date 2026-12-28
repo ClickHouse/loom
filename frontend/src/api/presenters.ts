@@ -22,8 +22,8 @@ export interface PresentableSource {
   notice_version: number;
   /** Your first listing since you presented, while you present; '' while you wait. */
   first_listing_state?: FirstListingState;
-  /** When your last complete listing started. Its items are stored under your presenter
-   *  set; an observed source's copies answer no read in this build. */
+  /** When your last complete listing started: you read the items it holds that the
+   *  source stores while that listing is within the bound. */
   readable_from?: string | null;
   /** Items your last complete listing holds that the source stores. */
   readable_count?: number;

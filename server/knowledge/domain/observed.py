@@ -116,12 +116,15 @@ class Listed(Protocol):
 
 def fresh(presenter: Listed, bound_s: int, now: datetime) -> bool:
     """Whether `presenter` admits: presenting, with a complete listing that started within
-    `bound_s` of `now` and not on a future clock. A listing that failed since leaves the
-    last complete one standing until it ages past the bound."""
+    `bound_s` of `now`, read as LISTING_BOUND_MAX_S at most, and not on a future clock. A
+    listing that failed since leaves the last complete one standing until it ages past
+    the bound."""
     return (
         presenter.state == PresenterState.PRESENTING
         and bool(presenter.complete_pass)
-        and document_access.fresh(presenter.last_complete_listing_at, now, bound_s)
+        and document_access.fresh(
+            presenter.last_complete_listing_at, now, min(bound_s, LISTING_BOUND_MAX_S)
+        )
     )
 
 

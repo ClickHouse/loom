@@ -858,6 +858,15 @@ describe("Present to", () => {
         singlePresenterOptIn: true,
       }),
     );
+    cleanup();
+    // A source that does not offer the opt-in shows none.
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({
+      presentable: [wiki({ single_presenter_offered: false })],
+      notice: NOTICE,
+    });
+    render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Present to team-wiki" });
+    expect(screen.queryByRole("checkbox", { name: /no other presenter lists/ })).toBeNull();
   });
 
   it("tells a person who keeps their own copies of the kind that presenting stops that", async () => {

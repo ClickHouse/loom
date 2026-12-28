@@ -499,6 +499,7 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
     )
     assert _shown(monkeypatch, capsys, _plain(access_rule=rule)) == [
         *defaults,
+        disclosure,
         "access_rule:",
         "  who_reads: Observed",
         "  reader_policy: presenters_listed",

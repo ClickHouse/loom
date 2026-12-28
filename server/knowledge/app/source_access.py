@@ -488,7 +488,7 @@ class ReadPlan:
         """Whether an observed copy admits the plan's reader: a person, never a bot on its
         own token, whom the presenter set its list names holds (`presented`), while their
         own presenter row on the copy's source is presenting with a complete listing that
-        ended within the bound at `at`, or at any time with `at` None. A list that names no
+        started within the bound at `at`, or at any time with `at` None. A list that names no
         set, on a source the plan does not bind as observed, admits nobody."""
         return (
             (item.namespace, item.source_id) in self.observed
@@ -500,9 +500,10 @@ class ReadPlan:
 
     def _presenter_fresh(self, source: str, at: datetime | None) -> bool:
         """Whether the reader's own presenter row on the observed source `source` admits
-        them at `at` (`observed.fresh`, within `knowledge_source_acl_stale_seconds`, the
-        bound the listing pass keeps), or with `at` None whenever it is presenting with a
-        complete listing however old: the row a stale count judges."""
+        them at `at` (`observed.fresh`, within `knowledge_source_acl_stale_seconds` read as
+        `observed.LISTING_BOUND_MAX_S` at most, the bound the listing pass keeps), or with
+        `at` None whenever it is presenting with a complete listing however old: the row a
+        stale count judges."""
         row = (self._presenting or {}).get(source)
         if row is None:
             return False

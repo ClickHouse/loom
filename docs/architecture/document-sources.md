@@ -5124,14 +5124,12 @@ lookup that fails fails the listing.
 A copy's access list names only its presenter set:
 `{"presenters": "<set id>", "unread": false}`, the set id being the first 32 hex
 characters of the SHA-256 of the sorted, distinct members as a JSON array
-(`observed.presenter_set_id`). The access check admits
-nobody by a presenter set in this build, so a copy is stored and kept current but
-answers no read; a set's readers are to be its members whose own presenter row is
-`presenting` with a complete listing started within the bound
+(`observed.presenter_set_id`). Its readers are the set's members whose own presenter
+row is `presenting` with a complete listing started within the bound
 (`knowledge_source_acl_stale_seconds`, `observed.fresh`), read as 604,800 s at most
 (`observed.LISTING_BOUND_MAX_S`), half the listing rows' TTL, so no listing a presenter
-is judged by expires. A list that names a set and
-anything else, and a set id that does not parse, read as unread. A pass writes the
+is judged by expires. A list that names a set and anything else, a set id that does not
+parse, and a set whose row does not load all admit nobody. A pass writes the
 presenter rows under the namespace's sources lease, and each row only where its version
 is still the one the pass read, so a present or a stop made during the pass keeps its
 own row.

@@ -4348,8 +4348,8 @@ page](../architecture/document-sources.md#the-listing-pass) describes the pass.
 Every read of the source's copies applies one check, judged when the read runs:
 `knowledge.search` in every mode, `knowledge.list`, `knowledge.get`, answers, counts and
 facets admit a copy to a reader its presenter set names while their own presenter row is
-presenting with a complete listing that ended within
-`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. A read takes the reader's own row once per
+presenting with a complete listing that started within
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, 604,800 s at most. A read takes the reader's own row once per
 request and asks only whether the sets of the copies it found name them, an answer that
 holds no member of a set (ClickHouse still scans the members of each set it matches, so
 the work grows with the sets' sizes); a set that does not read admits nobody. A
@@ -4367,8 +4367,9 @@ that names sources gets the notes of those alone. Only a
 person's own sign-in session, or a token that reads as the person who minted it, gets the
 note; a bot, a service token, a delegated call and one acting for someone else get none.
 In Settings → Connected accounts, **Present to** offers each source with the opt-in for
-items only the person can open; for a kind not connected yet, **Connect and present**
-connects the account and then presents under the notice the person confirmed.
+items only the person can open, where the source offers it; for a kind not connected
+yet, **Connect and present** connects the account and then presents under the notice the
+person confirmed.
 
 An observed source stores no copy of an item that a source of the same workspace holds
 in the same collection with a shared credential, read by every reader of the

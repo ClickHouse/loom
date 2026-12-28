@@ -26002,10 +26002,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       turn counts no observed copy, so it fetches and stores the item again: while both
       serve, their turns alternate between retiring and fetching the item, which spends
       upstream requests through the owner's connection, and after an N turn the owner
-      reads the item only on N until an N-1 turn stores it again. N's listing pass stores
-      no item a collection-wide source holds in the observed source's own collection, and
-      retires a copy stored before (`observed_listing._uncovered`). No gate holds the
-      rollout: the cost is those requests, and it ends once no N-1 replica serves. After a
+      reads the item only on N until an N-1 turn stores it again. An N-1 that runs the
+      listing pass covers nothing in it, so it stores the items a collection-wide source
+      holds in the observed source's own collection, fetching them through presenters'
+      accounts, and N's next pass retires those copies (`observed_listing._uncovered`). No
+      gate holds the rollout: the cost is those requests, and it ends once no N-1 replica serves. After a
       rollback, a connected copy N retired stays missing until the source's next
       connected turn stores it again. `tests/unit/test_observed_domain.py` checks that the
       constant names the migration, `tests/unit/test_observed_listing.py` that a turn

@@ -39,22 +39,23 @@ hold is dropped. An item a collection-wide source of the same upstream holds in 
 source's own collection is covered (`source_covering.cover_for`): it is not stored, a
 copy stored before is retired, and the pass counts it. An item only one presenter lists,
 or one the kind reports private to one person, is held back unstored unless the source
-offers the single-presenter opt-in and that presenter took it. Every other item's presenter set is interned
-(`store.write_sets`) before any copy names it. Every stored copy's list is then brought,
-with no embedding and only where it changed, to its item's set, or to unread, which
-admits nobody, while no current listing holds the item or holds it only held back; a
-copy whose revision changed takes only what its stored list and its set both admit
-until its fetch writes the set. Only then is each listed item synced as the kind's sync
-syncs it (`sync.sync_item`): a copy at the listed revision is skipped unless it is not
-searchable, marked to be fetched again or read too soon after its revision for the kind
-(`ListingAdapter.refetch`), and every other item is fetched once, through the first
-presenter that listed it, and written as the kind's sync writes it, with what its
-composition left out, so the pass's bound stops fetches and never a list. A pass whose
-fetches all ran retires every copy no current listing holds, or holds only held back:
-every copy once nobody presents. A listing of nothing where the last one listed items
-fails and stays out of the current listings, so it retires nothing. The presenter rows
-are written under the namespace's sources lease, each only when no present or stop wrote
-it since the pass read it, so a person's own act always wins.
+offers the single-presenter opt-in and that presenter took it. Every other item's
+presenter set is interned (`store.write_sets`) before any copy names it. Every stored
+copy's list is then brought, with no embedding and only where it changed, to its item's
+set, or to unread, which admits nobody, while no current listing holds the item or holds
+it only held back or covered; a copy whose revision changed takes only what its stored
+list and its set both admit until its fetch writes the set. Only then is each listed item
+synced as the kind's sync syncs it (`sync.sync_item`): a copy at the listed revision is
+skipped unless it is not searchable, marked to be fetched again or read too soon after
+its revision for the kind (`ListingAdapter.refetch`), and every other item is fetched
+once, through the first presenter that listed it, and written as the kind's sync writes
+it, with what its composition left out, so the pass's bound stops fetches and never a
+list. A pass whose fetches all ran retires every copy no current listing holds, or holds
+only held back or covered: every copy once nobody presents. A listing of nothing where
+the last one listed items fails and stays out of the current listings, so it retires
+nothing. The presenter rows are written under the namespace's sources lease, each only
+when no present or stop wrote it since the pass read it, so a person's own act always
+wins.
 """
 
 from __future__ import annotations

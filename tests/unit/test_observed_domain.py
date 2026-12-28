@@ -179,13 +179,17 @@ def test_a_presenter_set_has_one_id_whatever_the_order_of_its_members() -> None:
 
 def test_a_presenter_admits_only_while_presenting_with_a_fresh_complete_listing() -> None:
     """Fails when a waiting or stopped presenter, one with no complete listing, one past
-    the bound or one on a future clock admits."""
+    the bound, one past LISTING_BOUND_MAX_S under a longer bound or one on a future clock
+    admits."""
     assert observed.fresh(_Row(), 3600, NOW)
     assert not observed.fresh(_Row(state="waiting"), 3600, NOW)
     assert not observed.fresh(_Row(state="stopped"), 3600, NOW)
     assert not observed.fresh(_Row(complete_pass=""), 3600, NOW)
     assert not observed.fresh(_Row(last_complete_listing_at=NOW - timedelta(hours=2)), 3600, NOW)
     assert not observed.fresh(_Row(last_complete_listing_at=NOW + timedelta(minutes=1)), 3600, NOW)
+    week = observed.LISTING_BOUND_MAX_S
+    aged = _Row(last_complete_listing_at=NOW - timedelta(seconds=week + 60))
+    assert not observed.fresh(aged, 2 * week, NOW)
 
 
 def test_an_item_one_person_opens_is_held_back_unless_they_opted_in() -> None:

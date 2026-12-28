@@ -1204,7 +1204,9 @@ def test_an_observed_source_s_turn_is_its_listing_pass_in_the_mirror(
     unhomed = dataclasses.replace(WIKI, mirror="")
     seen: list[str] = []
 
-    async def _run_pass(src: Any, run: Any, result: Any, *, standings_from: int, cover: Any) -> None:
+    async def _run_pass(
+        src: Any, run: Any, result: Any, *, standings_from: int, cover: Any
+    ) -> None:
         seen.append((src.mirror, standings_from))
 
     fleet = _in_mirror(monkeypatch, {listing.KIND_STATE: {"listed": 1, listing.STANDINGS_FROM: 2}})

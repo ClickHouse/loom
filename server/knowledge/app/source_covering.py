@@ -392,9 +392,7 @@ class Cover:
             head = heads.get(pair)
             if row.get("superseded_at") is not None or (head and head.serving.deleted):
                 continue
-            admitted.update(
-                a for c, a in wanted.get(pair, ()) if self._admits(c, row, owner_sets)
-            )
+            admitted.update(a for c, a in wanted.get(pair, ()) if self._admits(c, row, owner_sets))
         self._decided.update({uri: address in admitted for uri, address in addresses.items()})
 
     async def _named_sets(
@@ -409,7 +407,9 @@ class Cover:
         spellings: set[str] = set()
         for row in rows:
             pair = (str(row.get("namespace") or ""), str(row.get("source_uri") or ""))
-            named = [c.presenter_spellings for c, _ in wanted.get(pair, ()) if c.presenter_spellings]
+            named = [
+                c.presenter_spellings for c, _ in wanted.get(pair, ()) if c.presenter_spellings
+            ]
             if not named:
                 continue
             access = access_list.from_json(str(row.get("access_json") or ""))
@@ -506,7 +506,7 @@ async def _current_lists(org: str, per_item: list[KnowledgeSource]) -> list[_Cen
 async def _presented(src: KnowledgeSource, watched: list[KnowledgeSource]) -> list[_Central]:
     """The observed sources of `watched` that may cover for `src`'s owner: each in its
     namespace's one live mirror (`mirrors.single_live_mirrors`) to which the owner's own
-    presenter row is presenting with a complete listing that ended within the permission
+    presenter row is presenting with a complete listing that started within the permission
     bound (`observed.fresh`), matched by the owner's login handle as the directory gives
     it. Called inside the cover's decision reads."""
     from server.knowledge.app import mirrors  # it imports this module through sources
