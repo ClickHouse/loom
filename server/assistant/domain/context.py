@@ -137,6 +137,12 @@ _SQL_CITED = (
 # other tool, since that tool may not be offered (a deployment where insights.query does
 # not run, `settings.analysis_runs`, is not offered the SQL tool, and `agent._arguments`
 # refuses a call to it).
+DOCUMENT_COUNT = (
+    'Count readable documents with datasets:[{kind:"documents"}], '
+    'aggregates:[{fn:"count",name:"n"}]. Optional where filters use '
+    '{column:{column:"text"},op:"contains",value:"..."} (case insensitive, 200 characters '
+    "at most) or source_uri with starts_with. Cite receipt.sql in a fenced sql block. "
+)
 DESCRIPTIONS = {
     "memory.search": (
         "Search this namespace's memories by meaning and keywords; each hit carries "
@@ -183,11 +189,10 @@ DESCRIPTIONS = {
         "column's type and meaning, and the caps a statement runs under."
     ),
     "insights.query": f"{_SQL_READ}, held to this namespace; {_SQL_CITED}",
-    "knowledge.query": (
-        "Count or summarise documents by their facets with a typed plan, no SQL: "
-        "`datasets` holding a facets dataset, then `group_by` and `aggregates`; show the "
-        "statement its result returns in `receipt.sql` in a fenced sql block, which is its "
-        "citation; group by every field one question compares in one plan, as plans of one "
+    "knowledge.query": DOCUMENT_COUNT
+    + (
+        "For declared facets, use a facets dataset and group by every field one "
+        "question compares in one plan, as plans of one "
         "shape return one statement, which cites none of them when their fields or values "
         "differ; `truncated` true means more groups matched than were returned."
     ),
@@ -216,8 +221,8 @@ DESCRIPTIONS = {
 }
 # The tools an answer is offered outside corpus mode (`corpus.CORPUS_CARDS`), whatever its
 # question: each described op but `search.query`, which a corpus answer searches through
-# instead (`corpus.ROSTER`), and `knowledge.query`, which only a corpus answer over
-# sources that declare facets counts with (`corpus.roster`). They lead the prompt prefix
+# instead (`corpus.ROSTER`), and `knowledge.query`, which counts readable documents
+# in corpus mode. They lead the prompt prefix
 # the provider caches, so they must not depend on what is asked. Only the host's first
 # reads (`initial`) follow the question.
 ROSTER: Final[frozenset[str]] = frozenset(DESCRIPTIONS) - {"search.query", "knowledge.query"}

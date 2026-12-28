@@ -10425,6 +10425,34 @@ loom call knowledge.search query="checkout outage" \
   facet_counts:='["component", "severity"]'
 ```
 
+### Document counts
+
+Use `knowledge.query` with a `documents` dataset to count readable documents in
+one namespace. This works with SQL analysis switched off and requires no facet fields.
+For example, this plan counts manuals that mention an error.
+
+```json
+{
+  "datasets": [{ "kind": "documents" }],
+  "where": [
+    { "column": { "column": "text" }, "op": "contains", "value": "out of memory" },
+    { "column": { "column": "source_uri" }, "op": "starts_with", "value": "manual/" }
+  ],
+  "aggregates": [{ "fn": "count", "name": "matches" }]
+}
+```
+
+Each filter is optional and may appear once. With both, a document must match both.
+`contains` finds a literal string of 1 to 200 characters in a passage, ignoring case.
+Loom refuses the text filter when a field class hides values from the caller.
+`starts_with` matches the start of the address, including case. Omit `where` to
+count every readable document.
+
+Use one dataset and one `count` without a column. The result holds one row, such
+as `"rows": [[3]]`. Each document counts once across its matching passages and
+readable copies. If `complete` is false, report the count as a lower bound.
+`incomplete` says why some items were left out.
+
 ### Facet aggregates
 
 `knowledge.query` reads a facets dataset, `{"kind": "facets", "fields": [...]}`, as a
@@ -12333,7 +12361,8 @@ up to four datasets of the namespace (`source_uri`, `dataset_id`, an `alias`), f
 groups (`group_by`, a date or date-time by `day`, `month` or `year`, in UTC) and
 aggregates (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`), or the rows themselves
 (`select`, each with its `row_ids`). A facets dataset reads the items' facet values instead
-([facet aggregates](#facet-aggregates)). Every row of the live snapshots is read, never a
+([facet aggregates](#facet-aggregates)). A [documents dataset](#document-counts)
+counts documents by text or address. Every row of the live snapshots is read, never a
 sample; a decimal's sum and average keep every digit a dataset holds (an average rounded
 to nine places; a dataset's number columns past its first 24 number or duration columns
 are doubles), and a sum of no values is null. A plan that needs more rows, time or memory

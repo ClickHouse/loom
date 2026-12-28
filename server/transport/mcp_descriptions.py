@@ -1682,8 +1682,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "items. When the answer has `next`, call it to read on."
     ),
     "knowledge.query": (
-        "Calculate over the live snapshots of ingested datasets, or over the namespace's "
-        "documents by their facets, with a typed plan and no SQL: `datasets` (a facets "
+        "Count readable documents, group by facets or calculate over ingested datasets. "
+        'For a count use datasets:[{kind:"documents"}], aggregates:[{fn:"count",name:"n"}]. '
+        'Optional where filters use column:{column:"text"}, op:"contains" and a string value, '
+        "or source_uri with starts_with. Other plans take `datasets` (a facets "
         'dataset is {kind: "facets", fields}), then `where`, `joins`, `group_by` and '
         "`aggregates`, or `select` for the rows themselves. Every row is read, never a "
         "sample. The result's `receipt.sql` is the statement it ran: show it in the answer "
@@ -3338,7 +3340,7 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         f"catalogue in one call. {EMPTY_RESULT_RULE}\n"
         "WHEN: Before answering what the team knows, decided or wrote about a topic.\n"
         "WHEN NOT: Read a document by address with knowledge.get. "
-        "{text_count}A catalogue hit's live operation runs "
+        "Count text matches with knowledge.query. A catalogue hit's live operation runs "
         "with live.query.\n"
         "RETURNS: Each section's hits with ref, evidence, text_range and next; coverage "
         f"names what was and was not searched. {READ_BY_ADDRESS} {UNCONFIRMED_LEADS}\n"
@@ -3388,8 +3390,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # Cited as insights.query is: the statement the plan ran, matched as written.
     "knowledge.query": (
-        "Count or summarise documents by their facets with a typed plan, no SQL: "
-        "`datasets` with a facets dataset, then `group_by` and `aggregates`. The result's "
+        'Count readable documents with datasets:[{kind:"documents"}] and '
+        'aggregates:[{fn:"count",name:"n"}]. In where use text contains or source_uri '
+        "starts_with. Group declared facets with a facets dataset. The result's "
         "`receipt.sql` is the statement it ran: show it in the answer in a fenced sql "
         "block, which is its citation. `truncated` true means more groups matched than "
         "were returned."

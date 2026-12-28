@@ -141,6 +141,12 @@ def _col(name: str) -> dict[str, Any]:
     return {"column": {"column": name}}
 
 
+def test_document_count_reads_one_item_per_address_in_scope() -> None:
+    other = _chunk("outside").replace("'acme'", "'elsewhere'")
+    sql = store.document_count(SCOPE, mirrors=False)
+    assert run([*SETUP, other], sql, BOUND) == [{"n": 5}]
+
+
 def test_groups_count_each_item_once_per_value_and_month() -> None:
     _, rows = _plan(
         group_by=[_col("component"), {**_col("created_at"), "bucket": "month"}],

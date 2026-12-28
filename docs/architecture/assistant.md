@@ -169,7 +169,7 @@ accounting. The existing assistant roster and forced arguments prevent writes,
 reinforcement, arbitrary run ids and recursive assistant calls. An answer offers the
 model one of two fixed rosters of read operations, whatever its question: `ROSTER` in
 `server/assistant/domain/context.py` (20 operations), or in [corpus mode](#corpus-mode)
-`ROSTER` in `server/assistant/domain/corpus.py` (12 operations), each with the SQL tool
+`ROSTER` in `server/assistant/domain/corpus.py` (14 operations), each with the SQL tool
 only where `insights.query` is switched on and each statement runs as its own database
 user. Each comes with a bounded schema, without provider overrides, and with one sentence
 on what the tool does that names no other tool, since a deployment may not offer that
@@ -1671,15 +1671,16 @@ a chart, and adds `help.search` (3 hits) for a question that names Loom or a `LO
 setting. A greeting, a thanks or a question with no word to search for (`?`), which
 `search.query` refuses, plans nothing. The answer is offered the same tools whatever it
 asks: `search.query` as `loom_search` and `knowledge.get` as `loom_fetch`, the analysis
-catalog and SQL tool, Loom's documentation, `memory.get`, `memory.history` and `memory.chain`, the
-namespace's inventory and worklist, which the instructions name, and the code tools. When
-the active sources of the answer's namespace declare facet fields, it is also offered
-`knowledge.query` as `loom_knowledge_query`, which counts documents by facet value with a
-typed plan and is sent a `limit` of 50 rows whatever the model names. The fields are read
+catalog and optional SQL tool, Loom's documentation, `memory.get`, `memory.history` and
+`memory.chain`, the namespace's inventory and worklist, and the code tools. The assistant
+offers `knowledge.query` as `loom_knowledge_query` to [count readable documents](../features/knowledge.md#document-counts)
+by text or URI prefix. Where the active sources declare facet fields, the tool also
+offers the full typed plan for breakdowns by facet. It has a `limit` of 50 rows
+whatever the model names. The fields are read
 for the answer's own namespace alone (`facet_reads.declared`): rules an admin wrote, the
 same for every reader, so each process keeps them for 60 seconds by org and namespace,
 under `assistant.facets` (256 entries by default). A read that fails is not kept: the
-answer is not offered `knowledge.query`, and its catalogue says the facet fields could not
+answer can still count documents, and its catalogue says the facet fields could not
 be read. The plane searches, `knowledge.list` and `knowledge.grep` are left out: one
 search reads memory and documents ranked together. The tool list leads the prompt prefix
 the provider caches, so it never follows the question. Outside corpus mode an answer is
@@ -1691,10 +1692,10 @@ arguments while a read returns `complete: false`, and to cite only the hits and 
 this answer. It also tells the answer to choose sources, kinds and tags from the catalogue
 that follows, and to turn a relative date ("last week", "since Monday") into `since` and
 `until` from the current time, with `date: "created"` when the question asks when
-something was written. It names each counting tool the answer is offered: the SQL tool
-with `doc_sets` to count documents by what their text holds, and the facet tool to break
-them down by facet value, in one plan grouped by every field the question compares, never
-a plan per field or value: plans of one shape return one statement
+something was written. The instructions direct the answer to use the typed plan for
+document counts, report an incomplete count as a lower bound and group by every facet
+the question compares in one plan. Where enabled, the SQL tool with `doc_sets` can
+answer other aggregate questions. Plans of one shape return one statement
 ([citing a document-set statement](#citing-a-document-set-statement)), whose citation
 binds to no run once they ran with different fields or values. It tells the answer to cite
 the statement each result returns in a fenced `sql` block. When the SQL tool is offered,

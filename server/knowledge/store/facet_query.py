@@ -82,6 +82,12 @@ def _array(c: FacetColumn, p: Params) -> str:
     return f"groupUniqArrayIf({_PIVOT_SQL[c.pivot]}, {held})"
 
 
+def document_count(where: Sequence[str], *, mirrors: bool) -> str:
+    """Count once across passages and across a readable mirror and its home."""
+    key = item_key_sql(mirrors=mirrors)
+    return f"SELECT uniqExact({key}) AS n FROM loom.chunks WHERE {' AND '.join(where)}"
+
+
 def compile_facet_plan(
     plan: FacetPlan, where: Sequence[str], params: Mapping[str, Any], *, mirrors: bool
 ) -> tuple[str, dict[str, Any]]:

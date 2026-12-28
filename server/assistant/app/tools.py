@@ -322,6 +322,8 @@ class Tools:
         self.live_titles: dict[str, str] = {}
         self.live_sql = False
         self.live_composites = False
+        # A corpus without declared facets needs only the document count plan.
+        self.document_counts_only = False
         # The model is not handed a tool that always refuses: SQL where insights.query
         # does not run (`analysis_runs`), or an op the audience's gate refuses.
         sql = settings.analysis_runs()
@@ -383,6 +385,8 @@ class Tools:
         """What a call of `op` may name: its `ASSISTANT_OP_INPUTS` row, else the shared
         set. Under a narrowed audience an op whose answer holds content takes no
         `user_id`, which the audience's gate refuses."""
+        if self.document_counts_only and op.name == "knowledge.query":
+            return frozenset({"datasets", "where", "aggregates"})
         inputs = ASSISTANT_OP_INPUTS.get(op.name, _INPUTS)
         return inputs - _USER_ROWS if self.narrowed and op.returns_content else inputs
 
@@ -474,6 +478,9 @@ class Tools:
                 )
                 if self.live_composites:
                     described += f" {context.COMPOSITE_DESCRIPTION}"
+            elif self.document_counts_only and op.name == "knowledge.query":
+                _offer_document_count(schema)
+                described = context.DOCUMENT_COUNT
             else:
                 described = context.description(op.name, over_a_set=len(self.members) > 1)
             tools.append(
@@ -544,7 +551,14 @@ class Tools:
         ) & op.input_model.model_fields.keys()
         # An input the schema does not offer is outside the plan: copied text can name one
         # as readily as a tool.
-        if not handed and set(raw) - self.inputs(op) - continued - self._hidden(op.name):
+        if not handed and (
+            set(raw) - self.inputs(op) - continued - self._hidden(op.name)
+            or (
+                self.document_counts_only
+                and op.name == "knowledge.query"
+                and raw.get("datasets") != [{"kind": "documents"}]
+            )
+        ):
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
@@ -1064,6 +1078,34 @@ def _next_page(result: dict[str, Any]) -> str:
     arguments = _cut_next(result).get("arguments")
     handle = arguments.get("page") if isinstance(arguments, dict) else None
     return handle if isinstance(handle, str) else ""
+
+
+def _offer_document_count(schema: dict[str, Any]) -> None:
+    """Keep the count plan small on a corpus with no facet fields to group by."""
+    schema.pop("description", None)
+    schema["required"] = ["datasets", "aggregates"]
+    props = schema["properties"]
+    props["datasets"]["maxItems"] = 1
+    props["aggregates"].update(minItems=1, maxItems=1)
+    props["where"]["maxItems"] = 2
+    defs = schema["$defs"]
+    schema["$defs"] = {
+        key: defs[key] for key in ("QueryDataset", "QueryAggregate", "QueryFilter", "QueryColumn")
+    }
+    defs["QueryDataset"].update(
+        properties={"kind": {"type": "string", "enum": ["documents"]}}, required=["kind"]
+    )
+    aggregate = defs["QueryAggregate"]["properties"]
+    del aggregate["column"]
+    aggregate["fn"]["enum"] = ["count"]
+    defs["QueryColumn"]["properties"] = {
+        "column": {"type": "string", "enum": ["text", "source_uri"]}
+    }
+    condition = defs["QueryFilter"]
+    del condition["properties"]["values"]
+    condition["properties"]["op"]["enum"] = ["contains", "starts_with"]
+    condition["properties"]["value"] = {"type": "string", "minLength": 1}
+    condition["required"] = ["column", "op", "value"]
 
 
 def _offered_calls(defs: dict[str, Any], *, sql: bool) -> dict[str, Any]:

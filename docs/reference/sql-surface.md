@@ -238,6 +238,9 @@ and the namespace's webhooks send its event, as for any write there.
 
 ## Document sets
 
+For a [document count](../features/knowledge.md#document-counts) by text or URI prefix,
+use `knowledge.query`. Loom builds the statement and applies the caller's read scope.
+
 Document sets in SQL require `LOOM_CH_ANALYSIS_ENABLED=true` on the server.
 The [analysis op](../architecture/assistant.md#the-analysis-op) is off by default.
 

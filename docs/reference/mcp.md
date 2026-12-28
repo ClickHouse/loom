@@ -1232,10 +1232,10 @@ values of `search_top_k_max`, `knowledge_fetch_max_items`,
 `live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as
 numbers, never the settings' names. The other tools of a union keep their own roster's texts.
 
-With `LOOM_CH_ANALYSIS_ENABLED=true` on a full server, `loom_op` also routes a count
-of documents matching text to `insights.query` with `doc_sets`. By default MCP omits
-that operation from listings, help and routing. In either case, `loom_op` routes
-a count of items by facet value to `knowledge.query`, says issues and
+`loom_op` routes [document counts](../features/knowledge.md#document-counts) by
+text and counts by facet value to `knowledge.query`. Both work with SQL analysis
+off. MCP omits `insights.query` from listings, help and routing unless a full
+server has `LOOM_CH_ANALYSIS_ENABLED=true`. The description also says issues and
 releases are read with `loom_search` and `loom_fetch`, names the help call and gives a
 `knowledge.catalog` call as its example, all within the 280 characters the `compact` and
 `plugin` profiles keep, then the empty-result sentence. It names no write op.
@@ -1333,12 +1333,12 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `atomic`, `standard` | 11 | 25,853 | 25.9 | 6,463 |
 | `tasks`, `standard` | 16 | 20,228 | 20.2 | 5,057 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 53 | 70,196 | 70.2 | 17,549 |
-| `assistant`, `standard` | 38 | 69,276 | 69.3 | 17,319 |
-| `all`, `standard` | 88 | 146,354 | 146.4 | 36,588 |
-| `context`, `standard` | 4 | 12,739 | 12.7 | 3,184 |
-| `core+context`, `standard` | 11 | 30,402 | 30.4 | 7,600 |
-| `coding+context`, `standard` | 26 | 51,519 | 51.5 | 12,879 |
+| `readonly`, `standard` | 53 | 70,377 | 70.4 | 17,594 |
+| `assistant`, `standard` | 38 | 69,353 | 69.4 | 17,338 |
+| `all`, `standard` | 88 | 146,535 | 146.5 | 36,633 |
+| `context`, `standard` | 4 | 12,811 | 12.8 | 3,202 |
+| `core+context`, `standard` | 11 | 30,474 | 30.5 | 7,618 |
+| `coding+context`, `standard` | 26 | 51,591 | 51.6 | 12,897 |
 
 Other combinations of the selectors:
 
@@ -1355,10 +1355,10 @@ Other combinations of the selectors:
 | `coding+context`, `compact` | 26 | 39,562 | 39.6 | 9,890 |
 | `all`, `full` | 88 | 720,204 | 720.2 | 180,051 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 105 | 169,209 | 169.2 | 42,302 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 93,051 | 93.1 | 23,262 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,249 | 44.2 | 11,062 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 107 | 170,244 | 170.2 | 42,561 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 105 | 169,390 | 169.4 | 42,347 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 93,232 | 93.2 | 23,308 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,321 | 44.3 | 11,080 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 107 | 170,425 | 170.4 | 42,606 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
