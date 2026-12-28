@@ -186,7 +186,7 @@ class _Postgres:
             ]
         assert "FROM loom.namespaces" in sql
         accounts = [a for a in self.accounts if a["org"] == org]
-        if "SELECT DISTINCT" in sql:
+        if "AS verified" in sql:  # the holders read alone says whether an email is verified
             self.directory_reads.append("holders")
             if self.holders_fail is not None:
                 raise self.holders_fail

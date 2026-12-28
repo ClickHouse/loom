@@ -826,7 +826,7 @@ async def test_a_users_spellings_are_read_from_the_heads_under_the_postgres_auth
         fetched.append((sql, args))
         if "loom.person_aliases" in sql:
             return _stored_aliases(sql, {"addresses": args[1], "persons": args[2]})
-        if "SELECT DISTINCT" in sql:
+        if "AS verified" in sql:  # the holders read alone says whether an email is verified
             return _stored_accounts(sql, {"names": args[1], "addresses": args[2]})
         # The tie keeps active accounts and any email, as its ClickHouse statement does.
         assert "AND n.active" in sql
