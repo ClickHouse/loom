@@ -8,7 +8,9 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.auth.context import current_auth
 from server.core.cursors import decode_cursor
+from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.knowledge.app import bm25 as kb
 from server.knowledge.app import evidence_recall
 from server.knowledge.store import session_lexical
@@ -266,7 +268,7 @@ def _served(recording: bool, *, audience: bool) -> list[str]:
 @needs_clickhouse
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
-async def test_recall_for_an_audience_reads_no_turn_of_the_callers_own_session(
+async def test_recall_for_an_audience_reads_turns_only_where_every_session_is_read(
     ch: _CH, monkeypatch: pytest.MonkeyPatch, recording: bool
 ) -> None:
     """The recall's statements run on the table. Read for an audience that narrows it, a
@@ -291,7 +293,7 @@ async def test_recall_for_an_audience_reads_no_turn_of_the_callers_own_session(
 @needs_clickhouse
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
-async def test_the_asks_dated_turns_for_an_audience_hold_no_turn_of_the_callers_own_session(
+async def test_the_asks_dated_turns_for_an_audience_are_read_only_where_every_session_is_read(
     ch: _CH, monkeypatch: pytest.MonkeyPatch, recording: bool
 ) -> None:
     """The dated turns `memory.ask` reads through the recall, its statements run on the
@@ -321,3 +323,43 @@ async def test_the_asks_dated_turns_for_an_audience_hold_no_turn_of_the_callers_
     assert alone == _served(recording, audience=False)
     assert for_a_group == _served(recording, audience=True)
     assert noted == []
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_the_asks_dated_turns_stay_inside_the_requests_session(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dated turns `memory.ask` reads through the recall, its statements run on the
+    table, in a namespace where every reader reads every session. The recall the ask
+    makes names only the user, so with no scope bound for the request it reads the user's
+    turns of every session. For a request whose read scope is `own_session` it reads the
+    turns of the request's session alone. Fails when the recall reads without the
+    request's read scope."""
+
+    async def dated() -> list[str]:
+        turns = await awe.fetch_dated_turns(
+            org=ORG,
+            namespace=TEAM,
+            agent="a",
+            user_id="u1",
+            question="When did the rollout move?",
+            top_k=5,
+            held_out=True,
+        )
+        return sorted(t.content for t in turns)
+
+    with reader_of(monkeypatch, ORG, TEAM, recording=True) as me:
+        # Two turns stored for the user `u1`, in the sessions `s3` and `s4`.
+        table = SentCH(
+            ddl("memory_evidence"),
+            _kept(3, ONE_USERS, writer=me, user="u1"),
+            _kept(4, MINE, writer=me, user="u1"),
+        )
+        monkeypatch.setattr(session_lexical, "_default_client", lambda: table)
+        every_session = await dated()
+        in_session = ReadFilters(scope="own_session", user_id="u1", session_id="s3")
+        with read_filters_bound(current_auth(), in_session):
+            one_session = await dated()
+    assert every_session == [MINE, ONE_USERS]
+    assert one_session == [ONE_USERS]

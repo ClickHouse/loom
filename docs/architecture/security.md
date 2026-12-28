@@ -4392,8 +4392,8 @@ request's org, and its `internal` reads `members` with an audience or without on
 audience. A row stored for one user reads `personal` after the refinement, so a person's
 own row never reads as a group.
 
-A read inside the [session reach](#session-reach) under an audience that narrows reads
-session turns only in a namespace where every reader of the namespace reads every
+Under an audience that narrows, a read inside the [session reach](#session-reach) takes
+session turns only from a namespace where every reader of the namespace reads every
 session, so it serves no turn that only the session's writers may read.
 
 ## What per-item protection covers

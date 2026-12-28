@@ -224,6 +224,31 @@ def test_the_rows_of_one_user_never_reach_an_audience(world: World) -> None:
     assert world.user_word in mine.text, "the control"
 
 
+def test_a_recall_for_an_audience_holds_no_turn_of_a_session_only_its_writers_read(
+    world: World,
+) -> None:
+    """M does not record conversations, so bob, who reads M, reads there only the sessions
+    he wrote. ana keeps a turn of a session of her own in M, stored for no one user, and
+    her recall finds it. Read for `user:bob`, the same recall holds no turn and counts
+    none."""
+    word = f"zqaud{uuid.uuid4().hex[:10]}"
+    session = f"standup-{word}"
+    # The turn holds no word of `PHRASE`, so a fact extracted from it ranks below M's
+    # memories in the searches the other cases make.
+    said = {"role": "user", "content": f"The standup {word} moved to Tuesday"}
+    kept = {"namespace": world.m, "agent": "a", "session_id": session, "messages": [said]}
+    world.ok("memory.set_from_messages", kept)
+    asked = {"namespace": world.m, "agent": "*", "query": word}
+
+    def recalled() -> list[str]:
+        return [turn["session_id"] for turn in world.ok("memory.recall", asked)["turns"]]
+
+    wait_until(lambda: recalled() == [session], description="ana recalls her own turn")
+    answer = world.ok("memory.recall", asked, audience=f"user:{OTHER}")
+    assert answer["audience"] == f"user:{OTHER}"
+    assert (answer["turns"], answer["total_matched"]) == ([], 0)
+
+
 @pytest.mark.parametrize(
     ("op", "extra"),
     [

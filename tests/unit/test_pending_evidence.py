@@ -196,7 +196,7 @@ async def test_a_waiting_turn_is_read_inside_the_callers_session_reach(
 
 @needs_clickhouse
 @pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
-async def test_a_waiting_turn_for_an_audience_is_none_of_the_callers_own_session(
+async def test_a_waiting_turn_for_an_audience_is_read_only_where_every_session_is_read(
     monkeypatch: pytest.MonkeyPatch, recording: bool
 ) -> None:
     """The waiting-batch statement run on the table. Read for an audience that narrows

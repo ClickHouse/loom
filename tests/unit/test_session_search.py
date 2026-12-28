@@ -512,7 +512,7 @@ async def test_saved_messages_read_the_recorded_turns_only(world: World) -> None
 
 
 @pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
-async def test_the_saved_search_for_an_audience_reads_no_own_session(
+async def test_the_saved_search_for_an_audience_reads_only_where_every_session_is_read(
     world: World, monkeypatch: pytest.MonkeyPatch, recording: bool
 ) -> None:
     """`conversation.search_saved_messages` under the reach `session_reach` reads for the

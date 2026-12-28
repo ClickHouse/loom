@@ -239,7 +239,7 @@ async def test_literal_completion_reads_the_turns_in_the_callers_session_reach(
 
 @needs_clickhouse
 @pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
-async def test_literal_completion_for_an_audience_reads_no_turn_of_the_callers_own_session(
+async def test_literal_completion_for_an_audience_reads_turns_only_where_every_session_is_read(
     monkeypatch: pytest.MonkeyPatch, recording: bool
 ) -> None:
     """The literal statement run on the table. Read for an audience that narrows it, a

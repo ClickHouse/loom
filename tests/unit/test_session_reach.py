@@ -518,7 +518,7 @@ async def test_the_saved_keyword_search_reads_only_turns_in_reach() -> None:
 @pytest.mark.asyncio
 @local_only
 @pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
-async def test_the_saved_keyword_search_for_an_audience_reads_no_own_session(
+async def test_the_saved_keyword_search_for_an_audience_reads_only_where_every_session_is_read(
     monkeypatch: pytest.MonkeyPatch, recording: bool
 ) -> None:
     """The saved search's words statement run on the table, under the reach
