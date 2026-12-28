@@ -867,6 +867,35 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("Bots read as", { selector: "dt" })).toBeNull();
   });
 
+  // Fails when the `off` the server answers for a disclosure setting it could not read
+  // shows as the choice the source stores.
+  it("shows an administrator a disclosure setting the server could not read with no choice", async () => {
+    const unreadLine = /Loom couldn't read this source's disclosure setting/;
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      disclosure: "off",
+      degraded: ["knowledge.source: disclosure_unread (BackendUnavailableError)"],
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(screen.getByText(unreadLine)).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Nobody/ })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: /Holders of the declassify role/ })).not.toBeChecked();
+    cleanup();
+    // A setting the server read shows the stored choice, whatever else it could not read.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      disclosure: "off",
+      degraded: ["knowledge.source.inspect: overlaps_unread (BackendUnavailableError)"],
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(screen.queryByText(unreadLine)).toBeNull();
+    expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked();
+  });
+
   it("names the bound each copy's list is trusted for, and the cap that cuts a longer one", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,

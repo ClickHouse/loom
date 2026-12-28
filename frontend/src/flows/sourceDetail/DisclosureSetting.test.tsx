@@ -1,7 +1,8 @@
 /**
  * A mirrored source's disclosure setting: picking a choice saves it alone, and an answer
  * from a server that did not apply it (`ignored_args`) leaves the choice as it was and
- * says why.
+ * says why. A setting the server could not read says so and shows no choice, so either
+ * pick is sent.
  */
 import { cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -20,10 +21,17 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
 }));
 
 const update = vi.mocked(updateKnowledgeSource);
+const UNREAD_LINE = /Loom couldn't read this source's disclosure setting/;
+
+function setting(read: { value: "declassify_role" | "off"; unread: boolean }) {
+  return <DisclosureSetting org="acme" namespace="eng" name="team-drive" {...read} />;
+}
 
 function renderSetting() {
-  render(<DisclosureSetting org="acme" namespace="eng" name="team-drive" value="declassify_role" />);
+  render(setting({ value: "declassify_role", unread: false }));
 }
+
+const radio = (name: RegExp) => screen.getByRole("radio", { name });
 
 beforeEach(() => {
   update.mockReset();
@@ -51,5 +59,51 @@ describe("DisclosureSetting", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByRole("radio", { name: /Holders of the declassify role/ })).toBeChecked();
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  // Fails when the `off` the server answers for a setting it could not read shows as the
+  // stored choice: picking "Nobody" would then send nothing while the source may allow
+  // disclosure.
+  it("shows a setting the server could not read with no choice, and sends either pick", async () => {
+    update.mockResolvedValue({ name: "team-drive", disclosure: "off" } as never);
+    render(setting({ value: "off", unread: true }));
+    expect(screen.getByRole("status")).toHaveTextContent(UNREAD_LINE);
+    expect(radio(/Nobody/)).not.toBeChecked();
+    expect(radio(/Holders of the declassify role/)).not.toBeChecked();
+    await userEvent.click(radio(/Nobody/));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update).toHaveBeenCalledWith({ org: "acme", namespace: "eng" }, "team-drive", { disclosure: "off" });
+    // The saved choice shows, and the setting reads as known.
+    await waitFor(() => expect(radio(/Nobody/)).toBeChecked());
+    expect(screen.queryByText(UNREAD_LINE)).toBeNull();
+  });
+
+  // Fails when a refused save of an unread setting reads as a stored choice.
+  it("keeps an unread setting unread when the save fails", async () => {
+    update.mockRejectedValue(new Error("refused"));
+    render(setting({ value: "off", unread: true }));
+    await userEvent.click(radio(/Holders of the declassify role/));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(update).toHaveBeenCalledWith({ org: "acme", namespace: "eng" }, "team-drive", {
+      disclosure: "declassify_role",
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(UNREAD_LINE);
+    expect(radio(/Holders of the declassify role/)).not.toBeChecked();
+    expect(radio(/Nobody/)).not.toBeChecked();
+  });
+
+  // Fails when a setting read after one that failed keeps the alert, or a choice saved
+  // here gives way to a later read that failed.
+  it("follows a later read until a choice is saved here", async () => {
+    update.mockResolvedValue({ name: "team-drive", disclosure: "off" } as never);
+    const { rerender } = render(setting({ value: "off", unread: true }));
+    rerender(setting({ value: "declassify_role", unread: false }));
+    expect(screen.queryByText(UNREAD_LINE)).toBeNull();
+    expect(radio(/Holders of the declassify role/)).toBeChecked();
+    await userEvent.click(radio(/Nobody/));
+    await waitFor(() => expect(radio(/Nobody/)).toBeChecked());
+    rerender(setting({ value: "off", unread: true }));
+    expect(radio(/Nobody/)).toBeChecked();
+    expect(screen.queryByText(UNREAD_LINE)).toBeNull();
   });
 });

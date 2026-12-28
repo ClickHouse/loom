@@ -20,25 +20,32 @@ export const DISCLOSURE_OPTIONS = [
 /**
  * A mirrored source's disclosure setting, shown to the place's administrator: who may
  * publish a memory drawn from its items to readers their lists do not admit. A change is
- * saved as soon as it is picked, alone, as the server takes it.
+ * saved as soon as it is picked, alone, as the server takes it. A setting the server could
+ * not read shows no choice: either pick is sent, and the saved one shows from then on.
  */
 export function DisclosureSetting({
   org,
   namespace,
   name,
   value,
+  unread,
 }: {
   org: string;
   namespace: string;
   name: string;
   value: SourceDisclosure;
+  /** The server could not read the stored choice: `value` is the `off` it answers then,
+   *  which says nothing of what is stored. */
+  unread: boolean;
 }) {
   const mounted = useMounted();
-  const [held, setHeld] = useState<SourceDisclosure>(value);
+  // The choice saved here; until one is, the choice the server read, or none.
+  const [saved, setSaved] = useState<SourceDisclosure | null>(null);
+  const held: SourceDisclosure | "" = saved ?? (unread ? "" : value);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const save = async (next: SourceDisclosure) => {
-    if (busy || next === held) return;
+  const save = async (next: SourceDisclosure | "") => {
+    if (busy || next === "" || next === held) return;
     setBusy(true);
     setError(null);
     try {
@@ -48,7 +55,7 @@ export function DisclosureSetting({
         labels: SOURCE_FIELD_LABELS,
       });
       if (!mounted.current) return;
-      setHeld(next);
+      setSaved(next);
       toast(next === "off" ? `Disclosure from ${name} turned off` : `Disclosure from ${name} allowed`, "ok");
     } catch (e) {
       if (mounted.current) setError(e);
@@ -59,8 +66,15 @@ export function DisclosureSetting({
   return (
     <section className="space-y-2">
       <SectionHeading label="Disclosure" level={4} />
+      {held === "" && (
+        <Alert
+          role="status"
+          state="warning"
+          text="Loom couldn't read this source's disclosure setting. Pick a choice to set it, or open the source again in a minute."
+        />
+      )}
       {error !== null && <Alert role="alert" state="danger" text={humanizeError(error)} />}
-      <ChoiceGroup
+      <ChoiceGroup<SourceDisclosure | "">
         label="Who may publish rows drawn from its items"
         value={held}
         onChange={(v) => void save(v)}
