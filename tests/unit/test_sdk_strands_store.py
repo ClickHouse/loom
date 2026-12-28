@@ -8,6 +8,7 @@ import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -41,9 +42,11 @@ class _FakeMemory:
 
 
 class _FakeAgent:
-    """The store's agent: typed writes, and the searches it makes on its own."""
+    """The store's agent: typed writes, and the searches it makes on its own at the
+    default setting."""
 
     namespace = "support"
+    transport = SimpleNamespace(automatic_per_item="own")
 
     def __init__(self, memory: _FakeMemory) -> None:
         self.memory = memory

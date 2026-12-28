@@ -8,14 +8,20 @@ value it does not know, served as itself instead of as the class's scan; a store
 `codes_first` sent to a table without a Quantized codec; a graph served before its build
 is ready, or the scan served while a build keeps the graph it replaces serving; a move
 to a scan or to clusters served before its check passed, by a graph its row keeps no
-figures of, or a move checked for a scope no build checks; a build
-the release before failed for the index cache read as failed rather than held; an unreadable state that serves anything but the scan; a scope that ignores the
-namespace-wide row; a class default setting that admits a method the build cannot serve,
-or one read once and kept; and a migration constant that names no file.
+figures of, or a move checked for a scope no build checks; a build the release before
+failed for the index cache read as failed rather than held; an unreadable state that
+serves anything but the scan; a scope that ignores the namespace-wide row; a memory
+scope that reads the other scope's row, or a build row other than its own; a chunks
+scope that follows one memory scope alone, serves its graph before the chunk graph's
+own build is ready, serves a method other than that graph or its table's scan, or
+ranks a scope's class default that builds nothing above the other scope's build; a
+class default setting that admits a method the build cannot serve, or one read
+once and kept; and a migration constant that names no file.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 from typing import get_args
@@ -468,17 +474,15 @@ def test_only_the_documents_namespace_scope_builds_its_class_default(
     assert not methods.builds_default("memory", "", "hnsw")
 
 
-@pytest.mark.parametrize(
-    ("cls", "scope"),
-    [("memory", "private"), ("memory", "shared"), ("conversations", "agent:helper")],
-)
 def test_a_scope_of_the_class_default_reads_the_graph_its_namespace_build_fills(
-    monkeypatch: pytest.MonkeyPatch, cls: classes.VectorClass, scope: str
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A memory scope, or a conversation's agent scope, whose own row clears its override
-    while the class default is `hnsw` reads the graph the namespace-wide `hnsw` row asks
-    for, whose one build fills its partition: it serves once that build is ready and
-    scans while it builds. With no namespace-wide `hnsw` row no build fills it."""
+    """A conversation's agent scope whose own row clears its override while the class
+    default is `hnsw` reads the graph the namespace-wide `hnsw` row asks for, whose one
+    build fills its partition: it serves once that build is ready and scans while it
+    builds. With no namespace-wide `hnsw` row no build fills it."""
+    cls: classes.VectorClass = "conversations"
+    scope = "agent:helper"
     monkeypatch.setattr(settings, f"vector_method_default_{cls}", "hnsw")
 
     def found(method: str, build: str) -> methods.MethodState:
@@ -507,27 +511,107 @@ def test_a_scope_of_the_class_default_reads_the_graph_its_namespace_build_fills(
     assert (unbuilt.serving, unbuilt.reason) == (methods.class_scan(cls), "default_not_built")
 
 
-@pytest.mark.parametrize(("wide", "follows"), [(vi.HNSW, True), (vi.DEFAULT, False)])
-async def test_a_cleared_scope_override_follows_the_graph_its_namespace_build_fills(
-    monkeypatch: pytest.MonkeyPatch, wide: str, follows: bool
+@pytest.mark.parametrize("scope", ["private", "shared"])
+def test_a_cleared_memory_scope_of_the_class_default_reads_no_graph(
+    monkeypatch: pytest.MonkeyPatch, scope: str
 ) -> None:
-    """Clearing a memory scope's `exact` override while the class default and the
+    """A memory scope is a build unit of its own (`MEMORY_INDEX.scopes`): with its own row
+    cleared while the class default is `hnsw`, it reads `default`, whose graph no build
+    reads, beside a namespace-wide `hnsw` row and a ready build of its own, and scans
+    with reason `default_not_built`; so does the `chunks` scope, which follows both."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", "hnsw")
+    rows = {
+        (NS, methods.slot("method", "memory")): vi.HNSW,
+        (NS, methods.slot("method", "memory", "private")): vi.DEFAULT,
+        (NS, methods.slot("method", "memory", "shared")): vi.DEFAULT,
+        (NS, methods.slot("build", "memory", scope)): vi.READY,
+    }
+    for name in (scope, "chunks"):
+        found = methods.method_from(state.SlotValues(rows), NS, "memory", name)
+        assert (found.configured, found.source, found.reason) == (
+            "hnsw",
+            "default",
+            "default_not_built",
+        ), name
+        assert found.serving != "hnsw", name
+
+
+@pytest.mark.parametrize(
+    ("private", "serves"), [(vi.IVF, True), (vi.HNSW, False)], ids=["asked", "left"]
+)
+def test_a_memory_scope_of_the_class_default_ivf_reads_the_copy_only_while_asked(
+    monkeypatch: pytest.MonkeyPatch, private: str, serves: bool
+) -> None:
+    """While the class default is `ivf` and `private`'s own row says `ivf`, the namespace's
+    one `ivf` build fills its copy with both scopes' rows, and `shared`, which follows the
+    default, reads that copy once its build is ready. Once `private` leaves `ivf`, no
+    scope's row asks for the build (`domain.asks_clusters`): the writes stop copying into
+    the copy and its sweep deletes it, so `shared` scans with `default_not_built`, its
+    `build` row still `ready` until that sweep."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", vi.IVF)
+    wide = (NS, methods.slot("build", "memory"))
+    rows = {
+        (NS, methods.slot("method", "memory", "private")): private,
+        wide: vi.READY,
+        (NS, methods.slot("generation", "memory")): methods.generation_value(3, "t"),
+    }
+    values = state.SlotValues(rows, clustered=[wide])
+    assert vi.asks_clusters(MEMORY_INDEX, values, NS) is serves
+    shared = methods.method_from(values, NS, "memory", "shared")
+    assert (shared.configured, shared.source) == ("ivf", "default")
+    if serves:
+        assert (shared.serving, shared.phase, shared.reason, shared.generation) == (
+            "ivf",
+            "ready",
+            None,
+            3,
+        )
+    else:
+        assert (shared.serving, shared.phase, shared.reason, shared.generation) == (
+            methods.class_scan("memory"),
+            "queued",
+            "default_not_built",
+            0,
+        )
+    assert shared.graph_skip() is None
+
+
+@pytest.mark.parametrize(
+    ("cls", "scope", "wide", "follows"),
+    [
+        ("conversations", "agent:helper", vi.HNSW, True),
+        ("conversations", "agent:helper", vi.DEFAULT, False),
+        ("memory", "private", vi.HNSW, False),
+        ("memory", "private", vi.DEFAULT, False),
+    ],
+)
+async def test_a_cleared_scope_override_follows_the_graph_its_namespace_build_fills(
+    monkeypatch: pytest.MonkeyPatch,
+    cls: classes.VectorClass,
+    scope: str,
+    wide: str,
+    follows: bool,
+) -> None:
+    """Clearing an agent scope's `exact` override while the class default and the
     namespace-wide row are `hnsw` queues no build, since the namespace's one build fills
     the scope's partition, and leaves the scope on that graph rather than on its scan
     (`unbuilt_default`), so its dry run prices the graph. With no namespace-wide `hnsw`
-    row the scope stays on its scan. Either way only the `method` row is written."""
-    monkeypatch.setattr(settings, "vector_method_default_memory", "hnsw")
+    row the scope stays on its scan, and so does a memory scope either way: it is a
+    build unit of its own, whose `default` no build reads. Either way only the `method`
+    row is written."""
+    monkeypatch.setattr(settings, f"vector_method_default_{cls}", "hnsw")
 
     async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
         return state.SlotValues(
             {
-                (NS, methods.slot("method", "memory")): wide,
-                (NS, methods.slot("method", "memory", "private")): "exact",
+                (NS, methods.slot("method", cls)): wide,
+                (NS, methods.slot("method", cls, scope)): "exact",
             }
         )
 
     monkeypatch.setattr(state, "fresh_slot_values", fresh)
-    change = await methods.plan(ORG, NS, "memory", "private", "hnsw", clear=True, spec=MEMORY_INDEX)
+    spec = state_spec(cls)
+    change = await methods.plan(ORG, NS, cls, scope, "hnsw", clear=True, spec=spec)
     assert (change.namespace_graph, change.unbuilt_default) == (follows, not follows)
     assert (change.builds, change.asks_index, change.writes_method) == (False, False, True)
 
@@ -824,6 +908,209 @@ async def test_a_cleared_override_reads_the_class_default_without_the_namespace_
     )
     rows[(NS, "method")] = "default"
     assert (await _method("documents")).source == "default"
+
+
+async def test_each_memory_scope_reads_its_own_row_beside_the_namespace_row(
+    rows: dict[tuple[str, str], str],
+) -> None:
+    """A memory scope's own row wins over the namespace-wide row, which a scope without
+    one reads and a stored `default` does not; a memory scope's graph is ready when its
+    own build is, of its partitions alone, whatever the namespace-wide `build` row says."""
+    rows.update({(NS, "method"): "exact", (NS, "method/memory/private"): vi.HNSW})
+    rows.update({(NS, "build"): vi.FAILED, (NS, "build/memory/private"): vi.READY})
+    private = await _method("memory", "private")
+    assert (private.configured, private.serving, private.source, private.table) == (
+        "hnsw",
+        "hnsw",
+        "override",
+        "loom.memory_vectors",
+    )
+    shared = await _method("memory", "shared")
+    assert (shared.configured, shared.serving, shared.source) == ("exact", "exact", "override")
+    rows[(NS, "method/memory/shared")] = vi.DEFAULT
+    shared = await _method("memory", "shared")
+    assert (shared.configured, shared.source) == ("codes_first", "default")
+
+    rows.update({(NS, "build"): vi.READY, (NS, "build/memory/private"): vi.BUILDING})
+    building = await _method("memory", "private")
+    assert (building.serving, building.phase, building.reason) == (
+        "codes_first",
+        "building",
+        "building",
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), list(itertools.combinations_with_replacement(classes.CHUNKS_ORDER, 2))
+)
+def test_chunks_take_the_first_method_either_memory_scope_names(
+    first: classes.Method, second: classes.Method
+) -> None:
+    """Every pair of methods, each scope naming either: the one `CHUNKS_ORDER` lists
+    first, a graph before clusters before the codes before the full-precision scan."""
+    assert classes.CHUNKS_ORDER == ("hnsw", "ivf", "codes_first", "exact")
+    assert classes.chunks_method(first, second) == first
+    assert classes.chunks_method(second, first) == first
+
+
+async def test_the_chunks_scope_follows_the_memory_scopes(
+    rows: dict[tuple[str, str], str],
+) -> None:
+    """The chunks scope is configured with what the memory scopes name, from the source of
+    the one that names it. Its `hnsw` is the chunk graph's, which serves once the
+    graph's own `build` row says `ready` or while a build keeps it serving, its table's
+    scan until then; any other method serves that scan, whose codes the leg reads first
+    where the table has them, so an `exact` the leg does not read says
+    `method_not_served`."""
+    chunks = await _method("memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.source, chunks.reason) == (
+        "codes_first",
+        "codes_first",
+        "default",
+        None,
+    )
+    rows[(NS, "method/memory/shared")] = vi.HNSW
+    chunks = await _method("memory", "chunks")
+    assert (chunks.scope, chunks.configured, chunks.serving, chunks.phase) == (
+        "chunks",
+        "hnsw",
+        "codes_first",
+        "queued",
+    )
+    assert (chunks.source, chunks.reason, chunks.table) == ("override", "not_built", None)
+    # The memory scope's own graph says nothing of the chunk graph's.
+    rows[(NS, "build/memory/shared")] = vi.READY
+    rows[(NS, "build/memory/chunks")] = vi.BUILDING
+    chunks = await _method("memory", "chunks")
+    assert (chunks.serving, chunks.phase, chunks.reason) == ("codes_first", "building", "building")
+    rows[(NS, "build/memory/chunks")] = vi.READY
+    chunks = await _method("memory", "chunks")
+    assert (chunks.serving, chunks.phase, chunks.reason, chunks.table) == (
+        "hnsw",
+        "ready",
+        None,
+        "loom.memory_chunk_vectors",
+    )
+
+    rows.update({(NS, "method/memory/shared"): "exact", (NS, "method"): "exact"})
+    chunks = await _method("memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.source, chunks.reason) == (
+        "exact",
+        "codes_first",
+        "override",
+        "method_not_served",
+    )
+
+    codes_state.set_coded(set())
+    rows.pop((NS, "method"))
+    plain = await _method("memory", "chunks")
+    assert (plain.configured, plain.serving, plain.reason) == ("exact", "exact", None)
+
+
+async def test_a_chunk_graph_kept_by_its_build_serves(rows: dict[tuple[str, str], str]) -> None:
+    """A chunk build that keeps the graph it replaces serving (`serving_graphs`) serves
+    that graph, and a namespace with no scope row follows the namespace's own `method`
+    row, as every namespace does before the scopes' gate."""
+    rows.update({(NS, "method"): vi.HNSW, (NS, "build/memory/chunks"): vi.BUILDING})
+    held = state.SlotValues(rows, serving_graphs=[(NS, "build/memory/chunks")])
+
+    async def slot_values(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return held
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(state, "slot_values", slot_values)
+        chunks = await _method("memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.phase, chunks.reason) == (
+        "hnsw",
+        "hnsw",
+        "building",
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("default", "private", "shared"),
+    [
+        ("hnsw", vi.IVF, ""),
+        ("hnsw", "", vi.IVF),
+        ("ivf", vi.HNSW, ""),
+        ("ivf", "exact", vi.HNSW),
+        ("hnsw", vi.HNSW, vi.IVF),
+        ("codes_first", vi.IVF, ""),
+    ],
+    ids=[
+        "default-hnsw-private-ivf",
+        "default-hnsw-shared-ivf",
+        "default-ivf-private-hnsw",
+        "default-ivf-exact-hnsw",
+        "hnsw-and-ivf",
+        "default-scan-private-ivf",
+    ],
+)
+def test_the_chunks_scope_serves_what_the_chunk_build_builds(
+    monkeypatch: pytest.MonkeyPatch, default: str, private: str, shared: str
+) -> None:
+    """The chunk build follows the memory scopes' rows alone (`domain.follows_method`),
+    so a scope whose `hnsw` or `ivf` is the class default, with no row, builds nothing
+    and the chunks scope ranks it as its scan: it is configured with what the chunk
+    build builds, from the source of the scope that names it, and serves that build once
+    it is ready."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", default)
+    rows = {
+        (NS, methods.slot("method", "memory", scope)): value
+        for scope, value in (("private", private), ("shared", shared))
+        if value
+    }
+    built = vi.follows_method([private, shared])
+    assert built in (vi.HNSW, vi.IVF)
+    chunk_build = (NS, methods.slot("build", "memory", "chunks"))
+    rows[chunk_build] = vi.READY
+    values = state.SlotValues(rows, clustered=[chunk_build] if built == vi.IVF else [])
+    found = methods.method_from(values, NS, "memory", "chunks")
+    assert (found.configured, found.serving, found.source, found.reason) == (
+        built,
+        built,
+        "override",
+        None,
+    )
+
+
+def test_two_scopes_of_the_class_default_ivf_leave_the_chunks_scope_unbuilt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the chunks scope serves the chunk copy, or names no reason, while both
+    memory scopes take the class default `ivf` and no row asks for a copy: neither the
+    copy nor the chunk copy is built, so the chunks scope reads as the scopes do. The chunk
+    build stays `ready`, as the sweep leaves it when it empties the chunk copy."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
+    chunk_build = (NS, methods.slot("build", "memory", "chunks"))
+    values = state.SlotValues({chunk_build: vi.READY}, clustered=[chunk_build])
+    private = methods.method_from(values, NS, "memory", "private")
+    found = methods.method_from(values, NS, "memory", "chunks")
+    assert private.reason == "default_not_built"
+    assert (found.configured, found.source, found.phase, found.reason) == (
+        "ivf",
+        "default",
+        private.phase,
+        "default_not_built",
+    )
+    assert found.serving != "ivf"
+
+
+async def test_an_unreadable_state_serves_the_chunks_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unreadable(spec: vi.IndexSpec, org: str) -> None:
+        return None
+
+    monkeypatch.setattr(state, "slot_values", unreadable)
+    found = await _method("memory", "chunks")
+    assert (found.configured, found.serving, found.source, found.reason) == (
+        "codes_first",
+        "codes_first",
+        "default",
+        "state_unread",
+    )
 
 
 def test_each_class_reads_its_slots_from_its_own_state_table() -> None:

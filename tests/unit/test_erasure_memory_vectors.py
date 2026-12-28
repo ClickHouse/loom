@@ -5,18 +5,24 @@ A defect these fail on: a drop that runs before a step that removes the search d
 it copies (a fill between them copies one back), a user drop that runs after
 `memory.retire` deleted the memory rows its namespace read needs, a census that never
 counts the table, a step module that keys a table by another name than its index spec
-does, and a user erasure that keeps the partition of a namespace whose only indexed
-copies of the user's memories are a summary or a shared copy under another identity.
+does, a user erasure that keeps the partition of a namespace whose only indexed
+copies of the user's memories are a summary or a shared copy under another identity,
+and a user drop that keeps the namespace-wide `build` row a build below the scopes'
+migration wrote, whose cursor and recall sample no scope's build rewrites.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
-from server.erasure.store import census
+from server.erasure.store import census, steps_ledgers
 from server.erasure.store import steps_index_vectors as steps
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import MEMORY_INDEX
@@ -70,3 +76,56 @@ def test_the_step_module_names_each_index_table_as_its_spec_does() -> None:
         DOCUMENT_INDEX.index_table,
         MEMORY_INDEX.index_table,
     )
+
+
+async def test_a_user_drop_deletes_the_namespace_wide_build_row_with_the_partitions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The memory index's scopes build apart, so no build rewrites the namespace-wide
+    `build` row a build below their migration wrote: a user drop deletes it with the
+    partitions, before the request that starts each scope's build again."""
+    trace: list[str] = []
+
+    async def no_wait(*_: Any) -> float:
+        return 0.0
+
+    async def request_reset(
+        spec: Any, org: str, namespaces: Sequence[str], *_: Any, **kw: Any
+    ) -> None:
+        assert spec is MEMORY_INDEX
+        trace.append(f"reset {kw['drop']}")
+
+    async def pending_drops(spec: Any, org: str) -> list[str]:
+        return []
+
+    async def namespaces_of_user(org: str, user_id: str, *, table: str) -> list[str]:
+        assert table == MEMORY_INDEX.index_table
+        return ["own", "summary"]
+
+    async def drop_index_by_namespace(org: str, namespaces: Sequence[str], *, table: str) -> int:
+        trace.append(f"drop {','.join(namespaces)}")
+        return len(namespaces)
+
+    async def delete_index_build_row(
+        org: str, namespaces: Sequence[str], *, table: str, slot: str = "build"
+    ) -> None:
+        trace.append(f"build row {table} {slot} {','.join(namespaces)}")
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(index_state, "fill_wait_seconds", no_wait)
+    monkeypatch.setattr(index_state, "request_reset", request_reset)
+    monkeypatch.setattr(index_state, "pending_drops", pending_drops)
+    monkeypatch.setattr(steps, "namespaces_of_user", namespaces_of_user)
+    monkeypatch.setattr(steps, "drop_index_by_namespace", drop_index_by_namespace)
+    monkeypatch.setattr(steps_ledgers, "delete_index_build_row", delete_index_build_row)
+
+    assert await saga_steps._step_drop_memory_vectors_by_user("o", "u", sleep=no_sleep) == 2
+    assert MEMORY_INDEX.scopes_migration and MEMORY_INDEX.slot(vi.BUILD) == vi.BUILD
+    assert trace == [
+        f"reset {vi.DROP_PENDING}",
+        "drop own,summary",
+        f"build row {MEMORY_INDEX.state_table} {vi.BUILD} own,summary",
+        f"reset {vi.DROP_DONE}",
+    ]

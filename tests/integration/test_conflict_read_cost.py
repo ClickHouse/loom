@@ -520,6 +520,7 @@ async def test_a_writes_conflict_read_on_an_indexed_scope_fits_its_cpu_budget(
     from server.core.ch import set_query_tag
     from server.embedding import get_embedder
     from server.memory.app import conflicts
+    from server.memory.app.retrieval.memory_vector_leg import PEER_SCOPE
     from server.memory.app.vector_index_build import MEMORY
     from server.memory.domain.vector_index import MEMORY_INDEX
     from server.memory.store.conflict_candidates import PEER_LIMIT
@@ -543,7 +544,10 @@ async def test_a_writes_conflict_read_on_an_indexed_scope_fits_its_cpu_budget(
         if method == vi.IVF:
             await _vector_index.memory_ivf_until_ready(org, _NS, turns=8 + _INDEXED_ROWS // 10_000)
         else:
-            await _vector_index.build_until_ready(org, _NS, model=model, plane=MEMORY)
+            # The graph of the scope the conflict read ranks, a build unit of its own.
+            await _vector_index.build_until_ready(
+                org, _NS, model=model, plane=MEMORY, scope=PEER_SCOPE
+            )
         row = await ch.query_one(f"SELECT {_topic_vec(str(_PROBED))} AS v")
         params = {
             "org": org,

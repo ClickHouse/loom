@@ -93,7 +93,8 @@ async def _every_statement(spec: vi.IndexSpec) -> None:
     await index_state.fill_wait_seconds(spec, ORG, ["a"])
     await index_state.fill_wait_seconds(spec, ORG, None)
     await index_state.build_states(spec)
-    await index_state.build_state(spec, ORG, "a")
+    # A spec with scopes builds each scope, and no unit is the namespace-wide one.
+    await index_state.build_state(spec, ORG, "a", spec.scopes[0] if spec.scopes else "")
     await index_state.org_build_states(spec, ORG)
     await index_state.state_rows(spec, ORG, fresh=True)
 
@@ -346,7 +347,7 @@ async def _reads_hnsw() -> None:
     values = await index_state.slot_values(DOCUMENT_INDEX, ORG)
     assert values is not None and values[("a", vi.METHOD)] == vi.HNSW
     verified = await index_state.verified_states(DOCUMENT_INDEX, ORG)
-    assert verified is not None and verified.states["a"].method == vi.HNSW
+    assert verified is not None and verified.states["a", ""].method == vi.HNSW
 
 
 async def test_the_admission_counts_the_graphs_of_both_stores(
@@ -366,10 +367,18 @@ async def test_the_admission_counts_the_graphs_of_both_stores(
     ch.on(memory.graph_bytes_held, [held])
     build = budget.BuildRequest(ORG, "a", "documents", rows=1_000, dim=4)
     need = budget.graph_model_bytes([1_000], 4)
+
+    async def whole_builds_live(spec: vi.IndexSpec) -> bool:
+        return False
+
+    monkeypatch.setattr(index_state, "whole_builds_live", whole_builds_live)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 107)
     assert await budget.refusal(build, specs=INDEX_SPECS) == ""
     assert db.sent == [(pg_state.GRAPH_BYTES_HELD, (ORG, "a"))]
-    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a"}] * (len(INDEX_SPECS) - 1)
+    # The memory index's sums name no scope of the asking documents namespace; a class
+    # index builds each namespace whole.
+    classes = [{"org": ORG, "ns": "a"}] * (len(INDEX_SPECS) - 2)
+    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a", "scope": ""}, *classes]
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 106)
     refused = await budget.refusal(build, specs=INDEX_SPECS)
     assert refused == "vector_index_memory_budget_bytes"
