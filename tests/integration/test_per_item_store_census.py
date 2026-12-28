@@ -65,7 +65,9 @@ async def _served(world: Writes, who: str, case: StoreCase) -> bool:
     """Whether `who`'s read of `eng` serves x's row `case` stores."""
     w = world.w
     if case.table == "loom.documents":
-        listed = await w.ok(who, "knowledge.list", {"namespace": ENG})
+        # Asked for every row the caller's check admits: a list that names no client build
+        # serves the caller's own per-item rows alone, and a document names no writer.
+        listed = await w.ok(who, "knowledge.list", {"namespace": ENG, "include_per_item": True})
         return case.value in {d["source_uri"] for d in listed["rows"]}
     op = "memory.get" if case.table == "loom.memory" else "working_memory.get"
     body = {"namespace": ENG, "agent": AGENT, "user_id": "x", case.column: case.value}
