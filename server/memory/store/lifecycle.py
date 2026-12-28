@@ -219,8 +219,8 @@ async def _judged_on(
 
 
 async def past_deletions[T](write: Callable[[], Awaitable[T]]) -> T:
-    """`write`, which reads its heads and commits a copy of each, again while ClickHouse
-    refuses it for a row deleted since the read: the next read leaves that row out and the
+    """`write`, which reads its heads and commits a copy of each, again while the write
+    is refused for a row deleted since the read: the next read leaves that row out and the
     rest are written. At most LOOM_PG_ADMISSION_ROUNDS times past the first; then 503. For a
     batch that also leaves the rows only a person may change, `protection_gate.rejudged`."""
     for _ in range(1 + settings.pg_admission_rounds):
@@ -579,8 +579,9 @@ async def insert_versions_over_heads(
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
     the head is overtaken by it. Under Postgres only over that very version, else 503
-    (`heads_unchanged`): a copy never overwrites a write, a relabel or a
-    redaction it did not see; a key with no head read (None) is held to having no live
+    (`copies_unchanged`): a copy never overwrites a write, a relabel or a
+    redaction it did not see, and a live copy of a head deleted since it was read is
+    `SourceDeletedError`; a key with no head read (None) is held to having no live
     head. Guard heads are checked under the same fences or commit locks without being
     rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
     memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
@@ -629,7 +630,7 @@ async def insert_versions_over_heads(
     heads.update(guard_heads or {})
     admission = pg_memory.Admission(
         generations=dict(policy or {}),
-        recheck=pg_memory.heads_unchanged(heads),
+        recheck=pg_memory.copies_unchanged(rows, heads),
         head_keys=tuple(heads),
         sources=sources,
         live_sources=live_sources,

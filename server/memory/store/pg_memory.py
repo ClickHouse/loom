@@ -436,6 +436,24 @@ def heads_unchanged(
     return recheck
 
 
+def copies_unchanged(
+    rows: Sequence[Mapping[str, Any]], read: Mapping[IdentityKey, Any]
+) -> Callable[[IdentityKey, dict[str, Any] | None], None]:
+    """`heads_unchanged` for `rows`, each a copy of its head in `read`: a live copy of a
+    head deleted since raises SourceDeletedError, on which a batch reads its heads again
+    and leaves that row out."""
+    copies = {identity_key(r) for r in rows if r.get("tombstoned_at") is None}
+    unmoved = heads_unchanged(read)
+
+    def recheck(key: IdentityKey, head: dict[str, Any] | None) -> None:
+        then = read.get(key)
+        if key in copies and then is not None and _deleted_since(then, head):
+            raise SourceDeletedError("the memory was deleted while it was read")
+        unmoved(key, head)
+
+    return recheck
+
+
 def write_recheck(
     read: Any, row: Mapping[str, Any], *, compare: bool = False, restates: bool = False
 ) -> Callable[[dict[str, Any] | None], None]:
