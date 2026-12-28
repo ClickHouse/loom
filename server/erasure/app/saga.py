@@ -106,8 +106,8 @@ log = logging.getLogger(__name__)
 _ORIGINALS_SCOPES = frozenset({"namespace", "user_id"})
 
 # Failures of the moment (an erasure backend that failed or timed out, a store that cannot
-# answer now, a statement past its deadline, held rows that could not be read): one warning
-# line, no traceback.
+# answer now or a busy lease, as `pg.STORE_NOT_NOW` lists them, legal holds that could not
+# be read): one warning line, no traceback.
 _TRANSIENT_FAILURES = (ErasureBackendError, *pg.STORE_NOT_NOW, HoldsUnreadableError)
 
 
