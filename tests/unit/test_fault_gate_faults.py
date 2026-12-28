@@ -46,17 +46,23 @@ def test_stop_times_count_each_fault_within_its_own_window() -> None:
 
 def test_stop_times_count_what_a_fault_met() -> None:
     """The writes open at some moment of the fault, one sent before it included, and the
-    erasures sent during it that a server took only once it had healed."""
-    marks = [("F5.lite", "open", 10.0), ("F5.lite", "heal", 20.0)]
+    erasures sent for it that a server took only once it had healed, or never. Each erasure
+    counts for one fault: the first to heal after it was sent."""
+    marks = [("F2.outage", "open", 1.0), ("F2.outage", "heal", 5.0)]
+    marks += [("F2.late", "open", 10.0), ("F2.late", "heal", 20.0)]
     writes = [_write(1, 9.8, 0), _write(2, 12.0, 200), _write(3, 9.0, 200), _write(4, 21.0, 200)]
     erasures = [
-        Erasure(5, "user_id", "fg-a", "u", 12.0, fault="F5", accepted=12.5),
-        Erasure(6, "session", "fg-a", "s", 19.0, fault="F5", accepted=25.0),
-        Erasure(7, "user_id", "fg-a", "v", 30.0, accepted=30.5),
+        Erasure(5, "user_id", "fg-a", "u", 12.0, asked=12.0, accepted=12.5),
+        Erasure(6, "session", "fg-a", "s", 25.0, asked=8.0, accepted=25.0),
+        Erasure(7, "namespace", "fg-a", "n", 19.0, asked=12.0),
+        Erasure(8, "user_id", "fg-a", "v", 30.0, asked=30.0, accepted=30.5),
     ]
-    met = stop_times(marks, writes, erasures)["F5.lite"]
+    out = stop_times(marks, writes, erasures)
+    met = out["F2.late"]
     assert (met["acknowledged"], met["unknown_outcome"]) == (1, 1)
-    assert met["erased_after_heal"] == ["session"]
+    assert met["erasures_taken_after_heal"] == ["session"]
+    assert met["erasures_never_taken"] == ["namespace"]
+    assert out["F2.outage"]["erasures_taken_after_heal"] == []
 
 
 class _Replicas(ReplicatedDeployment):

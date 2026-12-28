@@ -191,7 +191,7 @@ class Runner:
 
     async def erase_during(self, fault: str) -> None:
         for scope_type, (org, value) in schedule.during_scopes(fault).items():
-            self._erase(scope_type, self.wl.org(org), value, fault=fault)
+            self._erase(scope_type, self.wl.org(org), value)
 
     def _erase(
         self,
@@ -201,7 +201,6 @@ class Runner:
         *,
         contended: bool = False,
         server: str | None = None,
-        fault: str = "",
     ) -> None:
         meetings = tuple(self.wl.meetings.get(org, ())) if scope_type == "speaker" else ()
         task = asyncio.create_task(
@@ -212,7 +211,6 @@ class Runner:
                 contended=contended,
                 server=server,
                 meetings=meetings,
-                fault=fault,
             )
         )
         self.background.append(task)
@@ -351,16 +349,16 @@ class Runner:
 
     # -- F5: process loss -------------------------------------------------------------------
 
-    async def bulk_burst(self, calls: int = 20, entries: int = 50) -> None:
-        """`calls` memory.bulk_set calls of `entries` keys in each of three orgs, in flight
-        when the next step runs."""
+    async def bulk_burst(self, calls: int = 20, entries: int = 50, server: str = "A") -> None:
+        """`calls` memory.bulk_set calls of `entries` keys in each of three orgs to `server`,
+        in flight when the next step runs."""
         self.bursts += 1
         for org in self.wl.orgs[:3]:
             for n in range(calls):
                 keys = [f"burst-{self.bursts}-{n}-{i}" for i in range(entries)]
                 self.background.append(
                     asyncio.create_task(
-                        self.wl.bulk_set(org, schedule.NAMESPACES[1], keys, server="A")
+                        self.wl.bulk_set(org, schedule.NAMESPACES[1], keys, server=server)
                     )
                 )
 
@@ -390,6 +388,11 @@ class Runner:
         for e in self.wl.ledger.erasures:
             if e.contended and e.t_stop is None:
                 e.t_stop = time.time()
+                met = sum(
+                    e.holds(w) and (not w.answered or w.answered >= e.t_send)
+                    for w in self.wl.ledger.writes
+                )
+                self.fact(f"contended_{e.scope_type}_writes", met)
         await self.blocking(self.d.kill_server, name)
         self.fact("killed", name)
 
@@ -609,7 +612,21 @@ class Runner:
         holder = await self.blocking(self.d.holder)
         for scope_type, org, value, contended in schedule.F4_SCOPES:
             self._erase(scope_type, org, value, contended=contended, server=holder)
+            if contended:
+                self._contend(scope_type, org, value)
         self.killed_target = holder
+
+    def _contend(self, scope_type: str, org: str, value: str) -> None:
+        """Bulk writes in a contended scope beside its erasure: the writers' own rate leaves
+        about none there before the kill stops them."""
+        user, namespace = (
+            (value, schedule.NAMESPACES[1]) if scope_type == "user_id" else ("-", value)
+        )
+        for n in range(4):
+            keys = [f"contend-{scope_type}-{n}-{i}" for i in range(10)]
+            self.background.append(
+                asyncio.create_task(self.wl.bulk_set(org, namespace, keys, user, server="A"))
+            )
 
     async def cut_erasure_statement(self) -> None:
         proxy = self.d.servers[self.killed_target].ch
@@ -767,7 +784,8 @@ def stop_times(
     """Per fault: the stop time (the first write refused while it held to the first one
     acknowledged after its heal, before the next fault opened), the 5xx answers by code
     while it held, the writes open at some moment of it by outcome, and the scopes of the
-    erasures sent during it that a server took only after its heal."""
+    erasures first sent for it (since the heal before it) that a server took only after its
+    heal, or never."""
     out: dict[str, Any] = {}
     opened = {f: t for f, kind, t in marks if kind == "open"}
     for fault, kind, healed in marks:
@@ -784,16 +802,17 @@ def stop_times(
                 codes[w.code or str(w.status)] = codes.get(w.code or str(w.status), 0) + 1
         stop = max(0.0, min(resumed) - min(refused)) if refused and resumed else 0.0
         met = [w for w in writes if w.sent <= healed and w.answered >= start]
+        before = max((t for _, k, t in marks if k == "heal" and t < healed), default=0.0)
+        sent = [e for e in erasures if e.asked and before < e.asked <= healed]
         out[fault] = {
             "stop_s": round(stop, 1),
             "5xx": codes,
             "acknowledged": sum(w.acknowledged() for w in met),
             "unknown_outcome": sum(w.unknown() for w in met),
-            "erased_after_heal": [
-                e.scope_type
-                for e in erasures
-                if e.fault and fault.startswith(e.fault) and (e.accepted or healed) > healed
+            "erasures_taken_after_heal": [
+                e.scope_type for e in sent if e.accepted and e.accepted > healed
             ],
+            "erasures_never_taken": [e.scope_type for e in sent if not e.accepted],
         }
     return out
 

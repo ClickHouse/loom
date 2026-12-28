@@ -8,6 +8,9 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +21,7 @@ import pytest
 
 from scripts.gates import fault_gate
 from scripts.gates.testsupport.fault_gate import schedule, workload
-from scripts.gates.testsupport.fault_gate.deployment import GateError
+from scripts.gates.testsupport.fault_gate.deployment import ROOT, GateError
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.schedule import WRITE_OPS, Op
 from scripts.gates.testsupport.fault_gate.workload import Answer, Client, Tokens, Workload
@@ -242,6 +245,32 @@ async def test_an_erasure_is_not_sent_again_until_the_list_says_it_is_absent(
     assert asked == ["erasure.request", *["erasure.list"] * 3, "erasure.request"]
 
 
+@pytest.mark.parametrize(
+    ("answer", "listed"),
+    [(Answer(503, None, "OVERLOADED"), 200), (Answer(422, None, "VALIDATION_FAILED"), 503)],
+)
+async def test_an_erasure_no_server_took_ends_refused(
+    answer: Answer, listed: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No saga will end for it, so nothing waits for one, and I2 says what refused it."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+
+    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        return Answer(listed, {"results": []}) if op == "erasure.list" else answer
+
+    monkeypatch.setattr(load.client, "call", call)
+    monkeypatch.setattr(workload, "RESEND_S", 0.0)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        e = await load.erase("user_id", "fg-a", "u-1")
+        with pytest.raises(RuntimeError, match=answer.code):
+            await load.erase("speaker", "fg-a", "meeting")
+    await load.client.close()
+    speaker = load.ledger.erasures[-1]
+    assert (e.state, speaker.state) == ("refused", "refused")
+    assert e.accepted is None and answer.code in e.failure_reason
+    assert answer.code in speaker.failure_reason
+
+
 @pytest.mark.parametrize("refusals", [2, 1_000])
 async def test_the_preload_sends_a_call_a_busy_server_refused_again(
     refusals: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -311,6 +340,7 @@ async def test_the_readback_asks_for_a_document_of_each_namespace_in_turn(
             {"written": [{"memory_key": "p-0", "conflict_verdict": "derivation_required"}]},
             "200 derivation_required",
         ),
+        ({"skipped_blacklisted": ["p-0"]}, "200 skipped_blacklisted"),
         (None, "422 VALIDATION_FAILED"),
     ],
 )
@@ -360,3 +390,12 @@ async def test_the_preload_writes_in_every_scope_a_fault_erases(
             assert held >= {"conversation.append"}, value
             assert scope_type == "session" or held >= {"memory.set", "memory.bulk_set"}, value
             assert scope_type != "namespace" or "knowledge.upsert" in held, value
+
+
+def test_the_gate_finds_the_sdk_on_its_own() -> None:
+    """These tests have the SDK on their path; a run of the gate has only the checkout, and
+    builds a person's erasure with it."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    argv = [sys.executable, "-m", "scripts.gates.fault_gate", "--help"]
+    done = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from loom.erasure import speaker_request_from_preview
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Hit, Ident, Read, ReadBack, Write
@@ -44,7 +45,7 @@ TIMEOUT_S = 60.0
 # How long an erasure request or a preload call the server refuses as busy, or a read after
 # a quiesce it refuses for its rate, is sent again.
 RESEND_S = 120.0
-# The preload's calls in flight, each worth a CPU of work or more.
+# The local rung's preload calls in flight, each worth a CPU of work or more.
 PRELOAD_CALLS = 4
 # Documents in one of the preload's knowledge.bulk_add calls.
 DOCS_PER_CALL = 25
@@ -251,6 +252,7 @@ class Workload:
         orgs: tuple[str, ...] = schedule.ORGS,
         rates: Mapping[str, Mapping[str, float]] | None = None,
         connections: int = 200,
+        preload_calls: int = PRELOAD_CALLS,
         bounded: bool = False,
     ) -> None:
         self.seed = seed
@@ -265,6 +267,7 @@ class Workload:
         # "write" and "read" -> op -> requests a second over every org; None for the local
         # rung's shares at WRITES_PER_S and READS_PER_S.
         self.rates = rates
+        self.preload_calls = preload_calls
         self.bounded = bounded
         self.ledger = Ledger()
         self.client = Client(Tokens(), connections)
@@ -624,7 +627,6 @@ class Workload:
         contended: bool = False,
         server: str | None = None,
         meetings: tuple[str, ...] = (),
-        fault: str = "",
     ) -> Erasure:
         """One erasure.request, followed to its end. A quiet scope's writers stop first, and
         the request goes once no write in its scope is in flight."""
@@ -640,7 +642,6 @@ class Workload:
             float("inf"),
             contended,
             meetings=meetings,
-            fault=fault,
         )
         self.ledger.erasures.append(e)
         for _ in range(int(TIMEOUT_S * 10)):  # a write's timeout at most
@@ -654,9 +655,14 @@ class Workload:
             "requester": REQUESTER,
             "reference": f"fg-{e.id}",
         }
-        if scope_type == "speaker":
-            body = await self._speaker_body(org, e)
-        await self._request(e, body, server)
+        try:
+            if scope_type == "speaker":
+                body = await self._speaker_body(org, e)
+            await self._request(e, body, server)
+        except Exception as exc:
+            # No saga will end, so no wait is for it.
+            e.state, e.failure_reason = "refused", repr(exc)
+            raise
         await self.follow(e, server)
         return e
 
@@ -665,12 +671,13 @@ class Workload:
         busy server answers 503 before the saga's row exists, and no later poll would find
         it. The cut is the last send's. An answer that never came is not sent again, since the
         server may still register it, nor is a refusal while erasure.list does not answer
-        whether it did."""
+        whether it did. A request refused for good, or for RESEND_S, leaves `e` refused."""
         end = time.monotonic() + RESEND_S
         row: dict[str, Any] | None = {}
         while True:
             if row is not None:
                 e.t_send = time.time()
+                e.asked = e.asked or e.t_send
                 a = await self.client.call(self.url(server), "erasure.request", body, org=e.org)
                 if 200 <= a.status < 300:
                     e.accepted = time.time()
@@ -679,22 +686,31 @@ class Workload:
                 self.ledger.other.append(
                     {"op": "erasure.request", "org": e.org, "id": e.id, "answer": str(a)}
                 )
-                if a.status not in (429, 503) or a.unknown:
+                if a.unknown or a.status not in (429, 503):
+                    if 400 <= a.status < 500:
+                        e.state, e.failure_reason = "refused", str(a)
                     return
             # A row the refused request still wrote is there by the time it is sent again.
             await asyncio.sleep(2.0)
             row = await self.listed(e, server)
-            if row or time.monotonic() > end:
+            if row:
+                return
+            if time.monotonic() > end:
+                if row is not None:
+                    e.state, e.failure_reason = "refused", str(a)
                 return
 
     async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
-        from loom.erasure import speaker_request_from_preview
-
         namespace = schedule.NAMESPACES[0]
         request = {"org": org, "namespaces": [namespace], "identifiers": {"emails": [PERSON[1]]}}
-        a = await self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
-        if not 200 <= a.status < 300:
-            raise RuntimeError(f"erasure.speaker_preview answered {a}")
+        end = time.monotonic() + RESEND_S
+        while True:
+            a = await self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
+            if 200 <= a.status < 300:
+                break
+            if a.status not in (0, 429, 503) or time.monotonic() > end:
+                raise RuntimeError(f"erasure.speaker_preview answered {a}")
+            await asyncio.sleep(2.0)
         body = speaker_request_from_preview(
             {"request": request, "answer": a.body}, requester=REQUESTER, reference=f"fg-{e.id}"
         )
@@ -766,7 +782,7 @@ class Workload:
         return sum(self.rates[kind].values())
 
     async def _loop(
-        self, org: str, kind: str, send: Callable[[schedule.Op], Awaitable[None]]
+        self, org: str, kind: str, send: Callable[[schedule.Op], Awaitable[object]]
     ) -> None:
         period = len(self.orgs) / self.rate(kind)
         rates = self.rates[kind] if self.rates is not None else None
@@ -871,7 +887,7 @@ class Workload:
         """`memories` through memory.bulk_set, documents until `chunks` chunks, `turns` raw
         turns over the sessions, one write of each kind in every scope a fault erases, and
         two meetings an org. A call the servers do not take within RESEND_S ends the run."""
-        gate = asyncio.Semaphore(PRELOAD_CALLS)
+        gate = asyncio.Semaphore(self.preload_calls)
         per_ns = max(1, memories // (len(self.orgs) * len(schedule.NAMESPACES)))
 
         async def bulk(org: str, ns: str, start: int) -> None:
@@ -984,13 +1000,14 @@ class Workload:
         for w in self.ledger.writes[self._checked :]:
             refused = 400 <= w.status < 500 and w.status != 429
             if w.op == "memory.bulk_set":
-                nowhere = not (w.version or w.lists or w.keeper)
+                skipped = any(n.startswith("skipped_") or n == "rejected_pinned" for n in w.lists)
+                nowhere = skipped or not (w.version or w.lists or w.keeper)
             else:
                 nowhere = not w.stored
             if refused or (w.status == 200 and nowhere):
                 raise RuntimeError(
                     f"the preload's {w.op} of {w.org}/{w.namespace}/{w.key} was refused:"
-                    f" {w.status} {w.code or w.verdict}"
+                    f" {w.status} {w.code or w.verdict or ', '.join(w.lists)}"
                 )
         self._checked = len(self.ledger.writes)
 
