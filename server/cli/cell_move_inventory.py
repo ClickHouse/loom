@@ -542,9 +542,12 @@ CLICKHOUSE: Mapping[str, Table] = {
         f"loom.{n}": Table("refused", finder="the transfers X's instance_transfer_orgs rows name")
         for n in ("instance_transfer_parts", "instance_transfers")
     },
-    # The content writers' batch logs: an org whose documents live in content shards, which
-    # Postgres content_orgs refuses.
-    "loom.content_batch_logs": Table("refused", finder="the org id X's content_orgs row holds"),
+    # The content writers' batch logs and the content slices' term statistics: an org whose
+    # documents live in content shards, which Postgres content_orgs refuses.
+    **{
+        f"loom.{n}": Table("refused", finder="the org id X's content_orgs row holds")
+        for n in ("content_batch_logs", "content_term_stats")
+    },
     **{f"loom.{n}": Table("cell") for n in ("oauth_state", "org_directory")},
     **{
         f"loom.{n}": Table("cell", finder=_CELL)
