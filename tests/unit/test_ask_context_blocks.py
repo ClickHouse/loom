@@ -141,3 +141,4 @@ def test_the_recent_turns_block_keeps_the_newest_turns_within_its_bounds(
     lines = cb.recent_turns_block(turns).splitlines()[1:]
     assert len(lines) == 1 and lines[0].startswith("[user] turn 4")  # the newest, cut
     assert lines[0].endswith(" …[truncated]")
+    assert len(lines[0]) == len("[user] ") + 100

@@ -200,7 +200,7 @@ def recent_turns_block(messages: list[dict[str, Any]]) -> str:
         if not content:
             continue
         if len(content) > turn_max:
-            content = content[: turn_max - 12].rstrip() + " …[truncated]"
+            content = content[: turn_max - 13].rstrip() + " …[truncated]"
         role = str(m.get("role") or "user").strip() or "user"
         name = str(m.get("name") or "").strip()
         ts = str(m.get("timestamp") or "").strip()

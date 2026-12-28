@@ -168,10 +168,10 @@ def render_catalogue(
 
     A tier is added only once every tier above it is whole, and its entries until the
     first that does not fit. The lines sit in a `data` fence whose nonce `nonce_of` draws
-    from their text, `NONCE_CHARS` long. The last line, after the fence, names what was
-    left out, and says when `more` (a reply was cut short) that the catalogue lists more
-    sources than were read. When the cards span several namespaces, each source names
-    its namespace.
+    from their text, `prompt_fence.NONCE_CHARS` long. The last line, after the fence,
+    names what was left out, and says when `more` (a reply was cut short) that the
+    catalogue lists more sources than were read. When the cards span several namespaces,
+    each source names its namespace.
 
     The facet line ends it, within a quarter of the bound and taken from it first: none
     for no `facet_fields`, the fields in their order for some, with " and N more" for
@@ -205,9 +205,9 @@ def render_guides(
     all. `guides` pairs each namespace with its guide, None for one that could not be read,
     the home namespace's first; the others follow by namespace, so the order a request
     named them in moves nothing. Each stands under its namespace's quoted name: its text
-    in a fence whose nonce `nonce_of` draws from the text it fences, `NONCE_CHARS` long,
-    or `GUIDE_UNREAD`. An empty guide is left out unnamed; '' when every guide is, and
-    for a bound under `GUIDE_MIN_CHARS`, 0 among them.
+    in a fence whose nonce `nonce_of` draws from the text it fences,
+    `prompt_fence.NONCE_CHARS` long, or `GUIDE_UNREAD`. An empty guide is left out unnamed;
+    '' when every guide is, and for a bound under `GUIDE_MIN_CHARS`, 0 among them.
 
     Guides over the bound share it: each text takes at most an equal share of what the
     shorter ones left, and one over its share is cut (`_shared`) and ends with `GUIDE_CUT`

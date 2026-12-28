@@ -6549,7 +6549,7 @@
           "default": 6000,
           "minimum": 100,
           "type": "integer",
-          "description": "Characters of the knowledge block's passages, each counted with its head and fence markers; a passage larger than that is left out, then the lowest-ranked go first."
+          "description": "Characters of the knowledge block under its heading, each passage counted with its head and fence markers; a passage larger than that is left out, then the lowest-ranked go first."
         },
         "memory_ask_knowledge_passage_max_chars": {
           "default": 800,

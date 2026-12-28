@@ -2053,7 +2053,7 @@ memory.ask: evidence assembly and answer synthesis.
 | `LOOM_MEMORY_ASK_PENDING_EVIDENCE_BATCHES` | `int` | `20` | live | Newest in-flight deferred batches the pending-evidence read scans. |
 | `LOOM_MEMORY_ASK_SYNTHESIZE_ROUTE_MAX_DOCS` | `int` | `3` | live | A summary-shaped question ("summarize the report") routes to knowledge.synthesize over the documents the knowledge search concentrates on, falling through to the memory path when none concentrates. Documents that route may synthesize over at most. |
 | `LOOM_MEMORY_ASK_KNOWLEDGE_PASSAGE_MAX_CHARS` | `int` | `800` | live | Characters of one knowledge passage in the answer's context block; longer ones are cut and marked. |
-| `LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS` | `int` | `6000` | live | Characters of the knowledge block's passages, each counted with its head and fence markers; a passage larger than that is left out, then the lowest-ranked go first. |
+| `LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS` | `int` | `6000` | live | Characters of the knowledge block under its heading, each passage counted with its head and fence markers; a passage larger than that is left out, then the lowest-ranked go first. |
 | `LOOM_MEMORY_ASK_RECENT_MAX_TURNS` | `int` | `40` | live | Conversation turns the recent-turns block carries at most, newest last. |
 | `LOOM_MEMORY_ASK_RECENT_TURN_MAX_CHARS` | `int` | `1500` | live | Characters of one turn in memory.ask's recent-turns block; longer ones are cut and marked. |
 | `LOOM_MEMORY_ASK_RECENT_BLOCK_MAX_CHARS` | `int` | `12000` | live | Characters of the whole recent-turns block; the oldest turns go first. |
