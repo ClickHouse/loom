@@ -1535,8 +1535,8 @@ def test_probes_that_cover_every_cluster_widen_nothing(world: Any) -> None:
         sizes=dict.fromkeys(range(1, BLOBS + 1), 10),
         band=0,
     )
-    assert ivf_build._widens(cents, 1) and ivf_build._widens(cents, BLOBS - 1)
-    assert not ivf_build._widens(cents, BLOBS) and not ivf_build._widens(cents, BLOBS * 2)
+    assert ivf_build.widens(cents, 1) and ivf_build.widens(cents, BLOBS - 1)
+    assert not ivf_build.widens(cents, BLOBS) and not ivf_build.widens(cents, BLOBS * 2)
 
 
 def test_probes_that_cover_every_routed_cluster_widen_nothing(world: Any) -> None:
@@ -1554,8 +1554,8 @@ def test_probes_that_cover_every_routed_cluster_widen_nothing(world: Any) -> Non
         band=0,
         empty=(BLOBS,),
     )
-    assert ivf_build._widens(cents, 1)
-    assert not ivf_build._widens(cents, BLOBS - 1)
+    assert ivf_build.widens(cents, 1)
+    assert not ivf_build.widens(cents, BLOBS - 1)
 
 
 async def _until_checked(w: _World, env: ivf_build.Pass) -> str:

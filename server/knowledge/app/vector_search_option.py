@@ -866,9 +866,9 @@ async def _shadow_clusters(org: str, namespace: str) -> dict[str, Any]:
     """The fields of the documents scope `derived` configured or serving `ivf`, from its
     target's rows of the scope (`shadow_clusters`): the generation its `generation` row
     names, with the clusters, probes and recall its check settled on and its label sets'
-    fresh tiers, whether a delete outside the lease left clusters to re-centre, and its
-    build's reason (why it failed or what it waits for) and recall. A build row of another
-    method's build is no state of it."""
+    fresh tiers as last counted (`shadow_clusters.fresh_rows`), whether a delete outside
+    the lease left clusters to re-centre, and its build's reason (why it failed or what
+    it waits for) and recall. A build row of another method's build is no state of it."""
     rows = {
         str(r["slot"]): r
         for r in await index_state.read_slots(
@@ -898,7 +898,9 @@ async def _shadow_clusters(org: str, namespace: str) -> dict[str, Any]:
         "recall": _recall(checked.get("recall")),
         "clusters": int(served["clusters"]) if served.get("clusters") else None,
         "generation": generation,
-        "fresh_rows": sum(int(n) for _set, n in served.get(shadow_clusters.FRESH) or ()),
+        "fresh_rows": (
+            sum(shadow_clusters.fresh_rows(served, built, generation).values()) if generation else 0
+        ),
         "recentre_due": bool(
             generation and (rows.get(methods.SHADOW_RECENTRE_SLOT) or {}).get("value")
         ),

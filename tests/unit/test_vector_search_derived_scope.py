@@ -268,12 +268,21 @@ def _shadow_built(
     ]
 
 
+@pytest.mark.parametrize(
+    ("built", "fresh"),
+    [
+        ({}, 7),
+        ({"generation": 4, "fresh_rows": [[3, 9], [4, 1]]}, 10),
+        ({"generation": 3, "fresh_rows": [[3, 9]]}, 7),
+    ],
+)
 async def test_a_documents_shadow_serving_clusters_reports_them(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, built: dict[str, Any], fresh: int
 ) -> None:
     """The scope reports the generation its target's `generation` row names, with the
     clusters, recall and probes its check settled on, the rows of its label sets' fresh
-    tiers, and the clusters a delete outside the lease left to re-centre."""
+    tiers, as the build row counted them last while it is of that generation, else as the
+    serve did, and the clusters a delete outside the lease left to re-centre."""
     monkeypatch.setattr(settings, "vector_ivf_probes", 2)
     served = {
         "sets": [[3, 10, 13]],
@@ -282,13 +291,13 @@ async def test_a_documents_shadow_serving_clusters_reports_them(
         "recall": 0.97,
         "fresh_rows": [[3, 5], [4, 2]],
     }
-    _shadow_built(world, vi.READY, {}, served, recentre="1")
+    _shadow_built(world, vi.READY, built, served, recentre="1")
 
     derived = _scopes(await _status(vector_class="documents"), "documents")[DERIVED_SCOPE]
 
     assert (derived.configured, derived.serving) == (vi.IVF, vi.IVF)
     assert (derived.generation, derived.clusters, derived.recall) == (4, 4, 0.97)
-    assert derived.fresh_rows == 7 and derived.recentre_due
+    assert derived.fresh_rows == fresh and derived.recentre_due
     assert derived.ivf is not None and derived.ivf.probes == 3
     assert (derived.reason, derived.detail) == ("", "")
 

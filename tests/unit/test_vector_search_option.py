@@ -2875,6 +2875,8 @@ _TEMPLATES = [
     reference.COLD_LOAD,
     reference.NO_REFERENCE,
     rules.ONE_CLUSTER,
+    rules.SHADOW_ONE_CLUSTER,
+    rules.SHADOW_ONE_CLUSTER_DETAIL,
     reference.SCOPED_GRAPH,
     reference.DEFAULT_NOT_BUILT,
     reference.INDEX_ROWS_EXPIRE,

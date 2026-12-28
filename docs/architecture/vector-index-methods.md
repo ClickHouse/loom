@@ -731,9 +731,12 @@ one generation of the target's centroids of the scope `derived`
 set order, and a row moves only into a cluster of its own set's run, so no cluster holds
 two sets' rows. The build's row is the target's `build/documents/derived`, the
 generation a search routes by is named in its `generation/documents/derived` row with
-each set's run (`sets`), the probes and each set's fresh tier, and the clusters a delete
-outside the lease took rows from are recorded on its `recentre/documents/derived` row:
-no state row is written under the shadow's name.
+each set's run (`sets`), the probes and each set's fresh tier at the serve, and the
+clusters a delete outside the lease took rows from are recorded on its
+`recentre/documents/derived` row: no state row is written under the shadow's name. The
+build row keeps each set's fresh tier too, counted again at every hourly look, and a
+search clamps its probes and the status reports `fresh_rows` by that count while the
+row is of the serving generation.
 
 The build runs in the index worker's pass, after the `ivf` builds and before the
 clustered copies' upkeep, once the shadow's copy is filled for the serving model. It
@@ -750,8 +753,9 @@ each, of the largest sets when there are more) against the exact neighbours amon
 rows the label predicate gives a reader of that set alone: set 0 and the set. The
 sampled keys and the exact neighbours scanned so far are kept in the build row, so a
 check the pass's budget cuts goes on from them in the next pass. Below the floor
-(`vi.RECALL_FLOOR_METHOD`) the probes double up to the clusters of the widest set; it
-fails there, or once it has waited an hour for ClickHouse to apply the deletes of its
+(`vi.RECALL_FLOOR_METHOD`) the probes double while they widen the read of some set, short
+of the clamp, and only the samples of those sets are read again; it fails once they
+widen none, or once it has waited an hour for ClickHouse to apply the deletes of its
 rewrite, counted for `LoomVectorBuildFailed` under the copy, and begins again a day
 later. The admin status of the scope shows its clusters, probes, recall and the reason
 a build failed, or, with no set to cluster, that each label set is read whole until it
@@ -775,8 +779,12 @@ user wrote a document, a recorded delete an erasure finds, and `loom erasure-re-
 --resume` of a shadow that holds a row the saga left drop the shadow's clusters under
 its lease before its rows go (`vector_ivf_maintenance.drop_shadow_clusters`): the
 `generation` row names none and every centroid of the scope is deleted, and the build
-trains again. A recorded delete otherwise moves each centroid to the mean of the rows
-its id holds, as a new generation with the same ids. A target whose shadow's method is
+trains again. Each batch of the build that moves copy rows and each write of centroids
+first stamps its start on the build row (`fill_started_at`), which the erasure waits out
+before it deletes (`saga_steps.wait_out_copy_fill`), so a statement that a pass stopped
+under the lease left in flight has committed by then. A recorded delete otherwise moves
+each centroid to the mean of the rows its id holds, as a new generation with the same
+ids. A target whose shadow's method is
 set off `ivf` has its generation named in no row and, once no read routes by it, every
 row of the shadow a cluster id holds, of any model, moved back into the fresh tier;
 once ClickHouse applied the deletes of their former rows, its centroids are deleted and

@@ -35,19 +35,20 @@ clustered copies (`vector_index_build._after_pass`):
 - `verify`, once ClickHouse applied every delete of the rewrite: recall@10 of the
   clustered read of a sample of each clustered set's rows against an exact scan of the
   rows the label predicate gives a reader of that set (set 0 and the set), raising the
-  probes until `vi.RECALL_FLOOR_METHOD` or every cluster of the widest set
-  (`check_recall`). The sample and the exact neighbours scanned so far are kept in the
-  build row, so a check the pass's budget cuts goes on in the next pass. Then the
-  `generation` row names the generation and the build is `ready`; below the floor it is
-  `failed`, counted for `LoomVectorBuildFailed` under the copy, the shadow read whole,
-  and it begins again `vector_ivf_build.FAILED_RETRY_SECONDS` later. A build that waits
-  on the deletes of its rewrite fails as the documents build does once it has waited
-  `vector_ivf_build.DELETES_WAIT_SECONDS`.
+  probes until `vi.RECALL_FLOOR_METHOD` while they widen the read of some set short of
+  the clamp (`check_recall`). The sample and the exact neighbours scanned so far are
+  kept in the build row, so a check the pass's budget cuts goes on in the next pass.
+  Then the `generation` row names the generation and the build is `ready`; below the
+  floor it is `failed`, counted for `LoomVectorBuildFailed` under the copy, the shadow
+  read whole, and it begins again `vector_ivf_build.FAILED_RETRY_SECONDS` later. A
+  build that waits on the deletes of its rewrite fails as the documents build does once
+  it has waited `vector_ivf_build.DELETES_WAIT_SECONDS`.
 - A ready shadow whose `generation` row an erasure emptied, or which serves a
   generation the store lost, begins again; one whose `recentre` row records clusters a
   delete outside the lease took rows from has every centroid moved to the mean of its
   rows left (`_recentre`); an hourly look begins it again once a set not clustered
-  reaches the threshold or a clustered set's fresh tier outgrows its clusters. The
+  reaches the threshold or a clustered set's fresh tier outgrows its clusters, and
+  else counts each set's fresh tier again into the build row (`fresh_rows`). The
   generations below the serving one are deleted once no read can route by them.
 - A target whose method is not `ivf` any more has its shadow's generation named in no
   row, then, once no read routes by it, every row of the shadow a cluster id holds moved
@@ -56,11 +57,15 @@ clustered copies (`vector_index_build._after_pass`):
 
 An erasure that reaches the shadow's copy rows drops its clusters under the lease
 (`vector_ivf_maintenance.drop_shadow_clusters`), and the build's next hold finds its
-generation gone (`vector_ivf_build.GenerationGone`) and trains again. Nothing runs while
-a process below `vector_copy.SHADOW_CLUSTERS_MIGRATION` is live, whose erasure deletes a
-shadow's copy rows and leaves its centroids, or with every index turned off for the
-deployment. Outcomes are named `shadow_ivf.<outcome>`; the deletes run on the journal
-path `vector_index.ivf_build`, which records none.
+generation gone (`vector_ivf_build.GenerationGone`) and trains again. Each batch that
+moves copy rows and each write of centroids first stamps its start on the build row
+(`vi.FILL_STARTED_AT`), which the erasure waits out before it deletes
+(`saga_steps.wait_out_copy_fill`), so a statement a stopped pass left in flight past the
+lease's release has committed by then. Nothing runs while a process below
+`vector_copy.SHADOW_CLUSTERS_MIGRATION` is live, whose erasure deletes a shadow's copy
+rows and leaves its centroids, or with every index turned off for the deployment.
+Outcomes are named `shadow_ivf.<outcome>`; the deletes run on the journal path
+`vector_index.ivf_build`, which records none.
 
 A search routes a reader's label sets in a shadow by the generation its target's
 `generation` row names (`routed`): within each clustered set the reader holds, the set's
@@ -127,9 +132,9 @@ SLOTS: Final = (
     methods.SHADOW_GENERATION_SLOT,
     methods.SHADOW_RECENTRE_SLOT,
 )
-_TIMES: Final = (vi.STARTED_AT, vi.READY_AT, vi.QUEUED_AT)
-# The key of a `generation` row's detail that holds each clustered set's fresh tier, as
-# [set id, rows] pairs, which a read clamps its probes by.
+_TIMES: Final = (vi.STARTED_AT, vi.READY_AT, vi.QUEUED_AT, vi.FILL_STARTED_AT)
+# The key of a `generation` and a `build` row's detail that holds each clustered set's
+# fresh tier, as [set id, rows] pairs, which a read clamps its probes by (`fresh_rows`).
 FRESH: Final = "fresh_rows"
 # The key of a recall check's kept reference (`RECALL_REFERENCE`) that holds the set of
 # each sampled key.
@@ -220,6 +225,19 @@ class _Turn:
         )
         self.build, self.build_age_ms = value, 0
         return value
+
+    async def stamp(self) -> None:
+        """Stamp a start on the build row, left as it is, which an erasure waits out
+        (`saga_steps.wait_out_copy_fill`): every batch that moves copy rows and every
+        write of centroids begins so, and ends inside the fill limit, as the documents
+        build's do. A pass stopped or timed out under the lease may leave its statement
+        to commit after the lease is released, past an erasure that took it next."""
+        await self.write(self.build, vi.FILL_STARTED_AT)
+
+    async def stamp_start(self) -> bool:
+        """`stamp`, then whether the target's method row says `ivf` now."""
+        await self.stamp()
+        return await self.still_asked()
 
     async def set_sizes(self) -> tuple[dict[int, dict[int, int]], dict[int, int]]:
         """The shadow's copy rows of the serving model by label set, then by cluster
@@ -479,7 +497,8 @@ class Trained:
 async def _train(t: _Turn) -> str | None:
     """Train and write the build's generation and go on to `rewrite`, under the shadow's
     clusters lease; `clustering`, with nothing written, while another holder keeps it.
-    A shadow with no set to cluster is `ready` as one cluster."""
+    A shadow with no set to cluster is `ready` as one cluster. The write of the
+    generation stamps its start first (`_Turn.stamp_start`)."""
     async with vector_ivf_maintenance.clusters_lease(t.org, t.shadow) as mine:
         if not mine:
             return vi.CLUSTERING
@@ -515,7 +534,7 @@ async def _train(t: _Turn) -> str | None:
             d.update(reason=vector_ivf_build.ONE_CLUSTER, **{PRUNE: g})
             t.log("ready as one cluster", rows=d["rows"])
             return await t.write(vi.READY, vi.READY_AT)
-        if not await t.still_asked():
+        if not await t.stamp_start():
             return "waiting"
         await vector_centroids.write_generation(
             t.org,
@@ -608,7 +627,8 @@ async def _rewrite(t: _Turn) -> str | None:
     nearest one, a batch at a time along the cursor, under the shadow's clusters lease;
     None once none is left and the build went on to `verify`. Each set is read as a key
     range of its own (`copy_repo.rewrite_rows(within_set=True)`), in set order, so no
-    row of a set read whole is read. The moved rows' deletes, the cursor and the batches
+    row of a set read whole is read. Each batch stamps its start and reads the method
+    row first (`_Turn.stamp_start`). The moved rows' deletes, the cursor and the batches
     that wait for unapplied deletes are the documents build's
     (`vector_ivf_build.rewrite_in_batches`). Then every centroid moves to the mean of
     the rows its id holds (`_to_members`)."""
@@ -623,6 +643,8 @@ async def _rewrite_held(t: _Turn) -> str | None:
     env, d = t.env, t.detail
     runs = t.runs
     cents = await _generation(t, int(d["generation"]), runs)
+    if any(run.set_id not in cents for run in runs):
+        raise GenerationGone(f"generation {d['generation']} holds no cluster of a set")
     rows_wanted = vector_ivf_build.batch_rows(env.dim)
 
     async def read(after: copy_repo.RewriteKey) -> vector_ivf_build.Batch:
@@ -632,8 +654,6 @@ async def _rewrite_held(t: _Turn) -> str | None:
         for run in runs:
             if run.set_id < after[0]:
                 continue
-            if run.set_id not in cents:
-                raise GenerationGone(f"generation {d['generation']} holds no cluster of a set")
             if run.set_id > after[0]:
                 after = (run.set_id, 0, "", 0, 0)
             ids = (run.first, run.last)
@@ -658,7 +678,7 @@ async def _rewrite_held(t: _Turn) -> str | None:
         detail=d,
         after=_cursor(d.get(CURSOR), runs),
         spent=env.spent,
-        go_on=t.still_asked,
+        go_on=t.stamp_start,
     )
     if ended.unapplied:
         return await _waits(t, ended.unapplied, vi.CLUSTERING)
@@ -719,13 +739,14 @@ async def _members_generation(t: _Turn, runs: Sequence[domain.SetRun]) -> int:
     """Write a new generation of the target's scope `derived` with the ids of `runs`,
     each centroid at the mean of the rows its id holds (`vector_ivf_build.of_members`):
     no centroid is computed from a row its id does not hold, and an id that holds none
-    is emptied. Its number."""
+    is emptied. The write stamps its start first (`_Turn.stamp`). Its number."""
     env = t.env
     g = await t.next_generation()
     ids = np.concatenate([np.arange(r.first, r.last + 1, dtype=np.uint32) for r in runs])
     members = await vector_ivf_build.of_members(
         t.org, t.shadow, model=env.model, dim=env.dim, ids=ids, capped="", seed=g
     )
+    await t.stamp()
     await vector_centroids.write_generation(
         t.org,
         t.target,
@@ -791,27 +812,33 @@ async def check_recall(
     (`domain.ranges`): set 0 whole, the set's fresh tier, its emptied clusters and its
     probed clusters nearest the vector, clamped, codes first, from the probes `detail`
     holds (the setting's at least). Below the floor (`vi.RECALL_FLOOR_METHOD`) the
-    probes double, up to the clusters of the widest set; `spent()` ends the check
-    `spent`, and the reference kept in `detail` goes on in the next."""
+    probes double while they widen the read of some set, short of the clamp
+    (`vector_ivf_build.widens`), and only the samples of the sets they widen are read
+    again; `spent()` ends the check `spent`, and the reference kept in `detail` goes on
+    in the next."""
     probes = max(settings.vector_ivf_probes, int(detail.get("probes") or 0))
     reference = await recall_reference(
         org, shadow, runs, rows, model=model, detail=detail, seed=clusters.generation, spent=spent
     )
     if reference is None:
         return Recall(probes)
-    widest = max((r.clusters for r in runs), default=1)
+    sample, exact = reference
     scan_rows = thresholds.scan_rows(_CLASS)
     held = {shadow: clusters}
+    # Each sampled vector's exact neighbours found and wanted, at its set's widest read.
+    found = [(0, 0)] * len(sample)
+    widened = {set_id for set_id, _own, _vector in sample}
     recall: float | None = None
     while True:
         if spent():
             return Recall(probes, recall)
-        hits = wanted = 0
-        for (set_id, own, vector), exact in zip(*reference, strict=True):
+        for i, ((set_id, own, vector), near) in enumerate(zip(sample, exact, strict=True)):
+            if set_id not in widened:
+                continue
             whole, probed = domain.ranges(
                 _reader_of(shadow, set_id), held, vector, probes=probes, scan_rows=scan_rows
             )
-            found = await copy_repo.shadow_nearest(
+            read = await copy_repo.shadow_nearest(
                 org,
                 shadow,
                 model=model,
@@ -820,14 +847,19 @@ async def check_recall(
                 pairs=whole,
                 clusters=probed,
             )
-            got, of = vi.neighbours_found(vector_ivf_build.neighbours_of(found, own), exact)
-            hits, wanted = hits + got, wanted + of
-        recall = vi.recall(hits, wanted)
+            found[i] = vi.neighbours_found(vector_ivf_build.neighbours_of(read, own), near)
+        recall = vi.recall(sum(got for got, _of in found), sum(of for _got, of in found))
         if recall >= vi.RECALL_FLOOR_METHOD:
             return Recall(probes, recall, PASSED)
-        if probes >= widest:
+        widened = {
+            s
+            for s in widened
+            if (cents := clusters.by_set.get(s)) is not None
+            and vector_ivf_build.widens(cents, probes)
+        }
+        if not widened:
             return Recall(probes, recall, vi.FAILED)
-        probes = min(widest, probes * 2)
+        probes *= 2
 
 
 async def recall_reference(
@@ -939,10 +971,12 @@ async def _fail(t: _Turn, reason: str) -> str:
 
 async def _serve(t: _Turn, fresh: Mapping[int, int]) -> str:
     """Name the generation in the `generation` row, with its sets' runs, the probes its
-    check settled on and each set's fresh tier, and write the build `ready`; the
-    generations below it are deleted once no read routes by them."""
+    check settled on and each set's fresh tier, and write the build `ready` with the
+    same fresh tiers, which the hourly look counts again (`fresh_rows`); the generations
+    below it are deleted once no read routes by them."""
     d = t.detail
     g = int(d["generation"])
+    counted = _fresh_detail(fresh)
     await _name(
         t,
         g,
@@ -951,12 +985,12 @@ async def _serve(t: _Turn, fresh: Mapping[int, int]) -> str:
             "probes": d.get("probes"),
             "recall": d.get("recall"),
             "clusters": d.get("clusters"),
-            FRESH: sorted([s, n] for s, n in fresh.items()),
+            FRESH: counted,
         },
     )
     for key in ("phase", "rewritten", "reason", CURSOR, RECALL_REFERENCE, WAITING):
         d.pop(key, None)
-    d[PRUNE] = g
+    d.update({PRUNE: g, FRESH: counted})
     t.log("serves", generation=g, recall=d.get("recall"), probes=d.get("probes"))
     return await t.write(vi.READY, vi.READY_AT)
 
@@ -1015,8 +1049,8 @@ async def _settled(t: _Turn) -> str:
 async def _audit(t: _Turn) -> str:
     """The hourly look at a ready shadow: it begins again once a set no cluster takes
     reaches the threshold, a clustered set's fresh tier holds more rows than its
-    clusters, or the store lost its serving generation; else the row is written again,
-    so the next look is an hour on."""
+    clusters, or the store lost its serving generation; else the row is written again
+    with each clustered set's fresh tier counted now, so the next look is an hour on."""
     sizes, rows = await t.set_sizes()
     clustered = {r.set_id for r in t.runs}
     planned = domain.plan(
@@ -1034,6 +1068,7 @@ async def _audit(t: _Turn) -> str:
     if grown or outgrown or lost:
         t.log("begins again", grown=sorted(grown), outgrown=sorted(outgrown), lost=lost)
         return await _begin(t)
+    t.detail[FRESH] = _fresh_detail({s: (sizes.get(s) or {}).get(0, 0) for s in clustered})
     return await t.write(vi.READY)
 
 
@@ -1098,12 +1133,17 @@ async def _unfiled(t: _Turn) -> bool:
     """Move the shadow's copy rows a cluster id holds, of every model, back into the
     fresh tier, a batch at a time in key order, as the rewrite moves rows
     (`vector_ivf_build.rewrite_in_batches` with no centroids), their former rows
-    deleted by literal key on the build's journal path; under the clusters lease. True
-    once ClickHouse applied every delete and no such row is left: each turn begins only
-    with every delete of the one before applied, so a read from the first key reads no
-    row it moved."""
+    deleted by literal key on the build's journal path; under the clusters lease. Each
+    batch stamps its start first, and none begins once the method row says `ivf` again.
+    True once ClickHouse applied every delete and no such row is left: each turn begins
+    only with every delete of the one before applied, so a read from the first key reads
+    no row it moved."""
     if await copy_repo.rewrites_unapplied(t.org, t.shadow):
         return False
+
+    async def go_on() -> bool:
+        return not await t.stamp_start()
+
     models = await copy_repo.clustered_models(t.org, t.shadow)
     for model in models:
         ended = await vector_ivf_build.rewrite_in_batches(
@@ -1114,6 +1154,7 @@ async def _unfiled(t: _Turn) -> bool:
             detail=t.detail,
             after=(0, 0, "", 0, 0),
             spent=t.env.spent,
+            go_on=go_on,
         )
         if not ended.done:
             return False
@@ -1181,9 +1222,10 @@ async def serving(
         if held.serving != vi.IVF or not held.generation:
             continue
         target = naming.target_of(shadow)
+        value = values.get((target, methods.SHADOW_GENERATION_SLOT), "")
         found = await _routers.get(
-            (org, target, model, values.get((target, methods.SHADOW_GENERATION_SLOT), "")),
-            functools.partial(load_generation, org, target, model),
+            (org, target, model, value),
+            functools.partial(load_generation, org, target, model, value),
             unread=f"shadow clusters of {log_value(target)} unread; its sets are read whole",
         )
         if found is not None:
@@ -1191,32 +1233,60 @@ async def serving(
     return out
 
 
-async def load_generation(org: str, target: str, model: str) -> domain.ShadowClusters | None:
+async def load_generation(
+    org: str, target: str, model: str, value: str
+) -> domain.ShadowClusters | None:
     """The clusters of the generation the target's `generation/documents/derived` row
-    names now, with the runs, probes and fresh tiers it records; None when it names
-    none, or the store holds none of `model`. The row read now, not the cached state's:
-    a shadow's rows move only while its row names none, so the clusters it names are
-    where the rows are."""
-    rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [methods.SHADOW_GENERATION_SLOT], org=org, namespace=target
-    )
-    row = rows[0] if rows else {}
-    generation = methods.generation_of(str(row.get("value") or ""))
+    names while it holds `value`, read now, with the runs and probes it records and each
+    set's fresh tier (`fresh_rows`); None once the row holds another value, or when the
+    store holds none of `model`. A shadow's rows move only while its row names none, so
+    the clusters a value names are where the rows are as long as the row holds it, and a
+    row read behind the org's cached state loads no generation under a later value."""
+    generation = methods.generation_of(value)
     if not generation:
         return None
-    detail = dict(row.get("detail") or {})
+    rows = {
+        str(r["slot"]): r
+        for r in await index_state.read_slots(
+            DOCUMENT_INDEX,
+            [methods.SHADOW_GENERATION_SLOT, methods.SHADOW_BUILD_SLOT],
+            org=org,
+            namespace=target,
+        )
+    }
+    row = rows.get(methods.SHADOW_GENERATION_SLOT) or {}
+    if row.get("value") != value:
+        return None
     held = await vector_centroids.read_generation(
         org, target, _CLASS, DERIVED_SCOPE, model=model, generation=generation
     )
     if held is None:
         return None
-    fresh = {int(s): int(n) for s, n in detail.get(FRESH) or ()}
-    runs = domain.runs_of(detail.get(domain.SETS))
+    record = dict(row.get("detail") or {})
+    built = dict((rows.get(methods.SHADOW_BUILD_SLOT) or {}).get("detail") or {})
+    fresh = fresh_rows(record, built, generation)
+    runs = domain.runs_of(record.get(domain.SETS))
     return domain.ShadowClusters(
         generation,
         domain.by_set(generation, held.ids, held.matrix, held.rows, runs, fresh=fresh),
-        probes=int(detail.get("probes") or 0),
+        probes=int(record.get("probes") or 0),
     )
+
+
+def fresh_rows(
+    record: Mapping[str, Any], built: Mapping[str, Any], generation: int
+) -> dict[int, int]:
+    """Each clustered set's fresh tier in the serving `generation`, by set id: as the
+    build row's detail (`built`) counted it last, at the serve or the hourly look, while
+    that row is of the generation; else as the `generation` row's `record` holds it
+    from the serve, such as while a rebuild waits `queued`."""
+    of_build = int(built.get("generation") or 0) == generation and FRESH in built
+    return {int(s): int(n) for s, n in (built if of_build else record).get(FRESH) or ()}
+
+
+def _fresh_detail(fresh: Mapping[int, int]) -> list[list[int]]:
+    """Each set's fresh tier as a row's detail holds it under `FRESH`."""
+    return sorted([s, n] for s, n in fresh.items())
 
 
 async def routed(

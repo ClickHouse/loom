@@ -1239,12 +1239,15 @@ def _fill_wait(slot: str, limit_s: int) -> FillWait:
 
 # The postings worker records the start of each fill statement on the `terms` row before
 # it sends it; the copy back-fill records the start of each batch and of each training on
-# the `copy/documents` row before it reads chunk rows, and the fill of a derived shadow's
-# copy that of each statement on its target's row of it (`shadow_copy`), which stops
-# inside the fill limit.
+# the `copy/documents` row before it reads chunk rows, the fill of a derived shadow's
+# copy that of each statement on its target's row of it (`shadow_copy`), and the shadow's
+# `ivf` build that of each batch that moves copy rows and of each write of centroids on
+# its target's `build/documents/derived` row (`shadow_clusters`); both stop inside the
+# fill limit.
 TERMS_FILL = _fill_wait(TERMS, FENCE_SECONDS)
 COPY_FILL = _fill_wait(methods.COPY_SLOT, COPY_FILL_LIMIT_SECONDS)
 SHADOW_COPY_FILL = _fill_wait(methods.SHADOW_COPY_SLOT, FILL_TIME_LIMIT_SECONDS)
+SHADOW_BUILD_FILL = _fill_wait(methods.SHADOW_BUILD_SLOT, FILL_TIME_LIMIT_SECONDS)
 
 
 async def fill_wait_seconds(
