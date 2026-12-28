@@ -220,11 +220,11 @@ def test_no_op_schema_holds_a_stripped_keyword_as_a_name_or_inside_a_value() -> 
     sample = {
         "$defs": {"title": {"title": "T", "properties": {"required": {"default": {"a": 1}}}}},
         "properties": {"enum": {"enum": [{"b": 2}], "examples": [[{"required": ["x"]}]]}},
-        "discriminator": {"mapping": {"title": "#/$defs/title"}, "propertyName": "kind"},
+        "discriminator": {"mapping": {"tag": "#/$defs/title"}, "propertyName": "kind"},
         "anyOf": [{"items": {"const": {"c": 3}}}],
     }
     found = _read_as_keywords(sample)
-    assert found == {"title", "a", "b", "required", "c", "mapping", "propertyName"}
+    assert found == {"title", "a", "b", "required", "c", "mapping", "propertyName", "tag"}
     stripped = _TITLE | _OUTPUT_DROPPED
     for op in OPERATIONS_BY_NAME.values():
         for model in (op.input_model, op.output_model):

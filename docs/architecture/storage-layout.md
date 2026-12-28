@@ -1287,9 +1287,11 @@ tombstone heads; save and unsave write saved heads and version rows of the
   the stamp columns of `conversations` by range, as of every stamped table. The
   `conversations` `UPDATE` entries of `_EXPECTED_MUTATIONS`
   (`tests/unit/test_clickhouse_mutation_inventory.py`) stay for ClickHouse-only.
-  `tests/unit/test_conversation_saved_heads.py` lists every function that sends an
-  `UPDATE` whose table is a conversation table or a variable, with why the Postgres
-  authority sends no state column through it, and names the stamp writers as exempt.
+  `tests/unit/test_conversation_saved_heads.py` lists each function its scan finds
+  sending an `UPDATE` whose table is a conversation table or the variable `table`, or
+  a mutation's text that starts at `UPDATE` with its table held apart, with why the
+  Postgres authority sends no state column through it, and names the stamp writers as
+  exempt. The scan's docstring names what it does not read.
 
 ### Write marks
 
