@@ -4,7 +4,8 @@ the option, journalled before the write when it turns disclosure off and after i
 allows it again, a refused record of the first refusing the change and one of the second
 leaving it stored; a value the source already holds writes nothing. A list or an inspect
 of the source answers the option its controls store, read for the mirrored sources alone,
-and `off` with a note when that read fails."""
+and `off` with a note when that read fails, as a served source's does when its governance
+read fails."""
 
 from __future__ import annotations
 
@@ -33,8 +34,9 @@ from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION, Contro
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
 from server.observability import degradations
 from server.operations.base import Role
-from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import NS, ORG, _add, _Governed, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+from tests.unit.test_knowledge_sources import governed as governed  # the fixture
 
 NAME = "design-decks"
 OTHER = "minutes"  # a namespace source beside it
@@ -47,6 +49,12 @@ def _update(**kw: Any) -> KnowledgeSourceUpdateInput:
 
 def _send(**kw: Any) -> None:
     asyncio.run(app.handle_knowledge_source_update(_update(**kw)))
+
+
+async def _read(handler: Any, body: Any) -> tuple[Any, list[str]]:
+    """A read handler's answer and the notes it left, under a scope of its own."""
+    degradations.begin()
+    return await handler(body), degradations.current()
 
 
 @pytest.fixture
@@ -263,3 +271,28 @@ def test_a_controls_read_that_fails_answers_off_and_is_noted(
     options, noted = asyncio.run(read())
     assert options == ["off", "off"]
     assert [n for n in noted if n.startswith("knowledge.source: disclosure_unread")]
+
+
+# Fails when a list or an inspect whose governance read fails answers the default, which
+# allows disclosure, for a served source, or does not say its controls were not read.
+def test_a_governance_read_that_fails_answers_off_for_a_served_source(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    governed.fail_reads = True
+    unread = "knowledge.source: governance_unread (RuntimeError)"
+    listed, noted = asyncio.run(
+        _read(app.handle_knowledge_source_list, KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert [(e.name, e.access, e.disclosure) for e in listed.sources] == [
+        (NAME, NAMESPACE_ACCESS, "off")
+    ]
+    assert unread in noted
+    inspected, noted = asyncio.run(
+        _read(
+            app.handle_knowledge_source_inspect,
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME),
+        )
+    )
+    assert (inspected.access, inspected.disclosure) == (NAMESPACE_ACCESS, "off")
+    assert unread in noted
