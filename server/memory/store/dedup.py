@@ -149,6 +149,8 @@ class CanonicalRow:
     temporal_confidence: float = 0.0
     source_resource_id: str = ""
     entities: tuple[str, ...] = ()
+    expires_at: datetime | None = None
+    valid_to: datetime | None = None
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRow:
@@ -175,6 +177,8 @@ class CanonicalRow:
             temporal_confidence=float(r.get("temporal_confidence") or 0.0),
             source_resource_id=_s(r, "source_resource_id"),
             entities=tuple(str(e) for e in (r.get("entities") or []) if e),
+            expires_at=r.get("expires_at"),
+            valid_to=r.get("valid_to"),
         )
 
 
@@ -526,7 +530,7 @@ async def canonical_rows_by_ids(
                value, tags, entities, version, agent, session_id, user_id, run_id,
                source_class, sensitivity,
                toString(temporal_anchor) AS temporal_anchor, temporal_confidence,
-               source_resource_id,
+               source_resource_id, expires_at, valid_to,
                content_sha256, verified_by, verified_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL

@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Sequence
+from dataclasses import replace
 from operator import attrgetter
 from typing import Final, NamedTuple
 
@@ -28,9 +29,11 @@ from server.memory.app.search.sql import superseded_naming_sql
 from server.memory.app.search.vector_legs import _search_query_for
 from server.memory.app.served_duplicates import _canonicals, _matching_canonicals, _substitute
 from server.memory.app.served_superseded import hide_superseded, speaks_for
+from server.memory.domain.context_block import is_tier0
 from server.memory.domain.replaced_names import TEXT_MAX, Name, mentions, names, tokens_of
 from server.memory.domain.search_sql import _build_where, names_key_sql
 from server.memory.domain.search_types import hit_row_key, is_replaced, record_row_key
+from server.memory.domain.temporal_sql import past_end
 from server.memory.store.dedup import CanonicalRow
 from server.memory.store.names_replaced import naming_sql
 from server.observability import degradations
@@ -92,7 +95,9 @@ async def _matches(ctx: SearchContext, asked: list[Name]) -> list[_Match]:
     leg's own conditions in each namespace the search reached."""
 
     async def read(ns: str) -> list[_Match]:
-        q = await labelled(_search_query_for(ctx, ns))
+        # The request leaves replaced rows out; this read alone looks among them.
+        asks = replace(_search_query_for(ctx, ns), include_superseded=True)
+        q = await labelled(asks)
         where, params = _build_where(q)
         in_names = names_key_sql(q, params, alias="")
         uses = naming_sql(asked, params)
@@ -131,6 +136,7 @@ async def _current(ctx: SearchContext, matches: list[_Match]) -> list[_Found]:
     for hop in range(HOPS_MAX):
         rows = await _canonicals(input.org, sorted({space[i] for i in at}), [*at.values()], scope)
         ends |= {i: rows[space[i], mid] for i, mid in at.items() if (space[i], mid) in rows}
+        # An active row past its end is no current fact, and its chain ends there too.
         at = {i: mid for i, mid in at.items() if i not in ends}
         if not at or hop == HOPS_MAX - 1:
             break
@@ -143,14 +149,20 @@ async def _current(ctx: SearchContext, matches: list[_Match]) -> list[_Found]:
                     at[i] = following
         if not at:
             break
+    current = {i: r for i, r in ends.items() if not past_end(r.expires_at, r.valid_to)}
     kept = await _matching_canonicals(
-        input, {(space[i], row.canonical_id): row for i, row in ends.items()}
+        input, {(space[i], row.canonical_id): row for i, row in current.items()}
     )
     return [
         _Found(matches[i], row)
         for i, row in sorted(ends.items())
         if (space[i], row.canonical_id) in kept
     ]
+
+
+def _competes(hit: _MemorySearchHit) -> bool:
+    """Whether a row is cut to the page by its score as it stands (`_seat`)."""
+    return not is_tier0(hit) and hit.source not in ("summary", "entity_summary")
 
 
 def _seated(found: _Found, home: str) -> _MemorySearchHit:
@@ -164,12 +176,14 @@ def _seated(found: _Found, home: str) -> _MemorySearchHit:
 def _seat(ctx: SearchContext, found: list[_Found]) -> int:
     """Give each live fact a place on the page and name the replaced key on it. One the page
     already holds stays there. The others take the free places, else the last ones, at most
-    `PROMOTED_MAX` and half the page, behind every other fact the page keeps."""
+    `PROMOTED_MAX` and half the page, behind every other row the page keeps. Passages compete
+    for the page as facts do; the assembler scores the digests later, so one can still take a
+    place from the last row."""
     input, home = ctx.input, str(ctx.input.namespace)
-    facts = sorted((h for h in ctx.all_hits if _is_fact(h)), key=_rank, reverse=True)
-    page = {id(h) for h in facts[: input.top_k]}
-    pooled = {hit_row_key(h, home): h for h in reversed(facts)}
-    room = min(PROMOTED_MAX, max(input.top_k // 2, input.top_k - len(facts)))
+    ranked = sorted((h for h in ctx.all_hits if _competes(h)), key=_rank, reverse=True)
+    page = {id(h) for h in ranked[: input.top_k]}
+    pooled = {hit_row_key(h, home): h for h in reversed(ranked) if _is_fact(h)}
+    room = min(PROMOTED_MAX, max(input.top_k // 2, input.top_k - len(ranked)))
     marked: set[int] = set()
     moved: list[_MemorySearchHit] = []
     for f in found:
@@ -192,8 +206,9 @@ def _seat(ctx: SearchContext, found: list[_Found]) -> int:
         pooled[record_row_key(f.row)] = hit
         marked.add(id(hit))
     taken = {id(h) for h in moved}
-    others = [h for h in facts if id(h) not in taken][: input.top_k - len(moved)]
-    above = others[-1] if others else None
+    others = [h for h in ranked if id(h) not in taken]
+    kept = input.top_k - len(moved)
+    above = others[:kept][-1] if others else None
     score = above.rank_score if above else 0.0
     for hit in moved:
         score = math.nextafter(score, -math.inf) if above else hit.similarity
@@ -201,6 +216,9 @@ def _seat(ctx: SearchContext, found: list[_Found]) -> int:
         # The digests take their scores from the band of the raw ones: stay inside it.
         raw = above.score_components.get("rank_score_raw", score) if above else score
         hit.score_components |= {"rank_score": score, "rank_score_raw": raw}
+    for h in others[kept:] if moved else ():  # one that tied with the last row kept
+        if h.rank_score >= score:
+            h.rank_score = h.score_components["rank_score"] = math.nextafter(score, -math.inf)
     held_ids = {id(h) for h in ctx.all_hits}
     ctx.all_hits += [h for h in moved if id(h) not in held_ids]
     return len(marked)

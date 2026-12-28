@@ -9,6 +9,8 @@ the search, or the verdict still says the name is absent."""
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -21,6 +23,7 @@ from server.memory.app.search import promoted
 from server.memory.app.search.assemble import _drop_excluded_and_duplicates
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.verdict import _finalize_abstain
+from server.memory.domain.context_block import assemble_context_block
 from server.memory.domain.replaced_names import names
 from server.memory.domain.search_types import RowKey
 from server.memory.store import reads
@@ -50,8 +53,12 @@ class _Store:
             **fields,
         }
 
-    async def query_all(self, _sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         self.probes.append(params)
+        # Each status test of the statement must admit the rows it is for.
+        for admitted in re.findall(r"e\.status (?:IN|=) (\([^)]*\)|'\w+')", sql):
+            if "'superseded'" not in admitted:
+                return []
         return [
             {
                 **RowKey(params["ns"], "a", r["user"], "-", key)._asdict(),
@@ -85,6 +92,8 @@ class _Store:
                     "memory_type": "decision",
                     "value": r["text"],
                     "sensitivity": r.get("sensitivity", ""),
+                    "expires_at": r.get("expires_at"),
+                    "valid_to": r.get("valid_to"),
                 }
             )
             for key, r in self.rows.items()
@@ -185,6 +194,21 @@ async def test_promoted_facts_take_the_last_places_and_at_most_half_the_page(
     assert await _served(_search(*pool, top_k=1)) == ["x0"]
 
 
+@pytest.mark.parametrize("held", [False, True])
+async def test_passages_and_ties_do_not_push_a_promoted_fact_off_the_page(
+    store: _Store, held: bool
+) -> None:
+    async def page(*pool: _MemorySearchHit, top_k: int) -> list[str]:
+        ctx = _search(*pool, *([_hit("new", 0.1)] if held else []), top_k=top_k)
+        await _drop_excluded_and_duplicates(ctx)
+        return [h.memory_key for h in assemble_context_block(ctx.all_hits, top_k=top_k)]
+
+    facts = [_hit(f"x{n}", 0.9 - n / 10) for n in range(4)]
+    chunks = [_hit(f"chunk:s:{n}", 0.85 - n / 100, source="chunk") for n in range(2)]
+    assert await page(*facts, *chunks, top_k=4) == ["x0", "chunk:s:0", "chunk:s:1", "new"]
+    assert await page(_hit("x1", 0.8), _hit("x2", 0.8), top_k=2) == ["x1", "new"]
+
+
 async def test_a_live_fact_on_the_page_keeps_its_place_and_one_past_it_moves_up(
     store: _Store,
 ) -> None:
@@ -213,6 +237,8 @@ async def test_a_chain_is_followed_to_its_live_end_and_no_further_than_the_bound
     [
         ({"status": "tombstoned"}, {}),
         ({"sensitivity": "high"}, {}),
+        ({"expires_at": datetime(2020, 1, 1)}, {}),
+        ({"valid_to": datetime(2020, 1, 1)}, {}),
         ({}, {"exclude_keys": ["new"]}),
         ({}, {"memory_type": "semantic"}),
         ({}, {"min_similarity": 0.7}),
@@ -305,6 +331,7 @@ async def test_the_read_finds_the_replaced_rows_that_use_a_name(
 async def test_the_read_keeps_the_callers_filters_label_and_the_rows_of_now(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    assert await _read(monkeypatch, _old(), user_id="u1", agent="a") == ["old"]
     for fields in ({"user_id": "u2"}, {"agent": "b"}, {"memory_type": "semantic"}):
         assert await _read(monkeypatch, _old(), **fields) == []
     restored = _stored("old", "active", version=2, content_excerpt="'REDIS_URL'")
@@ -314,4 +341,5 @@ async def test_the_read_keeps_the_callers_filters_label_and_the_rows_of_now(
         return LabelScope(targets=targets, unheld={HOME: ("r",)})
 
     monkeypatch.setattr(label_scope, "_loader", loader)
+    assert await _read(monkeypatch, _old()) == ["old"]
     assert await _read(monkeypatch, _old(reach_removed="['r']")) == []
