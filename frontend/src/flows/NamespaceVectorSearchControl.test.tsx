@@ -929,11 +929,11 @@ describe("NamespaceVectorSearchControl", () => {
       answer({ memory: [scope({ ...graph, phase: "building", reason: "building" })] }),
       answer({ memory: [scope({ ...graph, phase: "queued", reason: "disabled", detail: off })] }),
     ]);
-    expect(within(row("Memory", "Private memories")).getByText("Building")).toBeInTheDocument();
+    expect(within(row("Memory", "Namespace's own memories")).getByText("Building")).toBeInTheDocument();
     await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
     await settle();
-    expect(within(row("Memory", "Private memories")).getByText(off)).toBeInTheDocument();
-    expect(live().textContent).toBe(`Memory, Private memories: ${off.slice(0, -1)}`);
+    expect(within(row("Memory", "Namespace's own memories")).getByText(off)).toBeInTheDocument();
+    expect(live().textContent).toBe(`Memory, Namespace's own memories: ${off.slice(0, -1)}`);
     expect(screen.queryByText(/Waiting for a build slot/)).toBeNull();
     // No build comes: the status is not read again.
     const reads = sent("knowledge.vector_search_status").length;

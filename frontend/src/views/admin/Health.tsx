@@ -363,24 +363,24 @@ export function Health() {
               </Section>
             )}
             {seesOrg && (
-              <Section
+              <FoldedSection
                 id="mining_spend"
                 title="Decision mining spend"
                 about="What mining decisions from each source cost over the last 7 days, in UTC. A source that spends its daily budget queues the rest for the next day: raise its budget in the source's Decision mining section, or narrow what it mines from the command line. A namespace's uploaded files spend the deployment's daily budget: raise it, or turn off the namespace's Mine uploads."
                 arrived={arrived("mining_spend")}
               >
                 <DecisionMiningSpendPanel />
-              </Section>
+              </FoldedSection>
             )}
             {seesOrg && (
-              <Section
+              <FoldedSection
                 id="rederive_spend"
                 title="Re-derivation after removals"
                 about="What re-deriving decisions from their remaining sources cost after a privacy removal, by source and removal, over the last 7 days in UTC. It is an erasure step, so it runs whatever a source's mining budget says."
                 arrived={arrived("rederive_spend")}
               >
                 <DecisionRederiveSpendPanel />
-              </Section>
+              </FoldedSection>
             )}
             <RepairsSection unavailable={repairsReason} arrived={arrived("repairs")} />
           </div>
@@ -449,7 +449,7 @@ export function Health() {
 /**
  * One part of a Health tab: a plain heading, a sentence or two on what it shows and what to
  * do about it, then the part itself. `arrived`: the address named this section, so it scrolls
- * into view as it mounts. `fold` makes the heading fold the part (Repairs).
+ * into view as it mounts. `fold` makes the heading fold the part.
  */
 function Section({
   id,
@@ -479,25 +479,53 @@ function Section({
   );
 }
 
-/** The repairs, folded until a person opens them or the address names them: they are tools,
- *  not a state, and a healthy page stays short. The fold stays as it is across a namespace
- *  switch; the panel is mounted per org and namespace (its key), so the switch starts its
- *  inputs over. It reads nothing until a repair is pressed. */
+/** A section folded until a person opens it or the address names it. Its body mounts when
+ *  first opened, so a panel that reads as it mounts reads nothing on a page load, and stays
+ *  mounted under a later fold, so opening it again reads nothing more and keeps its inputs. */
+function FoldedSection({
+  id,
+  title,
+  about,
+  arrived,
+  children,
+}: {
+  id: SectionId;
+  title: string;
+  about: string;
+  arrived: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(arrived);
+  const [opened, setOpened] = useState(arrived);
+  const body = `health-${id}-body`;
+  const onToggle = () => {
+    setOpen((v) => !v);
+    setOpened(true);
+  };
+  return (
+    <Section id={id} title={title} about={about} arrived={arrived} fold={{ open, onToggle, controls: body }}>
+      <div id={body} hidden={!open}>
+        {opened && children}
+      </div>
+    </Section>
+  );
+}
+
+/** The repairs, folded: they are tools, not a state, and a healthy page stays short. The
+ *  fold stays as it is across a namespace switch; the panel is mounted per org and namespace
+ *  (its key), so the switch starts its inputs over. It reads nothing until a repair is
+ *  pressed. */
 function RepairsSection({ unavailable, arrived }: { unavailable: string | null; arrived: boolean }) {
   const identity = useIdentity();
-  const [open, setOpen] = useState(arrived);
   return (
-    <Section
+    <FoldedSection
       id="repairs"
       title="Repairs"
       about="Fixes run by hand by an admin of this namespace: apply expiries, re-embed, remove an extractor's facts, roll back, and snapshot or restore. Each asks before it changes anything."
       arrived={arrived}
-      fold={{ open, onToggle: () => setOpen((v) => !v), controls: "health-repairs-body" }}
     >
-      <div id="health-repairs-body" hidden={!open}>
-        <RepairsPanel key={`${identity.org}/${identity.namespace}`} unavailable={unavailable} />
-      </div>
-    </Section>
+      <RepairsPanel key={`${identity.org}/${identity.namespace}`} unavailable={unavailable} />
+    </FoldedSection>
   );
 }
 

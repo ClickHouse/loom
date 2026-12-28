@@ -121,7 +121,7 @@ import {
   codeIndexStatus,
 } from "../api";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
-import { invalidateShared, shared, sharedHealth } from "../lib/sharedReads";
+import { forgetShared, invalidateShared, shared, sharedHealth } from "../lib/sharedReads";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
 import { joinTarget, withdrawTarget, leaveTarget, LEAVE_HELD, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
@@ -154,7 +154,7 @@ import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./T
 import { TrackersPanel } from "./TrackersPanel";
 import { RepoGroupsPanel } from "./code/RepoGroupsPanel";
 import { CatchUpTab } from "./code/CatchUp";
-import { SettingsTab } from "./code/SettingsTab";
+import { type PendingSettings, SettingsTab } from "./code/SettingsTab";
 import { ReviewBriefDrawer } from "./code/ReviewBriefDrawer";
 import { OpenPrDialog } from "../flows/OpenPrDialog";
 import { prNumberOf } from "../lib/codeWords";
@@ -202,9 +202,11 @@ const SessionTimelinePage = lazy(() => import("./code/AgentUse").then((m) => ({ 
 // helpers
 // ---------------------------------------------------------------------------
 
+const indexStatusKey = (id: CodeId) => `index_status:${id.org}/${id.namespace}`;
+
 /** One repository's index status, shared between the Health and Access tabs. */
-function sharedIndexStatus(id: { org: string; namespace: string }): Promise<CodeIndexStatus> {
-  return shared(`index_status:${id.org}/${id.namespace}`, 60_000, () => codeIndexStatus(id));
+function sharedIndexStatus(id: CodeId): Promise<CodeIndexStatus> {
+  return shared(indexStatusKey(id), 60_000, () => codeIndexStatus(id));
 }
 
 const short = (sha: string) => (sha || "").slice(0, 12);
@@ -250,6 +252,7 @@ export function CodeView() {
   // The open repository is the address's (`?repo=`), read on every render: Back from a
   // session's timeline lands on the repository and its tab, also after a reload of it.
   const selected = useUrlParam("repo");
+  const selectedOrg = useUrlParam("repo_org");
   const [, redraw] = useReducer((n: number) => n + 1, 0);
 
   // The page announces a first index that became searchable or failed between two polls
@@ -287,21 +290,56 @@ export function CodeView() {
   useVisiblePoll(load, 120_000);
 
   // The open tab belongs to the repository: another branch keeps it, the list drops it.
-  const select = (ns: string | null, keepTab = false) => {
+  const select = (ns: string | null, org = identity.org, keepTab = false) => {
     setViewParam("repo", ns);
+    const ambiguous = repos?.some((r) => r.namespace === ns && r.org !== org && r.readable !== false);
+    setViewParam("repo_org", ns && (org !== identity.org || ambiguous) ? org : null);
     // An open review brief is one branch's; the Catch up area goes with its tab.
     setViewParam("pr", null);
     if (!keepTab) for (const key of ["tab", "scope", "since"]) setViewParam(key, null);
     redraw();
   };
 
-  const current = useMemo(
-    () => repos?.find((r) => r.namespace === selected && r.readable !== false) ?? null,
-    [repos, selected],
-  );
+  const current = useMemo(() => {
+    const matches = repos?.filter((r) => r.namespace === selected && r.readable !== false) ?? [];
+    if (!selectedOrg && matches.length === 1) return matches[0];
+    return matches.find((r) => r.org === (selectedOrg ?? identity.org)) ?? null;
+  }, [repos, selected, selectedOrg, identity.org]);
 
+  // Keep deadlines on the list page. Returning to the list and opening the
+  // entry again must not leave a stale status in Health or Access.
+  const [pending, setPending] = useState<Record<string, PendingSettings>>({});
+  const statusKey = current ? indexStatusKey(current) : "";
+  const settingsSaved = (change: PendingSettings) => {
+    forgetShared(statusKey);
+    setPending((all) => ({
+      ...all,
+      [statusKey]: { ...change, orgReadable: change.orgReadable ?? all[statusKey]?.orgReadable },
+    }));
+    load();
+  };
+  useEffect(() => {
+    const timers = Object.entries(pending).map(([key, change]) =>
+      window.setTimeout(
+        () => {
+          forgetShared(key);
+          setPending((all) => {
+            if (all[key] !== change) return all;
+            const next = { ...all };
+            delete next[key];
+            return next;
+          });
+        },
+        Math.max(0, change.deadline - Date.now()),
+      ),
+    );
+    return () => {
+      for (const timer of timers) window.clearTimeout(timer);
+      for (const key of Object.keys(pending)) forgetShared(key);
+    };
+  }, [pending]);
   const siblings = useMemo(
-    () => (current ? (repos ?? []).filter((r) => r.repo === current.repo) : []),
+    () => (current ? (repos ?? []).filter((r) => r.org === current.org && r.repo === current.repo) : []),
     [repos, current],
   );
 
@@ -325,11 +363,13 @@ export function CodeView() {
   if (selected && current) {
     return (
       <RepoDetail
+        pendingSettings={pending[statusKey]}
+        onSettingsSaved={settingsSaved}
         repo={current}
         siblings={siblings}
         selfService={selfService}
         onBack={() => select(null)}
-        onSwitch={(ns) => select(ns, true)}
+        onSwitch={(ns) => select(ns, current.org, true)}
         onJoined={load}
       />
     );
@@ -340,7 +380,7 @@ export function CodeView() {
       repos={repos}
       selfService={selfService}
       error={error}
-      onOpen={(ns) => select(ns)}
+      onOpen={(branch) => select(branch.namespace, branch.org)}
       onChanged={load}
     />
   );
@@ -548,7 +588,7 @@ function RepositoriesHome({
   /** Whether the page retires a configured index here (`code.repos`' `self_service`). */
   selfService?: boolean;
   error: string | null;
-  onOpen: (ns: string) => void;
+  onOpen: (branch: CodeRepoSummary) => void;
   onChanged: () => void;
 }) {
   // One tab stop for the list, as every row list (lib/useRowNav): the arrows move between
@@ -819,7 +859,7 @@ function RepositoriesHome({
 
   const cardCode = useMemo<CodeActions>(
     () => ({
-      onOpen: (b) => handlers.current.onOpen(b.namespace),
+      onOpen: (b) => handlers.current.onOpen(b),
       onJoin: (b) => void handlers.current.actions.join(b),
       onRequest: requestJoin,
       onCancel: (b) => void handlers.current.actions.cancel(b),
@@ -2267,6 +2307,8 @@ const CODE_TABS = ["health", "explore", "packs", "catch-up", "settings", "access
 type CodeTab = (typeof CODE_TABS)[number];
 
 function RepoDetail({
+  pendingSettings,
+  onSettingsSaved,
   repo,
   siblings,
   selfService = true,
@@ -2274,6 +2316,8 @@ function RepoDetail({
   onSwitch,
   onJoined,
 }: {
+  pendingSettings?: PendingSettings;
+  onSettingsSaved: (change: PendingSettings) => void;
   repo: CodeRepoSummary;
   siblings: CodeRepoSummary[];
   selfService?: boolean;
@@ -2282,6 +2326,7 @@ function RepoDetail({
   onJoined: () => void;
 }) {
   const id: CodeId = { org: repo.org, namespace: repo.namespace };
+  const entryKey = JSON.stringify([repo.org, repo.namespace, repo.repo, repo.repo_key, repo.branch]);
   const f = freshness(repo, stageLabel(repo)?.title);
   const actions = useJoinActions(onJoined);
   const [joinTarget, setJoinTarget] = useState<{ repo: CodeRepoSummary; role: RepoRole } | null>(null);
@@ -2421,11 +2466,19 @@ function RepoDetail({
           <CatchUpTab key={repo.namespace} id={id} onOpenPr={openPr} />
         </Tabs.Content>
         <Tabs.Content value="settings">
-          <SettingsTab key={repo.namespace} id={id} />
+          <RepositorySettings
+            key={entryKey}
+            id={id}
+            repo={repo}
+            selfService={selfService}
+            initialRefreshAt={pendingSettings?.deadline ?? null}
+            onChanged={onSettingsSaved}
+          />
         </Tabs.Content>
         <Tabs.Content value="access">
           <AccessTab
-            key={repo.namespace}
+            key={entryKey}
+            pendingOrgReadable={pendingSettings?.orgReadable}
             id={id}
             siblings={siblings}
             repo={repo}
@@ -2601,16 +2654,13 @@ function UnparsedLanguages({ langs }: { langs: CodeTextLanguage[] }) {
   );
 }
 
-/**
- * Why the caller cannot call code.refresh (WRITER) on the repository, or null: `callReason`
- * named by the repository's label, as the Access tab names it. A repository has readers and
- * maintainers only, so the grant that reaches WRITER is maintainer. The role is the
- * repository's own, as the Access tab reads it (`useRepositoryRoleRead`): an org or platform
- * admin's own reach covers no repository, and code.refresh is no op that administers
- * access. A restricted one's gate asks more, of an admin claim's token too
- * (`restrictedMisses`), from the same grant rows.
- */
-function useRefreshReason(id: CodeId, repo: CodeRepoSummary): string | null {
+// Both actions need the repository's own role. An org or platform admin's reach alone
+// grants neither. A restricted branch also needs the direct grant and a token naming it.
+function useRepoActionReason(
+  id: CodeId,
+  repo: CodeRepoSummary,
+  op: "code.refresh" | "code.repo.update",
+): string | null {
   const read = useRepositoryRoleRead(id.org, id.namespace);
   const whoami = useStore((s) => s.whoami);
   const name = `${repo.repo} @ ${repo.branch}`;
@@ -2618,12 +2668,38 @@ function useRefreshReason(id: CodeId, repo: CodeRepoSummary): string | null {
     const gate = restrictedReason(read, whoami, id, {
       name,
       adminWord: "maintainer",
-      what: "its index",
-      role: "writer",
+      what: op === "code.refresh" ? "its index" : "its settings",
+      role: op === "code.refresh" ? "writer" : "admin",
     });
     if (gate) return gate;
   }
-  return callReason("code.refresh", read, whoami, id.namespace, name);
+  return callReason(op, read, whoami, id.namespace, name);
+}
+
+function RepositorySettings({
+  id,
+  repo,
+  selfService,
+  initialRefreshAt,
+  onChanged,
+}: {
+  id: CodeId;
+  repo: CodeRepoSummary;
+  selfService: boolean;
+  initialRefreshAt: number | null;
+  onChanged: (change: PendingSettings) => void;
+}) {
+  const reason = useRepoActionReason(id, repo, "code.repo.update");
+  const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
+  return (
+    <SettingsTab
+      id={id}
+      canEdit={selfService && reason === null}
+      operator={operator}
+      initialRefreshAt={initialRefreshAt}
+      onChanged={onChanged}
+    />
+  );
 }
 
 export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
@@ -2705,7 +2781,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
   useAbortableEffect((signal, live) => load(signal, live), [load]);
   useVisiblePoll(load, 60_000);
 
-  const refreshReason = useRefreshReason(id, repo);
+  const refreshReason = useRepoActionReason(id, repo, "code.refresh");
   const onRefresh = async () => {
     if (refreshReason) return;
     setRefreshing(true);
@@ -3854,6 +3930,7 @@ export function AccessTab({
   siblings = [],
   repo: repoRow,
   selfService = true,
+  pendingOrgReadable,
   onRetired,
   onChanged,
 }: {
@@ -3862,12 +3939,15 @@ export function AccessTab({
   repo?: CodeRepoSummary;
   /** Whether the page retires a configured index here (`code.repos`' `self_service`). */
   selfService?: boolean;
+  pendingOrgReadable?: boolean;
   onRetired?: () => void;
   /** The repository list's re-read, after a retirement that left this branch. */
   onChanged?: () => void;
 }) {
   const whoami = useStore((s) => s.whoami);
-  const [orgReadable, setOrgReadable] = useState<boolean>(false);
+  const [orgReadable, setOrgReadable] = useState<boolean | null>(null);
+  const [readError, setReadError] = useState<unknown>(null);
+  const [readAttempt, retryRead] = useReducer((n) => n + 1, 0);
   const [ns, setNs] = useState<NamespaceInfo | null | undefined>(undefined);
   const [grants, setGrants] = useState<GrantEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -3883,14 +3963,24 @@ export function AccessTab({
   const [busy, setBusy] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const load = useCallback(
-    (signal?: AbortSignal, live: () => boolean = () => true) => {
-      // Shared with the Health tab — one code.index_status per repository page.
+  useAbortableEffect(
+    (_, live) => {
+      setOrgReadable(null);
+      setReadError(null);
       sharedIndexStatus(id)
         .then((s) => {
-          if (live()) setOrgReadable(!!s.org_readable);
+          // The status summary can predate the edit. Settings come from this read.
+          if (live()) setOrgReadable(s.settings?.org_readable ?? !!s.org_readable);
         })
-        .catch(() => {});
+        .catch((e: unknown) => {
+          if (live()) setReadError(e);
+        });
+    },
+    [id.org, id.namespace, pendingOrgReadable, readAttempt],
+  );
+
+  const load = useCallback(
+    (signal?: AbortSignal, live: () => boolean = () => true) => {
       getNamespace(id, { signal })
         .then((n) => {
           if (live()) setNs(n);
@@ -4208,18 +4298,32 @@ export function AccessTab({
                 </div>
               )}
             </div>
-            {orgReadable && (
-              <Alert
-                className="mt-3"
-                state="warning"
-                text={
-                  <>
-                    This deployment still lets every principal read every repository (
-                    <Mono>LOOM_CODE_ORG_READABLE</Mono>), so the rule above is not enforced until an operator turns that
-                    off.
-                  </>
-                }
+            {pendingOrgReadable !== undefined && pendingOrgReadable !== orgReadable && (
+              <p role="status" className="mt-3 text-sm text-text-muted">
+                Org-wide reading was turned {pendingOrgReadable ? "on" : "off"}. Access may differ while replicas
+                refresh.
+              </p>
+            )}
+            {readError ? (
+              <ListState
+                kind="error"
+                things="org-wide read access"
+                error={readError}
+                onRetry={() => {
+                  forgetShared(indexStatusKey(id));
+                  retryRead();
+                }}
               />
+            ) : orgReadable === null ? (
+              <Loading layout="inline" label="Checking org-wide read access" />
+            ) : (
+              orgReadable && (
+                <Alert
+                  className="mt-3"
+                  state="warning"
+                  text="Every member of the org can read this branch regardless of the join rule. On the trunk this also applies to branches that inherit its readers."
+                />
+              )
             )}
           </>
         )}

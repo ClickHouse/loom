@@ -47,6 +47,8 @@ from server.transport import gates
 
 # the real block: the world fixture replaces it, and some cases read the index's own
 INDEX_AS_OF = common.index_as_of
+# the real read of a scope's decisions, which the world fixture replaces too
+DECISIONS_IN_SCOPE = code_plane_reads.decisions_in_scope
 
 pytestmark = pytest.mark.asyncio
 
@@ -592,6 +594,124 @@ async def test_a_failing_citation_drops_its_line(world: World) -> None:
     assert "GET /upload" not in world.drafts.writes[0]["content"]
 
 
+def _decision(n: int, source_class: str = "") -> code_plane_reads.ScopeDecision:
+    """The `n`th decision a scope lists, read by `source_class` ('' for one written in
+    Loom)."""
+    record = {"scenario": f"scenario {n}", "outcome": f"outcome {n}"}
+    return code_plane_reads.ScopeDecision(f"decision:{n:016x}", record, source_class)
+
+
+@pytest.mark.parametrize(
+    ("read_by", "stored"),
+    [
+        (["external"], "external"),
+        (["imported"], "imported"),
+        # One copied decision among those written in Loom is enough.
+        (["", "external", ""], "external"),
+        # `imported` is named over `external`, as a read names a mix of the two.
+        (["external", "imported"], "imported"),
+        (["", ""], "derived"),
+        ([], "derived"),
+    ],
+)
+async def test_a_draft_is_stored_with_the_strictest_class_of_the_decisions_it_lists(
+    world: World, read_by: list[str], stored: str
+) -> None:
+    """Fails when a draft that quotes a decision copied from outside Loom is stored as
+    Loom's own inference, so a read of its text does not fence it, or when a draft that
+    quotes none is stored as copied text."""
+    world.decisions = [_decision(n, cls) for n, cls in enumerate(read_by)]
+    (row,) = (await _call(path="svc")).documents
+    assert row.outcome == "draft"
+    (write,) = world.drafts.writes
+    assert write["source_class"] == stored
+    assert all(f"scenario {n}" in write["content"] for n in range(len(read_by)))
+
+
+async def test_a_decision_past_the_listed_ones_adds_no_class_to_the_draft(world: World) -> None:
+    """Fails when a decision the draft only counts (`and N more`), whose text it does not
+    quote, decides the class the draft is stored with."""
+    world.decisions = [_decision(n) for n in range(dd.DECISIONS_MAX)]
+    world.decisions.append(_decision(dd.DECISIONS_MAX, "imported"))
+    await _call(path="svc")
+    (write,) = world.drafts.writes
+    assert f"scenario {dd.DECISIONS_MAX}" not in write["content"]
+    assert write["source_class"] == "derived"
+
+
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "stored"),
+    [
+        ("external", "external", "external"),
+        ("imported", "imported", "imported"),
+        # A write in Loom replaced the row of a record a copy wrote.
+        ("asserted", "external", "external"),
+        ("asserted", "imported", "imported"),
+        ("asserted", "asserted", "derived"),
+    ],
+)
+async def test_a_draft_takes_its_class_from_each_listed_decisions_record_and_row(
+    world: World, monkeypatch: pytest.MonkeyPatch, row_class: str, record_class: str, stored: str
+) -> None:
+    """The read of a scope's decisions and the draft's write together: fails when the
+    class the decision's record stores, or its writer's row's, does not reach the draft."""
+    from server.memory.app import for_file
+    from server.memory.store import code_plane_reads as reads
+    from server.memory.store import records as records_store
+    from server.memory.store.records import DecisionRecord
+
+    key = "decision:00000000000000d0"
+    row = {
+        "memory_key": key,
+        "memory_id": "id-1",
+        "namespace": TRUNK,
+        "agent": "claude",
+        "user_id": "-",
+        "session_id": "-",
+        "version": 1,
+        "content_sha256": "a" * 64,
+        "memory_type": "decision",
+        "tags": ["decision", "decision:decided"],
+        "pinned": 0,
+        "verified_by": "",
+        "verified_sha256": "",
+        "sensitivity": "low",
+        "files": ["svc/a.py"],
+        "source_class": row_class,
+    }
+    record = DecisionRecord(
+        key,
+        json.dumps({"scenario": "retry delay", "outcome": "use backoff"}),
+        datetime(2026, 3, 2, 9),
+        False,
+        "r-1",
+        ("claude", "-", "-"),
+        source_class=record_class,
+    )
+
+    async def decided(org: str, trunk: str, **_: Any) -> list[dict[str, Any]]:
+        return [row]
+
+    async def undecided(org: str, trunk: str, **_: Any) -> int:
+        return 0
+
+    async def active(org: str, ns: str, keys: list[str], **_: Any) -> list[DecisionRecord]:
+        return [record]
+
+    async def current(org: str, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        return rows, 0
+
+    monkeypatch.setattr(reads, "scope_decided", decided)
+    monkeypatch.setattr(reads, "scope_undecided_count", undecided)
+    monkeypatch.setattr(records_store, "active_decision_records", active)
+    monkeypatch.setattr(for_file, "current_file_rows", current)
+    monkeypatch.setattr(code_plane_reads, "decisions_in_scope", DECISIONS_IN_SCOPE)
+    await _call(path="svc")
+    (write,) = world.drafts.writes
+    assert "retry delay" in write["content"] and "use backoff" in write["content"]
+    assert write["source_class"] == stored
+
+
 async def test_skipped_and_edited_rows_name_the_one_path_command(world: World) -> None:
     world.drafts.rejected["code-doc:team-arch/svc"] = Rejection(
         "human:alice", datetime(2026, 12, 10, 9), "covered elsewhere", _none_digest()
@@ -875,6 +995,18 @@ async def test_a_tree_drafts_its_modules_then_the_index_page(world: World) -> No
         "Drafted from the code index at 4be1c2d0a9f3: an index of 3 modules."
     )
     assert "- svc/m0: not drafted yet" in index["content"]
+
+
+async def test_an_index_page_quotes_no_decision_and_is_stored_derived(world: World) -> None:
+    """Fails when a tree's index page, which lists its modules' purpose lines and no
+    decision, takes the class of a decision one of its modules' documents lists."""
+    world.index.facts = {"svc": (PUBLIC,), "svc/m0": (PUBLIC,)}
+    world.index.groups = ["svc/m0"]
+    world.decisions = [_decision(1, "imported")]
+    out = await _call(path="svc", tree=True)
+    assert [r.source_uri for r in out.documents] == ["code-doc:svc/m0", "code-doc-index:svc"]
+    module, index = world.drafts.writes
+    assert (module["source_class"], index["source_class"]) == ("imported", "derived")
 
 
 async def test_a_call_past_the_cutoff_still_moves_the_tree_on(

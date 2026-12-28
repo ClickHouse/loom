@@ -75,6 +75,7 @@ parity! {
     "live.query" => live_query(LiveQueryInput),
     "live.source.list" => live_source_list(LiveSourceListInput),
     "memory.chain" => memory_chain(MemoryChainInput),
+    "memory.get_by_id" => memory_get_by_id(MemoryGetByIdInput),
     "memory.history" => memory_history(MemoryHistoryInput),
     "memory.search" => memory_search(MemorySearchInput),
     "namespace.worklist" => namespace_worklist(NamespaceWorklistInput),

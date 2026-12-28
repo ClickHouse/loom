@@ -355,6 +355,7 @@ export const PAGE_OP_MIN_ROLE = {
   "code.repo.set_documents": "admin",
   // The card's audience grants (`canCallOn`): Add group, Remove and the public grant.
   "code.repo.set_access": "admin",
+  "code.repo.update": "admin",
   // The card's Check documents (`canCallOn`), and the Library's Checks and the Assistant
   // page's documents card (`callReason`).
   "knowledge.inspect": "viewer",

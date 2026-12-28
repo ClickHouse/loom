@@ -1480,6 +1480,23 @@ def start_guard(deadline_ms_sql: str) -> str:
     )
 
 
+# A condition a leased insert in this task carries beside its start guard (`insert_guard`):
+# a content writer's head insert lands only while its namespace's placement admits it.
+_insert_guard_var: ContextVar[str] = ContextVar("ch_insert_guard", default="")
+
+
+@contextmanager
+def insert_guard(condition: str) -> Iterator[None]:
+    """Every leased insert in this block lands only while `condition` holds when its query
+    starts: a `throwIf` that refuses it, built from literals alone, since a guarded batch's
+    statement takes no parameters. Only a leased insert carries it (`rmt_carry.under_lease`)."""
+    token = _insert_guard_var.set(condition)
+    try:
+        yield
+    finally:
+        _insert_guard_var.reset(token)
+
+
 class LateSendError(BackendUnavailableError):
     """A send the start guard refused for starting after its deadline (`late_send`)."""
 
@@ -1506,7 +1523,9 @@ def _fenced_condition(table: str, stored: frozenset[str] | None, deadline: float
         else f"throwIf(({_stray_columns_sql(table, stored)}) != 0, "
         f"{sql_string(FENCE_MESSAGE)}) = 0 AND "
     )
-    return f"{fence}{start_guard(str(round(deadline * 1000)))}"
+    guard = _insert_guard_var.get()
+    extra = f" AND {guard}" if guard else ""
+    return f"{fence}{start_guard(str(round(deadline * 1000)))}{extra}"
 
 
 def _fenced_statement(table: str, columns: list[str], type_names: list[str], condition: str) -> str:
