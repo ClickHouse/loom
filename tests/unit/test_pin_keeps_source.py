@@ -1,7 +1,8 @@
-"""A memory.pin that restates the live value keeps the row's source trace, class and
-resource id where its request names none, and with the resource id the grade and the
-citations that go with it. A pin of another value and a memory.set store what their
-request says."""
+"""A memory.pin that restates the live value keeps each source field of the row its
+request does not change: the trace, the class and the resource id, and the grade and the
+evidence that go with the trace and the resource id. A field sent back as the row holds
+it is kept, not named. A pin of another value and a memory.set store what their request
+says."""
 
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ from server.memory.domain.delete_marks import (
     proven_trace,
     set_aside_trace,
 )
-from server.memory.domain.grounding import CITED
+from server.memory.domain.grounding import CITED, VERBATIM
 from server.memory.domain.memory_types import PROVEN_QUERY
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.memory_store import MemoryStore, Recorded, wire_memory_store
@@ -38,6 +39,8 @@ KEY, VALUE = "runbook/deploy", "Deploys freeze on Friday."
 RULE = copy_rule_trace("r1", 1)
 PLAN = correction_trace("c1", "price")
 PROVEN = proven_trace("0123456789ab")
+# A trace a caller may send: no prefix of the server's, and no class of its own.
+NOTES = "handover-notes"
 # A rule's copy: the class and the resource its run stored.
 COPY = {"source_class": "imported", "source_resource_id": "doc-1"}
 # The references of a row graded `cited`: one revision of the document it names.
@@ -108,11 +111,14 @@ async def _stored(store: MemoryStore, trace: str, **fields: Any) -> dict[str, An
     return _head(store, write.memory_key)
 
 
-async def _published(store: MemoryStore) -> dict[str, Any]:
+async def _published(
+    store: MemoryStore, trace: str = PLAN, declared: str = "derived"
+) -> dict[str, Any]:
     """The live row an accepted correction plan publishes: its trace, the class `derived`,
-    the first cited document, and the grade `cited` with the references."""
-    write = _input(source_class="derived", source_resource_id="doc-1")
-    write._trace, write._grounding, write._evidence = PLAN, CITED, CITATIONS
+    the first cited document, and the grade `cited` with the references. Under another
+    `trace` and class, a row of that source with the same document and grade."""
+    write = _input(source_class=declared, source_resource_id="doc-1")
+    write._trace, write._grounding, write._evidence = trace, CITED, CITATIONS
     await write_mod.handle_memory_set(write)
     return _head(store)
 
@@ -199,7 +205,7 @@ async def test_a_pin_keeps_the_trace_and_the_resource_id_it_does_not_name(
     [
         ("", None, "conversation:t9", "extracted"),
         (RULE, "imported", "okf:runbooks/deploy.md", "imported"),
-        ("", "external", "handover-notes", "asserted"),
+        ("", "external", NOTES, "asserted"),
     ],
     ids=["asserted-row", "imported-row-import-trace", "external-row-plain-trace"],
 )
@@ -232,14 +238,66 @@ async def test_a_pin_keeps_the_grade_and_the_citations_with_the_resource_id(
     assert _moved(before, after) == PIN_MOVES
 
 
-async def test_a_pin_that_names_another_resource_id_stores_no_grade_of_the_one_it_replaces(
-    store: MemoryStore,
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {"source_trace": NOTES},
+        {"source_trace": NOTES, "source_resource_id": "doc-1"},
+        {"source_trace": NOTES, "source_resource_id": "doc-1", "source_class": "imported"},
+    ],
+    ids=["trace", "trace-and-id", "trace-id-and-class"],
+)
+async def test_a_pin_that_sends_back_the_rows_trace_keeps_the_class_and_the_grade(
+    store: MemoryStore, sent: dict[str, str]
+) -> None:
+    """A caller that pins a row it read sends the row's trace back: it names no other, so
+    the class is the stored one and not the one the trace gives a write."""
+    before = await _published(store, NOTES, "imported")
+    assert _source(before) == (NOTES, "imported", "doc-1")
+    await handle_memory_pin(_input(**sent))
+    after = _head(store)
+    assert _source(after) == (NOTES, "imported", "doc-1")
+    assert (after["grounding"], after["evidence"]) == (CITED, CITATIONS)
+    assert _moved(before, after) == PIN_MOVES
+
+
+@pytest.mark.parametrize(
+    ("named", "source"),
+    [
+        ({"source_resource_id": "doc-2"}, (PLAN, "derived", "doc-2")),
+        ({"source_trace": "conversation:t9"}, ("conversation:t9", "extracted", "doc-1")),
+    ],
+    ids=["resource-id", "trace"],
+)
+async def test_a_pin_that_names_another_source_stores_no_grade_of_the_one_it_replaces(
+    store: MemoryStore, named: dict[str, str], source: tuple[str, str, str]
 ) -> None:
     await _published(store)
-    await handle_memory_pin(_input(source_resource_id="doc-2"))
+    await handle_memory_pin(_input(**named))
     after = _head(store)
-    assert _source(after) == (PLAN, "derived", "doc-2")
+    assert _source(after) == source
     assert (after["grounding"], after["evidence"]) == ("", "")
+
+
+async def test_a_pin_that_names_another_trace_stores_no_quote_of_the_one_it_replaces(
+    store: MemoryStore,
+) -> None:
+    """An extracted row's grade and quote are about its conversation. A pin that names
+    another trace stores what a memory.set with that trace stores."""
+    write = _input()
+    write._trace, write._grounding, write._evidence = "conversation:t1", VERBATIM, "friday"
+    await write_mod.handle_memory_set(write)
+    before = _head(store)
+    assert _source(before) == ("conversation:t1", "extracted", "")
+    assert (before["grounding"], before["evidence"]) == (VERBATIM, "friday")
+    await handle_memory_pin(_input(source_trace=NOTES))
+    pinned = _head(store)
+    assert _source(pinned) == (NOTES, "asserted", "")
+    assert (pinned["grounding"], pinned["evidence"]) == ("", "")
+    await write_mod.handle_memory_set(_input(source_trace=NOTES))
+    head = _head(store)
+    assert _source(head) == _source(pinned)
+    assert (head["grounding"], head["evidence"]) == ("", "")
 
 
 async def test_a_pin_may_not_name_a_class_the_server_decides(store: MemoryStore) -> None:

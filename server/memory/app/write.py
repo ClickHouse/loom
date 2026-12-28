@@ -1257,22 +1257,26 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     the server decides from the op and the trace, which the body may only downgrade
     (`source_class_for`). A memory.pin that restates the live value
     (`MemorySetInput._pin_op`) says nothing about where the text came from: the row keeps
-    the trace and the resource id its request does not name, and the class when it names
-    neither a class nor a trace, as the version the request is served holds them. A
-    trace the request names decides the class as on any write, so no version stores a
-    trace beside the class of another one. The trace is kept as a new version of the row
-    carries it (`carried_trace`), one only the server writes included, and the class as
-    it is stored, so a row that stores none keeps none and reads as copied text
-    (`fenced_class`)."""
+    each of the three its request does not change, as the version the request is served
+    holds them. A trace or a resource id sent back as that version holds it is kept, not
+    named: a caller that pins a row it read sends both back. The class is the stored one
+    unless the request names a class or another trace, which decide it as on any write,
+    so no version stores a trace beside the class of another one. The trace is kept, and
+    compared, as a new version of the row carries it (`carried_trace`), one only the
+    server writes included; a read serves that same trace wherever a request may carry
+    it (`caller_trace`). The class is kept as it is stored, so a row that stores none
+    keeps none and reads as copied text (`fenced_class`)."""
     input = w.input
     trace = getattr(input, "_trace", "") or input.source_trace
     requested = getattr(input, "source_class", None)
     decided = _prov.source_class_for(default="asserted", requested=requested, source_trace=trace)
     if not _restating_pin(w):
         return trace, decided, input.source_resource_id
+    held = carried_trace(w.existing.source_trace)
+    named = trace not in ("", held) or bool((requested or "").strip())
     return (
-        trace or carried_trace(w.existing.source_trace),
-        decided if trace or (requested or "").strip() else w.existing.source_class,
+        trace or held,
+        decided if named else w.existing.source_class,
         input.source_resource_id or w.existing.source_resource_id,
     )
 
@@ -1281,18 +1285,19 @@ def _stored_support(w: _SetWrite) -> dict[str, str]:
     """The `grounding` and `evidence` columns the write sets. What the row rests on, when
     the server set it for the write (`MemorySetInput._grounding`): the document an
     accepted curator's draft cites, or the checked references of a proposal's citations.
-    Else, for a memory.pin that restates the live value and names no other resource id
-    than the one the version the request is served holds, those of that version: they are
-    about the resource id the pin keeps (`_stored_source`), and a caller that pins a row
-    it read sends that id back. Any other write sets neither, and a revision resets both
-    (`REVISION_RESETS`)."""
+    Else, for a memory.pin that restates the live value and stores the trace and the
+    resource id of the version the request is served (`_stored_source`), the grade and
+    the evidence of that version: they are about that trace and that resource. A pin
+    that names another trace or another resource id sets neither, as any other write,
+    and a revision resets both (`REVISION_RESETS`)."""
     input = w.input
     if input._grounding:
         return {"grounding": input._grounding, "evidence": input._evidence}
     if not _restating_pin(w):
         return {}
     held = w.existing
-    if input.source_resource_id not in ("", held.source_resource_id):
+    trace, _, resource_id = _stored_source(w)
+    if (trace, resource_id) != (carried_trace(held.source_trace), held.source_resource_id):
         return {}
     return {"grounding": held.grounding, "evidence": held.evidence}
 
