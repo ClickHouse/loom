@@ -801,6 +801,38 @@ async def test_a_pass_cut_in_a_first_walk_waits_the_behind_interval_though_a_nam
     assert supervisor.next_interval_seconds(spec, ctx, partial=True, streak=2) == 7200
 
 
+@pytest.mark.parametrize("fails", ["read", "insert"])
+async def test_a_pass_cut_after_every_walk_failed_waits_the_partial_retry(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """Every namespace's read fails, or every insert of its corrections is refused: the
+    pass runs out of time in a first walk having moved none, so it is behind but waits the
+    supervisor's retry for a pass with a failed leg, not the behind interval."""
+    from server.settings import settings
+    from server.workers import registry, supervisor
+
+    monkeypatch.setattr(settings, "knowledge_content_recount_behind_interval_seconds", 600)
+    monkeypatch.setattr(settings, "worker_partial_retry_s", 3600.0)
+    spec = registry.worker_spec("content_recount")
+    marks = [_mark(n) for n in range(2, 14)]
+    fake = Recount(monkeypatch, *marks)
+    if fails == "read":
+        fake.failing.update(m.ns_id for m in marks)
+    else:
+        for m in marks:
+            fake.reads[m.ns_id, 0] = [{(7, 0): (1, 1)}]
+
+        async def refused(*args: Any) -> None:
+            raise RuntimeError("TOO_MANY_PARTS")
+
+        monkeypatch.setattr(store, "insert_term_counts", refused)
+    result, ctx = await _pass(time_left=13.5)
+    assert len(_sent(fake, "read")) < len(marks) and ctx.count > 1
+    assert result.corrections == result.recounted == 0
+    assert ctx.behind and not ctx.behind_despite_failures
+    assert supervisor.next_interval_seconds(spec, ctx, partial=True) == 3600
+
+
 async def test_a_full_cursor_keeps_the_walk_the_pass_ended_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

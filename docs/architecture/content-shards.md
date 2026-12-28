@@ -440,12 +440,13 @@ that time; a heavy term is read within its step, so the pass's length bounds the
 one. A statement that fails stops that namespace's sweep for the pass, and the pass goes on
 with the next namespace. A pass that runs out of time in a first walk is followed by the
 next no later than `knowledge_content_recount_behind_interval_seconds` after it, even when a
-statement in it failed. A walk through held steps does not bring the next pass sooner, and a
-pass reads such walks only after every first walk, since under steady writes a sooner read
-would hold their steps again. Any other pass with a failed statement is retried after
+statement in it failed, as long as it moved a walk past a step. A walk through held steps
+does not bring the next pass sooner, and a pass reads such walks only after every first
+walk, since under steady writes a sooner read would hold their steps again. Any other pass
+with a failed statement, such as one whose every read or insert failed, is retried after
 `worker_partial_retry_s`, doubled for each further failing pass in a row, up to the
-interval. It reports the corrections it held back (`held`), the steps it held (`held_steps`)
-and the oldest standing mark's age (`oldest_mark_s`).
+interval. Each pass reports the corrections it held back (`held`), the steps it held
+(`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
 
 The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
 first read and the corrections, so a retried insert adds them once and no later read's

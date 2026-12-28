@@ -97,6 +97,8 @@ class _Marked:
     # A statement failed, or the namespace may no longer be written: the pass leaves it.
     stopped: bool = False
     cleared: bool = False
+    # The pass moved the sweep past a step.
+    moved: bool = False
 
     @property
     def key(self) -> tuple[int, int, int]:
@@ -105,6 +107,7 @@ class _Marked:
     def passed(self, step: RecountStep, held: bool) -> None:
         """Move the sweep past `step`, keeping its range to read again when it is held; a
         walk that ends having held some is followed by one through what it held."""
+        self.moved = True
         _, hi = self.todo[0]
         if step.hi < hi:
             self.todo[0] = (step.hi + 1, hi)
@@ -416,9 +419,10 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
     result.oldest_mark_s = max((ns.mark.age_s for ns in order if not ns.cleared), default=0)
     # Behind only when the time ran out in a first walk. A walk through held steps is not
     # behind, since under steady writes a sooner read would hold its steps again. A failed
-    # namespace or shard stops no other walk, so it does not cancel the behind wait.
+    # namespace or shard does not cancel the behind wait of a pass that moved a walk; a pass
+    # whose failures spent its time moved none and waits the partial retry.
     if reads.cut is not None and not reads.cut.retry:
-        pass_context.mark_behind(despite_failures=True)
+        pass_context.mark_behind(despite_failures=any(ns.moved for ns in order))
     return result
 
 
