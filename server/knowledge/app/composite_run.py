@@ -48,8 +48,8 @@ from server.core.read_envelope import (
     ReplyBudget,
     budget_share,
     current_budget,
+    incomplete_for_audience_alone,
     present_coverage,
-    selected_legs,
 )
 from server.identity.app import policy_gate
 from server.identity.app.restricted_access import note_restricted_access
@@ -658,14 +658,13 @@ def _audience_alone(decl: dom.Declaration, done: Mapping[str, PartRun]) -> bool:
 
 
 def _held_for_audience(w: CompositePart) -> bool:
-    """Whether part `w` was skipped or read partly for the audience alone: every leg of its
-    coverage the request selected and that was not searched reads `audience`. A search
-    part's reason is only its first such leg's (`dom.completeness`)."""
-    unsearched = (leg for leg in selected_legs(w.coverage.legs) if leg.state != "searched")
+    """Whether part `w` was skipped or read partly for the audience alone. A search part's
+    reason is only its first leg not searched's (`dom.completeness`), so its coverage
+    decides (`incomplete_for_audience_alone`)."""
     return (
         w.reason == "audience"
         and w.status in ("skipped", "partial")
-        and all(leg.reason == "audience" for leg in unsearched)
+        and incomplete_for_audience_alone(w.coverage)
     )
 
 

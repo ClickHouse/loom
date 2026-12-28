@@ -9572,6 +9572,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "",
         "terms": "",
         "deletion_lag_action": "",
+        "audience": "audience",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": "", "audience": "audience"},
     "knowledge.update_metadata": {
@@ -22952,6 +22953,8 @@ class GrantsApproveInput(TypedDict, total=False):
     subject: Required[str]
     decision: NotRequired[Literal["approve", "reject"]]
     role: NotRequired[Optional[Literal["viewer", "writer", "admin"]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
 
 
 class GrantsApproveBody(TypedDict, total=False):
@@ -22962,14 +22965,36 @@ class GrantsApproveBody(TypedDict, total=False):
     subject: Required[str]
     decision: NotRequired[Literal["approve", "reject"]]
     role: NotRequired[Optional[Literal["viewer", "writer", "admin"]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
 
 
 class GrantsApproveOutput(TypedDict, total=False):
+    renewal: NotRequired[Optional["GrantRenewalPreview"]]
+    renewed: NotRequired[list["AckRenewal"]]
+    renewed_truncated: NotRequired[bool]
     subject: Required[str]
     namespace: Required[str]
     decision: Required[Literal["approve", "reject"]]
     role: NotRequired[Optional[Literal["viewer", "writer", "admin"]]]
     decided_at: Required[str]  # date-time as ISO-8601 text
+
+
+class GrantRenewalPreview(TypedDict, total=False):
+    "What a grant's dry run would renew: send `preview_sha256` back to renew and grant."
+
+    renewals: NotRequired[list["AckRenewal"]]
+    renewals_truncated: NotRequired[bool]
+    preview_sha256: NotRequired[str]
+
+
+class AckRenewal(TypedDict, total=False):
+    "A source read by every reader of its collection whose acknowledged reader count a"
+
+    namespace: Required[str]
+    name: Required[str]
+    reader_count: Required[int]
+    reader_count_after: Required[int]
 
 
 class GrantsCancelInviteInput(TypedDict, total=False):
@@ -23021,6 +23046,9 @@ class GrantsCreateBody(TypedDict, total=False):
 
 
 class GrantsCreateOutput(TypedDict, total=False):
+    renewal: NotRequired[Optional["GrantRenewalPreview"]]
+    renewed: NotRequired[list["AckRenewal"]]
+    renewed_truncated: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     subject: Required[str]
@@ -23085,6 +23113,8 @@ class GrantsInviteInput(TypedDict, total=False):
     role: Required[Literal["viewer", "writer", "admin"]]
     expires_at: NotRequired[Optional[str]]
     reason: NotRequired[str]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
 
 
 class GrantsInviteBody(TypedDict, total=False):
@@ -23096,9 +23126,14 @@ class GrantsInviteBody(TypedDict, total=False):
     role: Required[Literal["viewer", "writer", "admin"]]
     expires_at: NotRequired[Optional[str]]
     reason: NotRequired[str]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
 
 
 class GrantsInviteOutput(TypedDict, total=False):
+    renewal: NotRequired[Optional["GrantRenewalPreview"]]
+    renewed: NotRequired[list["AckRenewal"]]
+    renewed_truncated: NotRequired[bool]
     outcome: Required[Literal["granted", "invited"]]
     role: Required[Literal["viewer", "writer", "admin"]]
     subject: NotRequired[str]
@@ -29627,6 +29662,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     tier: NotRequired[Optional[Literal["production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
     duplicate_reason: NotRequired[Optional[str]]
+    collection_wide_ack: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -30131,6 +30167,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     tier: NotRequired[Optional[Literal["production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
     duplicate_reason: NotRequired[Optional[str]]
+    collection_wide_ack: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -30162,6 +30199,10 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     applied: NotRequired[list["Applied"]]
     mining_origin: NotRequired[str]
     warnings: NotRequired[list["KnowledgeSourceWarning"]]
+    paths: NotRequired[Optional[list["KnowledgeSourcePathOffer"]]]
+    exposure: NotRequired[Optional["KnowledgeSourceExposure"]]
+    reader_count: NotRequired[Optional[int]]
+    ack_hash: NotRequired[str]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -30248,6 +30289,10 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     permission_lag_bound_s: NotRequired[Optional[int]]
     capped: NotRequired[bool]
     recheck_after_s: NotRequired[Optional[int]]
+    acknowledged_at: NotRequired[Optional[str]]
+    reader_count: NotRequired[Optional[int]]
+    acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due"]]]
+    public_grant: NotRequired[bool]
 
 
 class ProfileAnswer(TypedDict, total=False):
@@ -30310,6 +30355,35 @@ class KnowledgeSourceRegistration(TypedDict, total=False):
 
     namespace: Required[str]
     name: Required[str]
+
+
+class KnowledgeSourcePathOffer(TypedDict, total=False):
+    "A permission path a dry run offers: an `access` value the add, or the assignment,"
+
+    access: Required[Literal["namespace", "mirrored", "observed"]]
+    needs_ack: Required[bool]
+    word: NotRequired[str]
+
+
+class KnowledgeSourceExposure(TypedDict, total=False):
+    "What a source exposes to every reader of its collection."
+
+    roots: NotRequired[list["KnowledgeSourceExposureRoot"]]
+    more_roots: NotRequired[int]
+    other: NotRequired[int]
+    counted: NotRequired[int]
+    complete: NotRequired[bool]
+    narrower: NotRequired[str]
+    flagged: NotRequired[list[str]]
+
+
+class KnowledgeSourceExposureRoot(TypedDict, total=False):
+    "An object at the top of what a source exposes."
+
+    id: Required[str]
+    title: NotRequired[str]
+    kind: Required[str]
+    items: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
@@ -32238,6 +32312,8 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     dry_run: NotRequired[bool]
+    collection_wide_ack: NotRequired[Optional[str]]
+    upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
@@ -32354,6 +32430,8 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     dry_run: NotRequired[bool]
+    collection_wide_ack: NotRequired[Optional[str]]
+    upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
@@ -32372,6 +32450,9 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     crawl_proof: NotRequired[Optional["KnowledgeSourceCrawlProof"]]
+    exposure: NotRequired[Optional["KnowledgeSourceExposure"]]
+    reader_count: NotRequired[Optional[int]]
+    ack_hash: NotRequired[str]
     name: Required[str]
     items: NotRequired[list[dict[str, Any]]]
     include: NotRequired[list[str]]
@@ -33343,6 +33424,8 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
     mine_decisions: NotRequired[Optional[bool]]
+    collection_wide_ack: NotRequired[Optional[str]]
+    upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -33384,6 +33467,8 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
     mine_decisions: NotRequired[Optional[bool]]
+    collection_wide_ack: NotRequired[Optional[str]]
+    upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -33433,11 +33518,14 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
     mine_decisions: NotRequired[Optional[bool]]
+    collection_wide_ack: NotRequired[Optional[str]]
+    upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
     deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
@@ -33468,11 +33556,14 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
     mine_decisions: NotRequired[Optional[bool]]
+    collection_wide_ack: NotRequired[Optional[str]]
+    upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
     terms: NotRequired[Optional["TermsInput"]]
     deletion_lag_action: NotRequired[Optional[Literal["flag", "withhold"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
@@ -33493,6 +33584,10 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     readers: NotRequired[int]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
     preview_sha256: NotRequired[str]
+    paths: NotRequired[list["KnowledgeSourcePathOffer"]]
+    exposure: NotRequired[Optional["KnowledgeSourceExposure"]]
+    reader_count: NotRequired[Optional[int]]
+    ack_hash: NotRequired[str]
     spec: NotRequired[Optional["WorkerSpecSummary"]]
 
 

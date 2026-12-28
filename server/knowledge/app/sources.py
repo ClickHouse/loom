@@ -99,7 +99,7 @@ from server.core.field_classes import NO_MASKING
 from server.core.hashing import sha256_text
 from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
-from server.identity.app import namespace_classification
+from server.identity.app import collection_readers, namespace_classification
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import widening
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
@@ -385,6 +385,10 @@ _NO_KIND_OPTIONS = "kind_options: only a shared source of a native kind takes th
 _DUPLICATE_SHARED = (
     "duplicate_reason: only a source holding its own credential that Loom syncs records why "
     "it is kept beside another registration of its upstream"
+)
+_ACK_SHARED = (
+    "collection_wide_ack: a connected or crawl source is mirrored, each copy read by the "
+    "readers its upstream list admits, so it takes no acknowledgement"
 )
 _RATE_ADMIN = "rate_budget is set by a namespace administrator"
 _RATE_CRAWL = (
@@ -795,7 +799,7 @@ async def _probed(
     bound, and are none of the items it samples."""
     checked = source_probes.sample(items, kind)
     excluded = domain.item_ids(items, "exclude_data_source")
-    with _store_refusals(suffix):
+    with store_refusals(suffix):
         found = await source_probes.probe(
             kind, config, credential, items=checked, excluded=excluded
         )
@@ -1280,7 +1284,7 @@ def _require_native(src: KnowledgeSource) -> None:
 
 
 @contextlib.contextmanager
-def _store_refusals(suffix: str = "", about: Mapping[str, str] | None = None) -> Iterator[None]:
+def store_refusals(suffix: str = "", about: Mapping[str, str] | None = None) -> Iterator[None]:
     """A probe's or a lookup's refusal, as the op answers it; one about an item ends with
     `suffix`, or when `about` is given with what it names for that item, either carrying
     its own separator. An upstream that answered its API is turned off is refused
@@ -1416,7 +1420,11 @@ def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
 
 
 def _access_rule(
-    src: KnowledgeSource, *, items_shown: bool, assignment: AssignedSourceConfig | None = None
+    src: KnowledgeSource,
+    *,
+    items_shown: bool,
+    assignment: AssignedSourceConfig | None = None,
+    mail: bool = False,
 ) -> KnowledgeSourceAccessRule:
     """Who reads `src`'s copies, as list, inspect and add answer it. `later_matches`
     follows from the items, so only a caller shown them (`items_shown`) gets it. An
@@ -1425,7 +1433,11 @@ def _access_rule(
     names exact resources and no mode adds one, so its answer is false for every reader.
     A mirrored assignment also answers the bound every read applies to a copy's list, and
     whether its own is above the deployment's cap, which applies instead. A source that
-    takes a recheck age (`domain.takes_recheck`) answers it, and any other None."""
+    takes a recheck age (`domain.takes_recheck`) answers it, and any other None. A
+    collection-wide source answers its acknowledgement state (`collection_wide_ack.
+    card_state`), a source assigned to a worker's counting the `mail` its card names."""
+    from server.knowledge.app import collection_wide_ack  # it imports this module
+
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -1458,7 +1470,31 @@ def _access_rule(
         permission_lag_bound_s=bound,
         capped=capped,
         recheck_after_s=src.recheck_after_s if domain.takes_recheck(src) else None,
+        acknowledged_at=parse_iso_aware(rule.acknowledged_at),
+        reader_count=rule.reader_count,
+        acknowledgement=(
+            collection_wide_ack.card_state(src, mail=mail)
+            if rule.reader_policy == domain.POLICY_COLLECTION_WIDE
+            else None
+        ),
     )
+
+
+async def _fill_public_grant(
+    org: str, namespace: str, rules: Iterable[KnowledgeSourceAccessRule | None]
+) -> None:
+    """Set `public_grant` on each of `rules`, of sources of `namespace`, of a source a
+    person acknowledged while a `public` grant on the namespace itself opens it past the
+    reader count it names: the Library column and the source card name that grant in
+    place of the count. One read of the namespace's grants, none when no rule is of one."""
+    acked = [
+        r
+        for r in rules
+        if r is not None and r.acknowledgement is not None and r.acknowledged_at is not None
+    ]
+    if acked and await collection_readers.opened_publicly(org, namespace):
+        for rule in acked:
+            rule.public_grant = True
 
 
 def _assignment(
@@ -2266,6 +2302,7 @@ async def handle_knowledge_source_list(
                     s,
                     items_shown=details or bool(assigned),
                     assignment=assignment,
+                    mail=s.name in cards.mailed,
                 ),
                 mine_decisions=_mines(s, views.get(s.name)),
                 discover_org_wide=s.discover_org_wide,
@@ -2340,8 +2377,10 @@ async def _list_answer(
     viewer: _WorkerViewer,
     now: datetime,
 ) -> KnowledgeSourceListOutput:
-    """The list's answer around its filled `entries`: the revocations of sources it does
-    not hold, its copy counts, and what the namespace accepts and offers the caller."""
+    """The list's answer around its filled `entries`: the `public` grant that opens an
+    acknowledged source, the revocations of sources it does not hold, its copy counts, and
+    what the namespace accepts and offers the caller."""
+    await _fill_public_grant(input.org, input.namespace, (e.access_rule for e in entries))
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
@@ -2950,6 +2989,7 @@ async def handle_knowledge_source_inspect(
                 src,
                 items_shown=details or bool(assigned),
                 assignment=assignment,
+                mail=src.name in cards.mailed,
             ),
             mine_decisions=_mines(src, views.get(src.name)),
             discover_org_wide=src.discover_org_wide,
@@ -2974,6 +3014,7 @@ async def handle_knowledge_source_inspect(
             **await _boards_shown(src, details=details),
             **shown,
         )
+        await _fill_public_grant(src.org, src.namespace, [output.access_rule])
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id
@@ -3542,6 +3583,8 @@ async def _add_admitted(
         raise BadConfigError(_CARD_AFTER_ADD, reason="card_after_add")
     if input.credential_mode != "shared" and input.duplicate_reason is not None:
         raise BadConfigError(_DUPLICATE_SHARED, reason="duplicate_reason")
+    if input.credential_mode != "shared" and input.collection_wide_ack is not None:
+        raise BadConfigError(_ACK_SHARED, reason="nothing_to_acknowledge")
     options = sent_options(input.kind_options)
     if options and not kinds.takes_options(kind, input.credential_mode):
         raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")
@@ -3785,14 +3828,81 @@ async def _add_shared(
             controls[0] if controls else controls_domain.defaults(kind, source_id),
             RuleSet(tuple(rules), kind=kind),
         )
-        out.transcription, out.transcription_unread = await _transcription(
-            src, input.credential, found, governance
-        )
-        return out
+        # A source whose options keep its copies for their members takes no Who reads pick.
+        return await _dry_run_answer(out, src, input.credential, found, governance, not members)
+    src = await _acknowledged_add(src, input, out)
     controls = _with_mining(src, controls, await _added_mining_json(input, choice, not_mined))
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
-    catalog_admin.start_index(src)
+    await _after_add(src)
     return out
+
+
+async def _dry_run_answer(
+    out: KnowledgeSourceAddOutput,
+    src: KnowledgeSource,
+    credential: str,
+    found: source_probes.Probe,
+    governance: tuple[controls_domain.Controls, RuleSet],
+    offered: bool,
+) -> KnowledgeSourceAddOutput:
+    """A shared add's dry run answer `out`, with what transcribing its media would take
+    and its Who reads answer (`_who_reads`, with offers when `offered`)."""
+    out.transcription, out.transcription_unread = await _transcription(
+        src, credential, found, governance
+    )
+    await _who_reads(out, src, credential, offered=offered)
+    return out
+
+
+async def _acknowledged_add(
+    src: KnowledgeSource, input: KnowledgeSourceAddInput, out: KnowledgeSourceAddOutput
+) -> KnowledgeSource:
+    """`src` as the add stores it: with the acknowledgement `collection_wide_ack` sent, or
+    stamped due (`collection_wide_ack.register`), which the answer names in `applied` and
+    its `access_rule`."""
+    from server.knowledge.app import collection_wide_ack  # it imports this module
+
+    registered = await collection_wide_ack.register(
+        src,
+        sent=input.collection_wide_ack,
+        needs=collection_wide_ack.needs(src),
+        credential=input.credential,
+    )
+    out.applied = [*out.applied, *registered.applied]
+    if registered.src is not src:
+        out.access_rule = _access_rule(registered.src, items_shown=True)
+    return registered.src
+
+
+async def _after_add(src: KnowledgeSource) -> None:
+    """Once the add landed: its index starts, then a source stored with an acknowledgement
+    reads its readers again (`collection_wide_ack.recheck`, which fails nothing), so a
+    grant between the dry run and the write stamps it due."""
+    from server.knowledge.app import collection_wide_ack  # it imports this module
+
+    catalog_admin.start_index(src)
+    await collection_wide_ack.recheck(src)
+
+
+async def _who_reads(
+    out: KnowledgeSourceAddOutput, src: KnowledgeSource, credential: str, *, offered: bool
+) -> None:
+    """A dry run's Who reads answer: the offers (`paths`), when the source takes one, and,
+    when an offer needs the acknowledgement (with no offers, when the source as the add
+    would store it does), what it exposes, its readers and the hash that acknowledges
+    both. The hash depends on no path, so a later pick of any offer sends it."""
+    from server.knowledge.app import collection_wide_ack  # it imports this module
+
+    offers = await collection_wide_ack.add_paths(src) if offered else None
+    if offers is not None:
+        out.paths = collection_wide_ack.wire_paths(offers)
+        needs = any(o.needs_ack for o in offers)
+    else:
+        needs = collection_wide_ack.needs(src)
+    if needs:
+        answer = await collection_wide_ack.preview(src, credential=credential, adding=True)
+        out.exposure = collection_wide_ack.wire_exposure(answer.exposure)
+        out.reader_count, out.ack_hash = answer.readers.count, answer.ack_hash
 
 
 def _added_access(*, observed_add: bool, per_item: bool) -> str:
@@ -4620,7 +4730,7 @@ async def _rotate(
     await source_gates.require_fleet(source_gates.credential_gate(src.kind, input.credential))
     checked = source_probes.sample(src.items, src.kind)
     config = await probe_config(src)
-    with _store_refusals():
+    with store_refusals():
         found = await source_probes.probe(
             src.kind, config, input.credential, items=checked, private=domain.private_slack(src)
         )
@@ -4823,7 +4933,7 @@ async def _require_kind_options_settable(
     if src.kind == "github" and sent.get(github.BOARD_RULES.key):
         # Rules set in this call need the boards read their proposals list; an item's
         # `boards` are checked by its probe.
-        with _store_refusals():
+        with store_refusals():
             await source_probes.require_boards_readable(_stored_credential(src))
 
 
@@ -4913,17 +5023,20 @@ def _require_unserved_update(src: KnowledgeSource, input: KnowledgeSourceUpdateI
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    # A dry run previews a `reads_as` mapping, a group evidence change or a profile
-    # (`_set_profile`): no other change runs as one.
+    if (acknowledged := await _set_acknowledgement(src, input)) is not None:
+        return acknowledged
+    # A dry run previews a `reads_as` mapping, a group evidence change, a profile
+    # (`_set_profile`) or the acknowledgement: no other change runs as one.
     if (
         input.reads_as is None
         and input.group_evidence is None
         and (input.dry_run or input.preview_sha256)
     ):
         raise BadConfigError(
-            "dry_run previews a reads_as mapping, a group_evidence change or a profile, and "
-            "preview_sha256 confirms a reads_as mapping or a group_evidence change: send "
-            "them with reads_as, group_evidence or profile",
+            "dry_run previews a reads_as mapping, a group_evidence change, a profile or, "
+            "sent alone, the acknowledgement of a source read collection-wide that takes "
+            "one, and preview_sha256 confirms a reads_as mapping or a group_evidence change: "
+            "send them with reads_as, group_evidence or profile",
             reason="nothing_to_preview",
         )
     # First: the secret policy, of a source of any kind, set in a call of its own.
@@ -5037,6 +5150,53 @@ async def _update(
         boards_added=boards_added,
         boards_removed=boards_removed,
     )
+
+
+# The fields an acknowledgement or its dry run is sent with.
+_ACK_CALL = ("collection_wide_ack", "upstream_rights", "dry_run", "audience")
+
+
+async def _set_acknowledgement(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> KnowledgeSourceUpdateOutput | None:
+    """The source card's Renew, for a namespace administrator: a dry run sent alone, or
+    with `upstream_rights`, answers the acknowledgement the source takes now (None, so
+    the call is refused as having nothing to preview, when it needs none and holds none);
+    `collection_wide_ack` with its hash, or `upstream_rights` alone, stores it, a
+    declaration that leaves the source needing an acknowledgement it lacks refused 422
+    acknowledgement_required (`collection_wide_ack.acknowledge`). None when the call sends
+    neither."""
+    from server.knowledge.app import collection_wide_ack  # it imports this module
+
+    acking = input.collection_wide_ack is not None or input.upstream_rights is not None
+    if not acking and not (
+        input.dry_run and domain.changed_fields(input) <= {"dry_run", "audience"}
+    ):
+        return None
+    domain.changed_alone(input, _ACK_CALL, reason="collection_wide_ack_alone")
+    await require_source_admin(input.org, input.namespace)
+    # Before the dry run too, so a preview never answers a declaration its confirm refuses.
+    collection_wide_ack.require_rights_target(src, input.upstream_rights)
+    if input.dry_run:
+        if input.collection_wide_ack is not None:
+            # The code `changed_alone` answers for the same reason.
+            raise ValidationError(
+                "dry_run answers the ack_hash: send it without collection_wide_ack",
+                reason="collection_wide_ack_alone",
+                fields=["dry_run"],
+            )
+        answer = await collection_wide_ack.update_answer(src, rights=input.upstream_rights)
+        if answer is None:
+            return None
+        return KnowledgeSourceUpdateOutput(
+            name=src.name, **answer, **await card_update_registration(src)
+        )
+    await collection_wide_ack.acknowledge(
+        src, sent=input.collection_wide_ack, rights=input.upstream_rights
+    )
+    with sequential_reads():
+        fresh = await _source_or_404(src.org, src.namespace, src.name)
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
 async def _set_alone(
@@ -5804,8 +5964,11 @@ async def _commit_update(
     its items as `plan` changes them, a recording source's `config` when given, and its
     switches, the `sent` kind options among them, each one the handler `completed` after
     its probe as completed (an attestation with the hash of what it covers), a tracker
-    source's lifecycle options refused on items that read no team. Returns the source as
-    written and the items added and removed."""
+    source's lifecycle options refused on items that read no team, and an acknowledged
+    source whose added items name a new root stamped due (`collection_wide_ack.regrown`).
+    Returns the source as written and the items added and removed."""
+    from server.knowledge.app import collection_wide_ack  # it imports this module
+
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -5848,6 +6011,8 @@ async def _commit_update(
             updated = dataclasses.replace(updated, kind_options=options | dict(completed or {}))
         if config is not None:
             updated = dataclasses.replace(updated, config=config)
+        # An item added to an acknowledged source widens what every reader reads.
+        updated = collection_wide_ack.regrown(fresh, updated)
         # The probe can name an added folder as a drive the source already holds. A changed
         # recording config starts a full listing of its own (`recording_discovery`).
         if (
@@ -6461,7 +6626,7 @@ async def _resolved(
     same order and number; the caller drops what then names the same project twice
     (`domain.unique_items`). A short id or key the tracker does not know ends its refusal
     with what `about` names for it."""
-    with _store_refusals(about=about or {}):
+    with store_refusals(about=about or {}):
         return await source_probes.resolve(kind, items, credential)
 
 
@@ -8160,6 +8325,7 @@ __all__ = [
     "sent_options",
     "sources_lease",
     "start_soon",
+    "store_refusals",
     "mirror_figures_shown",
     "sync_blocks_shown",
     "handle_knowledge_source_add",

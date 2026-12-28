@@ -899,6 +899,14 @@ REFUSALS: dict[str, str] = {
         "in the dashboard (Add a source, then a worker subject's connection, then Mailbox or "
         "list archive) for a new one. Tell the user."
     ),
+    # The same, acknowledging what a source read by its whole collection exposes, or
+    # declaring a worker source's upstream rights.
+    "acknowledgement_person_only": (
+        "Only a person admin acknowledges what a source read by its whole collection "
+        "exposes, over HTTP: Renew on the source card in the dashboard (Library, Sources, "
+        "the source's Access section), or `loom call knowledge.source.update` with "
+        "dry_run=true, then the same call with collection_wide_ack=<ack_hash>. Tell the user."
+    ),
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "

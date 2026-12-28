@@ -396,11 +396,11 @@ async def test_a_set_writes_the_targets_derived_method_row_and_queues_no_build(
     )
 
 
-@pytest.mark.parametrize("method", ["exact", "codes_first", vi.BRUTE_FORCE, vi.DEFAULT])
+@pytest.mark.parametrize("method", ["exact", "codes_first", vi.IVF, vi.BRUTE_FORCE, vi.DEFAULT])
 async def test_memorys_derived_scope_takes_no_set(world: World, method: str) -> None:
     """A memory search ranks a shadow's memories in the fact statement that ranks the
     namespace's, by that statement's scan, so a row of the scope would change nothing a
-    search reads. A graph and clusters keep their own refusals."""
+    search reads: clusters too, which memory serves. A graph keeps its own refusal."""
     for dry_run in (True, False):
         with pytest.raises(ValidationError) as refused:
             await _set(method, "memory", dry_run=dry_run)

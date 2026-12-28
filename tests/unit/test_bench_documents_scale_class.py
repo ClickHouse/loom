@@ -648,9 +648,10 @@ def test_an_admission_dry_run_names_an_other_authority_report_the_run_would_refu
     ) in capsys.readouterr().out
 
 
-def test_an_admission_dry_run_ready_to_admit_prints_no_cannot_admit_line(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _ready_dry_run(tmp_path: Path) -> tuple[list[str], Path]:
+    """The argv of an admission dry run that nothing keeps from admitting its class, and
+    the other authority's report it names: every leg, the restart hook, and a report
+    proving Postgres beside a shape file of a ClickHouse authority deployment."""
     tokens = tmp_path / "tokens.json"
     tokens.write_text(json.dumps(dict.fromkeys(dsl.TOKEN_KEYS, "tok")))
     (tmp_path / DRILL_FILE).write_text(DRILL.model_dump_json())
@@ -664,15 +665,26 @@ def test_an_admission_dry_run_ready_to_admit_prints_no_cannot_admit_line(
     dry += ("--leg", dsc.EVERY_LEG, "--shape-file", str(shape), "--plan-rates", str(plan))
     dry += ("--restart-command", "restart {replica}", "--replicas", "ch-z1,ch-z2")
     dry += ("--other-authority-report", str(other))
-    # Every leg, the restart hook, and a report proving Postgres beside a shape file of
-    # a ClickHouse authority deployment: nothing keeps the run from admitting its class.
-    assert dsc.main(_argv(*dry, corpus=LISTED.name)) == 0
+    return _argv(*dry, corpus=LISTED.name), other
+
+
+def test_an_admission_dry_run_ready_to_admit_prints_no_cannot_admit_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv, _other = _ready_dry_run(tmp_path)
+    assert dsc.main(argv) == 0
     assert "cannot admit:" not in capsys.readouterr().out
+
+
+def test_an_admission_dry_run_names_an_other_authority_report_proving_its_own_authority(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv, other = _ready_dry_run(tmp_path)
     # A report proving the authority the shape file names proves none this run lacks.
     other.write_text(
         json.dumps(_other_report(legs={"failover": {"leg": _failover_row("clickhouse")}}))
     )
-    assert dsc.main(_argv(*dry, corpus=LISTED.name)) == 0
+    assert dsc.main(argv) == 0
     out = capsys.readouterr().out
     assert (
         f"other authority report: {other} is a run with a passing clickhouse failover row\n" in out

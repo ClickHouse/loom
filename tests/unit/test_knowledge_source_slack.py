@@ -770,6 +770,24 @@ def test_an_attested_update_probes_the_new_channel_only_and_keeps_the_held_one(
     assert subject["notice_sha256"] == sha256_text(_notice())
 
 
+def test_an_update_adding_a_channel_stamps_an_acknowledged_source_due(world: _World) -> None:
+    """Fails when an attested update whose added channel names a new root stores an
+    acknowledged chat source with no due stamp, its card reading `ok` for channels the
+    person never saw, or drops the acknowledgement the source card's Renew starts from."""
+    src = _added(world)
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3, "preview_sha256": "a" * 64}
+    world.store.rows[(ORG, NS, "eng-slack")] = dataclasses.replace(
+        src, collection_wide_ack=ack, ack_due_at=""
+    )
+    link = f"https://acme.slack.com/archives/{LEADERSHIP}"
+    asyncio.run(
+        app.handle_knowledge_source_update(_update(add_links=[link], members_notified=True))
+    )
+    stored = _stored(world)
+    assert [i["id"] for i in stored.items] == [DESIGN, LEADERSHIP]
+    assert stored.ack_due_at and stored.collection_wide_ack == ack
+
+
 def test_an_attested_update_whose_notice_cannot_be_built_writes_nothing(world: _World) -> None:
     src = _added(world)
     before = dict(world.store.states)

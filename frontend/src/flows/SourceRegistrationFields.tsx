@@ -14,7 +14,6 @@ import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import { DEFAULT_EVENT_FIELDS } from "../lib/discussion";
 import {
-  accessRuleWords,
   addedNotMined,
   addFileType,
   ATTENDEES_NO_RETENTION,
@@ -605,14 +604,15 @@ export function SourceRegistrationFields({
                 )}
               </>
             )}
-            {/* A shared credential has one rule, whatever is added; a connected account's rule
-                follows the provider and the account, so only Check's answer states it. A worker
-                subject's connection states its rule in its review. */}
-            <p className="text-xs text-text-muted">
-              {connected
-                ? "Who can read the copies depends on the provider and on this account. Check states it."
-                : accessRuleWords({ reader_policy: "collection_wide" }, noun).policy}
-            </p>
+            {/* A connected account's rule follows the provider and the account, so only Check's
+                answer states it; a shared credential's follows the Who reads path picked among
+                Check's offers, which the dialog's Who reads states. A worker subject's
+                connection states its rule in its review. */}
+            {connected && (
+              <p className="text-xs text-text-muted">
+                Who can read the copies depends on the provider and on this account. Check states it.
+              </p>
+            )}
             {form.kind === "linear" && form.credentialMode === "shared" && (
               <ChoiceGroup
                 label="Read"

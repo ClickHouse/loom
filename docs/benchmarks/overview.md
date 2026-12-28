@@ -106,8 +106,8 @@ recovery time against the class's bound, its reset count and its rebuild per vec
 nothing measured reads `measured: null` and is not met. Some targets are read from
 nothing yet ([the list](./running.md#documents-class-run)), so no class run reads
 admissible until legs measure them. The block is `admissible` only when every leg that
-runs at the class passed, every target was measured and met, a failover row passed on
-each memory authority, on a shape of any kind (this run's and, through
+runs at the class passed, every target was measured and met, a failover row of any shape
+kind passed on each memory authority (this run's and, through
 `--other-authority-report`, an admission run of the same class and build against the
 other, with a drill other than this run's), the run's verdict is `pass` and the drill
 passed; the run then prints the `capacity_class` value a platform admin sets

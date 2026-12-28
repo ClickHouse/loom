@@ -130,7 +130,8 @@ def test_a_listed_source_states_who_reads_its_copies(
     assert seen.status_code == 200, seen.text
     # A shared-credential source of folders: every reader of the namespace reads every
     # copy, and a later pass brings in what the folders then hold. It is not mirrored, so
-    # no access list's age bounds a read.
+    # no access list's age bounds a read. Its upstream restricts items per person, and no
+    # person acknowledged it, so it takes an acknowledgement it lacks.
     assert entry["access_rule"] == {
         "reader_policy": "collection_wide",
         "reason": "",
@@ -140,6 +141,10 @@ def test_a_listed_source_states_who_reads_its_copies(
         "permission_lag_bound_s": None,
         "recheck_after_s": None,
         "capped": False,
+        "acknowledged_at": None,
+        "reader_count": None,
+        "acknowledgement": "ack_due",
+        "public_grant": False,
     }
     assert seen.json()["access_rule"] == entry["access_rule"]
 
