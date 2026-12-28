@@ -1803,18 +1803,18 @@ async def merged_diff(
         git_dir, merge_sha, parent_sha, changed=bool(changed_paths), gap=gap
     )
     head = await _indexed_head(repo, org, ns)
-    at = rows_at or head
+    rows_commit = rows_at or head
     paths = [*changed_paths, *parse_diff(diff).paths]
     drifted, drift_failed = await _drift(
-        git_dir, merge_sha, at, paths, path_prefixes, gap, tests=tests
+        git_dir, merge_sha, rows_commit, paths, path_prefixes, gap, tests=tests
     )
     rows_drifted, rows_failed = await _rows_drifted(
-        repo, org, ns, git_dir, at, paths, path_prefixes, tests=tests
+        repo, org, ns, git_dir, rows_commit, paths, path_prefixes, tests=tests
     )
     placeable = tuple(p for p in drifted if p not in rows_drifted)
     # an unread diff has no line to place
     since, since_failed = (
-        await _hunks_since(git_dir, merge_sha, at, placeable) if diff else ({}, "")
+        await _hunks_since(git_dir, merge_sha, rows_commit, placeable) if diff else ({}, "")
     )
     return MergedDiff(
         parent_sha=parent,

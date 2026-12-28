@@ -224,8 +224,8 @@ def test_a_round_it_keeps_whole_moves_the_cursor_and_is_timed_by_no_files(
 
 
 class _PackIndex(_Index):
-    """The index as a commit's pack reads it too: each row's blob, from the mirror, and two
-    live symbols of each file, named after it, the second one first."""
+    """The index as a commit's pack reads it too: each row's blob, from the mirror, and 21
+    live symbols of each file, named after it, the last line first."""
 
     def __init__(self, rows: dict[str, str], git_dir: str) -> None:
         super().__init__(rows)
@@ -247,7 +247,7 @@ class _PackIndex(_Index):
 
     async def live_symbols_for_paths(self, org: str, ns: str, paths: list[str], tier: str) -> Any:
         assert tier == "treesitter" and sequential_reads_active()
-        return {p: [_symbol(p, 2), _symbol(p, 1)] for p in paths}
+        return {p: [_symbol(p, line) for line in range(21, 0, -1)] for p in paths}
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         pass
@@ -379,8 +379,9 @@ def test_a_kept_file_no_later_commit_changed_has_its_live_symbols_listed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
     """A heal at F wrote both files E changed. `k.py` is as E left it, so E's pack lists its
-    live symbols as it does a written file's; `f.py`, which F changed, is counted as not
-    listed. When the blob or the symbol read fails, the pack is built with both counted."""
+    live symbols as it does a written file's, the first 20 in source order; `f.py`, which F
+    changed, is counted as not listed. When the blob or the symbol read fails, the pack is
+    built with both counted."""
     git_dir, c = _history(tmp_path)
     index = _PackIndex({"f.py": c["F"], "k.py": c["F"]}, git_dir)
 
@@ -393,12 +394,12 @@ def test_a_kept_file_no_later_commit_changed_has_its_live_symbols_listed(
     assert landed is None and index.writes == []
     (pack,) = packs
     assert pack["changed_paths"] == ["f.py", "k.py"]
-    in_source_order = [
+    first_20 = [
         {k: v for k, v in _symbol("k.py", line).items() if k not in ("start_line", "end_line")}
-        for line in (1, 2)
+        for line in range(1, 21)
     ]
     assert (pack["changed_symbols"], pack["unlisted_files"]) == (
-        ([], 2) if fails else (in_source_order, 1)
+        ([], 2) if fails else (first_20, 1)
     )
 
 
