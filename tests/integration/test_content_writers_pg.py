@@ -176,8 +176,17 @@ async def test_a_take_back_leaves_its_document_with_no_head(shards: Shards) -> N
     assert not own & {(m.org_id, m.ns_id) for m in await marks(shard)}
 
     taken = second.content_version
+    # A take-back of the superseded version built on the head names another version.
+    aside = Entry(
+        URI,
+        Op.TAKE_BACK,
+        over=Read(taken, second.head_version),
+        content_version=first.content_version,
+    )
+    assert await cw.write(entry.org, entry.namespace, 0, [aside]) == [cb.Refusal.MOVED]
+    assert cb.current(await _heads(entry)) == second
     take_back = Entry(
-        URI, Op.WITHDRAW, over=Read(taken, second.head_version), content_version=taken
+        URI, Op.TAKE_BACK, over=Read(taken, second.head_version), content_version=taken
     )
     assert await cw.write(entry.org, entry.namespace, 0, [take_back]) == [None]
     heads = await _heads(entry)
@@ -190,7 +199,7 @@ async def test_a_take_back_leaves_its_document_with_no_head(shards: Shards) -> N
     # A write built on the superseded version is refused; one that read no head lands.
     stale = _write(entry, "third", Read(first.content_version, second.head_version))
     assert await cw.write(entry.org, entry.namespace, 0, [stale]) == [cb.Refusal.MOVED]
-    again = Entry(URI, Op.WITHDRAW, over=None, content_version=taken)
+    again = Entry(URI, Op.TAKE_BACK, over=None, content_version=taken)
     assert await cw.write(entry.org, entry.namespace, 0, [again]) == [cb.Refusal.ABSENT]
     assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "third")]) == [None]
     heads = await _heads(entry)

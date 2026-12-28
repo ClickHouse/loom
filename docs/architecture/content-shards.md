@@ -110,11 +110,6 @@ rebuilds them on its target.
 | `pass_marks`, `hold_waits`, `pass_sets`              | ReplacingMergeTree `(…, pass)` and `(…, hold, erasure, doc_key)`; MergeTree `(…, run, kind, doc_key, content_version, head_version)` | the passes' watermarks and marks, the documents a step skipped under a hold, a pass run's keys                                                           |
 | the cell's per-document tables of a content document | the cell table's engine, `(org_id, ns_id, …)` with `doc_key` for the address                                                         | through a join with the document's head                                                                                                                  |
 
-A head's `state` is `live`, `superseded` once a later version replaced it, `deleted`,
-`taken_back` once its writer took it back, which leaves the document with no head,
-`withdrawn` when it closes a batch that did not land, or `erased` ([content
-writers](content-writers.md#epochs)).
-
 The per-document tables are the datasets, discussion turns, parses, anchors, facets, links,
 marks, derivations, held items, item links, address aliases and audit labels of a content
 document (`census.CONTENT_MOVED`). Each keeps the cell table's columns, adds `doc_key` and
@@ -132,6 +127,11 @@ plain, under its bloom filter index, so a speaker erasure finds its rows in SQL.
 (`keyed_hash.person_key`), and a speaker preview finds the turn maps that name a person with
 `hasAny(person_keys, …)`. A facet's `value` holds the typed value, or a keyed HMAC of a text
 value, which `value_enc` holds sealed.
+
+A head's `state` is `live`, `superseded` once a later version replaced it, `deleted`,
+`taken_back` once its writer took it back, which leaves the document with no head,
+`withdrawn` when it closes a batch that did not land, or `erased` ([content
+writers](content-writers.md#epochs)).
 
 Hidden passages are per chunk: `segments`, `postings` and `vectors` carry the chunk's
 `hidden` flag and `hidden_passage`, the passage's id (the first 8 bytes of the SHA-256 of
