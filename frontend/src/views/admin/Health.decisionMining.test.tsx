@@ -178,6 +178,7 @@ describe("Health's decision mining spend section", () => {
     expect(screen.getByRole("tab", { name: "Is it working" })).toHaveAttribute("aria-selected", "true");
     expect(scrolled.mock.contexts).toEqual([screen.getByRole("region", { name: "Decision mining spend" })]);
     expect(screen.getByText(/A source that spends its daily budget queues the rest for the next day/)).toBeVisible();
+    expect(screen.getByText(/uploaded files spend the deployment's daily budget: raise it, or turn off/)).toBeVisible();
   });
 
   // Fails when the org's spend shows to, or is read for, a role without the org admin claim.

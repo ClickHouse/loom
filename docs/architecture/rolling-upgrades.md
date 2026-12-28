@@ -2567,17 +2567,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `loom.entity_edge_rows`; no migration): N runs the `graph_relink` worker, which
      N-1 does not have. A pass visits the namespaces that hold key links
      (`loom.entity_triple_memories`, `loom.entity_edge_memories`) or row links in
-     order. It first gives each row link written without its row's sort key that key
-     (rule 199). It then writes,
-     by inserts only, a row link for each fact a row's memory key names and no link of
-     the row does: at the row's current value when the row holds the fact now, by the
-     judgement both builds apply to a row with no link of its own, and at the empty
-     hash otherwise. For a live row that links a triple only at a value it no longer
-     holds, it writes the link at the current value when the row still holds the
-     triple. For a row retired behind another, it writes the link the follow of a
-     retirement gives the live end of the chain for each triple that row keeps,
-     which N-1's follow does not write. For a live row that links a pair only at a
-     value it no longer holds, it writes the link at the current value when the row
+     order. A pass that reads a namespace whole, as the first sweep a build begins does
+     and a later sweep does for an org whose registry row changed since the sweep before
+     began, first gives each row link written without its row's sort key that key (rules
+     199 and 970). Every pass writes, by inserts only, a row link for each fact a row's
+     memory key names and no link of the row does: at the row's current value when the
+     row holds the fact now, by the judgement both builds apply to a row with no link of
+     its own, and at the empty hash otherwise. For a live row that links a triple only at
+     a value it no longer holds, it writes the link at the current value when the row
+     still holds the triple. For a row retired behind another, it writes the link the
+     follow of a retirement gives the live end of the chain for each triple that row
+     keeps, which N-1's follow does not write. For a live row that links a pair only at
+     a value it no longer holds, it writes the link at the current value when the row
      stores both entities and its value still names them, as N's revision keeps
      them and N-1's does not. It writes no link to a facet edge (rule 116): a triple
      stored only as facet edges is left out of every read of the pass. N-1 reads a
@@ -11109,17 +11110,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      copies the newest version of every ClickHouse link once, unlinked ones too; a link
      whose text or key Postgres cannot store is left out and logged, which leaves its
      account's email unverified until it is linked again. The ClickHouse rows stay, frozen:
-     no link read or write reaches them but the copy and org deletion; a statement over
-     every table with an `org` column (the org name probe, the held-bytes count) still sees
-     them. A Postgres restored to a point before the copy ended has no record of it, and the
-     next boot copies the frozen rows again before it serves, so the links come back as they
-     were at the copy. A link holds no memory content: a user erasure leaves it, and org
-     deletion deletes it in both stores. N-1 reads and writes the ClickHouse table; N is
-     part of the full stop after 1.4, so no N-1 process serves beside it. Under the
-     ClickHouse authority N reads and writes the table as N-1. A rollback is the full stop's
-     restore of both stores. `tests/unit/test_sso_links_pg.py` and
-     `tests/integration/test_sso_links_pg.py` check N's side; the mixed-version gate does
-     not check this rule.
+     no link read or write reaches them but the copy and org deletion; the held-bytes count,
+     a statement over every table with an `org` column, still sees them, and the org name
+     probe reads the Postgres links in their place, as it reads the Postgres table of every
+     table with an `org` column that a `table_copied:` step copies. A Postgres restored to a
+     point before the copy ended has no record of it, and the next boot copies the frozen
+     rows again before it serves, so the links come back as they were at the copy. A link
+     holds no memory content: a user erasure leaves it, and org deletion deletes it in both
+     stores. N-1 reads and writes the ClickHouse table; N is part of the full stop after
+     1.4, so no N-1 process serves beside it. Under the ClickHouse authority N reads and
+     writes the table as N-1. A rollback is the full stop's restore of both stores.
+     `tests/unit/test_sso_links_pg.py` and `tests/integration/test_sso_links_pg.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 520. **A case's evidence pins** (migration `288_suite_case_pins_gate.sql`, no statement;
      `SuiteCase.pins` inside `cases` of `loom.knowledge_suites` and
@@ -23901,7 +23903,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      build that began it. A later sweep of that build reads the key links seen since
      the sweep before began and the `loom.memory` rows written since then, less five
      minutes of clock skew and the insert bound, in `loom.memory`'s order, and runs
-     neither key leg: both builds write a row's key on every link. A full sweep pages
+     neither key leg: both builds write a row's key on every link. In an org whose
+     registry row changed since the sweep before began, it reads every key link and row
+     link and runs both key legs, as the first sweep does (rule 126). A full sweep pages
      the carried and declared legs by the link table's row ids, as N-1 does. A later
      sweep's place in those legs is a row's sort key, which N stores in the twelfth
      element, leaving the seventh empty: N-1 reads a place there as a row id, so it
@@ -24354,7 +24358,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      defaults until their record is written again. `tests/unit/test_record_relabel.py`
      checks N's side; the mixed-version gate does not check this rule.
 
-985. **A page of a cut search restates each coverage leg its first answer did not
+985. **A namespace's upload mining is turned on only once every live build keeps the
+     switch** (`491_namespace_mine_uploads.sql`, `189_namespace_mine_uploads.sql`;
+     `mining.MINE_UPLOADS_MIGRATION`). The migrations add `mine_uploads` to
+     `loom.namespaces` in both stores, defaulting to false, which mines no upload. N-1's
+     `namespace.register` rewrites a registry row field by field without the column,
+     which resets the switch, so N answers a `namespace.register` or
+     `collection.settings_set` that sends `mine_uploads` with 503 `OVERLOADED`, reason
+     `rollout_incomplete`, and a retry in 30 seconds until `machines.fleet_at` says every
+     live process runs migration 491; a call that sends no switch reads nothing. N-1
+     serves the switch on neither `namespace.get` nor `collection.list`, names
+     `mine_uploads` in `ignored_args` of a `namespace.register`, and of a
+     `collection.settings_set` that sends another setting it writes, and refuses a
+     `collection.settings_set` that sends only the switch with 422
+     (`supply at least one collection setting`). N's worker mines a namespace's uploads
+     under their own id and lease; N-1's worker mines no upload, so while both serve an
+     upload is mined by N's passes alone, and N-1 neither reads nor writes the uploads'
+     mining rows. N-1's scan of an org that also has a mining source rewrites the org's
+     discovery state with its own sources alone, and N-1's pass clears the discovery
+     state of an org whose only mining is its uploads, so N's next scan backfills the
+     uploads again from their first address and reads the heads of what it pages again:
+     until N-1 stops serving, a namespace with more uploads than one pass backfills (at
+     most `BACKFILL_PAGES` pages of `BACKFILL_PAGE` addresses) may mine none of them. No
+     mining row is wrong, and the uploads are mined once N-1 is gone. N-1's
+     `cost.summary` names no source for the uploads' id (`source_name` ''), so while both
+     serve, Health's **Decision mining spend** shows the uploads as "Removed source"
+     whenever N-1 answers, until N-1 is gone. A **rollback** keeps the column and the
+     uploads' mining rows: N-1 mines no upload and the rows wait, and an N-1
+     `namespace.register` during the rollback resets the switch; turn it on again after
+     rolling forward, which backfills the uploads and mines only the texts not mined
+     before. `tests/unit/test_upload_mining_switch.py` checks the switch's writes
+     and `tests/unit/test_decision_mining_pass.py` the worker, both on N's side; the
+     mixed-version gate does not check this rule.
+
+986. **A page of a cut search restates each coverage leg its first answer did not
      search whole** (no migration; no field added). A `search.query`,
      `knowledge.search` or `conversation.search` answer that N cuts to its reply budget
      parks, beside the hits it left out, each coverage leg that keeps it from

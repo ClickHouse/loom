@@ -2477,9 +2477,9 @@ class OverloadedError(LoomServerError):
     documents, a repository documents option with a collection, link rules, path facets
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`) or `decision_categories`, turns
-    `memory_protection` on, changes the attribution opt-out list (its dry run too), changes
-    `facet_person_grouping` or changes the default answer set, a
+    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories` or
+    `mine_uploads`, turns `memory_protection` on, changes the attribution opt-out list
+    (its dry run too), changes `facet_person_grouping` or changes the default answer set, a
     `namespace.register_ontology` that sends a relation field, a derived rule or an entity
     kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a

@@ -9186,6 +9186,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "dry_run": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
+        "mine_uploads": "",
         "recall_per_item": "recall_per_item",
         "working_for": "",
     },
@@ -9255,6 +9256,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "memory_protection": "memory_protection",
+        "mine_uploads": "",
         "writer_proposals": "writer_proposals",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
@@ -17327,6 +17329,7 @@ class CollectionEntry(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
+    mine_uploads: NotRequired[Optional[bool]]
     assistant_default_namespaces: NotRequired[list[str]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
@@ -17385,6 +17388,7 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
+    mine_uploads: NotRequired[Optional[bool]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -17409,6 +17413,7 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
+    mine_uploads: NotRequired[Optional[bool]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -17431,6 +17436,7 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[list[str]]
+    mine_uploads: NotRequired[bool]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
     label_person_writes: NotRequired[Optional[bool]]
     recall_per_item: NotRequired[Optional[Literal["", "any", "people", "off"]]]
@@ -43616,6 +43622,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
+    mine_uploads: NotRequired[Optional[bool]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     assistant_max_namespaces: NotRequired[Optional[int]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
@@ -44469,6 +44476,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
+    mine_uploads: NotRequired[Optional[bool]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
@@ -44575,6 +44583,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
+    mine_uploads: NotRequired[Optional[bool]]
     assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out_add: NotRequired[Optional[list[str]]]
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]

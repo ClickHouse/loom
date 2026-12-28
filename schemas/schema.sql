@@ -7353,7 +7353,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `assistant_default_namespaces` Array(String) DEFAULT [],
     `decision_categories` Array(String) DEFAULT [],
     `recall_per_item` LowCardinality(String) DEFAULT '',
-    `bulk_per_item` LowCardinality(String) DEFAULT ''
+    `bulk_per_item` LowCardinality(String) DEFAULT '',
+    `mine_uploads` Bool DEFAULT false
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

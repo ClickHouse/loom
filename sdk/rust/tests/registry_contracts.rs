@@ -13910,6 +13910,11 @@ fn namespace_get() {
         "namespace.get:decision_categories"
     );
     assert_eq!(
+        encoded["mine_uploads"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:mine_uploads"
+    );
+    assert_eq!(
         encoded["assistant_default_namespaces"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:assistant_default_namespaces"
@@ -15651,6 +15656,11 @@ fn collection_settings_set() {
         encoded["decision_categories"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "collection.settings_set:decision_categories"
+    );
+    assert_eq!(
+        encoded["mine_uploads"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "collection.settings_set:mine_uploads"
     );
     assert_eq!(
         encoded["attribution_preview"],

@@ -34,6 +34,18 @@ used. A file that breaks the format fails the job with `transcript_invalid`, and
 `error_message` names the field first, for example `turns[3].end: the end is before the
 start`.
 
+## Decisions from an upload
+
+A collection or namespace whose **Mine uploads** is on (Governance in its settings, or
+`mine_uploads` on `collection.settings_set` and `namespace.register`) mines each uploaded
+transcript for decisions with no other step, within the deployment's daily mining budget
+([mining uploads](../features/knowledge.md#mining-uploads)). Each decision cites the turns
+it quotes, with the speaker and the offset into the recording. The switch takes effect
+where the deployment runs the decision mining worker, which runs with the sync worker
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED=true`, off by default), also on a deployment with no
+source. With the switch off, `loom decisions extract --apply` mines one document on request
+([extract decisions from a document](../features/tasks-and-decisions.md#extract-decisions-from-a-document)).
+
 ## Audio and video
 
 A deployment with a transcriber ([the
