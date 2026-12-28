@@ -334,11 +334,18 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
         (d, v, c, org, "team", "writer", "-", "-", v // 1_000_000 * 1_000_000) for d, v, c in live
     ]
     assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == len(live)
-    # Counted, so a second step reads `metering` and queues nothing again.
+    # Queued under NEW alone, so a second step reads the queue and queues nothing again.
+    assert await store.queued_alone(client, team.org_id, team.ns_id, OLD, NEW)
     assert await model_switch.advance(team) == team
     assert await _count(client, "embed_queue", team, NEW) == len(live)
 
-    # The writer's batch lands the new model's vectors and counts them off.
+    # The drain takes them off the queue, and the writer's batch lands the new model's
+    # vectors and counts them off.
+    ch_client.command(
+        f"DELETE FROM {database}.embed_queue WHERE ns_id = {{ns_id:UInt64}} "
+        "AND model = {model:String}",
+        parameters={"ns_id": team.ns_id, "model": NEW},
+    )
     for doc, version, chunk in live:
         row = store.vector_row(
             team.org_id,
@@ -383,6 +390,15 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
         await client.insert("embed_queue", [written])
         counted = {**drained, "metric": store.unembedded_metric(model), "value": 1}
         await client.insert("metering", [counted])
+    assert not await store.queued_alone(client, team.org_id, team.ns_id, OLD, NEW)
+    # The queue read groups in key order, so it stops at the first chunk queued under NEW
+    # alone.
+    plan = await client.query_all(
+        "EXPLAIN PIPELINE " + store._QUEUED_ALONE,
+        {"org_id": team.org_id, "ns_id": team.ns_id, "serving": OLD, "model": NEW},
+        settings=store._IN_ORDER,
+    )
+    assert any("AggregatingInOrderTransform" in str(r["explain"]) for r in plan)
 
     parts = {
         str(name)

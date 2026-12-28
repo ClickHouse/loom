@@ -661,16 +661,18 @@ A step (`advance`) takes the next of these, and is safe to repeat or to run twic
    compare-and-set on the row it read, and a row left serving one model starts the next
    switch in the same transaction. `vectors`' key leads with the content version, so its
    delete reads every part of the namespace's partition.
-2. A row building a model: the writer queues each chunk it writes under both models and
-   counts each chunk without a vector in `metering` under `unembedded_chunks:<model>`, a
-   signed delta its embedding takes back, so the new model's count less the serving model's
-   is the backfill still to do. While a shard counts more chunks under the new model than
-   under the serving one and has some queued under the new one, the step reads no more.
-   Otherwise it reads the shard exactly: the live chunks with a serving vector and no new
-   one, and each live chunk without a new vector, queueing those not queued at their
-   version's own time, so they drain behind the namespace's new writes. It writes the deltas
-   that move both models' counts to what it found, so a count that drifted, as when two
-   steps queue the same chunks at once, is put right by the next exact read.
+2. A row building a model: the writer queues each chunk it writes under both models, so a
+   chunk queued under the new model alone is one a step queued or one whose serving vector
+   landed first, and the new space lacks it. While a shard has one (a read of the
+   namespace's `embed_queue` keys in order, which stops at the first), the step reads no
+   more. Otherwise it reads the shard exactly: the live chunks with a serving vector and no
+   new one, and each live chunk without a new vector, queueing those not queued at their
+   version's own time, so they drain behind the namespace's new writes. The same statement
+   reads both models' counts of chunks without a vector in `metering`, under
+   `unembedded_chunks:<model>`, a signed delta the writer adds and its embedding takes back,
+   and the step writes the deltas that move them to what it found. No step decides on a
+   count, so one that drifted, as when two steps queue the same chunks at once, holds
+   nothing back and is put right by the next exact read.
 3. Once no live chunk has a serving vector and no new one, so the new space holds every
    chunk the serving one does, one compare-and-set names the new model alone and retires the
    old one, and the step deletes it as in 1. A chunk written meanwhile is queued under both,

@@ -12,11 +12,9 @@ time:
 - `retired` names the models whose space is being deleted: the old serving model after a
   flip, or a model a boot abandoned. `advance` deletes them once a read of the row confirms
   it still retires them, then clears them.
-- Once `metering` and an exact read of the shards agree that the second model's space holds
-  every live chunk the serving space holds, `advance` names it alone and retires the old
-  one, in one compare-and-set, then deletes the old space. A chunk written meanwhile, queued
-  under both, holds it back only while the serving space has its vector and the new one not
-  yet.
+- Once the second model's space holds every live chunk the serving space holds, `advance`
+  names it alone and retires the old one, in one compare-and-set, then deletes the old
+  space.
 
 A boot decides, under the switches' lock (`start_at_boot`): every switching row is pointed
 at the configured content model, the model it switched to retired, and the rows that are
@@ -80,32 +78,22 @@ async def start_at_boot() -> list[Entry]:
 
 async def _covered(entry: Entry) -> bool:
     """Whether the space of the model `entry` switches to holds every live chunk the serving
-    space holds. A chunk written meanwhile is queued under both, so neither space has it
-    until the drain embeds it. Not while a shard's `metering` counts more chunks without a
-    vector under the new model than under the serving one (the difference is the backfill
-    still to do) and it has chunks queued under the new one; else an exact read of each
-    shard counts the live chunks with a serving vector and no new one, queues under the new
-    model those without a vector not queued yet, and moves both models' counts to what it
-    found, so a count that drifted either way is put right."""
+    space holds: reads each shard's queue first, then each shard exactly
+    (docs/architecture/content-shards.md#a-change-of-model)."""
     serving, model = entry.models
     clients = [await content_directory.client(s) for s in entry.shard_ids()]
-    counts = []
     for client in clients:
-        counted = [
-            await store.unembedded(client, entry.org_id, entry.ns_id, m) for m in entry.models
-        ]
-        if counted[1] > counted[0] and await store.any_queued(
-            client, entry.org_id, entry.ns_id, model
-        ):
+        if await store.queued_alone(client, entry.org_id, entry.ns_id, serving, model):
             return False
-        counts.append(counted)
     covered = True
-    for client, counted in zip(clients, counts, strict=True):
+    for client in clients:
         found = await store.backfill(client, entry.org_id, entry.ns_id, serving, model)
         if found.unqueued:
-            await store.requeue(client, entry.org_id, entry.ns_id, serving, model)
-        missing = (found.unserved, found.unembedded)
-        for m, was, now in zip(entry.models, counted, missing, strict=True):
+            await store.requeue(client, entry.org_id, entry.ns_id, model)
+        for m, now, was in (
+            (serving, found.unserved, found.counted_unserved),
+            (model, found.unembedded, found.counted_unembedded),
+        ):
             if now != was:
                 await store.count_unembedded(
                     client,

@@ -35,53 +35,65 @@ _LIVE = (
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "GROUP BY doc_key, content_version HAVING argMax(state, head_version) = 'live'"
 )
-# Each chunk of a live version during a change of model, whether it has a vector under the
-# serving model and under the new one and whether it is queued under the new one, with the
-# identity of its segment. The union's flags are named apart from the aggregates, which
-# would shadow them.
-_CHUNKS = (
-    "SELECT doc_key, content_version, chunk, max(s) AS seg, max(sv) AS served, max(v) AS vec, "
-    "max(q) AS queued, anyIf(org, s = 1) AS org, anyIf(namespace, s = 1) AS namespace, "
-    "anyIf(agent, s = 1) AS agent, anyIf(user_id, s = 1) AS user_id, "
-    "anyIf(session_id, s = 1) AS session_id FROM ("
-    "SELECT doc_key, content_version, chunk, 1 AS s, 0 AS sv, 0 AS v, 0 AS q, org, namespace, "
-    "agent, user_id, session_id FROM segments "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
-    f"AND (doc_key, content_version) IN ({_LIVE}) "
-    "UNION ALL SELECT doc_key, content_version, chunk, 0, model = {serving:String}, "
-    "model = {model:String}, 0, '', '', '', '', '' FROM vectors "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
-    "AND model IN ({serving:String}, {model:String}) "
-    "UNION ALL SELECT doc_key, content_version, chunk, 0, 0, 0, 1, '', '', '', '', '' "
-    "FROM embed_queue "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String}"
-    ") GROUP BY doc_key, content_version, chunk"
+# The namespace's live chunks on the shard: the segments of its live versions.
+_LIVE_CHUNKS = (
+    "FROM segments WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    f"AND (doc_key, content_version) IN ({_LIVE})"
 )
+# Each live chunk during a change of model, whether it has a vector under the serving model
+# and under the new one and whether it is queued under the new one, beside both models'
+# `metering` counts of chunks without a vector, read in the same statement. The union's
+# flags are named apart from the aggregates, which would shadow them.
 _BACKFILL = (
     "/* content:chunks_without_vector */ SELECT countIf(served = 1 AND vec = 0) AS behind, "
     "countIf(served = 0) AS unserved, countIf(vec = 0) AS unembedded, "
-    f"countIf(vec = 0 AND queued = 0) AS unqueued FROM ({_CHUNKS}) WHERE seg = 1"
+    "countIf(vec = 0 AND queued = 0) AS unqueued, "
+    "(SELECT sum(value) FROM metering WHERE org_id = {org_id:UInt64} "
+    "AND ns_id = {ns_id:UInt64} AND metric = {serving_metric:String}) AS counted_unserved, "
+    "(SELECT sum(value) FROM metering WHERE org_id = {org_id:UInt64} "
+    "AND ns_id = {ns_id:UInt64} AND metric = {metric:String}) AS counted_unembedded FROM ("
+    "SELECT max(sv) AS served, max(v) AS vec, max(q) AS queued FROM ("
+    f"SELECT doc_key, content_version, chunk, 1 AS s, 0 AS sv, 0 AS v, 0 AS q {_LIVE_CHUNKS} "
+    "UNION ALL SELECT doc_key, content_version, chunk, 0, model = {serving:String}, "
+    "model = {model:String}, 0 FROM vectors "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND model IN ({serving:String}, {model:String}) "
+    "UNION ALL SELECT doc_key, content_version, chunk, 0, 0, 0, 1 FROM embed_queue "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String}"
+    ") GROUP BY doc_key, content_version, chunk HAVING max(s) = 1)"
 )
-# Queued at their version's own time, so a drain that takes the newest first takes the
-# namespace's new writes ahead of them.
+# Each live chunk with no vector under the model and not queued under it: a group of the
+# union holding its segment's rows alone. Queued at its version's own time, so a drain that
+# takes the newest first takes the namespace's new writes ahead of it.
 _REQUEUE = (
     "/* content:requeue_chunks */ INSERT INTO embed_queue (org_id, ns_id, doc_key, "
     "content_version, chunk, model, org, namespace, agent, user_id, session_id, ins_time) "
     "SELECT {org_id:UInt64}, {ns_id:UInt64}, doc_key, content_version, chunk, {model:String}, "
-    "org, namespace, agent, user_id, session_id, "
-    f"fromUnixTimestamp64Nano(toInt64(content_version)) FROM ({_CHUNKS}) "
-    "WHERE seg = 1 AND vec = 0 AND queued = 0"
+    "any(org), any(namespace), any(agent), any(user_id), any(session_id), "
+    "fromUnixTimestamp64Nano(toInt64(content_version)) FROM ("
+    "SELECT doc_key, content_version, chunk, 1 AS s, org, namespace, agent, user_id, "
+    f"session_id {_LIVE_CHUNKS} "
+    "UNION ALL SELECT doc_key, content_version, chunk, 0, '', '', '', '', '' FROM vectors "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String} "
+    "UNION ALL SELECT doc_key, content_version, chunk, 0, '', '', '', '', '' FROM embed_queue "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String}"
+    ") GROUP BY doc_key, content_version, chunk HAVING min(s) = 1"
 )
 _UNEMBEDDED = (
     "/* content:unembedded_chunks */ SELECT sum(value) AS n FROM metering "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND metric = {metric:String}"
 )
-# Whether the namespace has a chunk queued under the model: a read of the key's prefix.
-_ANY_QUEUED = (
-    "/* content:any_queued */ SELECT 1 AS queued FROM embed_queue "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String} "
-    "LIMIT 1"
+# Whether the namespace has a chunk queued under the new model and not under the serving
+# one. A chunk queued under both is two neighbouring keys, so a read in key order stops at
+# the first chunk queued under the new model alone.
+_QUEUED_ALONE = (
+    "/* content:queued_alone */ SELECT 1 AS queued FROM embed_queue "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND model IN ({serving:String}, {model:String}) "
+    "GROUP BY org_id, ns_id, doc_key, content_version, chunk "
+    "HAVING countIf(model = {serving:String}) = 0 LIMIT 1"
 )
+_IN_ORDER: Final = {"optimize_aggregation_in_order": 1}
 
 # A model's space of a namespace on the shard, one lightweight delete a table: its vectors
 # (a patch part), its queued chunks, its centres, then its codes.
@@ -201,9 +213,14 @@ async def count_unembedded(
     await client.insert("metering", [row])
 
 
-async def any_queued(client: ch.ContentShardClient, org_id: int, ns_id: int, model: str) -> bool:
-    """Whether the namespace has a chunk on the shard queued under `model`."""
-    return bool(await client.query_all(_ANY_QUEUED, _space(org_id, ns_id, model)))
+async def queued_alone(
+    client: ch.ContentShardClient, org_id: int, ns_id: int, serving: str, model: str
+) -> bool:
+    """Whether the namespace has a chunk on the shard queued under `model` and not under
+    `serving`: one a switch queued, or one the writer queued under both whose serving
+    vector landed first."""
+    params = {**_space(org_id, ns_id, model), "serving": serving}
+    return bool(await client.query_all(_QUEUED_ALONE, params, settings=_IN_ORDER))
 
 
 class Backfill(NamedTuple):
@@ -216,28 +233,30 @@ class Backfill(NamedTuple):
     # With no vector under the new model, and of those, the ones not queued for one.
     unembedded: int
     unqueued: int
-
-
-def _switch(org_id: int, ns_id: int, serving: str, model: str) -> dict[str, Any]:
-    return {**_space(org_id, ns_id, model), "serving": serving}
+    # What `metering` counts of `unserved` and of `unembedded`.
+    counted_unserved: int
+    counted_unembedded: int
 
 
 async def backfill(
     client: ch.ContentShardClient, org_id: int, ns_id: int, serving: str, model: str
 ) -> Backfill:
     """What the namespace's space under `model` on the shard lacks beside its space under
-    `serving`: an exact read of its segments, heads, vectors and queue."""
-    (row,) = await client.query_all(_BACKFILL, _switch(org_id, ns_id, serving, model))
+    `serving`: an exact read of its segments, heads, vectors, queue and counts."""
+    params = {
+        **_space(org_id, ns_id, model),
+        "serving": serving,
+        "serving_metric": unembedded_metric(serving),
+        "metric": unembedded_metric(model),
+    }
+    (row,) = await client.query_all(_BACKFILL, params)
     return Backfill(*(int(row[name]) for name in Backfill._fields))
 
 
-async def requeue(
-    client: ch.ContentShardClient, org_id: int, ns_id: int, serving: str, model: str
-) -> int:
+async def requeue(client: ch.ContentShardClient, org_id: int, ns_id: int, model: str) -> int:
     """Queue under `model` each live chunk of the namespace on the shard that has no vector
-    under it and is not queued for one, during its change from `serving`: the chunks
-    queued."""
-    return await client.execute(_REQUEUE, _switch(org_id, ns_id, serving, model), dedup=False)
+    under it and is not queued for one: the chunks queued."""
+    return await client.execute(_REQUEUE, _space(org_id, ns_id, model), dedup=False)
 
 
 async def delete_space(

@@ -5,13 +5,14 @@ while the new space lacks a live chunk the serving one holds, a chunk is queued 
 and writes between steps do not keep a switch open, the flip names the new model alone and
 deletes the old model's space of that namespace only, a step follows the row and never this
 process's content model, a boot points every switching row at the configured model, each
-step that frees a switch starts the next, both models' `metering` counts that drifted are
-put right, and a deployment with no content namespace reads nothing.
+step that frees a switch starts the next, a `metering` count that drifted neither holds a
+switch open nor stays wrong, and a deployment with no content namespace reads nothing.
 tests/integration/test_content_vectors_shard.py runs the statements on Postgres and a
 shard."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 from collections.abc import AsyncIterator, Sequence
@@ -55,6 +56,13 @@ class _Shard:
                 self.codes.setdefault(m, set()).add(row)
                 self.centres.setdefault(m, set()).add(ns_id)
 
+    def write(self, row: Chunk, *models: str) -> None:
+        """A writer batch's chunk: live, and queued and counted under each of `models`."""
+        self.live.add(row)
+        for model in models:
+            self.queued.setdefault(model, set()).add(row)
+            self.count(row[0], model, 1)
+
     def embed(self, model: str) -> None:
         """The writer's drain: each queued chunk gets its vector, and `metering` its -1."""
         for row in self.queued.pop(model, set()):
@@ -72,14 +80,23 @@ class _Shard:
         have = self.vectors.get(model, set())
         return sorted(r for r in self.live if r[0] == ns_id and r not in have)
 
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        self.statements.append((sql, params, None))
+    async def query_all(
+        self, sql: str, params: dict[str, Any], *, settings: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        self.statements.append((sql, params, settings))
+        rows = self._answer(sql, params)
+        # The answer's way back: a step run beside another interleaves with it here.
+        await asyncio.sleep(0)
+        return rows
+
+    def _answer(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         ns_id = params["ns_id"]
         if "/* content:unembedded_chunks */" in sql:
             return [{"n": self.metering.get((ns_id, params["metric"]), 0)}]
         queued = self.queued.get(params["model"], set())
-        if "/* content:any_queued */" in sql:
-            return [{"queued": 1}] if any(r[0] == ns_id for r in queued) else []
+        if "/* content:queued_alone */" in sql:
+            alone = {r for r in queued if r[0] == ns_id} - self.queued.get(params["serving"], set())
+            return [{"queued": 1}] if alone else []
         assert "/* content:chunks_without_vector */" in sql
         missing = self._missing(ns_id, params["model"])
         unserved = self._missing(ns_id, params["serving"])
@@ -89,6 +106,8 @@ class _Shard:
                 "unserved": len(unserved),
                 "unembedded": len(missing),
                 "unqueued": len(set(missing) - queued),
+                "counted_unserved": self.metering.get((ns_id, params["serving_metric"]), 0),
+                "counted_unembedded": self.metering.get((ns_id, params["metric"]), 0),
             }
         ]
 
@@ -106,7 +125,7 @@ class _Shard:
         self.statements.append((sql, params, settings))
         ns_id, model = params["ns_id"], params["model"]
         if "/* content:requeue_chunks */" in sql:
-            assert dedup is False and params["serving"] != model
+            assert dedup is False and "serving" not in params
             queued = self.queued.setdefault(model, set())
             new = set(self._missing(ns_id, model)) - queued
             queued |= new
@@ -291,14 +310,12 @@ async def test_a_switch_names_both_models_until_the_new_one_covers_every_live_ch
     assert await model_switch.advance(team) == team
     assert shard.queued[NEW] == {(1, 1, 1, c) for c in range(3)}
     assert shard.counted(1, NEW) == 3
-    # While it counts more chunks to embed under NEW than under OLD and has some queued, a
-    # step reads no more.
+    # While a chunk is queued under NEW and not under OLD, a step reads the queue alone, in
+    # key order.
     shard.statements.clear()
     assert await model_switch.advance(team) == team
-    assert [(s[0].split(" */")[0], s[1].get("metric")) for s in shard.statements] == [
-        ("/* content:unembedded_chunks", store.unembedded_metric(OLD)),
-        ("/* content:unembedded_chunks", store.unembedded_metric(NEW)),
-        ("/* content:any_queued", None),
+    assert [(s[0].split(" */")[0], s[2]) for s in shard.statements] == [
+        ("/* content:queued_alone", {"optimize_aggregation_in_order": 1})
     ]
     assert directory.models("team") == (OLD, NEW)
     assert shard.vectors[OLD] >= {(1, 1, 1, c) for c in range(3)}
@@ -346,18 +363,22 @@ async def test_a_chunk_the_serving_space_has_and_the_new_one_lacks_holds_the_fli
     assert (await model_switch.advance(team)).models == (NEW,)
 
 
-async def test_a_namespace_whose_metering_drifted_down_is_read_exactly_before_the_flip(
+async def test_a_count_drifted_down_neither_flips_early_nor_stays_wrong(
     directory: _Directory, shard: _Shard
 ) -> None:
-    """`metering` at zero with live chunks lacking their vector: the exact read finds them
-    queued already, sets the count to them, and the flip waits."""
+    """`metering` at zero with two live chunks queued under NEW alone: the step waits on the
+    queue and reads nothing exactly. Once the drain embeds them, taking the count to -2, the
+    exact read takes it back to 0 and the switch flips."""
     directory.place("team", 1, OLD)
     shard.put(1, 2, OLD)
     (team,) = await model_switch.start_at_boot()
     shard.queued[NEW] = {(1, 1, 1, 0), (1, 1, 1, 1)}
     assert (await model_switch.advance(team)).models == (OLD, NEW)
-    assert not shard.sent("/* content:requeue_chunks */")
-    assert shard.counted(1, NEW) == 2
+    assert not shard.sent("/* content:chunks_without_vector */")
+    shard.embed(NEW)
+    assert shard.counted(1, NEW) == -2
+    assert (await model_switch.advance(team)).models == (NEW,)
+    assert shard.counted(1, NEW) == 0
 
 
 async def test_a_count_left_above_zero_with_nothing_queued_is_put_right_and_the_switch_flips(
@@ -390,10 +411,7 @@ async def test_a_flip_takes_the_old_models_count_back_so_a_switch_back_to_it_fli
     await model_switch.advance(team)
     shard.embed(NEW)
     written = (1, 2, 1, 0)
-    shard.live.add(written)
-    for model in (OLD, NEW):
-        shard.queued.setdefault(model, set()).add(written)
-        shard.count(1, model, 1)
+    shard.write(written, OLD, NEW)
     team = await model_switch.advance(team)
     assert team.models == (NEW,) and shard.counted(1, OLD) == 0
     assert shard.queued[OLD] == set() and shard.counted(1, NEW) == 1
@@ -421,11 +439,7 @@ async def test_writes_between_every_two_steps_do_not_keep_a_switch_open(
     (team,) = await model_switch.start_at_boot()
     steps = 0
     while team.models == (OLD, NEW) and steps < 20:
-        written = (1, 10 + steps, 1, 0)
-        shard.live.add(written)
-        for model in (OLD, NEW):
-            shard.queued.setdefault(model, set()).add(written)
-            shard.count(1, model, 1)
+        shard.write((1, 10 + steps, 1, 0), OLD, NEW)
         team = await model_switch.advance(team)
         shard.embed(OLD)
         shard.embed(NEW)
@@ -434,6 +448,51 @@ async def test_writes_between_every_two_steps_do_not_keep_a_switch_open(
     assert (team.models, steps) == ((NEW,), 2)
     assert {r for r in shard.vectors[NEW] if r[0] == 1} == {r for r in shard.live if r[0] == 1}
     assert directory.models("wiki") == (OLD, NEW)
+
+
+@pytest.mark.parametrize("drift", ["two steps at once", "a drain inside a step"])
+async def test_a_count_the_first_step_drifted_does_not_keep_a_switch_open(
+    directory: _Directory, shard: _Shard, configured: pytest.MonkeyPatch, drift: str
+) -> None:
+    """The first step drifts a count: two steps run at once each count the backfill under
+    NEW, or the OLD drain embeds the batch's chunk between the step's queue read and its
+    exact read. With a writer batch queued under both models before every step and both
+    drains after it, the next step still flips, which starts wiki, and NEW's count is
+    right."""
+    directory.place("team", 1, OLD)
+    directory.place("wiki", 2, OLD)
+    shard.put(1, 3, OLD)
+    shard.put(2, 1, OLD)
+    (team,) = await model_switch.start_at_boot()
+    shard.write((1, 10, 1, 0), OLD, NEW)
+    if drift == "two steps at once":
+        await asyncio.gather(model_switch.advance(team), model_switch.advance(team))
+        # Each counted the same three chunks.
+        assert shard.counted(1, NEW) == 1 + 3 + 3
+    else:
+        backfill = store.backfill
+
+        async def drained_first(*args: Any) -> store.Backfill:
+            shard.embed(OLD)
+            return await backfill(*args)
+
+        configured.setattr(store, "backfill", drained_first)
+        await model_switch.advance(team)
+        configured.setattr(store, "backfill", backfill)
+        # The exact read takes the counts in its own statement: the drain's -1 stands.
+        assert (shard.counted(1, OLD), shard.counted(1, NEW)) == (0, 4)
+    shard.embed(OLD)
+    shard.embed(NEW)
+    steps = 1
+    while team.models == (OLD, NEW) and steps < 30:
+        shard.write((1, 10 + steps, 1, 0), OLD, NEW)
+        team = await model_switch.advance(team)
+        shard.embed(OLD)
+        shard.embed(NEW)
+        steps += 1
+    assert (team.models, steps) == ((NEW,), 2)
+    assert directory.models("wiki") == (OLD, NEW)
+    assert shard.counted(1, NEW) == 0
 
 
 async def test_an_exact_read_puts_both_models_counts_right(
