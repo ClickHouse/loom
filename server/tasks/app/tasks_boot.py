@@ -22,7 +22,8 @@ out, and the chunk's cursor counts:
   (`saga_steps.names_the_users`: the list the saga's `pg_tasks.delete` selects by, so the
   copy leaves out the tasks that step deletes and, for a user erasure, no other). The
   spellings are read from the heads of the registry, the links and the aliases, so a page
-  raises `mode_steps.StepOpen` until those heads' copies have passed;
+  raises `mode_steps.StepOpen` until the registry's copy has passed and, where a user's
+  list needs the holders, until the links' and the aliases' have;
 - with `retention_ended_tasks_days` above 0, an ended task past it;
 - a task whose namespace Postgres cannot store.
 

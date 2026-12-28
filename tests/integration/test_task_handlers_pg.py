@@ -323,7 +323,7 @@ async def _boot_with_an_erasure_of(
     return ran, {str(r["task_id"]) for r in copied}
 
 
-async def test_a_first_boot_leaves_out_the_tasks_that_name_a_user_under_a_tied_address(
+async def test_a_first_boot_leaves_out_the_tasks_that_name_a_user_under_an_address_they_hold(
     first_boot: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With a user erasure the ledger has not completed, the boot copies the heads of the
