@@ -17829,7 +17829,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.schema_checks.get":            {{"reply_offset", ""}},
 	"knowledge.schema_checks.list":           {{"reply_offset", ""}},
 	"knowledge.source.check":                 {{"audience", "audience"}},
-	"knowledge.source.consolidate":           {{"audience", "audience"}},
 	"knowledge.source.held":                  {{"audience", "audience"}},
 	"knowledge.source.inspect":               {{"reply_offset", ""}, {"audience", "audience"}},
 	"knowledge.source.live":                  {{"reply_offset", ""}, {"audience", "audience"}},

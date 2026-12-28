@@ -917,7 +917,6 @@ module ClickHouse
         "knowledge.schema_checks.get" => { "reply_offset" => "" }.freeze,
         "knowledge.schema_checks.list" => { "reply_offset" => "" }.freeze,
         "knowledge.source.check" => { "audience" => "audience" }.freeze,
-        "knowledge.source.consolidate" => { "audience" => "audience" }.freeze,
         "knowledge.source.held" => { "audience" => "audience" }.freeze,
         "knowledge.source.inspect" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.source.live" => { "reply_offset" => "", "audience" => "audience" }.freeze,

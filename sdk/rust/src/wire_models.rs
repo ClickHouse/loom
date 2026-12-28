@@ -4493,7 +4493,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("knowledge.schema_checks.get", &[("reply_offset", "")]),
     ("knowledge.schema_checks.list", &[("reply_offset", "")]),
     ("knowledge.source.check", &[("audience", "audience")]),
-    ("knowledge.source.consolidate", &[("audience", "audience")]),
     ("knowledge.source.held", &[("audience", "audience")]),
     (
         "knowledge.source.inspect",
