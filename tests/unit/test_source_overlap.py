@@ -169,7 +169,7 @@ async def test_an_observed_registration_is_counted_in_its_namespaces_mirror(
     a mirrored one's do, is counted in its namespace, which holds none of them."""
     world.sources = [WIKI, dataclasses.replace(TEAMS, access=OBSERVED_ACCESS), LEDGER]
     turn = _turn(full=True)
-    await overlap.after_turn(WIKI, turn, deadline=0.0)
+    await overlap.after_turn(WIKI, {}, turn, deadline=0.0)
     assert turn.kind_state[overlap.OVERLAPS_KEY] == {"sid-teams": 3, "sid-ledger": 0}
     theirs = documents.CopySet(MIRROR, "source-id:sid-teams", "#sid-teams")
     assert [b for _, b in world.counted][0] == theirs

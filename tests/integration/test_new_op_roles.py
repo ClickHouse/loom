@@ -149,8 +149,8 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         "upload_ids": [str(uuid.uuid4())],
     },
     "knowledge.source.locate": {"entries": ["doc://canary"]},
-    # A stop, which needs no notice and no connected account.
-    "knowledge.source.presenter_set": {"present": False},
+    # A stop, which needs no notice and no connected account; `_SEEDS` names a real source.
+    "knowledge.source.presenter_set": {"source_id": str(uuid.uuid4()), "present": False},
     "knowledge.source.worker.claim": {"readers": ["canary"], "profile_digests": ["a" * 64]},
     "knowledge.source.worker.put": {
         "text_sha256": "a" * 64,
