@@ -1597,12 +1597,13 @@ async def test_a_class_read_that_fails_fails_the_preview(
         raise RuntimeError("the record read failed")
 
     monkeypatch.setattr(speaker_decisions, read, failing)
+    monkeypatch.setattr(speaker_items, "WRITE_PAGE", 1)  # each row is written as it is added
     world.docs = [_ana()]
     world.decisions = [_decision("m1", "eng", quoting=True)]
     world.holding["eng"] = [("eng", "agent", "-", "-", "decision.m5")]
     with pytest.raises(RuntimeError, match="the record read failed"):
         await _preview(world)
-    assert _rows(world, speaker_items.PREVIEW_NAMESPACE) == {}
+    assert world.record and _rows(world, speaker_items.PREVIEW_NAMESPACE) == {}
 
 
 async def test_each_decision_is_listed_once_by_its_judgement_over_its_versions(

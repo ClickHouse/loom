@@ -294,7 +294,7 @@ async def test_a_found_decision_names_the_class_its_text_is_read_by(
     assert store.record_reads == [("eng", ["decision:k1"])]
 
 
-async def test_a_decision_found_for_an_erasure_names_no_class_and_reads_no_record(
+async def test_a_decision_found_for_an_erasure_names_no_class_and_sends_no_class_read(
     store: _Store,
 ) -> None:
     """Without `with_class`, as a person erasure calls it, `find_decisions` reads no
