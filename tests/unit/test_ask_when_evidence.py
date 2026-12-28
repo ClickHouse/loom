@@ -88,8 +88,9 @@ async def test_fetch_dated_turns_recalls_by_any_token_and_fails_open(monkeypatch
 
     seen = {}
 
-    async def fake_recall(inp):
+    async def fake_recall(inp, *, exclude_class):
         seen["inp"] = inp
+        seen["exclude_class"] = exclude_class
         return SimpleNamespace(
             turns=[
                 SimpleNamespace(
@@ -115,8 +116,10 @@ async def test_fetch_dated_turns_recalls_by_any_token_and_fails_open(monkeypatch
     inp = seen["inp"]
     assert inp.match == "any" and inp.order == "relevance" and inp.top_k == 6
     assert inp.query == "deborah yoga class" and inp.namespace == "ns"
+    # Under the hold the recall itself leaves the held class out.
+    assert seen["exclude_class"] == "external"
 
-    async def boom(inp):
+    async def boom(inp, **_):
         raise RuntimeError("down")
 
     monkeypatch.setattr(rh, "handle_memory_recall", boom)

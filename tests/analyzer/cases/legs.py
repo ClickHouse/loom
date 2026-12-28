@@ -14,6 +14,7 @@ from typing import Any
 from server.core import label_scope
 from server.core.tag_sql import TagFilter
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.domain import probation
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.search_types import SKIP_INDEX_NAMES, RowKey, TypeNames
@@ -865,10 +866,12 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     # The keyed read of the chunks' parent classes that memory.ask and memory.get run after
-    # their chunk reads.
-    await M.with_parent_classes(
-        [{"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}], org=ORG, namespace=NS, ch=ch
-    )
+    # their chunk reads, and under memory.ask's hold the read of the turns a chunk with no
+    # live parent copies.
+    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}
+    await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+    with probation.holding_out(True):
+        await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
     # A namespace restore's match of its payload rows to stored versions, and the count a
     # snapshot gives of the kept rows it leaves out.
@@ -1270,7 +1273,8 @@ def _memory_hits(c: dict[str, Any]) -> list[SimpleNamespace]:
 
 
 async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The two reads behind the memories the hits name."""
+    """The two reads behind the memories the hits name, with and without the read of
+    whether the ask's probation holds a link's memory."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
@@ -1280,7 +1284,7 @@ async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
         hits=_memory_hits(c),
         max_chars_per_memory=800,
         max_chars_total=4000,
-        held_out=True,
+        held_out=c["held"],
         ch=ch,
     )
 
@@ -1322,8 +1326,9 @@ async def _literal_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _waiting_batches(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The batches still waiting for extraction that the caller's session reach and the
-    request's read scope read, with and without a retention window; `narrowed` is a
-    token bounded to one session whose ask names its agent and user."""
+    request's read scope read, with and without a retention window and the batches the
+    ask's probation holds; `narrowed` is a token bounded to one session whose ask names
+    its agent and user."""
     from server.knowledge.domain.session_reach import NamespaceReach, Reach
     from server.memory.app.pending_evidence import pending_batches
 
@@ -1350,6 +1355,7 @@ async def _waiting_batches(ch: RecordingCH, c: dict[str, Any]) -> None:
         namespace=NS,
         scope=own if narrowed else WHOLE_NAMESPACE,
         reach=reach,
+        held_out=c["held"],
         agent="a" if narrowed else None,
         user_id="u1" if narrowed else None,
         limit=5,
@@ -1975,7 +1981,7 @@ def cases() -> list[Case]:
             "deep_evidence",
             DE,
             _deep_evidence,
-            {"hits": ("named", "record", "both"), "asked": (False, True)},
+            {"hits": ("named", "record", "both"), "asked": (False, True), "held": (False, True)},
             rows=_LINK_ROWS,
         ),
         Case(
@@ -1988,7 +1994,7 @@ def cases() -> list[Case]:
             "waiting_batches",
             "server.memory.app.pending_evidence",
             _waiting_batches,
-            {"narrowed": (False, True), "window": (False, True)},
+            {"narrowed": (False, True), "window": (False, True), "held": (False, True)},
         ),
         Case(
             "source_bodies",

@@ -116,13 +116,17 @@ async def record_input_projection_failure(
     source_operation: str = "memory.set_from_messages",
     source_resource_id: str | None = None,
     ch: Any | None = None,
+    namespace: str | None = None,
+    user_id: str | None = None,
 ) -> None:
+    """One projection failure of `input`'s write, under its identity, or under `namespace`
+    and `user_id` for rows the write stored there (a row stored apart for its label)."""
     try:
         from server.memory.app.projection_failures import record_projection_failure
 
         await record_projection_failure(
             org=input.org,
-            namespace=input.namespace,
+            namespace=namespace or input.namespace,
             agent=getattr(input, "agent", "") or "",
             projection=projection,
             source_operation=source_operation,
@@ -130,7 +134,7 @@ async def record_input_projection_failure(
             memory_keys=memory_keys or [],
             error=error,
             payload=payload or {},
-            user_id=str(getattr(input, "user_id", "") or ""),
+            user_id=str(user_id or getattr(input, "user_id", "") or ""),
             ch=ch,
         )
     except Exception as log_error:  # noqa: BLE001 — must not fail the write it describes

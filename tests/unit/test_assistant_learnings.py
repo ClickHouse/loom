@@ -953,6 +953,7 @@ def test_the_transport_keeps_an_ops_own_ignored_args() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_the_write_step_files_rules_and_never_writes_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -44,9 +44,7 @@ def test_rank_picks_the_turns_that_share_words_with_the_question() -> None:
         ),
         _batch("q2", "ns:s10", [("user", "The deploy window moved to Friday.")]),
     ]
-    turns = P.rank_pending_turns(
-        "What did we decide about the cache cap?", batches, held_out=True, max_turns=3
-    )
+    turns = P.rank_pending_turns("What did we decide about the cache cap?", batches, max_turns=3)
     assert [t.index for t in turns] == [0, 1]
     assert (
         turns[0].queue_id == "q1"
@@ -54,21 +52,21 @@ def test_rank_picks_the_turns_that_share_words_with_the_question() -> None:
         and turns[0].score > turns[1].score
     )
     # a turn sharing one word is not evidence
-    lunch = P.rank_pending_turns("Is lunch at noon?", batches, held_out=True, min_overlap=2)
+    lunch = P.rank_pending_turns("Is lunch at noon?", batches, min_overlap=2)
     assert lunch[0].content.startswith("Also lunch")
-    assert P.rank_pending_turns("cache", batches, held_out=True) == [] or all(
-        t.score >= 1 for t in P.rank_pending_turns("cache", batches, held_out=True)
+    assert P.rank_pending_turns("cache", batches) == [] or all(
+        t.score >= 1 for t in P.rank_pending_turns("cache", batches)
     )
-    assert P.rank_pending_turns("", batches, held_out=True) == []
+    assert P.rank_pending_turns("", batches) == []
     # a malformed payload is skipped, not raised, and named
     with degradations.unit():
         broken = [{"queue_id": "x", "payload": "{not json"}]
-        assert P.rank_pending_turns("cache cap", broken, held_out=True) == []
+        assert P.rank_pending_turns("cache cap", broken) == []
         assert degradations.current() == ["memory.ask: pending_batch_dropped (JSONDecodeError)"]
     for payload in ('{"messages": "hi"}', "[1]"):
         with degradations.unit():
             other = [{"queue_id": "x", "payload": payload}]
-            assert P.rank_pending_turns("cache cap", other, held_out=True) == []
+            assert P.rank_pending_turns("cache cap", other) == []
             assert degradations.current() == [
                 "memory.ask: pending_batch_dropped (messages is not a list)"
             ]
@@ -76,7 +74,7 @@ def test_rank_picks_the_turns_that_share_words_with_the_question() -> None:
 
 def test_hits_carry_key_source_session_and_label() -> None:
     turns = P.rank_pending_turns(
-        "cache cap", [_batch("q1", "ns:s9", [("user", "the cache cap is 512 MB")])], held_out=True
+        "cache cap", [_batch("q1", "ns:s9", [("user", "the cache cap is 512 MB")])]
     )
     (h,) = P.pending_hits(turns, namespace="ns")
     assert h.memory_key == "pending:q1:0" and h.source == "pending"
@@ -131,14 +129,17 @@ def _queued(
     enqueuer: str = "",
     user: str = "u1",
     days_ago: int = 0,
+    declared: str = "",
 ) -> str:
     """A batch of `team` waiting for extraction, queued `days_ago` days ago in `session`
     for `user`, whose request was stamped with the session owner `owner` and the enqueuer
-    `enqueuer` ('' for none)."""
+    `enqueuer` ('' for none) and declared the class `declared` ('' for none)."""
     request: dict[str, Any] = {
         "session_id": session,
         "messages": [{"role": "user", "content": f"we set the cache cap in {queue_id}"}],
     }
+    if declared:
+        request["source_class"] = declared
     if owner:
         request["session_owner"] = owner
     if enqueuer:
@@ -151,16 +152,17 @@ def _queued(
     )
 
 
-async def _waiting_read(*batches: str, max_batches: int = 20) -> list[str]:
+async def _waiting_read(*batches: str, max_batches: int = 20, held: bool = True) -> list[str]:
     """The keys of the waiting turns the ask's read hands the pool, over a queue that
-    holds `batches`, of which it reads the newest `max_batches`."""
+    holds `batches`, of which it reads the newest `max_batches`; `held` is whether the
+    ask holds `external` rows out of its pool."""
     hits = await P.pending_evidence_for(
         CAP_QUESTION,
         org=ORG,
         namespace=TEAM,
         agent=None,
         user_id=None,
-        held_out=True,
+        held_out=held,
         max_batches=max_batches,
         ch=LocalCH(ddl("memory_extraction_queue"), *batches),
     )
@@ -254,6 +256,45 @@ async def test_the_waiting_read_is_limited_to_batches_inside_the_callers_reach(
             _queued("q2", session="s2", owner="process:sa:other", days_ago=1),
             max_batches=1,
         )
+    assert read == ["pending:q1:0"]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("held", [True, False], ids=["hold_on", "hold_off"])
+async def test_a_held_waiting_batch_takes_none_of_the_batches_the_read_is_limited_to(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """The waiting-batch statement run on the table, limited to the newest 20 batches.
+    While the ask holds `external` rows out of its pool, a batch that declared `external`
+    is none of them: the one batch that declared nothing, queued before 20 such batches,
+    is read, and no turn of theirs is. With the hold off the newest 20 are read, whatever
+    they declared, and the older batch is past the limit. Fails when the held batches
+    fill the read."""
+    with reader_of(monkeypatch, ORG, TEAM, recording=True) as me:
+        pages = [
+            _queued(f"p{i:02d}", session=f"p{i}", owner=me, days_ago=1, declared="external")
+            for i in range(20)
+        ]
+        read = await _waiting_read(
+            *pages, _queued("q1", session="s1", owner=me, days_ago=2), held=held
+        )
+    # The pool takes the five best turns: with the hold off, of the newest 20 batches.
+    assert read == (["pending:q1:0"] if held else [f"pending:p{i:02d}:0" for i in range(5)])
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "declared",
+    ["imported", "derived", "asserted", "mystery", ""],
+    ids=["imported", "derived", "asserted", "unknown", "none"],
+)
+async def test_the_waiting_read_keeps_a_batch_of_any_other_class_under_the_hold(
+    monkeypatch: pytest.MonkeyPatch, declared: str
+) -> None:
+    """The waiting-batch statement run on the table under the hold: a batch that declared
+    a class other than `external`, one Loom does not know or none is read."""
+    with reader_of(monkeypatch, ORG, TEAM, recording=True) as me:
+        read = await _waiting_read(_queued("q1", session="s1", owner=me, declared=declared))
     assert read == ["pending:q1:0"]
 
 

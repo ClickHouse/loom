@@ -9657,7 +9657,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries": "",
         "include_per_item": "",
     },
-    "memory.set_from_messages": {"source_class": "", "audience": "audience"},
+    "memory.set_from_messages": {
+        "source_class": "",
+        "per_item_outcome": "",
+        "audience": "audience",
+    },
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
     "procedure.match": {"page": "", "audience": "audience"},
@@ -42002,6 +42006,7 @@ class SetAsideRow(TypedDict, total=False):
 class MemorySetFromMessagesInput(TypedDict, total=False):
     "Run LLM extraction on `messages` and write the extracted facts."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -42052,6 +42057,7 @@ class ChangedFile(TypedDict, total=False):
 class MemorySetFromMessagesBody(TypedDict, total=False):
     "Run LLM extraction on `messages` and write the extracted facts."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -42088,6 +42094,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
 class MemorySetFromMessagesOutput(TypedDict, total=False):
     "One entry per extracted fact that was written. `tokens_in` /"
 
+    applied: NotRequired[Optional[list["Applied"]]]
     audience: NotRequired[Optional[str]]
     written: NotRequired[list["BulkSetResult"]]
     refused: NotRequired[list["RefusedFact"]]

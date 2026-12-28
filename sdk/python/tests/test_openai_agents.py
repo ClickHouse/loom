@@ -8,7 +8,6 @@ import asyncio
 import importlib
 import json
 import sys
-import warnings
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,9 +18,9 @@ import pytest
 from _toolset_fake import LISTING, REPLY, loaded_toolset
 from agents import FunctionTool
 from agents.tool_context import ToolContext
-from loom import Agent, LoomKeptWriteWarning, per_item
+from loom import Agent, per_item
 from loom.capabilities import Capabilities
-from loom.errors import LoomError
+from loom.errors import LoomError, ValidationError
 from loom.integrations.openai_agents import LoomSession, loom_tools
 from loom.session_protection import AutomaticCaptureSuppressed, SessionProtection
 from loom.tools import LOOM_TOOL_SPECS
@@ -889,15 +888,8 @@ def test_an_oversized_session_addition_is_not_split_or_dispatched() -> None:
 
 # ---- the session's own scope ----
 
-_KEPT = {
-    "kept_in": {"namespace": "personal", "user_id": "alice"},
-    "ways_forward": [{"route": "label_person_writes", "change": "label the person's writes"}],
-}
 
-
-def test_the_session_reads_its_items_as_automatic_reads_and_warns_of_a_kept_addition(
-    tmp_path: Path,
-) -> None:
+def test_the_session_reads_its_items_as_automatic_reads(tmp_path: Path) -> None:
     sent: list[tuple[str, str | None, Any]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -905,7 +897,7 @@ def test_the_session_reads_its_items_as_automatic_reads_and_warns_of_a_kept_addi
         path = request.url.path
         sent.append((path, request.headers.get("X-Loom-Read"), body.get("include_per_item")))
         if path == "/v1/memory.append_batch":
-            return httpx.Response(200, json={"written": [{"memory_key": "k", "withheld": _KEPT}]})
+            return httpx.Response(200, json={"written": [{"memory_key": "k"}]})
         if path == "/v1/memory.get":
             return httpx.Response(200, json={"found": True, "value": _msg("user", "whole")})
         cut = {"memory_key": _HISTORY_KEY, "value": None, "value_truncated": True}
@@ -916,13 +908,7 @@ def test_the_session_reads_its_items_as_automatic_reads_and_warns_of_a_kept_addi
         agent = _protected_session_agent(family, respond)
         try:
             session = LoomSession(agent, "s", user_id="alice")
-            with pytest.warns(LoomKeptWriteWarning) as caught:
-                await session.add_items([_msg("user", "hi")])
-            assert str(caught[0].message) == (
-                "LoomSession: 1 saved row was kept in namespace 'personal' under user 'alice', "
-                "a scope it does not read back; ways forward: "
-                "label_person_writes (label the person's writes)"
-            )
+            await session.add_items([_msg("user", "hi")])
             assert await session.get_items() == [_msg("user", "whole")]
         finally:
             await agent.transport.close()
@@ -935,37 +921,26 @@ def test_the_session_reads_its_items_as_automatic_reads_and_warns_of_a_kept_addi
     ]
 
 
-@pytest.mark.parametrize("setting", ["own", False, True])
-def test_an_addition_warns_only_when_kept_where_the_session_does_not_read_it(
-    setting: per_item.AutomaticPerItem,
-) -> None:
-    kept_in: dict[str, str] = {}
+def test_an_addition_after_a_per_item_read_raises_the_append_refusal(tmp_path: Path) -> None:
+    """`memory.append_batch` keeps no entry apart from the readers of the namespace, so the
+    server refuses an addition that per-item reads attribute and stores nothing: the
+    session raises that 422 as a `ValidationError` naming `per_item_append`."""
 
-    class Kept(_Memory):
-        async def call(self, op: str, body: dict[str, Any], **scope: Any) -> dict[str, Any]:
-            await super().call(op, body, **scope)
-            return {"written": [{"withheld": {**_KEPT, "kept_in": kept_in}}]}
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/memory.append_batch"
+        refused = {"code": "VALIDATION_FAILED", "reason": "per_item_append", "message": "-"}
+        return httpx.Response(422, json={"detail": refused})
 
-    rows = _Rows()
-    agent = Kept(rows)
-    agent.transport.automatic_per_item = setting
-    session = LoomSession(agent, "s", user_id="alice")  # type: ignore[arg-type]
+    async def go() -> None:
+        agent = _protected_session_agent(SessionProtection.create(base=tmp_path), respond)
+        try:
+            with pytest.raises(ValidationError) as refused:
+                await LoomSession(agent, "s").add_items([_msg("user", "hi")])
+            assert refused.value.reason == "per_item_append"
+        finally:
+            await agent.transport.close()
 
-    def warned(text: str) -> list[str]:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            asyncio.run(session.add_items([_msg("user", text)]))
-        return [str(w.message) for w in caught if w.category is LoomKeptWriteWarning]
-
-    # In its namespace, under its user or the person's: at `False` the session's reads serve
-    # no kept row; at `"own"` and `True`, made on the client's own, they read its own kept
-    # rows back whatever user they name.
-    kept_in.update(namespace="n", user_id="alice")
-    assert len(warned("hi")) == (1 if setting is False else 0)
-    kept_in.update(user_id="alice@example.com")
-    assert len(warned("again")) == (1 if setting is False else 0)
-    kept_in.update(namespace="personal")
-    assert [" in namespace 'personal' " in message for message in warned("more")] == [True]
+    asyncio.run(go())
 
 
 def test_pop_and_clear_read_the_items_as_the_setting_says(tmp_path: Path) -> None:

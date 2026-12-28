@@ -16,7 +16,7 @@ unattested `external` rows out, a turn whose row stores `external` is no hit, no
 statement of the count and none of the rows the read is limited to. The turns read lie
 inside the caller's session reach (`server.knowledge.domain.session_reach`), as
 `memory.recall`'s do, and inside the request's read scope, and are those of the user the
-ask names. Fail-open to no extra hits.
+ask names, when it names one. Fail-open to no extra hits.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ log = logging.getLogger(__name__)
 # satisfies the predicate, so an asker who says "count every stated instance"
 # wants this number, not the number of distinct entities. A turn probation holds
 # out of the ask's pool is not counted. Read by
-# ask_threshold.verify_statement_count; bound per request by memory.ask.
+# ask_threshold.verify_statement_count; set to zero where each ask starts.
 LAST_LITERAL_STATEMENTS: contextvars.ContextVar[int] = contextvars.ContextVar(
     "loom_last_literal_statements", default=0
 )

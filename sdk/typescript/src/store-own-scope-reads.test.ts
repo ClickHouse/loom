@@ -4,7 +4,8 @@
  * memory store and `Session`) is one the client makes on its own (`Agent.automaticRead`). It
  * sends the client's `automaticPerItem` as `include_per_item` and `X-Loom-Read: automatic`,
  * and a save the answer kept where the store does not read it back warns with a
- * `LoomKeptWriteWarning`.
+ * `LoomKeptWriteWarning`. The OpenAI Agents session saves with `memory.append_batch`, which
+ * keeps no entry, so it warns of none.
  *
  * The scan reads every integration module and `session.ts` whole, their module-level helpers
  * included: only the reads a model or a person chooses (`DELIBERATE`) may read their own
@@ -68,6 +69,8 @@ const STORES: Record<string, string[]> = {
   "integrations/strands.ts": ["memory.search"],
   "session.ts": ["context.pack", "conversation.get"],
 };
+// The stores that save with `memory.append_batch`, which keeps no entry: nothing to warn of.
+const APPENDS = ["integrations/openai-agents.ts"];
 const OWN_SCOPE_READS = [
   "memory.get",
   "memory.list",
@@ -116,7 +119,8 @@ describe("the stores' own reads", () => {
     // `ownRead` is Mastra's wrapper of the mark.
     const automatic = [...text.matchAll(/\.(?:automaticRead|ownRead)\(\s*"([a-z_.]+)"/g)].map((m) => m[1]);
     expect(new Set(automatic)).toEqual(new Set(ops));
-    expect(text).toMatch(/warnKept\(this, /);
+    if (APPENDS.includes(file)) expect(text).not.toMatch(/warnKept\(/);
+    else expect(text).toMatch(/warnKept\(this, /);
   });
 
   const row = { found: true, memory_key: "lg/u/k", value: { seat: "aisle" }, created_at: "2026-09-16T10:00:00Z" };
@@ -368,37 +372,6 @@ describe("the kept warning", () => {
       expect(await warners(person, setting, "alice")).toEqual(["LoomMemoryStorage", "Session"]);
       expect(await warners(withheld("support"), setting, "alice")).toEqual([]);
       expect(await warners(person, setting, "-")).toEqual(["LoomMemoryStorage"]);
-    },
-  );
-
-  it.each<[AutomaticPerItem, string | undefined, string, number]>([
-    // At `false` its reads serve no kept row, under any user.
-    [false, "alice", "alice@example.com", 1],
-    [false, "alice", "alice", 1],
-    [false, undefined, "alice", 1],
-    [false, undefined, "-", 1],
-    // At `"own"` and `true` they serve the token's own kept rows whatever user they name.
-    ["own", "alice", "alice@example.com", 0],
-    ["own", undefined, "alice", 0],
-    [true, "alice", "alice@example.com", 0],
-    [true, undefined, "alice", 0],
-  ])(
-    "an OpenAI Agents session at %s under %s warns of an addition kept under %s %i times",
-    async (setting, userId, keptUser, count) => {
-      const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
-      const { agent } = harness(
-        {
-          "ops.capabilities": { ops: [{ name: "memory.append_batch" }] },
-          "memory.append_batch": { written: [{ memory_key: "k", withheld: withheld("support", {}, keptUser) }] },
-        },
-        { automaticPerItem: setting },
-      );
-      await new LoomSession(agent, "s", { userId }).addItems([{ role: "user", content: "hi" }]);
-      const warned = emit.mock.calls.filter(
-        ([, options]) => (options as { type?: string })?.type === KEPT_WRITE_WARNING,
-      );
-      emit.mockRestore();
-      expect(warned).toHaveLength(count);
     },
   );
 
