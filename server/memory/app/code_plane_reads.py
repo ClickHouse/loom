@@ -18,8 +18,10 @@ from server.code.domain.declaration import fingerprint_version
 from server.code.domain.draft_doc import Scope
 from server.code.domain.extract import bounded_parse
 from server.code.domain.lesson import copied_class
+from server.core import label_scope
 from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
+from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import endpoint_posture
@@ -420,7 +422,13 @@ async def decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) 
     """The decisions of the trunk code namespace `trunk` that name a file of `scope` and
     that the team still pursues, as a public document may show them: the decided ones with
     their active record's text, and a count of the undecided ones. The two are separate
-    reads, so neither cuts the other."""
+    reads, so neither cuts the other. A drafted document reaches readers no item's list
+    was checked for, so no row whose label carries items is read."""
+    with label_scope.per_item_ceiling(Rows.NONE):
+        return await _decisions_in_scope(org, trunk, scope=scope, limit=limit)
+
+
+async def _decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) -> ScopeDecisions:
     from server.memory.app.decisions import parse_record_json
     from server.memory.app.for_file import current_file_rows
 

@@ -110,7 +110,9 @@ def test_a_table_joins_a_group_when_it_lands_and_never_moves() -> None:
     would be named in the RESTORE of a group whose backup lacks it, which fails
     (`Table ... not found in backup`), and the backup of its old group would restore it
     nowhere. A table that joins a second group is a declared move: its first group's
-    backups hold it at every layout, the second group's from the move's layout on."""
+    backups hold it at every layout, the second group's from the move's layout on. A table
+    created straight into a 30-minute group is content to the build before it, so it is a
+    move from content too; it fails here when it joins only its own group."""
     (created,) = MIGRATIONS_DIR.glob("*_backup_points.sql")
     first = migration_number(created.name)
     assert first is not None
@@ -130,7 +132,24 @@ def test_a_table_joins_a_group_when_it_lands_and_never_moves() -> None:
         "would name them in a group whose backup lacks them. A table joins a group in the "
         "change that creates it, or another one as a declared move (MOVES)"
     )
+    born = joined - at_first
+    from_content = {m.table for m in bg.MOVES if m.first == "content"}
+    unmarked = {u.table for u in bg.UNMARKED}
+    assert sorted(born - from_content - unmarked) == [], (
+        "the build before the change that creates such a table backs it up with content, so "
+        "a governance or memory path it writes on that change's schema lacks it: declare it a "
+        "move from content at a new layout (MOVES)"
+    )
+    # The table created so before that rule, at layout 0; no other joins UNMARKED.
+    assert bg.UNMARKED == (bg.Unmarked("loom.person_address_history", "governance", 1),)
+    assert not unmarked & {m.table for m in bg.MOVES}
     assert len({m.table for m in bg.MOVES}) == len(bg.MOVES), "a table moves once"
+    # Each move at the layout it took, as FIRST_* pins the lists. A build of a layout writes
+    # that layout's paths with its own lists, so a move declared at a layout an older build
+    # writes would have the restore name the table in a path of `to` that lacks it.
+    assert {m.table: m.layout for m in bg.MOVES} == {"loom.namespace_label_settings": 1}, (
+        "a new move takes layout LAYOUT + 1, a layout no build wrote, and is pinned here"
+    )
     assert sorted({m.layout for m in bg.MOVES}) == list(range(1, bg.LAYOUT + 1))
     layouts = range(bg.LAYOUT + 1)
     for move in bg.MOVES:
@@ -362,8 +381,100 @@ def test_a_restore_whose_paths_lack_a_moved_table_leaves_it_as_the_migrate_wrote
 def test_this_builds_backups_hold_a_moved_table_in_both_groups() -> None:
     assert bg.tables_of("governance", _EXISTING) == ["loom.namespace_grants", LABELS]
     assert bg.tables_of("content", _EXISTING) == ["loom.chunks", LABELS]
-    assert bg.tables_of("governance", _EXISTING, 0) == ["loom.namespace_grants"]
-    assert bg.tables_of("content", _EXISTING, 0) == ["loom.chunks", LABELS]
+    assert not bg.holds("governance", LABELS, 0)
+    assert bg.holds("content", LABELS, 0)
+
+
+HISTORY = "loom.person_address_history"
+_WITH_HISTORY = [HISTORY, "loom.namespace_grants", "loom.memory", "loom.chunks"]
+
+
+def test_this_builds_backups_hold_the_address_history_in_governance_alone() -> None:
+    """Every build of layout 1 or later lists it in governance alone. A path with no layout
+    says nothing of it, and the content path of the build before migration 437 holds it."""
+    assert bg.tables_of("governance", _WITH_HISTORY) == ["loom.namespace_grants", HISTORY]
+    assert bg.tables_of("content", _WITH_HISTORY) == ["loom.chunks"]
+    assert [bg.holds(g, HISTORY, 0) for g in bg.GROUPS] == [False, False, False]
+    assert bg.groups_holding(HISTORY) == ("governance", "content")
+
+
+@pytest.mark.parametrize(
+    ("layouts", "unsure"),
+    [
+        # Paths of layout 1: the governance path holds it, the content path does not.
+        ({"governance": 1, "memory": 1, "content": 1}, []),
+        ({"governance": 1, "content": 0}, []),
+        # A governance path with no layout: the build that wrote it decides.
+        ({"governance": 0, "content": 1}, [("governance", HISTORY)]),
+        ({"governance": 0, "content": 0}, [("governance", HISTORY), ("content", HISTORY)]),
+        ({"governance": 0}, [("governance", HISTORY)]),
+        ({"content": 0}, [("content", HISTORY)]),
+        ({"content": 1}, []),
+        ({"memory": 0}, []),
+    ],
+)
+def test_a_restore_reads_whether_a_path_with_no_layout_holds_the_address_history(
+    layouts: dict[bg.Group, int], unsure: list[tuple[bg.Group, str]]
+) -> None:
+    """A build before migration 437 backed the address history up with content on that
+    migration's schema, and a build from it before layout 1 with governance, both naming
+    no layout. Fails if the restore takes it from either path by the layout alone."""
+    assert bg.Restore(layouts).unsure(_WITH_HISTORY) == unsure
+    assert bg.Restore(layouts).unsure(["loom.chunks"]) == []
+
+
+@pytest.mark.parametrize(
+    ("layouts", "read", "source", "missing"),
+    [
+        ({"governance": 1, "content": 0}, {}, "governance", []),
+        # The governance path of a build before migration 437, and the content path of the
+        # same build: the content path holds it.
+        (
+            {"governance": 0, "content": 0},
+            {("governance", HISTORY): False, ("content", HISTORY): True},
+            "content",
+            [],
+        ),
+        # The governance path of a build from migration 437: it holds it, and the content
+        # path, whichever build wrote it, is not read.
+        ({"governance": 0, "content": 1}, {("governance", HISTORY): True}, "governance", []),
+        ({"governance": 0, "content": 0}, {("governance", HISTORY): True}, "governance", []),
+        # The governance path of a build before migration 437 beside a content path of a
+        # build from it: the set holds no copy, and the restore refuses it.
+        (
+            {"governance": 0, "content": 1},
+            {("governance", HISTORY): False},
+            "governance",
+            [HISTORY],
+        ),
+        # With no content path the table keeps what the migrate wrote, as a moved one does.
+        ({"governance": 0, "memory": 0}, {("governance", HISTORY): False}, "content", []),
+    ],
+)
+def test_a_restore_takes_the_address_history_from_the_path_read_to_hold_it(
+    layouts: dict[bg.Group, int],
+    read: dict[tuple[bg.Group, str], bool],
+    source: bg.Group,
+    missing: list[str],
+) -> None:
+    restore = bg.Restore(layouts, read)
+    assert restore.source(HISTORY) == source
+    assert restore.missing(_WITH_HISTORY) == missing
+    taken = [g for g in layouts if HISTORY in restore.tables(g, _WITH_HISTORY)]
+    assert taken == ([] if missing or source not in layouts else [source])
+    assert (HISTORY in restore.listed("governance")) == (source == "governance")
+    assert restore.tables("governance", _WITH_HISTORY)[:1] == ["loom.namespace_grants"]
+
+
+def test_a_set_at_a_head_without_the_address_history_lists_it_with_governance() -> None:
+    """After a restore the retention reset asks where each table a list names came from
+    (`listed`), the address history too where the backup's head predates migration 437:
+    no path holds it and none was read, yet the set is no refused one, so it answers the
+    table's own group. Fails if `source` refuses a table no path holds."""
+    restore = bg.Restore({"governance": 0, "memory": 0, "content": 0})
+    assert restore.missing(["loom.namespace_grants", "loom.memory", "loom.chunks"]) == []
+    assert restore.source(HISTORY) == "governance"
+    assert HISTORY in restore.listed("governance")
 
 
 @pytest.mark.parametrize(

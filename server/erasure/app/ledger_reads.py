@@ -67,6 +67,15 @@ async def pg_holds_org(org: str) -> bool:
     return await steps_pg.pg_holds_org(org)
 
 
+def pg_answered_org_tables() -> frozenset[str]:
+    """The ClickHouse tables the org probe (`namespace_census.org_in_use`) leaves out under
+    the Postgres authority, because a boot step copied them and `pg_holds_org` reads their
+    Postgres tables: those of `steps_pg.PG_ORG_COPIES`. None under ClickHouse-only."""
+    if not pg.enabled():
+        return frozenset()
+    return frozenset(steps_pg.PG_ORG_COPIES)
+
+
 async def org_namespaces(org: str) -> list[str]:
     """The namespaces `org` holds rows in, registered or holding memory or documents, as an
     org deletion finds them (`org_deletions.org_namespaces`)."""

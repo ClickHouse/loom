@@ -145,7 +145,8 @@ knowledge_source_worker_put_batch = Operation(
     ingest=True,
     retains_no_payload=True,
     criticality="batch",
-    # Up to four extractions and one embedding call for 500 documents' windows.
+    # Up to four extractions, one embedding call for 500 documents' windows and up to 20
+    # issue threads, each written alone.
     client_timeout_s=180,
 )
 

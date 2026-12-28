@@ -439,6 +439,7 @@ def test_a_claim_that_also_says_where_a_definition_is_may_be_durable(text: str) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_coding_capture_fact_is_not_stored_as_a_constraint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -576,6 +577,7 @@ def test_fact_row_types_and_tags_a_fact_as_the_write_does(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_proposed_fact_moves_only_its_tags_and_type_on_the_written_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

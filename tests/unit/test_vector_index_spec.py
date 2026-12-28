@@ -16,9 +16,11 @@ from server.core.vectors.index import state
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.settings import settings
 
+# Another plane's spec: its own state table, over a graph table a class names (each
+# spec's graph slot is its class's).
 OTHER = replace(
     DOCUMENT_INDEX,
-    index_table="loom.other_vectors",
+    index_table="loom.memory_vectors",
     state_table="loom.other_vector_state",
     worker="other_vector_index",
 )
@@ -52,9 +54,9 @@ async def test_a_turned_off_index_sends_no_state_statement(
     ch = _Recorder()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
-    assert await state.indexed_namespaces(DOCUMENT_INDEX, "o") == frozenset()
+    assert await state.copy_tables(DOCUMENT_INDEX, "o") == {}
     assert await state.index_width(DOCUMENT_INDEX, "o") == 0
     assert ch.sent == []
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
-    assert await state.indexed_namespaces(DOCUMENT_INDEX, "o") == frozenset()
+    assert await state.copy_tables(DOCUMENT_INDEX, "o") == {}
     assert ch.sent == [state.sql(DOCUMENT_INDEX).state]

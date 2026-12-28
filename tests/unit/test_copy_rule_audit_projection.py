@@ -15,7 +15,7 @@ from server.auth import authz
 from server.auth.fail_closed import answered_unverified
 from server.core import request_work
 from server.core.errors import BackendUnavailableError
-from server.erasure.domain.failure_reason import caller_audit_subject
+from server.erasure.domain.failure_reason import caller_audit_subject, kept_as_stored
 from server.identity.app import restricted_access
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput, MemoryCopyRuleRunOutput
 from server.memory.api.ops_copy_rules import memory_copy_rule_run
@@ -29,6 +29,7 @@ from server.memory.domain.copy_rules import (
 )
 from server.operations.base import Role
 
+ORG = "acme"
 APPLIED = [{"memory_key": "runbook/deploy", "target_memory_id": "m-1", "content_sha256": "ab" * 32}]
 SUBJECT: dict[str, Any] = {
     "rule_id": "runbooks",
@@ -65,7 +66,7 @@ DESTINATION_FIELDS = {
 
 
 def test_a_non_reader_of_the_source_keeps_destination_fields_only() -> None:
-    answered = caller_audit_subject(RUN_EVENT, STORED, readable_sources=frozenset({"other"}))
+    answered = caller_audit_subject(RUN_EVENT, STORED, org=ORG, readable_names=frozenset({"other"}))
     assert json.loads(answered) == DESTINATION_FIELDS
     assert not set(RUN_SUBJECT_WITHHELD) & set(json.loads(answered))
     # The stored form a withheld answer falls back to keeps the name; the answer does not.
@@ -79,23 +80,23 @@ def test_a_non_reader_of_the_source_keeps_destination_fields_only() -> None:
 
 
 def test_a_reader_of_the_source_gets_the_subject_whole() -> None:
-    answered = caller_audit_subject(RUN_EVENT, STORED, readable_sources=frozenset({"notes"}))
+    answered = caller_audit_subject(RUN_EVENT, STORED, org=ORG, readable_names=frozenset({"notes"}))
     # Byte for byte: no key is added, sorted or spaced again.
     assert answered == STORED
 
 
 def test_the_default_withholds() -> None:
-    assert json.loads(caller_audit_subject(RUN_EVENT, STORED)) == DESTINATION_FIELDS
+    assert json.loads(caller_audit_subject(RUN_EVENT, STORED, org=ORG)) == DESTINATION_FIELDS
 
 
 @pytest.mark.parametrize("stored", ["not json", "[1, 2]", '"notes"', "", "null"])
 def test_a_subject_that_is_not_an_object_is_withheld_whole(stored: str) -> None:
     for readable in (frozenset(), frozenset({"notes"})):
-        answered = caller_audit_subject(RUN_EVENT, stored, readable_sources=readable)
+        answered = caller_audit_subject(RUN_EVENT, stored, org=ORG, readable_names=readable)
         assert json.loads(answered) == {"source_counts": "withheld"}
     # A source that is not a name is no source a caller reads.
     odd = json.dumps({**SUBJECT, "from_namespace": ["notes"]})
-    answered = caller_audit_subject(RUN_EVENT, odd, readable_sources=frozenset({"notes"}))
+    answered = caller_audit_subject(RUN_EVENT, odd, org=ORG, readable_names=frozenset({"notes"}))
     assert "matched" not in json.loads(answered)
 
 
@@ -108,9 +109,12 @@ def test_a_save_or_a_copy_names_its_source_only_to_a_reader_of_it(event: str) ->
     fields = {"rule_id": "runbooks", "from_namespace": "notes", "to_namespace": "team"}
     for row in (fields, {**fields, "from_memory_id": "m-1", "to_memory_id": "m-2"}):
         stored = json.dumps(row)
-        assert caller_audit_subject(event, stored, readable_sources=frozenset({"notes"})) == stored
+        assert (
+            caller_audit_subject(event, stored, org=ORG, readable_names=frozenset({"notes"}))
+            == stored
+        )
         for readable in (frozenset(), frozenset({"other"})):
-            answered = caller_audit_subject(event, stored, readable_sources=readable)
+            answered = caller_audit_subject(event, stored, org=ORG, readable_names=readable)
             assert json.loads(answered) == {
                 **row,
                 "from_namespace": "",
@@ -118,17 +122,19 @@ def test_a_save_or_a_copy_names_its_source_only_to_a_reader_of_it(event: str) ->
             }
     # A row that names no source, or is no JSON object, is answered as stored.
     for plain in (json.dumps({"rule_id": "runbooks"}), "not json", "[]"):
-        assert caller_audit_subject(event, plain) == plain
+        assert caller_audit_subject(event, plain, org=ORG) == plain
 
 
 def test_other_events_are_untouched() -> None:
     readable = frozenset({"notes"})
     failed = json.dumps({"saga_id": "s", "error": "memory.delete: Code: 60. DB::Exception: x"})
-    cut = json.loads(caller_audit_subject("erasure.failed", failed, readable_sources=readable))
+    cut = json.loads(
+        caller_audit_subject("erasure.failed", failed, org=ORG, readable_names=readable)
+    )
     assert cut == {"saga_id": "s", "error": "memory.delete"}
     written = json.dumps({"memory_key": "k", "matched": 3, "from_namespace": "elsewhere"})
-    assert caller_audit_subject("memory.set", written) == written
-    assert caller_audit_subject("memory.set", "not json") == "not json"
+    assert caller_audit_subject("memory.set", written, org=ORG) == written
+    assert caller_audit_subject("memory.set", "not json", org=ORG) == "not json"
 
 
 def test_every_field_a_run_records_is_kept_or_withheld() -> None:
@@ -161,9 +167,9 @@ def test_the_event_name_is_the_ops() -> None:
 
 
 class _Checks:
-    """The scope check and the restricted-access note of `readable_sources`: the caller
-    reads `reads`, a check of a namespace in `raises` fails, the grant of one in `unread`
-    could not be read, and each call is kept."""
+    """The scope check and the restricted-access note of `readable_names`: the caller
+    reads `reads` of `of_org`, a check of a namespace in `raises` fails, the grant of one
+    in `unread` could not be read, and each call is kept."""
 
     def __init__(
         self,
@@ -171,12 +177,13 @@ class _Checks:
         reads: set[str],
         raises: set[str],
         unread: frozenset[str] = frozenset(),
+        of_org: str = "acme",
     ) -> None:
         self.asked: list[str] = []
         self.noted: list[tuple[str, str]] = []
 
         async def row_reach(org: str, namespace: str, role: Role) -> bool | None:
-            assert (org, role) == ("acme", Role.VIEWER)
+            assert (org, role) == (of_org, Role.VIEWER)
             self.asked.append(namespace)
             if namespace in raises:
                 raise BackendUnavailableError("the grant read failed")
@@ -204,14 +211,14 @@ async def test_rows_of_other_events_cost_no_scope_check(monkeypatch: pytest.Monk
         _run(7),
         _run(""),
     ]
-    assert await copy_rule_audit.readable_sources("acme", others, op="audit.list") == frozenset()
-    assert await copy_rule_audit.readable_sources("acme", [], op="audit.list") == frozenset()
+    assert await copy_rule_audit.readable_names("acme", others, op="audit.list") == frozenset()
+    assert await copy_rule_audit.readable_names("acme", [], op="audit.list") == frozenset()
     assert (checks.asked, checks.noted) == ([], [])
     # A run, a save and a copy that name a source make one check for each source, and
     # a source the caller reads is noted for the op.
     saved = ("memory.copy_rule.set", json.dumps({"from_namespace": "notes"}))
     copied = ("memory.copy_to", json.dumps({"from_namespace": "kept"}))
-    readable = await copy_rule_audit.readable_sources(
+    readable = await copy_rule_audit.readable_names(
         "acme", [*others, _run("notes"), _run("hidden"), saved, copied], op="erasure.export"
     )
     assert readable == frozenset({"notes"})
@@ -225,11 +232,11 @@ async def test_a_scope_check_that_raises_withholds_that_source(
     checks = _Checks(monkeypatch, {"down", "notes"}, {"down"})
     rows = [_run("down"), _run("notes")]
     with caplog.at_level("WARNING"):
-        readable = await copy_rule_audit.readable_sources("acme", rows, op="audit.list")
+        readable = await copy_rule_audit.readable_names("acme", rows, op="audit.list")
     assert readable == frozenset({"notes"}) and checks.asked == ["down", "notes"]
     assert "BackendUnavailableError" in caplog.text and "grant read failed" not in caplog.text
     down, notes = (
-        json.loads(caller_audit_subject(event, subject, readable_sources=readable))
+        json.loads(caller_audit_subject(event, subject, org=ORG, readable_names=readable))
         for event, subject in rows
     )
     assert "matched" not in down and down["source_counts"] == "withheld"
@@ -242,7 +249,7 @@ async def test_a_source_whose_grant_could_not_be_read_is_withheld_and_marks_the_
     checks = _Checks(monkeypatch, {"notes"}, set(), frozenset({"unread"}))
     rows = [_run("notes"), _run("unread")]
     request_work.begin()
-    readable = await copy_rule_audit.readable_sources("acme", rows, op="audit.list")
+    readable = await copy_rule_audit.readable_names("acme", rows, op="audit.list")
     assert readable == frozenset({"notes"}) and checks.asked == ["notes", "unread"]
     # Only the source the caller reads is noted, and the unread grant marks the request.
     assert checks.noted == [("audit.list", "notes")]
@@ -255,7 +262,7 @@ async def test_a_page_of_500_run_rows_checks_each_source_once(
     sources = [f"source-{n}" for n in range(10)]
     checks = _Checks(monkeypatch, set(sources[:5]), set())
     page = [_run(sources[n % 10]) for n in range(500)]
-    readable = await copy_rule_audit.readable_sources("acme", page, op="audit.list")
+    readable = await copy_rule_audit.readable_names("acme", page, op="audit.list")
     assert readable == frozenset(sources[:5])
     assert checks.asked == sorted(sources)
     assert len(checks.noted) == 5
@@ -284,11 +291,11 @@ async def test_a_copys_ledger_row_names_its_source_only_to_a_reader_of_it(
         {"operation": "memory.copy_to", "args": {"memory_key": "k"}},
         {"operation": "memory.copy_to", "args": {}},
     ]
-    readable = await copy_rule_audit.readable_sources(
+    readable = await copy_rule_audit.readable_names(
         "acme", [_run("hidden")], op="erasure.export", ledger_rows=[*copies, *runs, *others]
     )
     assert readable == frozenset({"notes"}) and checks.asked == ["hidden", "notes"]
-    answered = [copy_rule_audit.scoped_ledger_row(row, readable) for row in [*copies, *runs]]
+    answered = [copy_rule_audit.scoped_ledger_row(row, readable, ORG) for row in [*copies, *runs]]
     assert [row["args"] for row in answered] == [
         {"from_namespace": "notes", "memory_key": "k"},
         {"from_namespace": "", "memory_key": "k"},
@@ -296,4 +303,157 @@ async def test_a_copys_ledger_row_names_its_source_only_to_a_reader_of_it(
         {"out_from_namespace": "notes", "rule_id": "r"},
         {"out_from_namespace": "", "rule_id": "r"},
     ]
-    assert [copy_rule_audit.scoped_ledger_row(row, readable) for row in others] == others
+    assert [copy_rule_audit.scoped_ledger_row(row, readable, ORG) for row in others] == others
+
+
+@pytest.mark.parametrize("op", ["memory.copy_to", "memory.cross_promote", "memory.copy_rule.set"])
+def test_a_copys_ledger_row_keeps_its_digest_only_beside_the_source_it_covers(op: str) -> None:
+    """A ledger row holds a digest of the call's arguments (`_sha256`), which covers the
+    source a copy names in `from_namespace` and no part of an answer. Fails when a row
+    answered with that source blank keeps the digest, or when a row whose source the
+    caller reads, a run's row, whose call names a rule, or another op's row loses it."""
+    digest = "0f" * 8
+    readable = frozenset({"notes"})
+
+    def answered(operation: str, **args: str) -> dict[str, str]:
+        row = {"operation": operation, "args": {**args, "_sha256": digest}}
+        return copy_rule_audit.scoped_ledger_row(row, readable, ORG)["args"]
+
+    assert answered(op, from_namespace="hidden", memory_key="k") == {
+        "from_namespace": "",
+        "memory_key": "k",
+        "_sha256": "",
+    }
+    assert answered(op, from_namespace="hidden", out_from_namespace="hidden")["_sha256"] == ""
+    assert answered(op, from_namespace="notes", memory_key="k")["_sha256"] == digest
+    assert answered(RUN_EVENT, out_from_namespace="hidden", rule_id="r") == {
+        "out_from_namespace": "",
+        "rule_id": "r",
+        "_sha256": digest,
+    }
+    assert answered("memory.set", from_namespace="hidden")["_sha256"] == digest
+    # A row with no digest, as a call with nothing left to digest stores it, gains none.
+    bare = {"operation": op, "args": {"from_namespace": "hidden"}}
+    assert copy_rule_audit.scoped_ledger_row(bare, readable, ORG)["args"] == {"from_namespace": ""}
+
+
+@pytest.mark.parametrize(
+    ("stored", "answered", "kept"),
+    [
+        # Answered as stored: the subject itself, a JSON object or not.
+        ({"user_id": "bo"}, {"user_id": "bo"}, '{"user_id": "bo"}'),
+        ("a run of rule r1", "a run of rule r1", "a run of rule r1"),
+        # A blank name and a withheld count keep their field names, not their values.
+        (
+            {"from_namespace": "vault", "rule_id": "r1", "source_counts": {"active": 3}},
+            {"from_namespace": "", "rule_id": "r1", "source_counts": "withheld"},
+            ['"from_namespace"', '"rule_id"', '"r1"', '"source_counts"'],
+        ),
+        # A list keeps the items the stored list holds; a field the answer adds is left out.
+        (
+            {"dropped": ["hr", "legal"], "target": {"namespace": "eng", "rows": 2}},
+            {"dropped": ["hr"], "dropped_hidden": 1, "target": {"namespace": "eng", "rows": 2}},
+            ['"dropped"', '"hr"', '"target"', '"namespace"', '"eng"', '"rows"', "2"],
+        ),
+        # No JSON object, answered otherwise: nothing is kept.
+        ("a run of rule r1", {"source_counts": "withheld"}, ""),
+        (["vault"], [], ""),
+    ],
+)
+def test_an_answered_subject_keeps_as_stored_the_field_names_and_the_unchanged_values(
+    stored: Any, answered: Any, kept: str | list[str]
+) -> None:
+    """Fails when the text a user's export matches a user id against holds a value the
+    answer changed, a word the answer added or, once anything changed, text that spans two
+    values."""
+
+    def text(subject: Any) -> str:
+        return subject if isinstance(subject, str) else json.dumps(subject, sort_keys=True)
+
+    expected = kept if isinstance(kept, str) else "\n".join(kept)
+    assert kept_as_stored(text(stored), text(answered)) == expected
+
+
+async def test_a_procedure_forks_ledger_row_names_the_original_only_to_a_reader_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A procedure fork's ledger row is filed under the fork's namespace and keeps the
+    original's in `from_namespace`, with its org in `from_org` when the call names one.
+    Fails when the row tells a caller who does not read the original its namespace, when
+    a namespace of another org is answered or checked in the caller's own, or when a row
+    answered with a name blank keeps the digest that covers it."""
+    checks = _Checks(monkeypatch, {"notes"}, set())
+    digest = "0f" * 8
+
+    def fork(source: str, **more: str) -> dict[str, Any]:
+        args = {"from_namespace": source, "memory_key": "procedure:deploy", "_sha256": digest}
+        return {"operation": "procedure.fork", "args": {**args, **more}}
+
+    # The caller reads `notes` of its own org, and a rival org has a `notes` too.
+    away = fork("notes", from_org="rival")
+    assert (
+        await copy_rule_audit.readable_names("acme", [], op="erasure.export", ledger_rows=[away])
+        == frozenset()
+    )
+    assert checks.asked == []
+    rows = [fork("notes"), fork("hidden"), fork("notes", from_org="acme"), away]
+    readable = await copy_rule_audit.readable_names(
+        "acme", [], op="erasure.export", ledger_rows=rows
+    )
+    assert readable == frozenset({"notes"}) and checks.asked == ["hidden", "notes"]
+    answered = [copy_rule_audit.scoped_ledger_row(row, readable, "acme") for row in rows]
+    blank = {"from_namespace": "", "memory_key": "procedure:deploy", "_sha256": ""}
+    assert [row["args"] for row in answered] == [
+        rows[0]["args"],
+        blank,
+        rows[2]["args"],
+        {**blank, "from_org": ""},
+    ]
+
+
+# The arguments of each call that names the org of its source, beside the two orgs.
+_SENT_WITH_AN_ORG = {
+    "memory.copy_to": {"from_namespace": "notes", "memory_key": "k", "to_namespace": "team"},
+    "memory.cross_promote": {
+        "from_namespace": "notes",
+        "from_memory_id": "m-1",
+        "to_namespace": "team",
+    },
+    "procedure.fork": {
+        "namespace": "team",
+        "from_namespace": "notes",
+        "memory_key": "procedure:deploy",
+    },
+}
+
+
+@pytest.mark.parametrize("op", sorted(_SENT_WITH_AN_ORG))
+@pytest.mark.parametrize("org", ["acme", "a" * 201, "a" * 2048])
+async def test_a_ledger_row_that_names_its_own_org_is_read_as_that_org_s(
+    monkeypatch: pytest.MonkeyPatch, op: str, org: str
+) -> None:
+    """A copy's call names its own org in `from_org`, and the ledger keeps an identifier
+    up to a bound of characters, which an org's name can pass. Fails when the row such a
+    call stores reads as one that names a source of another org, so that a reader of the
+    source gets it blank, or when a reader who does not read the source gets its name."""
+    from server.observability.event_args import project_args
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    checks = _Checks(monkeypatch, {"notes"}, set(), of_org=org)
+    sent = {"org": org, "from_org": org, **_SENT_WITH_AN_ORG[op]}
+    row = {"operation": op, "args": project_args(sent, OPERATIONS_BY_NAME[op].input_model)}
+    assert (row["args"]["from_namespace"], bool(row["args"]["_sha256"])) == ("notes", True)
+    readable = await copy_rule_audit.readable_names(org, [], op="erasure.export", ledger_rows=[row])
+    assert readable == frozenset({"notes"}) and checks.asked == ["notes"]
+    assert copy_rule_audit.scoped_ledger_row(row, readable, org) == row
+    # The org is the reader's own, so a reader who does not read the source keeps it.
+    hidden = copy_rule_audit.scoped_ledger_row(row, frozenset(), org)["args"]
+    assert hidden == {**row["args"], "from_namespace": "", "_sha256": ""}
+    # A row of the same call that names another org is no row of this one.
+    away = {**row, "args": {**row["args"], "from_org": "rival"}}
+    assert copy_rule_audit.scoped_ledger_row(away, readable, org)["args"] == {
+        **row["args"],
+        "from_namespace": "",
+        "from_org": "",
+        "_sha256": "",
+    }

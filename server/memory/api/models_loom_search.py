@@ -104,7 +104,7 @@ from server.memory.api.models_search import (
 )
 from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import RecentNote
+from server.memory.domain.search_types import PageFilters, RankedHistory, RecentNote
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -308,6 +308,12 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     page: str = Field(default="", max_length=120)
     # List every cited turn of a meeting or chat knowledge hit, up to 20; default false.
     include_turns: bool = False
+    # Raise each served knowledge hit by the distinct people and agents who cited its
+    # document within the read receipts' retention, 0 to 1: 0 (the default) reads no
+    # credit and keeps the order exactly. It reorders only the hits served, never which
+    # hits. Not with a time field, nor in date order (`order: "recent"`, or a query of no
+    # word).
+    citation_prior: float = Field(default=0.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
     # The corpora to search, each named once; unset searches every one. A corpus left
     # out is not searched, its section answers `{"results": [], "skipped": "sections"}`
     # (the tracker's and the catalogue's are absent) and coverage does not list it. On a
@@ -492,6 +498,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
             "Defaults to auto, which also runs whole-identifier passes over the documents; "
             "knowledge.search defaults to off."
         ),
+        "lexical_weight": "Defaults to 1; knowledge.search defaults to 0.5.",
     }
 
     @field_validator("contains")
@@ -752,6 +759,14 @@ class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     # stored version its text came from, which the read receipt records. Private, never
     # on the wire.
     _memory_hits: list[Any] = PrivateAttr(default_factory=list)
+    # Earlier decisions that a reply cut must check before serving their predecessors.
+    _memory_history: list[dict[str, Any]] = PrivateAttr(default_factory=list)
+    # A reply cut can put an answer needed by the ranked tail on another page.
+    _ranked_history: RankedHistory | None = PrivateAttr(default=None)
+    # The original reply and the positions skipped or shown with a new warning.
+    _reply_history: tuple[str, set[int], set[int]] | None = PrivateAttr(default=None)
+    # The query and filters that earned a ranked page, for a further cut by reply size.
+    _memory_page: tuple[str, PageFilters] | None = PrivateAttr(default=None)
     # The same for `memory.private_results`.
     _private_hits: list[Any] = PrivateAttr(default_factory=list)
     # The live legs of the `live` section, as served: its read receipts. Private, never on
@@ -791,12 +806,13 @@ class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
         return data
 
     # What the answer covers: each section's leg (searched, partly searched past a
-    # namespace limit, cut off by the deadline, unavailable, or skipped by the request),
-    # the hits held back behind a leading answer, and one sentence. An answer for another
-    # time adds the past-time fields: memory and, at a record time, the documents of the
-    # addressed namespace are searched then, and the other legs are skipped
-    # (`not_at_record_time`). Set on every answer; the null default lets a client of
-    # this build decode a previous build's answer, which has a block only for another
+    # namespace limit or a tier stop, cut off by the deadline, unavailable, or skipped by
+    # the request), the hits held back behind a leading answer, and one sentence. A tier
+    # stop is the memory section's: the vector search of the question ended at a tier.
+    # An answer for another time adds the past-time fields: memory and, at a record time,
+    # the documents of the addressed namespace are searched then, and the other legs are
+    # skipped (`not_at_record_time`). Set on every answer; the null default lets a client
+    # of this build decode a previous build's answer, which has a block only for another
     # time.
     coverage: Coverage | None = None
     # How many names of the request's `namespaces` were not searched because the caller
@@ -838,11 +854,12 @@ class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     # (unless every hit is flagged). Its `private_results` are the caller's own private
     # notes about the namespace, as `memory.search` answers them.
     memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
-    # The `knowledge.search` result plus the scoped repository's documents, less the hits
-    # under the similarity floor (`min_similarity`), which keeps a literal match and, under
-    # the default `literal: "auto"`, a match by words or by key. The hits it left out are
-    # counted in `below_floor_dropped`, absent when none was. Its coverage is the answer's
-    # `knowledge` leg.
+    # The `knowledge.search` result plus the scoped repository's documents, ordered as
+    # that op orders hits (`citation_prior` included), less the hits under the
+    # similarity floor (`min_similarity`), which keeps a literal match and, under the
+    # default `literal: "auto"`, a match by words or by key. The hits it left out are
+    # counted in `below_floor_dropped`, absent when none was. Its coverage is the
+    # answer's `knowledge` leg.
     knowledge: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # Profile sections whose label or text matches the query words, then by meaning.
     profile: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)

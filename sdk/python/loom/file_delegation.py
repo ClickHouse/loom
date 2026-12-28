@@ -25,14 +25,20 @@ if TYPE_CHECKING:
 _NAME = r"([a-z_]\w*(?:\.[a-z_]\w*)*)"
 _BAD = r"(?:bad|invalid|malformed|missing|corrupt|unsupported|empty)"
 _INPUT = rf"(?:(?:an?|the) )?(?:{_BAD} )?([a-z]{{4,}})"
+_BAD_INPUT = rf"(?:(?:an?|the) )?{_BAD} ([a-z]{{4,}})"
 _STATE = r"(?:an error|a failed|a failure) state"
-_RESULT = rf"(?:leaves|puts|can leave|can put) (?:the|my|a) ([a-z]+) in {_STATE}"
+_RESULT = rf"(?:leaves|puts|can leave|can put) (?:the|my|a) ([a-z]+) in(?:to)? {_STATE}"
 _PAST = r"(?:passed|sent|given|supplied|provided|fed)"
 _SEND = r"(?:I|we) (?:give|send|pass|supply|provide|feed)"
 _REPORT = re.compile(
     rf"{_INPUT} {_PAST} to {_NAME}(?: {_RESULT})?",
     re.I,
 )
+_DELIVERY = re.compile(
+    rf"(?:passing|sending|giving|feeding|supplying|providing) {_INPUT} to {_NAME} {_RESULT}",
+    re.I,
+)
+_INCIDENT = re.compile(rf"(?:(?:when|if) )?{_BAD_INPUT} in {_NAME} {_RESULT}", re.I)
 _FAILURE = re.compile(
     rf"(?:the|my|a) ([a-z]+) (?:fails|(?:enters|goes into|ends up in|is left in) {_STATE})",
     re.I,
@@ -45,12 +51,14 @@ _FIND = r"(?:find|show|identify|locate)"
 _HANDOFF = re.compile(r" (?:delegates?|hands? off) ", re.I)
 _BY = re.compile(r" (?:is )?(?:delegated|handed off) by ", re.I)
 _TASK = re.compile(r"(?:(?:an?|the) )?([a-z]{4,}) ((?:of|for) (?:(?:an?|the) )?)?([a-z]{4,})")
+_WORK = re.compile(r"(?:the (?:work|task) of )?([a-z]{4,}ing) (?:this|that|the) ([a-z]{4,})")
 _HELPER = re.compile(
     rf"(?:(?:{_FIND} )?(?:which|what)|{_FIND} (?:the|a)) (?:helper|function|method) ", re.I
 )
 _RETURN = re.compile(r"(?:(?:that )?(?:returns|propagates)|returning|propagating) ", re.I)
 _ERROR = re.compile(
-    r"(?:(?:an?|the) )?(?:([a-z]{4,}) (?:error|failure)|(?:error|failure) from ([a-z]{4,}))"
+    r"(?:(?:an?|the) )?(?:([a-z]{4,}) (?:error|failure)"
+    r"|(?:error|failure) (?:from ([a-z]{4,})|when ([a-z]{4,}) fails\Z))"
 )
 _OTHER = re.compile(
     r"\b(?:if|unless|except|or|not|no|never|before|after|instead|without|but|then|while|when|during|between)\b",
@@ -80,7 +88,7 @@ def _roots(word: str) -> set[str]:
 class Evidence(NamedTuple):
     actions: frozenset[bytes]
     operations: frozenset[bytes]
-    receiver_errors: frozenset[bytes]
+    forwarded_errors: frozenset[bytes]
     subjects: frozenset[bytes]
     inputs: frozenset[bytes]
     topics: frozenset[bytes]
@@ -92,8 +100,8 @@ class Delegation(NamedTuple):
     topic: str
     action: str
     operation: str
-    reported: bool
-    receiver_state: bool = False
+    needs_input: bool
+    verify_flow: bool = False
 
     def paths(
         self,
@@ -104,10 +112,10 @@ class Delegation(NamedTuple):
         if not proof:
             return ()
         for word, terms in (
-            (self.operation, proof.receiver_errors if self.receiver_state else proof.operations),
+            (self.operation, proof.forwarded_errors if self.verify_flow else proof.operations),
             (self.action, proof.actions),
             (self.subject, proof.subjects),
-            (self.topic, proof.inputs if self.reported else proof.topics),
+            (self.topic, proof.inputs if self.needs_input else proof.topics),
         ):
             if word and not any(digest(w) in terms for w in _roots(word)):
                 return ()
@@ -121,14 +129,16 @@ def _delivered(event: str, name: str) -> str:
     return received[2] if received and received[1] == name else ""
 
 
-def _reported_input(report: str, name: str, owner: str, topic: str) -> bool:
-    """Bind the input to the named recipient and the failure to its receiver."""
-    if direct := _REPORT.fullmatch(report[:1].lower() + report[1:]):
-        return (
-            direct[1] == topic
-            and direct[2] == name
-            and (not direct[3] or direct[3].lower() == owner)
-        )
+def _reported_receiver(report: str, name: str, topic: str) -> str | None:
+    """A delivery can omit the receiver. A failure must identify it."""
+    if direct := (
+        _REPORT.fullmatch(report[:1].lower() + report[1:])
+        or _DELIVERY.fullmatch(report)
+        or _INCIDENT.fullmatch(report)
+    ):
+        if direct[1] != topic or direct[2] != name:
+            return None
+        return (direct[3] or "").lower()
     if start := re.match(r"(?:when|if) ", report, re.I):
         event, _, result = report[start.end() :].partition(", ")
     elif ", so " in report:
@@ -136,15 +146,17 @@ def _reported_input(report: str, name: str, owner: str, topic: str) -> bool:
     else:
         parts = re.split(r" (?:when|if) ", report, flags=re.I)
         if len(parts) != 2:
-            return False
+            return None
         result, event = parts
     failure = _FAILURE.fullmatch(result)
-    return bool(failure and failure[1].lower() == owner and _delivered(event, name) == topic)
+    if not failure or _delivered(event, name) != topic:
+        return None
+    return failure[1].lower()
 
 
-def _handoff(clause: str, name: str, event: str) -> tuple[str, str, str] | None:
+def _handoff(clause: str, name: str, event: str, has_report: bool) -> tuple[str, str, str] | None:
     """Active and passive clauses must name the sender, never the recipient."""
-    clause = re.sub(rf"^{_FIND} (?=where )", "", clause, flags=re.I)
+    clause = re.sub(rf"^(?:{_FIND}|show (?:me|us)) (?=where )", "", clause, flags=re.I)
     if not (lead := re.match(r"where(?:'s| is| does)? ", clause, re.I)):
         return None
     task = clause[lead.end() :]
@@ -160,6 +172,8 @@ def _handoff(clause: str, name: str, event: str) -> tuple[str, str, str] | None:
         return None
     if not re.fullmatch(_NAME, subject, re.I):
         return None
+    if has_report and (work := _WORK.fullmatch(task)):
+        return subject, work[2], work[1]
     if event:
         # "for" may name the caller or the input. Only a verified input
         # in the reported failure can supply a missing object.
@@ -183,17 +197,16 @@ def _consequence(text: str, name: str) -> tuple[str, str] | None:
     if not (result := re.match(rf" (?:that|which) {_RESULT} ", text)):
         return None
     relation, _, condition = text[result.end() :].partition(" ")
-    bad_input = rf"(?:(?:an?|the) )?{_BAD} ([a-z]{{4,}})"
     if relation in ("when", "if"):
         if delivered := _delivered(condition, name):
             return result[1], delivered
         arg = (
             re.fullmatch(rf"(?:(?:an?|the) )?([a-z]{{4,}}) is {_BAD}", condition)
-            or re.fullmatch(rf"(?:{_SEND}|{_PAST}) {bad_input}", condition)
-            or re.fullmatch(rf"{bad_input} is {_PAST}(?: in)?", condition)
+            or re.fullmatch(rf"(?:{_SEND}|{_PAST}) {_BAD_INPUT}", condition)
+            or re.fullmatch(rf"{_BAD_INPUT} is {_PAST}(?: in)?", condition)
         )
     elif relation in ("for", "on"):
-        arg = re.fullmatch(bad_input, condition)
+        arg = re.fullmatch(_BAD_INPUT, condition)
     else:
         return None
     return (result[1], arg[1]) if arg else None
@@ -206,6 +219,7 @@ class _Request(NamedTuple):
     topic: str
     action: str
     operation: str
+    conditional: bool
 
 
 def _questions(text: str, name: str) -> _Request | None:
@@ -227,21 +241,30 @@ def _questions(text: str, name: str) -> _Request | None:
     helper_first = _HELPER.match(asks[0])
     if helper_first:
         asks.reverse()
+        asks[0] = asks[0].removesuffix(", too")
     helper = _HELPER.match(asks[1])
     if not helper or not (verb := _RETURN.match(asks[1], helper.end())):
         return None
     failure = _ERROR.match(asks[1], verb.end())
-    if not failure or _OTHER.search(asks[0]) or _OTHER.search(failure[0]):
+    if not failure or _OTHER.search(asks[0]):
+        return None
+    operation = failure[1] or failure[2] or failure[3]
+    if _OTHER.fullmatch(operation):
         return None
     receiver = event = ""
     if tail := asks[1][failure.end() :]:
-        if report or helper_first or not (consequence := _consequence(tail, name)):
+        if report:
             return None
-        receiver, event = consequence
-    sender = _handoff(asks[0], name, event)
+        if tail.startswith((" when ", " if ")):
+            report = tail[1:]
+        elif not helper_first and (consequence := _consequence(tail, name)):
+            receiver, event = consequence
+        else:
+            return None
+    sender = _handoff(asks[0], name, event, bool(report))
     if not sender or (helper_first and sender[0] == "it"):
         return None
-    return _Request(report, receiver, *sender, failure[1] or failure[2])
+    return _Request(report, receiver, *sender, operation, bool(failure[3]))
 
 
 def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
@@ -277,12 +300,15 @@ def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
         or len(catalog._matches(target.qualified.replace("::", "."))) != 1
     ):
         return None
-    report, receiver, subject, topic, action, operation = request
+    report, receiver, subject, topic, action, operation, conditional = request
     if report or receiver:
+        if report:
+            reported = _reported_receiver(report, name, topic)
+            if reported is None:
+                return None
+            receiver = reported
         owner = caller.qualified.split("::")[-2].lower()
         if receiver and (len(caller.qualified.split("::")) != 3 or receiver != owner):
-            return None
-        if report and not _reported_input(report, name, owner, topic):
             return None
         if subject != name and (not subject.islower() or _root(subject) == _root(topic)):
             return None
@@ -292,12 +318,15 @@ def delegated_error(catalog: FileCatalog, query: str) -> Delegation | None:
             topic,
             action,
             operation,
-            True,
-            bool(receiver or re.search(rf"\b{_STATE}\b", report, re.I)),
+            needs_input=True,
+            verify_flow=bool(receiver) or conditional,
         )
     if subject == name and _root(topic) in _parts(caller.name) | _parts(target.name):
-        # Both names are checked against the selected source headers.
-        return Delegation(link, "", topic, action, operation, False)
+        # A conditional failure needs the actual argument and its error
+        # path even if the question does not name the receiver.
+        return Delegation(
+            link, "", topic, action, operation, needs_input=conditional, verify_flow=conditional
+        )
     return None
 
 
@@ -330,10 +359,24 @@ def _body(lines: list[str], row: _Declaration) -> list[str]:
     return [s.strip() for s in body]
 
 
+def _blocked(body: list[str], index: int) -> bool:
+    # A completed early guard can precede the operation. An unconditional
+    # return or an unentered branch cannot supply the selected call.
+    depth = 0
+    skipped = False
+    for line in _setup(body, index):
+        if not depth:
+            if re.match(r"(?:return\b|goto\b|panic\()", line):
+                return True
+            skipped = line == "if false {"
+        depth += line.count("{") - line.count("}")
+    return skipped and depth > 0
+
+
 def _assigns(caller: list[str], a: _Declaration, b: _Declaration) -> bool:
     # Another local call may not appear among the cross-file links.
     calls = []
-    for line in caller[1:-1]:
+    for index, line in enumerate(caller[1:-1], start=1):
         code = line.partition("//")[0].strip()
         # Count possible competing assignments before accepting a simple call.
         # A nested argument or a trailing comment must not hide a rival.
@@ -343,6 +386,8 @@ def _assigns(caller: list[str], a: _Declaration, b: _Declaration) -> bool:
         if not match:
             return False
         if match[1] != "_":
+            if _blocked(caller, index):
+                return False
             calls.append(match)
     if len(calls) != 1:
         return False
@@ -614,14 +659,14 @@ def error_operations(
         if not target or not target[0].endswith(", error) {"):
             continue
         terms: set[bytes] = set()
-        receiver_errors: set[bytes] = set()
+        forwarded: set[bytes] = set()
         subjects, inputs, stores = _subjects(lines[a.path], a, caller)
         for i in range(1, len(target) - 3):
             match = _ASSIGN.fullmatch(target[i])
             if not match or not match[1].isidentifier() or match[1] == "_":
                 continue
             err, _, operation = match.groups()
-            if _returns_error(target[i + 1 : i + 4], err):
+            if _returns_error(target[i + 1 : i + 4], err) and not _blocked(target, i):
                 # In a callback name the verb can precede the type suffix.
                 words = _spelling(re.sub(r"Fn$", "Func", operation))
                 if words:
@@ -630,12 +675,12 @@ def error_operations(
                         key = digest(verb)
                         terms.add(key)
                         if stores and _reads_input(target, b.name, i, match):
-                            receiver_errors.add(key)
+                            forwarded.add(key)
         if terms:
             result[link] = Evidence(
                 frozenset(digest(w) for w in _actions(lines[b.path], b)),
                 frozenset(terms),
-                frozenset(receiver_errors),
+                frozenset(forwarded),
                 frozenset(map(digest, subjects)),
                 frozenset(map(digest, inputs)),
                 frozenset(map(digest, _topics(_doc(lines[a.path], a), link))),

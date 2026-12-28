@@ -63,6 +63,13 @@ export function isMinRole(role: string): role is MinRole {
   return role === "viewer" || role === "writer" || role === "admin";
 }
 
+/** Whether a known `role` reaches `min`, the role an op, a control or a request asks for.
+ *  No role read (`null`) reaches nothing, and neither does the role the server answered as
+ *  none. */
+export function allows(min: MinRole, role: HeldRole | null): boolean {
+  return role !== null && RANK[role] >= RANK[min];
+}
+
 /**
  * True when the client can show that the current principal is allowed to
  * call `op`: a known `role` on the op's namespace that reaches the op's minimum. The role
@@ -72,7 +79,7 @@ export function isMinRole(role: string): role is MinRole {
  * the namespace, under no such claim) the caller is "unknown", which never sends a request.
  */
 export function canCall(op: GatedOp, role: HeldRole | null): boolean {
-  return role !== null && RANK[role] >= RANK[OP_MIN_ROLE[op].min];
+  return allows(OP_MIN_ROLE[op].min, role);
 }
 
 /**

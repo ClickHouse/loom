@@ -1447,7 +1447,8 @@ class RunRelianceInput(ReplyResume, PerItemInput, AudienceInput):
 class RunReliancePassage(BaseModel):
     # The chunk's index in its document.
     chunk_idx: int
-    # The chunk's text as stored at the ingestion the run was served.
+    # The chunk's text as stored at the ingestion the run was served, with the values of
+    # a field class hidden from the request reading `masked`.
     text: str
 
 

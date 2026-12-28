@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.ascii_case import ascii_lower
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS
 from server.erasure.store import memory_names, pg_spellings, predicates, steps_pg
 from server.erasure.store.predicates import names_user, resolver_pattern
@@ -146,6 +147,44 @@ def test_a_value_that_lowers_to_a_spelling_adds_its_fold_under_c() -> None:
 def test_a_capital_ascii_letter_beyond_ascii_is_matched_too() -> None:
     """The Kelvin sign lowers to an ASCII k, which the fold under "C" leaves as it is."""
     assert pg_spellings.widened(["kim@x.io"], ["Kim@x.io"]) == ["kim@x.io", "Kim@x.io"]
+
+
+def _like(text: str, pattern: str) -> bool:
+    """Whether `text` is LIKE `pattern`, as Postgres reads it: `_` is one character, `%` any
+    run, and a backslash makes the next character itself."""
+    parts, chars = [], iter(pattern)
+    for c in chars:
+        if c == "\\":
+            parts.append(re.escape(next(chars)))
+        else:
+            parts.append({"_": ".", "%": ".*"}.get(c, re.escape(c)))
+    return re.fullmatch("".join(parts), text, re.DOTALL) is not None
+
+
+def _folds_into(text: str) -> bool:
+    """Whether `text` folded under "C" (`ascii_lower`) matches the pattern of the spelling
+    `str.lower()` lowers it to, or is that spelling when it has none."""
+    spelling, fold = text.lower(), ascii_lower(text)
+    pattern = pg_spellings.like_pattern(spelling)
+    return fold == spelling if pattern is None else _like(fold, pattern)
+
+
+def test_a_pattern_keeps_every_text_that_lowers_to_its_spelling() -> None:
+    """Each text that `str.lower()` lowers to a spelling, folded under "C", matches the
+    spelling's pattern, or is the spelling itself when it has none: checked for every
+    character with a lower case of its own, the Kelvin sign (lower case `k`) and the dotted
+    capital I (two characters in lower case) among them. A character LIKE reads as a
+    wildcard stands only for itself."""
+    for c in map(chr, range(sys.maxunicode + 1)):
+        if c.lower() != c:
+            assert _folds_into(f"a{c}b"), hex(ord(c))
+    kelvin = "\u212aemal.\u0130nce@x.io"
+    assert kelvin.lower() == "kemal.i\u0307nce@x.io" and len(kelvin) < len(kelvin.lower())
+    assert _folds_into(kelvin)
+    assert pg_spellings.like_pattern("王伟_1%\\@é.io") == "王伟\\_1\\%\\\\@_.io"
+    assert not _like("王伟x1y\\@é.io", "王伟\\_1\\%\\\\@_.io")
+    # No character of it is one another lowers to: each text lowering to it folds to it.
+    assert pg_spellings.like_pattern("王伟_1%\\@x.io") is None
 
 
 class _WideConn:
@@ -490,7 +529,9 @@ def test_a_users_label_sets_are_deleted_by_the_names_widened_by_their_persons(
     of an entry `user:JOSÉ@x.io` folds to `josÉ@x.io` under "C", whatever the database's
     locale (the column's collation is "C"), so it is left for `josé@x.io`, which
     ClickHouse-only's lowerUTF8 deletes. The persons beyond ASCII are read first, on a
-    connection of their own, and each name widened by them is deleted."""
+    connection of their own, and each name widened by them is deleted. The publication
+    requests naming those names go next, one column at a time, so the holders' index serves
+    the first; only the last marks the step."""
     conn = _WideConn(["josÉ@x.io", "josÈ@x.io"])
     paged: list[Any] = []
 
@@ -498,20 +539,28 @@ def test_a_users_label_sets_are_deleted_by_the_names_widened_by_their_persons(
     async def dedicated(**_: Any) -> AsyncIterator[_WideConn]:
         yield conn
 
-    async def pages(org: str, delete: str, pred: str, values: Any, user_id: Any) -> int:
-        paged.append((pred, values, user_id))
+    async def pages(
+        org: str, delete: str, pred: str, values: Any, user_id: Any, *, marks: bool = True
+    ) -> int:
+        paged.append((pred, values, user_id, marks))
         return 2
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
     monkeypatch.setattr(steps_pg, "_erase_in_pages", pages)
-    assert asyncio.run(steps_pg.delete_pg_label_sets_by_user("o", "U", [SPELLING])) == 2
+    assert asyncio.run(steps_pg.delete_pg_label_sets_by_user("o", "U", [SPELLING])) == 6
     [(sql, args)] = conn.sent
     assert sql == steps_pg._LABEL_SET_WIDE and args == ("o",)
-    assert paged == [(steps_pg._LABEL_SET_OF_USER, ["josÉ@x.io", SPELLING, "u"], "U")]
+    names = ["josÉ@x.io", SPELLING, "u"]
+    assert paged == [
+        (steps_pg._LABEL_SET_OF_USER, names, "U", False),
+        (steps_pg._REQUEST_HOLDING, names, "U", False),
+        (steps_pg._REQUEST_ASKED_BY, names, "U", True),
+    ]
 
 
 def test_a_users_label_sets_are_counted_by_the_same_widened_names() -> None:
-    """The census counts the label sets the delete deletes, by the same names."""
+    """The census counts the label sets and the publication requests the delete deletes, by
+    the same names."""
     conn = _WideConn(["josÉ@x.io"])
     asked: list[tuple[Any, ...]] = []
 
@@ -521,6 +570,8 @@ def test_a_users_label_sets_are_counted_by_the_same_widened_names() -> None:
 
     conn.fetchval = fetchval  # type: ignore[attr-defined]
     counted = asyncio.run(steps_pg._scope_label_state(conn, "o", "user_id", "u", [SPELLING]))
-    assert counted == {"pg:loom.label_sets": 1}
-    [(sql, org, names)] = asked
-    assert steps_pg._LABEL_SET_OF_SPELLINGS in sql and names == ["josÉ@x.io", SPELLING, "u"]
+    assert counted == {"pg:loom.label_sets": 1, "pg:loom.publication_requests": 1}
+    names = ["josÉ@x.io", SPELLING, "u"]
+    [(sets, _, set_names), (requests, _, request_names)] = asked
+    assert steps_pg._LABEL_SET_OF_SPELLINGS in sets and set_names == names
+    assert steps_pg._REQUEST_OF_NAMES in requests and request_names == names

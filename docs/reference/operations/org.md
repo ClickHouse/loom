@@ -616,7 +616,7 @@ Follow, hide or show a seed relation for the whole org, or choose whether memory
 | `entry` | `_OntologyEntry` | The term as org.list_ontology serves it after the change (with dry_run, as it would). |
 | `previous` | `_OntologyEntry` | The term before the change, with its memory-facts use, which an undo sends back. |
 | `written` | `bool` | False when the term already had the asked state (hide on a hidden term), or with dry_run: nothing was stored. |
-| `consequence` | `str` | What the change does here, in one sentence, with the stored facts it reads differently when they could be counted. |
+| `consequence` | `str` | What the change does, in one sentence, with no count of stored facts, which are each namespace's; with dry_run, reach says how many namespaces the change reaches. |
 | `folds` | `list[str]` | The spellings (aliases, inverse) a memory-facts action starts or stops reading as the relation; empty when the relation is hidden or its use stays as it was. |
 | `dry_run` | `bool` | True when the change was only previewed (echoes the request). |
 | `reach` | `Reach \| None` | With dry_run, where the change reaches; null otherwise. |

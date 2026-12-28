@@ -67,12 +67,13 @@ next page, which is sent with the same times and filters. `--all` follows the cu
 the end: every page reads the record time of the first, and each is printed as it
 arrives, so a page the server refuses leaves those before it printed and the cursor to
 resume from.
-`--json` prints each page's answer on one line. `--include-per-item` sends
-`include_per_item: true`, which asks for every key drawn from documents read through
-their own access lists that you may read, within each collection's `bulk_per_item`
-limit. When an answer counts keys it left out for want of it, a line before the coverage
-sentence gives the count: each page counts those of its own window, and `--all` adds the
-pages' counts up. When an answer names a collection limit that withheld such keys, a line
+`--json` prints each page's answer on one line. Of the keys drawn from documents read
+through their own access lists, a list lists those you wrote and leaves out the others.
+`--include-per-item` sends `include_per_item: true`, which asks for every such key you
+may read, within each collection's `bulk_per_item` limit. When an answer counts keys it
+left out for want of it, a line before the coverage sentence gives the count and names
+the flag: each page counts those of its own window, and `--all` adds the pages' counts
+up. When an answer names a collection limit that withheld such keys, a line
 names that limit.
 
 `loom history list --records SCHEMA` lists the typed records the schema held at
@@ -371,7 +372,7 @@ def _add_list(actions: Any) -> None:
         action="store_true",
         help="send include_per_item: true, which asks for every key drawn from documents "
         "read through their own access lists that you may read, within each collection's "
-        "bulk_per_item limit",
+        "bulk_per_item limit; without it the list holds only those you wrote",
     )
     _shared_options(listed)
 

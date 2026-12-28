@@ -132,19 +132,20 @@ export interface AssistantCitation {
 /** The decision a verified memory citation names, read off every read that holds its
  *  version. A text field none of them carried is ''. */
 export interface CitationDecision {
-  /** Where the decision came from: `meeting`, `chat`, `email`, `issue`, `document` or
-   *  `recorded`. */
+  /** Where the decision's quote was said, else where the decision came from: `meeting`,
+   *  `chat`, `email`, `issue`, `document` or `recorded`. */
   origin: string;
   /** The title of the source the decision's quote is from, on one line. */
   sourceTitle: string;
   /** Who said the decision's quote, as the source labels them. */
   speaker: string;
-  /** When the quote was said, else when the decision was made, ISO UTC. */
+  /** When the quote was said, else when its decision version was, else when the decision
+   *  was made, ISO UTC. */
   saidAt: string;
   /** Milliseconds into the recording where the quote starts; null for none. */
   offsetMs: number | null;
   /** The recording file `offsetMs` counts from, 1-based, when there are several; 0 for one
-   *  file or none, and for file 1 when only a search hit gives the quote. */
+   *  file or none, and for file 1 of a search hit or a history source. */
   recordingFile: number;
   /** Who made the decision, as its row names them. */
   decisionMaker: string;
@@ -186,7 +187,8 @@ export interface HistoryVersion {
   namespace: string;
   /** The memory version cited, as a decimal string. */
   version: string;
-  /** When the version's quote was said, ISO UTC; '' when unknown. */
+  /** When the version's quote was said, else when the version was, else when the decision
+   *  was made, ISO UTC; '' when unknown. */
   saidAt: string;
   /** `current` or `superseded`, as its read gave it; '' when it did not. */
   state: VersionState;

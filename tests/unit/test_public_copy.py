@@ -140,6 +140,7 @@ COMPARISON_COPY = (
     "docs/guides/best-memory-for-gemini-cli.md",
     "docs/guides/best-memory-for-multiple-agents.md",
     "docs/guides/best-code-index-for-coding-agents.md",
+    "docs/guides/best-self-hosted-code-graph-for-ai-coding-agents.md",
     "docs/guides/best-internal-docs-linked-to-code-for-coding-agents.md",
     "docs/guides/self-hosted-memory-setups.md",
     "docs/guides/software-factory-tools.md",

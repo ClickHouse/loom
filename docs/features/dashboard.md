@@ -518,9 +518,9 @@ reaction asks "Set :no_entry_sign: as the opt-out reaction?" with the number of 
 the source holds, and **Set reaction** stays off until the source's name is typed;
 emptying the field and saving clears it at once and says that removed threads come back.
 A token without `reactions:read` gets a line under the field. When a saved change (the
-reaction, the retention, or decision mining in **Edit items**) rewrites the source's
-notice, the dialog shows the new text once under "The notice changed. Post the new text
-in …", with **Copy notice** and **Done**.
+reaction, the retention, or the switch in the **Decision mining** block of the source's
+details, under **Content**) rewrites the source's notice, the new text shows once under
+"The notice changed. Post the new text in …", with **Copy notice** and **Done**.
 
 While a source of the place has copies that are withheld, the **Sources** button carries
 a warning mark and its name says how many sources have withheld copies; the source's
@@ -824,7 +824,10 @@ its copies, and **Remove** on a person asks with the same warning. Moving a coll
 under another says the same of everyone who reaches the new parent; a move to the top
 level, which lets nobody in, says nothing. The sources are read each time the dialog opens.
 When they cannot be read, the dialog says the change may open imported documents and
-offers **Retry**, and its other controls stay available.
+offers **Retry**, and its other controls stay available. For a caller who changes the
+members with no role there, as an org admin does on a repository where they hold no grant,
+the dialog sends no read: it says that the sources were not read and that the change may
+open imported documents.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which holds the default answer set;
@@ -849,9 +852,10 @@ boxes, the namespaces its admin reads besides the namespace or collection itself
 their namespace list and the collections they read, one shared with them through a parent
 collection, a group or everyone included, read the first time the tab is shown. They are
 grouped as Collections and Personal and working namespaces and named as the Library names
-them, with a filter above a long list. A stored member in neither list stays ticked,
-marked "not in your namespaces"; an org admin's namespace list holds the namespaces they
-belong to or opened, so a namespace they read only through the org is marked too. For an
+them, with a filter above a long list; each group shows its ticked names and the first
+100 others, and says how many more the filter finds. A stored member in neither list stays
+ticked, marked "not in your namespaces"; an org admin's namespace list holds the namespaces
+they belong to or opened, so a namespace they read only through the org is marked too. For an
 admin who reads more than 10,000 collections the tab says only the first 10,000 are
 listed, and a stored collection past them is not marked. Once the set reaches the server's
 limit, the namespace or collection itself counted, every unticked box is unavailable under
@@ -861,10 +865,10 @@ through `namespace.register` or `collection.settings_set`; until every replica r
 release that stores it, a save is refused with the upgrade's words, and a server a release
 behind that ignores the field is said, the change kept. Where `namespace.get` served the
 set filtered to the members the caller reads, as it does to the owner completing a
-namespace's registration, who manages it without administering it, and to an admin whose
-admin check it could not read, the set is locked under "Only an admin of the namespace
-changes this set." ("Only an admin of the collection changes this set." on a
-collection's).
+namespace's registration, who manages it without administering it, to an admin whose
+admin check it could not read, and to an admin under an audience that narrows the request,
+the set is locked under "Only an admin of the namespace changes this set." ("Only an admin
+of the collection changes this set." on a collection's).
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -923,6 +927,12 @@ Governance's **Decision categories** lists, comma-separated, the categories deci
 changes** sends it. Empty, the row names the defaults it reads as, and **Use the
 defaults** empties a list. A change applies to decisions mined from then on. Anyone but an
 admin reads the list locked, and **Use the defaults** says that only an admin changes it.
+
+Governance's **Mine uploads**, Off or On, sets whether decisions are
+[mined from the namespace's uploads](knowledge.md#mining-uploads); **Save changes** sends
+it. Its help says what is mined and that the spend counts against the deployment's daily
+mining budget and shows on Health under the uploads' name. Anyone but an admin reads it
+locked, and its help says that only an admin changes it.
 
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
@@ -1610,8 +1620,9 @@ upstream: Still true's confirm says which notes go, and a line above **Save** sa
 edit settles (opened with **Edit** from a group of the tab, it names the other upstreams
 the memory rests on). For an upstream replaced at another key, a ticked **Rest on {key}
 instead of {upstream}** re-points the edge first, so its next change is watched, and Still
-true's confirm names each re-point. **Verify** in the menu settles the notes and re-points
-nothing. When a re-point leaves the edge on the old key because other rows replaced it too,
+true's confirm names each re-point. An edit published before its save re-points at the
+publish's confirm, so a cancelled publish moves no edge. **Verify** in the menu settles the
+notes and re-points nothing. When a re-point leaves the edge on the old key because other rows replaced it too,
 the tab and the section offer **Rest on {key} too** for each of them. A row whose upstream
 notes could not be read says "Could not check what this rests on." A superseded memory's
 status names the row that superseded it.
@@ -2569,8 +2580,9 @@ the details' only clocks; a failed read says "Clocks could not be read" with its
 id. The place's administrator also sees **Contract**, **Access** (who reads
 its copies, the principals its bot mapping reads them as under **Bots read as**, with a
 person target, and one Loom could not check, marked as admitting nothing, its legal
-holds, its retention and the **Excluded** list), **Content** (the
-files a required regression suite holds) and **Jobs**, in **Coverage** a Slack source's
+holds, its retention and the **Excluded** list), **Content** (the source's
+[decision mining](knowledge.md#a-sources-mining-state) and the files a required
+regression suite holds) and **Jobs**, in **Coverage** a Slack source's
 channels with **Read again…** and **Remove from this source**, and in **Overview** when
 a change notification last asked for a sync, with the share of written documents those
 syncs wrote ([change notifications](knowledge.md#change-notifications)). **Access** also
@@ -3184,7 +3196,16 @@ Possibly stale terms is a team vocabulary term whose code changed since it was a
 last confirmed: it shows the term's name and its worst ref state ("Renamed", "Changed" or
 "Missing"), and opens Settings → Structure under **Possibly stale** with the focus on the
 term's row and its **What changed** open ([team vocabulary in the
-dashboard](team-vocabulary.md#in-the-dashboard)). Where the answer
+dashboard](team-vocabulary.md#in-the-dashboard)). A row under Memories whose items left is a
+memory that reads for nobody, as an item of its label left Loom: it shows who it is kept
+for ("kept in your own scope", a writer that names no person, or a person who left; nothing
+for a labelled one), its id, its state ("Kept" or "Labelled") and "reads for nobody", and
+opens nothing, since no drawer can show it. A row
+under Memories kept for people who left is a memory kept for a person who left: it shows
+the person, its id and "Person left", the person's first row also how many memories are
+kept for them, and opens nothing either. The card deletes neither: `loom worklist` prints
+the command that deletes each memory
+([labels](../architecture/labels.md#when-items-leave)). Where the answer
 lists the Corrections kind for the caller, the
 card also reads the newest correction and shows one line under the sections, whether or
 not anything waits: "Last correction:" with where it stands ("Interrupted", a closed
@@ -3636,7 +3657,15 @@ with the same badges; a badge whose read fails is hidden.
 
 **Health** answers two questions, one tab each. **Is it working** holds what an admin acts
 on: **Background workers** (for a platform admin), **Writes not fully indexed** (the
-projection failures, for an org admin) and **Repairs**. **Is it good** holds the quality of
+projection failures, for an org admin), **Decision mining spend** (for an org admin) and
+**Repairs**. **Decision mining spend** reads the ledger once for the org: what mining
+decisions from each source cost today and over the last 7 days, in UTC, and its
+**Document runs** (the worker's ledger rows: one per run on a document that spent, a failed
+try's included, whatever model calls it made), with an **All sources** row first, a
+namespace's uploads as `Uploaded files in <namespace>`
+([mining uploads](knowledge.md#mining-uploads)) and "Removed source" for a source the
+registry no longer names ([mining budget](knowledge.md#a-sources-mining-budget-and-selection)).
+**Is it good** holds the quality of
 what is stored: **Extraction quality**, **How agents use memory** (the operation mix of
 agents' calls, for an org admin; the calls the dashboard and Ask AI make for a person are
 not counted, and the section says so), **This namespace's memory** and, once the namespace
@@ -3655,9 +3684,9 @@ journal](../architecture/governance-journal.md#verification)). A platform or org
 on **Is it working**, anyone else on **Is it good**, and only the open tab's sections read.
 The address carries a tab picked other than the one the page opens on (`?tab=good` or
 `?tab=working`), and a value that names no tab or section leaves the address as the page
-opens; `?tab=` naming a section (`workers`,
-`projections`, `repairs`, `extraction`, `opmix`, `namespace` or `consolidations`) opens its
-tab scrolled to it, and `?tab=repairs` also unfolds the repairs.
+opens; `?tab=` naming a section (`workers`, `projections`, `mining_spend`, `repairs`,
+`extraction`, `opmix`, `namespace` or `consolidations`) opens its tab scrolled to it, and
+`?tab=repairs` also unfolds the repairs.
 
 **Sources** (`?tab=sources`) shows to an org or platform admin and to anyone who
 administers a namespace; for anyone else `?tab=sources` opens the page's home tab, **Is it
@@ -3815,11 +3844,16 @@ every role a bot is registered with: a role on a restricted namespace admits no 
 a live direct grant. The mappings, use, unmapped answers and delegations follow a platform
 admin's view too. Only a platform admin sets or clears a quota there, disables a bot
 (**Disable**, after a confirmation: its tokens are revoked and its next request is
-refused), and sees the `loom bot create` command, which offers `--read-only`,
-`--grants-only` and `--acting-for` once every replica enforces them. While a replica of the
-release before answers, an org admin's listing is refused, and the tab says bots are listed
-once every replica runs this release; any other refusal, such as an org that refuses the
-subject the token acts for, shows the server's reason.
+refused), sets **Keeps contexts apart** in an active bot's details (its confirm says what
+the flag costs and that saving the bot again ends its current tokens), and sees the
+`loom bot create` command, which offers `--read-only`, `--grants-only` and `--acting-for`
+once every replica enforces them. The switch saves the bot again with what the listing
+holds, so a bot that signs in with its own key, which the listing never holds, or that
+carries a flag or setting this build does not know, is changed with
+`loom bot create --replace` instead. While a replica of the release before answers, an
+org admin's listing is refused, and the tab says bots are listed once every replica runs
+this release; any other refusal, such as an org that refuses the subject the token acts
+for, shows the server's reason.
 
 ### The Review queue
 

@@ -32,21 +32,22 @@ transitive.
   loom ontology retire service --with-subtypes --namespace billing --apply
 
 `list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,
-pending, retired, rejected for a retired term that was never accepted, or hidden for a
-seed relation hidden in the namespace), ORIGIN (namespace for the namespace's own term,
-seed for a relation Loom ships, seed copy where the namespace sets its relation fields),
-PARENT (an entity type's parent type), MEMORY_FACTS (for a seed relation, whether memory
-facts use its aliases and inverse here), DELIVERED (whether agents are told the term when
-its name or code comes up: accepted, with usage notes or code refs), REFS, the code refs
-you can read with the others counted as hidden, STATE: possibly stale when code a ref
-points at was renamed, changed or removed since the term was accepted or last confirmed,
-waiting while a new ref waits for its first check, else current (not resolved is added,
-for an admin, while a ref's code could not be found), and WARN, the number of the term's
-warnings, which `show` prints. Without --status it lists every status; --stale lists the
-possibly stale terms only; --tree lists each entity type under its parent type, its NAME
-indented. --counts adds ENTITIES after STATE: about how many entities each accepted entity
-type holds, each entity counted under the type most of its memories give it; when the
-server could not count them, ENTITIES shows - and standard error says so.
+pending, retired, rejected for a retired term that was never accepted, hidden for a term
+hidden in the namespace, or hidden at org for a seed relation the org hides), ORIGIN
+(namespace for the namespace's own term, seed for a relation Loom ships, seed copy where
+the namespace sets its relation fields), PARENT (an entity type's parent type),
+MEMORY_FACTS (for a seed relation, whether memory facts use its aliases and inverse
+here), DELIVERED (whether agents are told the term when its name or code comes up:
+accepted, with usage notes or code refs), REFS, the code refs you can read with the
+others counted as hidden, STATE: possibly stale when code a ref points at was renamed,
+changed or removed since the term was accepted or last confirmed, waiting while a new ref
+waits for its first check, else current (not resolved is added, for an admin, while a
+ref's code could not be found), and WARN, the number of the term's warnings, which `show`
+prints. Without --status it lists every status; --stale lists the possibly stale terms
+only; --tree lists each entity type under its parent type, its NAME indented. --counts
+adds ENTITIES after STATE: about how many entities each accepted entity type holds, each
+entity counted under the type most of its memories give it; when the server could not
+count them, ENTITIES shows - and standard error says so.
 
 An entity type may name a parent type, an entity type of the namespace it is a kind of
 (`set --parent`; `--no-parent` makes it top-level): a relation whose endpoint types name
@@ -136,7 +137,7 @@ subtypes top-level and retires it, in one apply. Each keeps every term's recorde
 and prints the plan's rows without --apply.
 
 `set`, `retire`, `restore`, `hide`, `unhide` and `follow` print what they would change
-and send nothing without --apply; `set` also prints the line agents would read for the
+and save nothing without --apply; `set` also prints the line agents would read for the
 term as edited, whether saving a seed relation copies it, and fails as --apply would on a
 code ref the server refuses. `set` re-sends the stored description, cardinality and
 status (a seed relation's status only with --status), so editing a pending term's notes
@@ -148,6 +149,11 @@ each saves only over the term as it read it: a term someone changed or added sin
 refused, naming who and when, and a save that would leave the term as it stands changes
 nothing.
 
+With --scope org, a run without --apply asks the org op's dry run or plan, which refuses as
+--apply would, and prints where the change reaches in the org's namespaces, a sentence a
+line (`Copied in payments.`); a plan prints each row's sentences indented under the row
+and the whole plan's after the totals.
+
 `closure` follows one relation the namespace marks transitive from an entity, in one
 direction, through the facts recorded in memories, and prints each entity reached with
 the chain of facts behind it. An alias of the relation walks as its name does, and its
@@ -156,15 +162,20 @@ closure serves its fact, the verb's name for an alias, and a fact stored under t
 inverse is written as the closure reads it, its arrow naming the inverse:
 `cart -depends_on (read from needed_by)-> pricing` for `pricing needed_by cart`.
 
-`--json` prints the operation's answer: the term as listed for `show`, the document in
-`document` for `export`, the starters for `starters`, the plan for `apply`, `accept` and
-`retire` with a subtypes flag without --apply and the apply's answer with it, the `files`
-list for `applied` (with --source its one file, or null), for a run without --apply
-`{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer for the
-term, null from a server that cannot try one), `preview_without` (the fields a server a
-release behind could not try, which the preview leaves out; absent when none) and `new`
-for `set`, and for `stale` `{"namespace": ..., "terms": [...]}`, each term as listed with
-its `confirm_command`, or null and the `confirm_refusal` that says why the server would
+`--json` prints the operation's answer. `show` prints the term as listed, `export` the
+document in `document`, `starters` the starters, and `applied` the `files` list (with
+--source its one file, or null). `apply`, `accept` and `retire` with a subtypes flag print
+the plan without --apply and the apply's answer with it. `hide`, `unhide`, `follow` and
+the memory-facts flags of `set` print the `set_inherited_ontology` answer, without --apply
+its dry run's, which holds `reach` with --scope org.
+
+Without --apply, the other runs of `set`, `retire` and `restore` print
+`{"register_ontology": <the body --apply sends>}`, with `new` for `set`, and with
+`preview`: for `set` in a namespace the try answer for the term (null from a server that
+cannot try one, and beside it `preview_without`, the fields a server a release behind
+could not try, absent when none), and with --scope org the org register's dry run.
+`stale` prints `{"namespace": ..., "terms": [...]}`, each term as listed with its
+`confirm_command`, or null and the `confirm_refusal` that says why the server would
 refuse it.
 
 Exit 0 when the command did what it printed, a run without --apply, a save that changes
@@ -172,7 +183,10 @@ nothing and a prompt that delivers nothing included; 1 when the server refused o
 apply the call, a plan holds a refused term (without --skip-refused) or an unresolved
 conflict, the term changed after it was read, no term has the name, or the listing
 could not read every code ref a code ref change sends back, a run without --apply
-included; 2 for a usage error.
+included; 2 for a usage error. A run with nothing to do (`unhide` of a term not hidden,
+`follow` without a copy, `retire` or `restore` of the scope's own term already in that
+state, `accept` with nothing pending) says so on standard error and exits 0, so with
+--json standard output is empty.
 """
 
 from __future__ import annotations
@@ -227,6 +241,9 @@ ORG_OPS: dict[str, str] = {
     PLAN_OP: "org.plan_ontology",
     APPLY_OP: "org.apply_ontology",
 }
+# `--dry-run`: it may ask the server's dry run, try or plan, so it sends a request but
+# saves nothing.
+_DRY_RUN = "print what --apply would change, save nothing"
 # The actions `--scope org` takes: the org's terms hold no code refs to confirm, and the
 # org has no prompts or facts of its own to try or count.
 ORG_ACTIONS = frozenset(
@@ -425,7 +442,7 @@ def add_parser(sub: Any) -> None:
         dest="status",
         action="store_const",
         const="hidden",
-        help="only the seed relations hidden in the namespace",
+        help="only the terms hidden in the namespace",
     )
     listing.add_argument("--stale", action="store_true", help="only the possibly stale terms")
     listing.add_argument(
@@ -449,7 +466,7 @@ def add_parser(sub: Any) -> None:
     setting = _action(actions, "set", "add a term or change its fields; a dry run without --apply")
     _name_arguments(setting, "the term; a name no term has adds one")
     _set_arguments(setting)
-    add_apply_flags(setting, sends="register the term")
+    add_apply_flags(setting, sends="register the term", dry_run=_DRY_RUN)
     _action(actions, "stale", "each possibly stale term, what changed and how to confirm it")
     confirm = _action(actions, "confirm", "record that a possibly stale term still holds")
     _name_arguments(confirm, "the term")
@@ -478,7 +495,7 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="an entity type: make its subtypes top-level, then retire it, in one apply",
     )
-    add_apply_flags(retiring, sends="retire the term")
+    add_apply_flags(retiring, sends="retire the term", dry_run=_DRY_RUN)
     for verb, help, sends in (
         ("restore", "bring a retired or rejected term back", "restore the term"),
         ("hide", "turn a seed relation off in the namespace", "hide the term"),
@@ -487,7 +504,7 @@ def add_parser(sub: Any) -> None:
     ):
         action = _action(actions, verb, f"{help}; a dry run without --apply")
         _name_arguments(action, "the term")
-        add_apply_flags(action, sends=sends)
+        add_apply_flags(action, sends=sends, dry_run=_DRY_RUN)
     verbs = _action(actions, "verbs", "verbs facts store that the vocabulary does not hold")
     verbs.add_argument(
         "--limit",
@@ -560,7 +577,7 @@ def _accept_arguments(p: argparse.ArgumentParser) -> None:
         help="every pending term an apply recorded as LABEL, such as starter:engineering@1, in "
         "place of NAME",
     )
-    add_apply_flags(p, sends="accept the terms")
+    add_apply_flags(p, sends="accept the terms", dry_run=_DRY_RUN)
 
 
 def _apply_arguments(p: argparse.ArgumentParser) -> None:
@@ -634,7 +651,7 @@ def _apply_arguments(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--pending", action="store_true", help="add new terms as pending")
     p.add_argument("--all", action="store_true", help="print every row, unchanged ones too")
-    add_apply_flags(p, sends="apply the file as planned")
+    add_apply_flags(p, sends="apply the file as planned", dry_run=_DRY_RUN)
 
 
 def _starter_ref(text: str) -> str:
@@ -803,9 +820,13 @@ def _closure_arguments(p: argparse.ArgumentParser) -> None:
 
 
 def status_word(entry: Mapping[str, Any]) -> str:
-    """The status a person reads: a tombstoned term is hidden (a seed relation), retired,
-    or rejected when it was never accepted."""
+    """The status a person reads: a tombstoned term is hidden at org (a seed relation the
+    org hides, which only an org admin shows again, whether or not the namespace hides it
+    too), hidden (a term the namespace hides), retired, or rejected when it was never
+    accepted."""
     status = str(entry.get("status") or "")
+    if entry.get("off_at_org") == "hidden":
+        return "hidden at org"
     if entry.get("hidden"):
         return "hidden"
     if status != "tombstoned":
@@ -814,8 +835,8 @@ def status_word(entry: Mapping[str, Any]) -> str:
 
 
 def reach_lines(answer: Mapping[str, Any]) -> list[str]:
-    """The lines an org write's `reach` says about the namespaces it changes; none for a
-    namespace write, which has no reach."""
+    """The sentences of an org dry run's, plan's or apply's `reach`; none for a namespace
+    answer, which has no reach."""
     return [_line(line) for line in (answer.get("reach") or {}).get("lines") or ()]
 
 
@@ -1038,11 +1059,12 @@ _SHADOWED = (
 )
 
 
-def render_show(entry: Mapping[str, Any], confirm: str = "") -> str:
+def render_show(entry: Mapping[str, Any], confirm: str = "", *, org: str, namespace: str) -> str:
     """Every field of a term that holds a value, one per line under its heading line; each
-    code ref with its state and what changed, the last confirmation, whether it is a
-    decision relation and why links do not read it as stored (`shadowed`), and `confirm`,
-    the confirm line of a possibly stale term."""
+    code ref with its state and what changed, the last confirmation, that the namespace's
+    copy of a seed relation the org hides keeps applying there, whether it is a decision
+    relation and why links do not read it as stored (`shadowed`), and `confirm`, the
+    confirm line of a possibly stale term."""
     lines = [f"{_kind_word(entry.get('kind'))} {_line(entry.get('name'))} ({status_word(entry)})"]
 
     def field(label: str, value: object) -> None:
@@ -1084,6 +1106,12 @@ def render_show(entry: Mapping[str, Any], confirm: str = "") -> str:
         if entry.get("origin") == "seed":
             copied = "copied here" if entry.get("copy_of") else "following its fields"
             field("origin", f"Loom's seed vocabulary, {copied}")
+        if entry.get("org_hidden") and not entry.get("hidden"):
+            # as the dashboard row says it: the org's hide stops at this copy
+            lines.append(
+                f"  Org {_line(org)} hides {_line(entry.get('name'))}; "
+                f"{_line(namespace)}'s copy keeps applying here."
+            )
         field("changed", f"{entry.get('updated_at')} by {entry.get('created_by') or '-'}")
     if entry.get("reserved"):
         field("decision relation", _RESERVED)
@@ -1269,12 +1297,17 @@ async def _list(args: argparse.Namespace, agent: Any) -> int:
             raise _Stop(2, "--reach counts where an org term reaches: add --scope org")
         body["with_reach"] = True
     answer = await agent.call(LIST_OP, body)
+    entries = answer.get("entries") or []
     if hidden:
-        answer = {**answer, "entries": [e for e in answer.get("entries") or () if e.get("hidden")]}
+        entries = [e for e in entries if e.get("hidden")]
+    elif args.status == "retired":
+        # the wire's tombstoned also holds the terms hidden here and seed relations the org hides
+        entries = [e for e in entries if status_word(e) in ("retired", "rejected")]
+    if args.json and args.stale:
+        # the table filters --stale in `render_list`, which also says when none is left
+        entries = [e for e in entries if e.get("possibly_stale")]
+    answer = {**answer, "entries": entries}
     if args.json:
-        if args.stale:
-            entries = answer.get("entries") or []
-            answer = {**answer, "entries": [e for e in entries if e.get("possibly_stale")]}
         print(_dump(answer))
     else:
         print(
@@ -1300,7 +1333,8 @@ async def _show(args: argparse.Namespace, agent: Any) -> int:
     else:
         role = await _role(agent) if term.get("possibly_stale") else None
         session = cli_output.session_words(args)
-        print(render_show(term, confirm_line(term, agent.namespace, session, role)))
+        confirm = confirm_line(term, agent.namespace, session, role)
+        print(render_show(term, confirm, org=agent.org, namespace=agent.namespace))
     cli_output.print_notes(answer)
     return 0
 
@@ -1442,10 +1476,12 @@ def _set_body(
     if stored.get("cardinality"):
         body["cardinality"] = stored["cardinality"]
     # A seed relation's status is its hide and memory-facts use, which a register keeps:
-    # sent only when --status asks for it, or when it is hidden, which a server a release
-    # behind would otherwise store as accepted.
-    applies = _inherited_here(stored, args) and stored.get("status") != "tombstoned"
-    kept = None if applies else stored.get("status")
+    # sent only when --status asks for it, or when it is served `tombstoned`, which a server
+    # a release behind would otherwise store as accepted. One served so for the org's hide
+    # alone sends none: the register reads that status as a hide in the namespace.
+    org_hide_only = stored.get("off_at_org") == "hidden" and not stored.get("hidden")
+    sent_back = stored.get("status") == "tombstoned" and not org_hide_only
+    kept = stored.get("status") if sent_back or not _inherited_here(stored, args) else None
     status = _WIRE_STATUS[args.status] if args.status else kept
     if status:
         body["status"] = status
@@ -1546,11 +1582,12 @@ async def _registered(
     a relation's fields on another kind: said as what it is. A refused code ref is named
     as sent: its position counts the stored refs too, and a long ref is not quoted. A term
     changed after the command read it stops with who changed it and the command that shows
-    it as it is now, and a term past the namespace's live terms with the limit. A word
-    another relation holds is noted with the command that frees it: the hide of a seed
-    relation, never of a decision relation, or, for a stored spelling, the retire of the
-    namespace's own relation. A refused inverse, which neither `set` nor `restore` sends,
-    is noted with the call that sends one."""
+    it as it is now, a term past the namespace's live terms with the limit, and a save
+    that drops the copy of a seed relation the org hides with the commands that leave it
+    off or show it (`_copy_dropped`). A word another relation holds is noted with the
+    command that frees it: the hide of a seed relation, never of a decision relation, or,
+    for a stored spelling, the retire of the namespace's own relation. A refused inverse,
+    which neither `set` nor `restore` sends, is noted with the call that sends one."""
     try:
         answer: dict[str, Any] = await agent.call(REGISTER_OP, dict(body))
     except PreconditionFailed as e:
@@ -1563,6 +1600,8 @@ async def _registered(
         if full := _entries_max(detail, agent.namespace):
             raise _Stop(1, full) from e
         reason, index = str(detail.get("reason") or ""), detail.get("index")
+        if reason == "not_inherited":
+            raise _Stop(1, _copy_dropped(args, agent, body)) from e
         refs = body.get("code_refs") or []
         if reason == "relation_fields_on_kind":
             if body.get("kind") == "entity_type" and "aliases" in body:
@@ -1631,12 +1670,13 @@ def _unchanged(name: str) -> str:
 
 
 async def _tried(
-    agent: Any, body: Mapping[str, Any]
+    args: argparse.Namespace, agent: Any, body: Mapping[str, Any]
 ) -> tuple[dict[str, Any] | None, tuple[str, ...]]:
     """The try answer for the term as `body` would leave it, with its refs checked as a
-    register checks them (a refusal raises, as --apply would); None from a server without
-    the op (`cli_output.op_not_served`). Beside it, the fields of `_TRY_NEWER` the answer
-    leaves out, when the server, a release behind, refused one of them."""
+    register checks them (a refusal raises, as --apply would, and one that drops the copy
+    of a seed relation the org hides stops as `_registered` does); None from a server
+    without the op (`cli_output.op_not_served`). Beside it, the fields of `_TRY_NEWER` the
+    answer leaves out, when the server, a release behind, refused one of them."""
     entry = {key: body[key] for key in _TRY_FIELDS if key in body}
     try:
         answer: dict[str, Any] = await agent.call(TRY_OP, {"entry": entry})
@@ -1645,6 +1685,8 @@ async def _tried(
             raise
         return None, ()
     except ValidationError as e:
+        if (e.detail or {}).get("reason") == "not_inherited":
+            raise _Stop(1, _copy_dropped(args, agent, body)) from e
         newer = tuple(key for key in _TRY_NEWER if key in entry)
         if not any(_unknown_entry_field(e, key) for key in newer):
             raise
@@ -1761,7 +1803,7 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
             line += f" Code: {', '.join(shown)}"
         elif refs := entry.get("code_refs"):
             line += f" Code: {', '.join(map(_line, refs))}"
-        print("\n".join([line, *reach_lines(answer)]))
+        print(line)
         if entry.get("possibly_stale"):
             print(_still_stale(args, agent, entry, await _role(agent)))
     cli_output.print_notes(listing, answer)
@@ -1779,14 +1821,15 @@ async def _set_dry_run(
     """`set` without --apply: what the register would change and the line agents would
     read, or with --json the body and the try answer, naming the fields it leaves out;
     then the notes of `listing` and of the try answer, each once. At the org scope the try
-    is the org register's dry run, which says which namespaces the change reaches."""
+    is the org register's dry run, which refuses as --apply would and says which
+    namespaces the change reaches."""
     org = isinstance(agent, _OrgScope)
     tried: dict[str, Any] | None
     untried: tuple[str, ...] = ()
     if org:
-        tried = await agent.call(REGISTER_OP, {**body, "dry_run": True})
+        tried = await _registered(agent, args, {**body, "dry_run": True})
     else:
-        tried, untried = await _tried(agent, body)
+        tried, untried = await _tried(args, agent, body)
     if args.json:
         out: dict[str, object] = {"register_ontology": body, "preview": tried, "new": term is None}
         if untried:
@@ -1841,8 +1884,14 @@ async def _set_inherited(
     args: argparse.Namespace, agent: Any, kind: str, term: Mapping[str, Any], action: str
 ) -> int:
     """One `namespace.set_inherited_ontology` action: its dry run prints what it changes,
-    and --apply sends it over the term as read (`if_match_sha256`)."""
+    at the org scope with where it reaches, and --apply sends it over the term as read
+    (`if_match_sha256`)."""
     name, namespace = str(term["name"]), agent.namespace
+    if term.get("off_at_org") == "hidden" or (action == "follow" and term.get("org_hidden")):
+        # Stopped before the call: the server refuses both (`not_inherited`), but a replica
+        # a release behind writes an action over the org row's digest that this read
+        # carries, and drops a copy the org's hide then leaves applying nowhere.
+        raise _Stop(1, _hidden_at_org(agent, name))
     source = "org" if term.get("origin") == "org" else "seed"
     # a seed relation's memory-facts use is the org's choice where the org layer holds a
     # row of it
@@ -1882,11 +1931,43 @@ async def _set_inherited(
         lines = [_line(answer.get("consequence"))]
         if folds := answer.get("folds"):
             lines.append(f"spellings: {', '.join(map(_line, folds))}")
-        print("\n".join([*lines, APPLY_HINT]))
+        print("\n".join([*lines, *reach_lines(answer), APPLY_HINT]))
     else:
-        print("\n".join([_INHERITED_DONE[action].format(**words), *reach_lines(answer)]))
+        print(_INHERITED_DONE[action].format(**words))
     cli_output.print_notes(answer)
     return 0
+
+
+def _org_unhide(name: str) -> str:
+    """The org admin's command that shows a seed relation the org hides."""
+    return cli_output.printed_command(["loom", "ontology", "unhide", name], (), ["--scope", "org"])
+
+
+def _hidden_at_org(agent: Any, name: str) -> str:
+    """What a namespace's action on a seed relation the org hides stops with: no action
+    of the namespace applies it there, and only an org admin shows it again."""
+    said = f"{_line(name)} is hidden at org {_line(agent.org)}"
+    return f"{said}; an org admin shows it with `{_org_unhide(name)}`"
+
+
+def _copy_dropped(args: argparse.Namespace, agent: Any, body: Mapping[str, Any]) -> str:
+    """What a save stops with that the register, or its try, refuses `not_inherited`, the
+    one refusal of that reason either gives: it leaves the namespace's copy of a seed
+    relation the org hides no relation field of its own while the namespace shows it, and
+    the copy is the only way the relation applies there. The namespace's `hide` leaves it
+    off; only an org admin's `unhide` applies it without the copy."""
+    name, namespace = str(body["name"]), _line(agent.namespace)
+    hide = cli_output.printed_command(
+        ["loom", "ontology", "hide", name, "--kind", str(body["kind"])],
+        cli_output.session_words(args),
+        [*_where(agent), "--apply"],
+    )
+    return (
+        f"{_line(name)} is hidden at org {_line(agent.org)}, and {namespace}'s copy is the "
+        "only way it applies here; keep a relation field that differs from the seed's, or "
+        f"hide it with `{hide}` to leave it off; an org admin shows it with "
+        f"`{_org_unhide(name)}`"
+    )
 
 
 def _inherited_refusal(
@@ -1897,38 +1978,50 @@ def _inherited_refusal(
     term: Mapping[str, Any],
 ) -> _Stop | None:
     """How the command words a refusal of the action `body` sends over `term` as read,
-    None to raise it as the server words it: a refusal that leaves nothing to do exits 0,
-    `hide` or `unhide` of the namespace's own term names its `retire` or `restore`, a
-    memory-facts change of a pending copy names the commands that accept or drop it (after
-    the `unhide` of a hidden one), a term past the namespace's live terms names the limit,
-    and a spelling one of its own terms holds is noted with that term's retire."""
+    None to raise it as the server words it: a refusal that leaves nothing to do exits 0, a
+    `follow` of a hidden copy names the `unhide` it needs first, any action on a seed
+    relation the org hid since the read names the org admin's `unhide`, `hide` or `unhide`
+    of the namespace's own term names its `retire` or `restore`, a memory-facts change of
+    a pending copy names the commands that accept or drop it (after the `unhide` of a
+    hidden one), a term past the namespace's live terms names the limit, and a spelling
+    one of its own terms holds is noted with that term's retire."""
     detail = e.detail or {}
     reason, name, namespace = str(detail.get("reason") or ""), str(body["name"]), agent.namespace
     words = {"name": _line(name), "namespace": _line(namespace)}
+    session, kind = cli_output.session_words(args), ["--kind", str(body["kind"])]
+
+    def command(verb: str, *flags: str) -> str:
+        argv = ["loom", "ontology", verb, name, *kind, *flags]
+        return cli_output.printed_command(argv, session, [*_where(agent), "--apply"])
+
+    # The server refuses the follow of any hidden term as `not_copied`; a hidden copy still
+    # has one to drop once shown.
+    if reason == "not_copied" and term.get("hidden") and term.get("copy_of"):
+        return _Stop(
+            1,
+            f"{words['name']} is a hidden copy in {words['namespace']}; show it with "
+            f"`{command('unhide')}`, then follow with `{command('follow')}`",
+        )
     if (nothing := _INHERITED_NOTHING.get(reason)) is not None:
         return _Stop(0, nothing.format(**words))
     if full := _entries_max(detail, namespace):
         return _Stop(1, full)
-    session = cli_output.session_words(args)
+    if reason == "not_inherited" and term.get("origin") == "seed":
+        # the org hid the relation after this read: only an org admin's show helps
+        return _Stop(1, _hidden_at_org(agent, name))
     if reason == "not_inherited" and (verb := _OWN_TERM_COMMAND.get(str(body["action"]))):
-        argv = ["loom", "ontology", verb, name, "--kind", str(body["kind"])]
-        command = cli_output.printed_command(argv, session, [*_where(agent), "--apply"])
         own = f"{words['name']} is {words['namespace']}'s own term"
-        return _Stop(1, f"{own}; {verb} it with `{command}`")
+        return _Stop(1, f"{own}; {verb} it with `{command(verb)}`")
     if reason == "pending_copy":
-        kind, scope = ["--kind", str(body["kind"])], [*_where(agent), "--apply"]
-        accept = ["loom", "ontology", "set", name, *kind, "--status", "accepted"]
-        follow = ["loom", "ontology", "follow", name, *kind]
         steps = (
-            f"accept it with `{cli_output.printed_command(accept, session, scope)}`, or drop "
-            f"the copy with `{cli_output.printed_command(follow, session, scope)}`, first"
+            f"accept it with `{command('set', '--status', 'accepted')}`, or drop the copy "
+            f"with `{command('follow')}`, first"
         )
         if term.get("hidden"):
-            unhide = ["loom", "ontology", "unhide", name, *kind]
             return _Stop(
                 1,
                 f"{words['name']} is a hidden pending copy in {words['namespace']}; show it "
-                f"with `{cli_output.printed_command(unhide, session, scope)}`, then {steps}",
+                f"with `{command('unhide')}`, then {steps}",
             )
         return _Stop(1, f"{words['name']} is pending in {words['namespace']}; {steps}")
     if note := _retire_note(args, agent, detail):
@@ -2049,12 +2142,9 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     if getattr(args, "with_subtypes", False) or getattr(args, "detach_subtypes", False):
         return await _retire_subtypes(args, agent, kind, term)
     off = term.get("off_at_org")
-    if restore and off == "hidden":
-        unhide = cli_output.printed_command(
-            ["loom", "ontology", "unhide", name], (), ["--scope", "org"]
-        )
-        said = f"{_line(name)} is hidden at org {_line(agent.org)}"
-        raise _Stop(1, f"{said}; an org admin shows it with `{unhide}`")
+    if off == "hidden":
+        # the server refuses the namespace's `hide` and `unhide` of it, so neither helps
+        raise _Stop(1, _hidden_at_org(agent, name))
     if restore and off == "retired":
         # no longer inherited: a restore makes it the namespace's own term, the org's last
         # version with the namespace's own fields (the server keeps every field not sent)
@@ -2086,9 +2176,7 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     if term.get("sha256"):
         body["if_match_sha256"] = term["sha256"]
     if args.dry_run:
-        said = f"status: {status_word(term)} -> {status_word(body)}\n{APPLY_HINT}"
-        print(_dump({"register_ontology": body}) if args.json else said)
-        return 0
+        return await _status_dry_run(args, agent, term, body)
     answer = await _registered(agent, args, body)
     if args.json:
         print(_dump(answer))
@@ -2106,6 +2194,27 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
     else:
         print(f"Restored {_line(name)}.")
     cli_output.print_notes(answer)
+    return 0
+
+
+async def _status_dry_run(
+    args: argparse.Namespace, agent: Any, term: Mapping[str, Any], body: Mapping[str, Any]
+) -> int:
+    """`retire` or `restore` without --apply: the status it moves. At the org scope the org
+    register's dry run refuses as --apply would and says where the change reaches; a
+    namespace's register takes no dry run."""
+    tried: dict[str, Any] | None = None
+    if isinstance(agent, _OrgScope):
+        tried = await _registered(agent, args, {**body, "dry_run": True})
+    if args.json:
+        out: dict[str, object] = {"register_ontology": body}
+        if tried is not None:
+            out["preview"] = tried
+        print(_dump(out))
+    else:
+        said = f"status: {status_word(term)} -> {status_word(body)}"
+        print("\n".join([said, *reach_lines(tried or {}), APPLY_HINT]))
+    cli_output.print_notes(tried)
     return 0
 
 
@@ -2576,8 +2685,9 @@ def render_plan(
     answer: Mapping[str, Any], *, every: bool = False, with_base: bool = False
 ) -> list[str]:
     """`ACTION  KIND/NAME  CONSEQUENCE` for each row an apply changes or refuses (every row
-    with `every`), under a change or a conflict one line per field, under a conflict the
-    flags that resolve it; then the totals."""
+    with `every`), under an org plan's row the lines of its reach, under a change or a
+    conflict one line per field, under a conflict the flags that resolve it; then the
+    totals."""
     rows = [r for r in answer.get("rows") or () if isinstance(r, Mapping)]
     names: dict[str, int] = {}
     for r in rows:
@@ -2597,6 +2707,8 @@ def render_plan(
         if i == 0:
             continue
         r = shown[i - 1]
+        # an org plan's row: where its change reaches, read as part of its consequence
+        lines += [f"    {_line(sentence)}" for sentence in r.get("reach_lines") or ()]
         if r.get("action") in ("change", "conflict"):
             lines += [_field_line(f, r, with_base) for f in r.get("fields") or ()]
         if r.get("action") == "conflict":
@@ -3038,8 +3150,8 @@ async def _in_memory_apply(
     done: str,
 ) -> int:
     """One apply of `terms`, edited from their exported fields, with `only` naming them and
-    each term's recorded source kept: the dry run prints the plan's rows; --apply prints
-    `done`."""
+    each term's recorded source kept: the dry run prints the plan's rows, and at the org
+    scope its reach, as `apply` does; --apply prints `done`."""
     body: dict[str, Any] = {
         "document": json.dumps({**doc, "terms": list(terms)}),
         "format": "json",
@@ -3054,6 +3166,7 @@ async def _in_memory_apply(
         else:
             lines = render_plan(plan)
             lines += _accept_parents(args, agent, plan, terms)
+            lines += reach_lines(plan)
             lines.append("Nothing was changed." if blocked else APPLY_HINT)
             print("\n".join(lines))
         return 1 if blocked else 0

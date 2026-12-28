@@ -60,6 +60,7 @@ from server.core.vectors.index.domain import (
     PURGE_DUE,
     READY,
     READY_AT,
+    REPORT_KINDS,
     RESET,
     SERVING,
     SOURCE,
@@ -67,8 +68,10 @@ from server.core.vectors.index.domain import (
     WAITING,
     HeldBytes,
     IndexState,
+    ReportSlot,
     build_rows,
     fill_wait_ms,
+    graph_slot,
     index_state,
     writable_slot,
 )
@@ -100,7 +103,21 @@ WRITE_UNSET_METHODS = (
     + 'FROM unnest($2::text[]) AS ns ORDER BY ns COLLATE "C" '
     + "ON CONFLICT (org, namespace, slot) DO NOTHING"
 )
+# The threshold watch's rows (`REPORT_KINDS`), their slots its parameters: a row of any
+# other slot is left out, so it writes no index slot.
+WRITE_REPORT_SLOTS = (
+    _INSERT
+    + f"SELECT r.org, r.namespace, r.slot, r.value, r.detail::jsonb, $6, {_NOW} "
+    + "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) "
+    + "AS r(org, namespace, slot, value, detail) "
+    + "WHERE split_part(r.slot, '/', 1) = ANY($7::text[]) "
+    + _REPLACE
+)
 WRITE_PURGE = _INSERT + f"VALUES ($1, $2, '{PURGE}', '', '{{}}', $3, {_NOW}) " + _REPLACE
+# The document index's graph slot (`IndexSpec.graph_slot`), whose row holds the graph
+# table the index build placed the namespace's index in, written once.
+GRAPH_SLOT = graph_slot("documents")
+WRITE_GRAPH_SLOT = _INSERT + f"VALUES ($1, $2, '{GRAPH_SLOT}', $3, '{{}}', $4, {_NOW}) " + _REPLACE
 # The namespaces sorted in the key's byte order, whatever the database's collation.
 WRITE_RESET = (
     _INSERT
@@ -251,10 +268,21 @@ _ROW = f"org, namespace, slot, value, detail, {_WRITTEN_MS}, {_NOW_MS}"
 # The index's slots, through the partial index that holds no postings row: the list is the
 # index's predicate, in its order.
 _INDEX_SLOTS = ", ".join(f"'{slot}'" for slot in (METHOD, RESET, BUILD, PURGE, PURGE_DUE))
-_BUILD_ROWS = (
-    f"SELECT {_ROW} FROM loom.chunk_vector_state "
-    f"WHERE slot IN ({_INDEX_SLOTS})<of> ORDER BY org, namespace"
+# The graph slot rows of the namespaces that hold a `method` or a `build` row, as every
+# namespace whose index the build turns does (a graph of no override is asked for by its
+# reset and `build` row, `domain.asks_graph`), each found by its primary key from a row
+# the partial index holds: the slot is outside the index's predicate, and a read of it
+# alone would read every row.
+_GRAPH_ROWS = (
+    f"SELECT {_ROW} FROM loom.chunk_vector_state WHERE slot = '{GRAPH_SLOT}' "
+    "AND (org, namespace) IN (SELECT org, namespace FROM loom.chunk_vector_state "
+    f"WHERE slot IN ('{METHOD}', '{BUILD}')<of>)"
 )
+_BUILD_ROWS = (
+    f"SELECT {_ROW} FROM loom.chunk_vector_state WHERE slot IN ({_INDEX_SLOTS})<of> "
+    f"UNION ALL {_GRAPH_ROWS} ORDER BY org, namespace"
+)
+GRAPH_SLOTS = _GRAPH_ROWS.replace("<of>", "")
 BUILD_STATES = _BUILD_ROWS.replace("<of>", "")
 ORG_BUILD_STATES = _BUILD_ROWS.replace("<of>", " AND org = $1")
 BUILD_STATE = _BUILD_ROWS.replace("<of>", " AND org = $1 AND namespace = $2")
@@ -294,9 +322,7 @@ GRAPH_BYTES_HELD = (
     f"OR {_DEFAULT_GRAPH})"
 )
 # A namespace's `build` row alone: a `method` or a `reset` row written meanwhile stays.
-DELETE_BUILD = (
-    f"DELETE FROM loom.chunk_vector_state WHERE org = $1 AND namespace = $2 AND slot = '{BUILD}'"
-)
+DELETE_BUILD = "DELETE FROM loom.chunk_vector_state WHERE org = $1 AND namespace = $2 AND slot = $3"
 # Raw rows of the slots `$1`, a list in each detail under the key `$2` cut to its first
 # element: whether it is empty is read, not its length in bytes.
 _SAMPLED = (
@@ -482,6 +508,12 @@ async def read_slots(
     return _raw(await pg.fetch(NAMESPACE_SLOT_ROWS, list(slots), sample, org, namespace))
 
 
+async def graph_slots() -> list[dict[str, Any]]:
+    """The graph slot row of every namespace that holds one and a `method` or a `build`
+    row, as every namespace whose index the build turns does (`GRAPH_SLOTS`)."""
+    return _raw(await pg.fetch(GRAPH_SLOTS))[0]
+
+
 async def slot_ages(slots: Sequence[str]) -> tuple[list[dict[str, Any]], int]:
     """The rows of these slots across the deployment as `read_slots` gives them but with
     no detail, in no order, and Postgres's clock."""
@@ -521,6 +553,32 @@ async def write_unset_methods(
     if not names or pg.unstorable(org):
         return
     await pg.execute(WRITE_UNSET_METHODS, org, names, value, encoded(detail), _actor(actor))
+
+
+async def write_graph_slot(org: str, namespace: str, table: str, *, actor: str) -> None:
+    """The namespace's graph slot row, naming the graph table `table` and no detail."""
+    if pg.unstorable(org) or pg.unstorable(namespace):
+        return
+    await pg.execute(WRITE_GRAPH_SLOT, org, namespace, table, _actor(actor))
+
+
+async def write_report_slots(rows: Sequence[ReportSlot], *, actor: str) -> None:
+    """The threshold watch's rows, but for a name Postgres cannot store."""
+    kept = [r for r in rows if not pg.unstorable_key([r.org, r.namespace, r.slot])]
+    if not kept:
+        return
+    orgs, namespaces, _, slots, values, details = (list(c) for c in zip(*kept, strict=True))
+    encoded_details = [json.dumps(encoded(d)) for d in details]
+    await pg.execute(
+        WRITE_REPORT_SLOTS,
+        orgs,
+        namespaces,
+        slots,
+        values,
+        encoded_details,
+        _actor(actor),
+        list(REPORT_KINDS),
+    )
 
 
 async def write_purge(org: str, namespace: str, *, actor: str) -> None:
@@ -647,12 +705,12 @@ async def write_terms_reset(org: str, namespace: str, *, actor: str) -> None:
     )
 
 
-async def delete_build_row(org: str, namespace: str) -> None:
-    """The namespace's `build` row, which a build wrote after an erasure deleted the
-    namespace's state."""
+async def delete_build_row(org: str, namespace: str, slot: str = BUILD) -> None:
+    """The namespace's `build` row in `slot`, which a build wrote after an erasure
+    deleted the namespace's state."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return
-    await pg.execute(DELETE_BUILD, org, namespace)
+    await pg.execute(DELETE_BUILD, org, namespace, slot)
 
 
 # --- The boot copy of the ClickHouse table ---

@@ -173,7 +173,7 @@ class FakePg:
                 closes.append(held_ms)
             self._write((org, ns, vi.PURGE_DUE), "", {"due_at": stamp(min(closes))}, actor, now)
         elif sql == s.DELETE_BUILD:
-            self.rows.pop((args[0], args[1], vi.BUILD), None)
+            self.rows.pop((args[0], args[1], args[2]), None)
         else:
             raise AssertionError(f"unexpected Postgres statement: {sql}")
         return "INSERT 0 1"
@@ -234,9 +234,19 @@ class FakePg:
                 if o == args[0]
                 for row in [self.rows[(o, ns, slot)]]
             ]
+        # The graph slot rows of the namespaces that hold a `method` or a `build` row.
+        graphs = [
+            k
+            for k in keys
+            if k[2] == s.GRAPH_SLOT
+            and ((*k[:2], vi.METHOD) in self.rows or (*k[:2], vi.BUILD) in self.rows)
+        ]
         if sql in (s.BUILD_STATES, s.ORG_BUILD_STATES, s.BUILD_STATE):
             scope = args
-            return self._raw([k for k in keys if k[2] in build and k[: len(scope)] == scope])
+            held = [k for k in keys if k[2] in build] + graphs
+            return self._raw([k for k in held if k[: len(scope)] == scope])
+        if sql == s.GRAPH_SLOTS:
+            return self._raw(graphs)
         if sql == s.GRAPH_BYTES_HELD:
             # A ready graph, one catching up, and a graph a build or a move to another
             # method keeps serving, at the figure that graph's build recorded.

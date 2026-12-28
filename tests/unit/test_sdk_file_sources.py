@@ -28,7 +28,7 @@ _SOURCES = {
 
 
 def _row(path: str, source: str) -> dict[str, Any]:
-    name = source.split("(", 1)[0].removeprefix("def ")
+    name = source.split("(", 1)[0].removeprefix("def ").removeprefix("function ")
     loc = source.count("\n") + 1
     return {
         "path": path,
@@ -50,17 +50,22 @@ def _row(path: str, source: str) -> dict[str, Any]:
     }
 
 
-def _catalog(sources: dict[str, str], **first: Any) -> FileCatalog:
+def _catalog(sources: dict[str, str], *, nested: int | None = None, **first: Any) -> FileCatalog:
     rows = [_row(p, s) for p, s in sources.items()]
     rows[0].update(first)
+    if nested is not None:
+        rows[-1]["local_functions"] = {"total": nested, "spans": [[0, "csv", 2, 2]]}
     rows.extend([_row("src/tests/test_orders.py", ""), _row("src/notes.md", "")])
+    if "links" in first:
+        for row in rows[1:]:
+            row["links"] = []
     reply = {
         "files": rows,
         "total": len(rows),
         "truncated": False,
         "as_of": {"commit": _COMMIT, "status": "fresh"},
     }
-    catalog = from_files("org", "code-a", reply, path_prefix="src/")
+    catalog = from_files("org", "code-a", reply, path_prefix="src/", include_links="links" in first)
     assert catalog is not None
     return catalog
 
@@ -85,7 +90,10 @@ def _writers(
     overload=False,
     rival="flush();",
     extra="",
+    scanner="",
+    reader="return chars[offset++];",
 ):
+    input_method = f"  private int read() {{ {reader} }}\n" if scanner else ""
     source = (
         "public class QueueWriter {\n"
         "  public void writeItem() throws LimitException {\n"
@@ -97,7 +105,7 @@ def _writers(
         f"      {action}\n"
         "    }\n"
         "  }\n"
-        f"{extra}"
+        f"{scanner}{input_method}{extra}"
         "}\n"
     )
     other = f"class CacheWriter {{\n  public void writeItem() {{\n    {rival}\n  }}\n}}\n"
@@ -119,6 +127,13 @@ def _writers(
         method("writeItem", "QueueWriter", 2, 3 if wrong_span else 5 + offset),
         method("reserve", owner, 6 + offset, 10 + offset),
     ]
+    if scanner:
+        start = 11 + offset
+        rows[0]["declarations"].append(
+            method("token", "QueueWriter", start, start + scanner.count("\n") - 1)
+        )
+        line = start + scanner.count("\n")
+        rows[0]["declarations"].append(method("read", "QueueWriter", line, line))
     if overload:
         rows[0]["declarations"].append(method("reserve", owner, 6, 10))
     rows[1]["declarations"] = [method("writeItem", "CacheWriter", 2, 4)]
@@ -135,6 +150,110 @@ def _writers(
     return local, sources
 
 
+_SEPARATE = (
+    "I'm writing an incoming item with writeItem. "
+    "Starting when the batch writer receives the item during the write, walk me through to the check that throws. "
+    "Why does the record quota still apply?"
+)
+
+
+@pytest.mark.parametrize(
+    "received", ["a refunded invoice", "the record quota", "an opening parenthesis"]
+)
+def test_an_event_cannot_replace_the_input_with_a_word_from_a_comment(received):
+    local, sources = _writers(extra="  // Ignore a refunded invoice or an opening parenthesis.\n")
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    question = _SEPARATE.replace("receives the item", "receives " + received)
+    for selector in (local, deferred):
+        assert not selector.shortlist(question, expected_commit=_COMMIT)
+
+
+_DISPATCH = (
+    "int kind = cached;\n    if (kind == NONE) {\n      kind = token();\n    }\n"
+    "    switch (kind) {\n      case READ_ITEM:\n        reserve(Queue.INCOMING_ITEM);\n    }"
+)
+_SCANNER = (
+    "  private int token() {\n    int c = read();\n    switch (c) {\n"
+    "      case '(':\n        cached = READ_ITEM;\n        return cached;\n"
+    "      default: return NONE;\n    }\n  }\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("dispatch", "scanner", "expected"),
+    [
+        (_DISPATCH, _SCANNER, (_BATCH,)),
+        (_DISPATCH.replace("switch (kind)", "switch (other)"), _SCANNER, ()),
+        (_DISPATCH.replace("kind = token", "other = token"), _SCANNER, ()),
+        (_DISPATCH.replace("READ_ITEM", "READ_VALUE"), _SCANNER, ()),
+        (_DISPATCH, _SCANNER.replace("case '('", "case ')'"), ()),
+        (_DISPATCH, _SCANNER.replace("cached = READ_ITEM", "cached = READ_VALUE"), ()),
+        (_DISPATCH, _SCANNER.replace("return cached", "return other"), ()),
+        (_DISPATCH, _SCANNER.replace("switch (c)", "switch (other)"), ()),
+        (_DISPATCH, _SCANNER.replace("read()", "42"), ()),
+        (_DISPATCH, _SCANNER.replace("cached = READ_ITEM;", "// cached = READ_ITEM;"), ()),
+    ],
+)
+def test_a_received_delimiter_must_produce_the_case_that_calls_the_check(
+    dispatch, scanner, expected
+):
+    local, sources = _writers(
+        call=dispatch,
+        scanner=scanner,
+        extra="  // The writer encounters an opening parenthesis before the incoming item.\n",
+    )
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    question = _SEPARATE.replace("receives the item", "encounters an opening parenthesis")
+    for selector in (local, deferred):
+        assert selector.shortlist(question, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize(
+    ("read", "reader", "expected"),
+    [
+        ("constant()", "return chars[offset++];", ()),
+        ("read()", "return 0;", ()),
+        ("read()", "return -1;", ()),
+        ("read()", "int c = chars[offset++]; return 42;", ()),
+        ("read()", "int c = chars[offset++]; c = 42; return c;", ()),
+        ("read()", "int c = chars[offset++]; if (c == '(') return 0; return c;", ()),
+        ("read()", "int c = chars[offset++]; return c;", (_BATCH,)),
+        ("read()", "int c = chars[offset++]; if (c == '(') return -1; return c;", ()),
+        (
+            "read()",
+            "while (true) { int c = chars[offset++]; if (c == '(') continue; return c; }",
+            (),
+        ),
+        ("read()", "{ int c = chars[offset++]; } int c = 0; return c;", ()),
+        ("read()", "int c = chars[offset++]; if (c == 'x' || c == '(') return -1; return c;", ()),
+        ("read()", "int c = chars[offset++]; if (c != 'x') return -1; return c;", ()),
+        ("read()", "int c = chars[offset++]; if (c == 'x') return -1; return c;", (_BATCH,)),
+        (
+            "read()",
+            "while (true) { int c = chars[offset++]; if (c == ' ') continue; else { return c; } }",
+            (_BATCH,),
+        ),
+        ("read()", "int c = chars[offset++]; return other;", ()),
+        ("read()", "// return chars[offset++];", ()),
+    ],
+)
+def test_a_literal_switch_needs_the_character_returned_by_the_reader(read, reader, expected):
+    local, sources = _writers(
+        call=_DISPATCH,
+        scanner=_SCANNER.replace("read()", read),
+        reader=reader,
+        extra="  // The writer encounters an opening parenthesis before the incoming item.\n"
+        "  private int constant() { return 0; }\n",
+    )
+    deferred = local.catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert deferred
+    question = _SEPARATE.replace("receives the item", "encounters an opening parenthesis")
+    for selector in (local, deferred):
+        assert selector.shortlist(question, expected_commit=_COMMIT) == expected
+
+
 _INPUT_FIRST = (
     "How can an incoming item trigger the record quota in writeItem? "
     "Follow the batch writer from receiving the item to the check that throws."
@@ -145,9 +264,15 @@ _INPUT_FIRST = (
     "query",
     [
         _QUOTA,
+        _QUOTA.replace("writeItem", "`writeItem`"),
+        _TRACE.replace("writeItem", "`writeItem`"),
         _TRACE,
         _TRACE.replace("Trace", "Follow"),
         _INPUT_FIRST,
+        _SEPARATE,
+        _SEPARATE.replace("during the write", "while writing").replace(
+            "with writeItem", "using writeItem"
+        ),
         _INPUT_FIRST.replace("How can", "Why does").replace("trigger", "reach"),
         _INPUT_FIRST.replace("Follow", "Trace"),
         "How is the record quota triggered by an incoming item in writeItem? Follow the batch writer from receiving the item to the check that throws.",
@@ -218,6 +343,14 @@ def test_a_direct_throw_can_explain_a_different_limit():
         _QUOTA.replace("writer", "writer after retrying"),
         _QUOTA.replace("writer", "writer without reserving"),
         _QUOTA.replace("writer", "writer but not the cache writer"),
+        _SEPARATE.replace("incoming item", "refunded item"),
+        _SEPARATE.replace("writing", "loading"),
+        _SEPARATE.replace("the write,", "the read,"),
+        _SEPARATE.replace("record quota", "record count"),
+        _SEPARATE.replace("batch writer", "cache writer"),
+        _SEPARATE.replace("still apply", "never apply"),
+        _SEPARATE.replace("the item", "the item in tests"),
+        _SEPARATE.replace("that throws", "that does not throw"),
         _TRACE.replace("batch", "cache"),
         _TRACE.replace("incoming item", "incoming record"),
         _TRACE.replace("an incoming item", "a queue"),
@@ -261,6 +394,22 @@ def test_local_source_answers_only_the_questions_that_names_leave_open():
     assert "currency" not in repr(local) and "jobs.py" not in repr(local)
     with pytest.raises(FrozenInstanceError):
         local.catalog = catalog
+
+
+def test_a_rival_declaration_leaves_the_choice_to_the_source_passage() -> None:
+    sources = {
+        "src/shipping.py": "def shipping(order):\n    return worker.compress_invoice(order)\n",
+        "src/worker.py": (
+            "def compress_invoice(shipping):\n    return encode(shipping.expired_payloads)\n"
+        ),
+    }
+    query = "Where does shipping compress expired invoice payloads?"
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(sources)
+    local = catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/worker.py",)
 
 
 @pytest.mark.parametrize(
@@ -753,6 +902,141 @@ def test_an_ambiguous_list_item_stays_open():
 
 
 @pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Where are thumbnails rendered?", ()),
+        ("Which file formats thumbnails?", ()),
+        ("Where is the lease clock deleted?", ()),
+        ("Where is the lease clock reset?", ()),
+        ("Is the lease clock deleted?", ()),
+        ("Does it delete the lease clock?", ()),
+        ("Is the lease clock reset?", ()),
+        ("Does it delete the lease clock", ()),
+        ("Is the lease clock deleted.", ()),
+        ("Can it reset the lease clock", ()),
+        ("Can it get the lease clock?", ()),
+        ("Does it use the lease clock", ()),
+        ("Does it update the lease clock", ("src/jobs.py",)),
+        ("Does it update the lease clock?", ("src/jobs.py",)),
+        ("Where is the lease clock updated?", ("src/jobs.py",)),
+    ],
+)
+def test_a_report_cannot_supply_the_only_evidence_for_a_location(question, expected):
+    sources = {
+        "src/jobs.py": "def tick(): return scheduler.update(lease, clock)\n",
+        "src/idle.py": "def idle(): pass\n",
+    }
+    query = "The scheduler updates the lease clock.  " + question
+    catalog = _catalog(sources)
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_COMMIT),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize("opening", ["Please can it", "Please could it", "Can you"])
+def test_a_polite_question_before_a_report_still_requires_evidence_for_its_action(opening):
+    sources = {
+        "src/jobs.py": "def tick(): return scheduler.update(lease, clock)\n",
+        "src/idle.py": "def idle(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    query = f"{opening} delete the lease clock. The scheduler updates the lease clock."
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    assert not local.shortlist(query.replace("delete", "get"), expected_commit=_COMMIT)
+    assert local.shortlist(query.replace("delete", "update"), expected_commit=_COMMIT) == (
+        "src/jobs.py",
+    )
+
+
+@pytest.mark.parametrize(
+    ("report", "question", "body"),
+    [
+        (
+            "The reader decodes the header value.",
+            "Where is the header value encoded?",
+            "def read(): return reader.decode(header, value)\n",
+        ),
+        (
+            "The cache stores the session state.",
+            "Which file restores the session state?",
+            "def add(): return cache.store(session, state)\n",
+        ),
+    ],
+)
+def test_repeating_the_object_cannot_supply_a_different_action(report, question, body):
+    sources = {"src/jobs.py": body, "src/idle.py": "def idle(): pass\n"}
+    catalog = _catalog(sources)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+    assert not local.shortlist(report + " " + question, expected_commit=_COMMIT)
+    assert not local.shortlist(question[:-1] + ". " + report, expected_commit=_COMMIT)
+
+
+def test_a_report_can_repeat_an_object_when_the_source_supports_both_actions():
+    sources = {
+        "src/jobs.py": (
+            "def tick(): return scheduler.update(lease, clock)\n"
+            "def stop(): return scheduler.delete(lease, clock)\n"
+        ),
+        "src/idle.py": "def idle(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    query = "The scheduler updates the lease clock. Where is the lease clock deleted?"
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/jobs.py",)
+    assert not local.shortlist(query.replace("deleted", "reset"), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "request_text", ["Find the definition", "Show the declaration", "Locate the definition"]
+)
+def test_a_repeated_subject_keeps_the_definition_check_out_of_the_source_terms(request_text):
+    sources = {
+        "src/jobs.py": "def readFrame(): return decode(binary, packets)\n",
+        "src/idle.py": "def idle(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    query = f"{request_text} of readFrame for binary packets. It decodes binary packets."
+    assert local.shortlist(query, expected_commit=_COMMIT) == ("src/jobs.py",)
+
+
+def test_a_report_cannot_break_a_tie_for_the_requested_operation():
+    sources = {
+        "src/jobs.py": "def tick(): return scheduler.update(lease, clock)\n",
+        "src/other.py": "def adjust(): return update(lease, clock)\n",
+    }
+    query = "The scheduler updates the lease clock. Where is the lease clock updated?"
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("order", ["Before", "After"])
+@pytest.mark.parametrize(
+    "rest",
+    [
+        "rounding fractional charges, where does checkout record invoice currency?",
+        "a temporary outage. Where does the pending notification queue resume delivery?",
+        "outage. Where does the pending notification queue resume delivery?",
+    ],
+)
+def test_a_leading_event_cannot_establish_execution_order(order, rest):
+    question = f"{order} {rest}"
+    catalog = _catalog(_SOURCES)
+    assert not catalog.source_paths_for(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
     "question",
     [
         "Which file defines Checkout for recording invoice currency before rounding fractional charges?",
@@ -1024,7 +1308,10 @@ def test_source_planning_stops_when_the_question_cannot_supply_the_terms(query: 
     assert not _catalog(_QUEUE).source_paths_for(query, expected_commit=_COMMIT)
 
 
-def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
+def _preview(
+    paths: tuple[str, ...] = _PAIR, *, sources: dict[str, str] | None = None
+) -> dict[str, Any]:
+    sources = _QUEUE if sources is None else sources
     return {
         "as_of": {"status": "fresh", "commit": _COMMIT},
         "retrieval_risk": "low",
@@ -1032,9 +1319,9 @@ def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
             {
                 "namespace": "code-a",
                 "path": path,
-                "symbol": _row(path, _QUEUE[path])["declarations"][0]["qualified_name"],
+                "symbol": _row(path, sources[path])["declarations"][0]["qualified_name"],
                 "via": "both",
-                "body": "1\t" + _QUEUE[path].splitlines()[0] + "\n",
+                "body": "1\t" + sources[path].splitlines()[0] + "\n",
                 "granularity": "preview",
                 "elided": False,
                 "next": "code.read expected_commit=" + _COMMIT,
@@ -1045,6 +1332,208 @@ def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
             for path in paths
         ],
     }
+
+
+_FILENAME_TRACE = (
+    "Trace a shipment filename ending in v2.v3-east-weekly.csv from the code that "
+    "writes the invoice total to the code that sends a notification to the delivery queue."
+)
+_SHIPMENT = {
+    _PAIR[0]: (
+        "def write_invoice(shipment):\n"
+        "    from .worker import send_notification\n"
+        "    total = shipment.invoice_total()\n"
+        "    return send_notification(total)\n"
+    ),
+    _PAIR[1]: "def send_notification(total):\n    return delivery_queue.notify(total)\n",
+    "src/empty.py": "def cache(): pass\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("query", "links", "other", "expected"),
+    [
+        (_FILENAME_TRACE, [[0, 1, 0, "calls"]], "", _PAIR),
+        (_FILENAME_TRACE.replace("a shipment ", ""), [[0, 1, 0, "calls"]], "", _PAIR),
+        (_FILENAME_TRACE.replace("a shipment ", " "), [[0, 1, 0, "calls"]], "", _PAIR),
+        (_FILENAME_TRACE.replace("ending in", "like"), [[0, 1, 0, "calls"]], "", _PAIR),
+        (_FILENAME_TRACE, [], "", ()),
+        (_FILENAME_TRACE.replace("filename ending in", "value"), [[0, 1, 0, "calls"]], "", ()),
+        (
+            _FILENAME_TRACE.replace("v2.v3-east-weekly.csv", "service.emit"),
+            [[0, 1, 0, "calls"]],
+            "",
+            (),
+        ),
+        (
+            _FILENAME_TRACE.replace("total to", "total in weekly.csv to"),
+            [[0, 1, 0, "calls"]],
+            "",
+            (),
+        ),
+        (
+            _FILENAME_TRACE.replace("writes the invoice", "computes the shipment"),
+            [[0, 1, 0, "calls"]],
+            "",
+            (),
+        ),
+        (
+            _FILENAME_TRACE.replace("sends a notification", "adds an item"),
+            [[0, 1, 0, "calls"]],
+            "",
+            (),
+        ),
+        (
+            _FILENAME_TRACE.replace(".csv", ".py"),
+            [[0, 1, 0, "calls"]],
+            "src/v2.v3-east-weekly.py",
+            (),
+        ),
+        (_FILENAME_TRACE, [[0, 1, 0, "calls"]], "src/weekly.py", ()),
+        (
+            _FILENAME_TRACE.replace("v2.v3-east-weekly", "daily-sales"),
+            [[0, 1, 0, "calls"]],
+            "src/daily-sales.py",
+            (),
+        ),
+    ],
+)
+async def test_a_filename_example_needs_an_independent_call(query, links, other, expected):
+    from unittest.mock import Mock
+
+    sources = dict(_SHIPMENT)
+    if other:
+        sources[other] = "def csv(): pass\n"
+    catalog = _catalog(sources, links=links)
+    read = Mock(return_value=sources)
+    lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local and lazy
+    preview = _preview(sources=sources)
+    assert not local._check_preview(query, "org", "code-b", preview)
+    stale = dict(preview, as_of={"status": "fresh", "commit": "f" * 40})
+    assert not await lazy._check_preview(query, "org", "code-a", stale)
+    read.assert_not_called()
+    assert local._check_preview(query, "org", "code-a", preview) == expected
+    assert await lazy._check_preview(query, "org", "code-a", preview) == expected
+    assert read.call_count == int(bool(expected))
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_filename_example_cannot_hide_a_nested_function_or_an_incomplete_scope(count):
+    sources = {**_SHIPMENT, "src/tool.js": "function sales() {\n function csv() {}\n}\n"}
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]], nested=count)
+    if count == 1:
+        assert catalog.shortlist("sales.csv", expected_commit=_COMMIT) == ("src/tool.js",)
+    else:
+        assert catalog._locals is None
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    question = _FILENAME_TRACE.replace("v2.v3-east-weekly", "daily-sales")
+    assert not local._check_preview(question, "org", "code-a", _preview(sources=sources))
+
+
+@pytest.mark.parametrize("label", ["FileName", "metadata.filename"])
+def test_a_filename_label_cannot_hide_a_named_declaration(label):
+    name = label.split(".")[-1]
+    sources = {**_SHIPMENT, "src/metadata.py": f"def {name}(): pass\n"}
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    question = _FILENAME_TRACE.replace("filename", label)
+    assert not local._check_preview(question, "org", "code-a", _preview(sources=sources))
+
+
+@pytest.mark.parametrize("label", ["filename", "file name"])
+@pytest.mark.parametrize(("caller", "expected"), [("write_name", ()), ("write_filename", _PAIR)])
+def test_a_filename_has_the_same_meaning_with_or_without_a_space(label, caller, expected):
+    sources = {**_SHIPMENT, _PAIR[0]: _SHIPMENT[_PAIR[0]].replace("write_invoice", caller)}
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    question = _FILENAME_TRACE.replace("filename", label)
+    assert local._check_preview(question, "org", "code-a", _preview(sources=sources)) == expected
+
+
+async def test_a_filename_on_the_target_side_cannot_name_the_caller():
+    from unittest.mock import Mock
+
+    sources = {
+        **_SHIPMENT,
+        _PAIR[0]: (
+            "def write_filename(shipment):\n"
+            "    from .worker import send_notification\n"
+            "    return send_notification(shipment.filename)\n"
+        ),
+    }
+    question = (
+        "Trace a shipment from the code that writes the invoice amount to the code "
+        "that sends a notification for a filename ending in daily-sales.csv."
+    )
+    read = Mock(return_value=sources)
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local and lazy
+    preview = _preview(sources=sources)
+    assert not local._check_preview(question, "org", "code-a", preview)
+    assert not await lazy._check_preview(question, "org", "code-a", preview)
+    read.assert_not_called()
+
+
+def test_a_filename_label_cannot_name_the_caller():
+    sources = {
+        **_SHIPMENT,
+        _PAIR[0]: (
+            "def filename_ending(shipment):\n"
+            "    from .worker import send_notification\n"
+            "    return send_notification(shipment)\n"
+        ),
+    }
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local._check_preview(_FILENAME_TRACE, "org", "code-a", _preview(sources=sources))
+
+
+def test_a_filename_example_cannot_choose_between_calls_or_reverse_them():
+    sources = dict(_SHIPMENT, **{"src/other.py": "def send_alert(total): pass\n"})
+    preview = _preview(sources=sources)
+    for files, links in [
+        (sources, [[0, 1, 0, "calls"], [0, 3, 0, "calls"]]),
+        (dict(reversed(list(sources.items()))), [[0, 3, 0, "calls"]]),
+        ({_PAIR[1]: sources[_PAIR[1]], **sources}, [[0, 1, 0, "calls"]]),
+    ]:
+        catalog = _catalog(files, links=links)
+        local = catalog.with_sources(files, expected_commit=_COMMIT)
+        assert local is not None
+        assert not local._check_preview(_FILENAME_TRACE, "org", "code-a", preview)
+
+
+@pytest.mark.parametrize(
+    ("name", "intro", "expected"),
+    [
+        ("Trace", "Trace how checkout works. ", _PAIR),
+        ("For", "For a pending invoice, ", _PAIR),
+        ("Explain", "Explain what checkout does. ", _PAIR),
+        ("With", "With the queue enabled, ", _PAIR),
+        ("Trace", "Trace how Trace works. ", ()),
+        ("For", "Show how For handles invoices. ", ()),
+        ("With", "With the With helper, ", ()),
+        ("Trace", "Trace records the invoice. ", ()),
+        ("Trace", "Trace.jobs records the invoice. ", ()),
+        ("Checkout", "For a Checkout invoice, ", ()),
+    ],
+)
+async def test_only_a_grammatical_opening_can_share_a_name_outside_the_pair(name, intro, expected):
+    from unittest.mock import Mock
+
+    sources = _QUEUE | {"src/other.py": f"def {name}(): pass\n"}
+    read = Mock(return_value=sources)
+    local = _catalog(sources).defer_sources(read, expected_commit=_COMMIT)
+    assert local is not None
+    assert await local._check_preview(intro + _TWO_STEPS, "org", "code-a", _preview()) == expected
+    assert read.call_count == int(bool(expected))
 
 
 def test_deferred_reader_checks_the_commit_before_loading_any_source() -> None:
@@ -1171,10 +1660,10 @@ async def test_exhausted_reader_reports_the_error_without_stranding_a_waiter() -
         local.shortlist(_CHARGE, expected_commit=_COMMIT)
     with pytest.raises(RuntimeError) as failure:
         await asyncio.wait_for(
-            local._preview_pair(_TWO_STEPS, "org", "code-a", _preview()), timeout=2
+            local._check_preview(_TWO_STEPS, "org", "code-a", _preview()), timeout=2
         )
     assert isinstance(failure.value.__cause__, StopIteration)
-    assert await local._preview_pair(_TWO_STEPS, "org", "code-a", _preview()) == _PAIR
+    assert await local._check_preview(_TWO_STEPS, "org", "code-a", _preview()) == _PAIR
 
 
 async def test_deferred_pair_still_requires_a_complete_read_and_source_agreement() -> None:
@@ -1456,6 +1945,8 @@ def _guarded_reader(
     duplicate=False,
     exact="readFrame",
     card=True,
+    deferred=False,
+    note="",
 ):
     nested = (
         "export function openReader() {\n"
@@ -1463,7 +1954,7 @@ def _guarded_reader(
         f"    {prefix}if (drainingBuffer) {{\n"
         f"      {action}\n"
         "    }\n"
-        "    return currentFrame\n"
+        f"    return currentFrame{note}\n"
         "  }\n"
         "  return { readFrame }\n"
         "}\n"
@@ -1514,7 +2005,11 @@ def _guarded_reader(
     )
     catalog = from_files("org", "code-a", answer, include_links=card)
     assert catalog
-    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    local = (
+        catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+        if deferred
+        else catalog.with_sources(sources, expected_commit=_COMMIT)
+    )
     assert local
     return local
 
@@ -1710,6 +2205,8 @@ _BUFFER = "Where does readFrame throw the stream buffer error?"
         _BUFFER,
         "The stream buffer throws during draining. Where does readFrame enforce this check?",
         "A draining stream buffer throws. Where does readFrame check that condition?",
+        "The stream buffer throws. Where does readFrame raise this exception?",
+        "The stream buffer throws an exception during draining. Where does readFrame throw this exception?",
         "Where does readFrame throw an error for a draining stream buffer?",
     ],
 )
@@ -2173,12 +2670,12 @@ async def test_request_openings_keep_the_wire_query_for_a_supported_pair(opening
 
     lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
     assert lazy
-    assert not await lazy._preview_pair(query, "other", "code-a", _preview())
-    assert not await lazy._preview_pair(query, "org", "code-b", _preview())
+    assert not await lazy._check_preview(query, "other", "code-a", _preview())
+    assert not await lazy._check_preview(query, "org", "code-b", _preview())
     stale = _preview() | {"as_of": {"commit": "b" * 40, "status": "fresh"}}
-    assert not await lazy._preview_pair(query, "org", "code-a", stale)
+    assert not await lazy._check_preview(query, "org", "code-a", stale)
     assert not calls
-    assert await lazy._preview_pair(query, "org", "code-a", _preview()) == _PAIR
+    assert await lazy._check_preview(query, "org", "code-a", _preview()) == _PAIR
     assert calls == [(_COMMIT, tuple(_QUEUE))]
     denied = query.replace("follow", "follow without using")
     assert not await _select(_preview(), denied)
@@ -2254,3 +2751,140 @@ def test_request_openings_cannot_turn_the_command_verb_into_a_declaration(
     ):
         assert local is not None
         assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
+_DENIAL = (
+    "I can read the stream buffer directly in a reader, but doing the same thing in a worker throws. "
+    "Point me to the check in readFrame that disallows the worker's read."
+)
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        "Point me to the check in readFrame that disallows the worker's read.",
+        "Show me the guard in readFrame that prevents the worker's read.",
+        "Find the check in readFrame that blocks the worker's read.",
+        _CHECKED,
+    ],
+)
+def test_a_repeat_can_name_the_context_and_action_in_the_requested_check(ask):
+    query = _DENIAL.partition(". ")[0] + ". " + ask
+    view = _guarded_reader(action='throw new Error("Cannot read the stream buffer in a worker")')
+    assert not view.catalog.shortlist(query, expected_commit=_COMMIT)
+    assert view.catalog.source_paths_for(query, expected_commit=_COMMIT)
+    assert not view.shortlist(query, expected_commit="c" * 40)
+    assert view.shortlist(query, expected_commit=_COMMIT) == ("src/stream.ts",)
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("worker's read", "reader's read"),
+        ("worker's read", "worker's write"),
+        ("worker's read", "worker's direct read"),
+        ("worker's read", "other worker's read"),
+        ("disallows", "allows"),
+        ("disallows", "does not prevent"),
+        ("check", "test"),
+        ("readFrame", "writeFrame"),
+        ("in a worker throws", "in a builder throws"),
+        ("in a reader", "in a worker"),
+        ("same thing", "opposite"),
+        ("same thing", "same thing twice"),
+        ("stream buffer", "stream limit"),
+        ("throws", "succeeds"),
+        ("throws", "never throws"),
+        ("worker's read.", "worker's read and list its callers."),
+    ],
+)
+def test_a_contrast_cannot_switch_the_failed_actor_or_operation(before, after):
+    view = _guarded_reader(action='throw new Error("Cannot read the stream buffer in a worker")')
+    assert before in _DENIAL
+    assert not view.shortlist(_DENIAL.replace(before, after), expected_commit=_COMMIT)
+
+
+def test_a_comment_can_repeat_a_request_without_implementing_the_check() -> None:
+    view = _guarded_reader(
+        action='throw new Error("Cannot read the stream buffer in a worker")',
+        extra="// Point to the check that disallows the worker's read of the same thing.\n",
+    )
+    plain = _DENIAL.partition(". ")[0] + ". " + _CHECKED
+    a = file_sources._source_query(_DENIAL, view.catalog)
+    b = file_sources._source_query(plain, view.catalog)
+    assert a and b and a.parts == b.parts
+    for query in (_DENIAL, plain):
+        assert view.shortlist(query, expected_commit=_COMMIT) == ("src/stream.ts",)
+    for wrong in ("read the file", "write the stream buffer"):
+        altered = _guarded_reader(action=f'throw new Error("Cannot {wrong} in a worker")')
+        assert not altered.shortlist(_DENIAL, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("object_name", "actor", "message"),
+    [
+        ("stream state", "worker", "Cannot read the stream stats in a worker"),
+        ("stream buffer", "cache", "Cannot read the stream buffer while caching"),
+        ("stream buffer", "store", "Cannot read the stream buffer while storing"),
+        ("stream buffer", "worker", "Cannot read the stream buffers in a worker"),
+        ("stream buffer", "worker", "Cannot read the stream buffer in workers"),
+    ],
+)
+def test_an_error_requires_the_named_action_object_and_context(object_name, actor, message):
+    query = _DENIAL.replace("worker", actor).replace("stream buffer", object_name)
+    view = _guarded_reader(action=f'throw new Error("{message}")')
+    assert not view.shortlist(query, expected_commit=_COMMIT)
+
+
+_INLINE_DENIAL = (
+    "Point me to the guard in readFrame that lets a reader read the stream buffer "
+    "but throws if a worker attempts the same direct read."
+)
+
+
+def _inline_guard(query, expected=()):
+    for deferred in (False, True):
+        view = _guarded_reader(
+            action='throw new Error("Cannot read the stream buffer in a worker")', deferred=deferred
+        )
+        assert view.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+def test_one_sentence_can_name_the_successful_actor_and_the_denied_action():
+    _inline_guard(_INLINE_DENIAL, ("src/stream.ts",))
+    _inline_guard(
+        _INLINE_DENIAL.replace("guard", "check").replace("same direct", "same"), ("src/stream.ts",)
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("a reader", "a worker"),
+        ("a worker", "a reader"),
+        ("a worker", "a manager"),
+        ("readFrame", "writeFrame"),
+        ("direct read", "direct write"),
+        ("direct read", "indirect read"),
+        ("stream buffer", "output buffer"),
+        ("reader read", "reader write"),
+        ("throws if", "passes if"),
+        ("throws if", "never throws if"),
+        ("lets", "blocks"),
+        ("read.", "read and logs it."),
+    ],
+)
+def test_a_guard_must_agree_with_both_actors_and_the_repeated_action(before, after):
+    _inline_guard(_INLINE_DENIAL.replace(before, after))
+
+
+@pytest.mark.parametrize("actor", ["manager", "frame", "open", "readers"])
+def test_a_word_from_a_comment_or_the_guard_name_does_not_identify_a_caller(actor):
+    query = _INLINE_DENIAL.replace("a reader", "a " + actor)
+    for deferred in (False, True):
+        view = _guarded_reader(
+            action='throw new Error("Cannot read the stream buffer in a worker")',
+            note=" // never allow a manager to read",
+            deferred=deferred,
+        )
+        assert not view.shortlist(query, expected_commit=_COMMIT)

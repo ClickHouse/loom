@@ -42,11 +42,12 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  * - Gates only lazy pages read live in `lib/namespaceUpdate.ts`, out of the boot chunk:
  *   `hasWriterClaim`, `holdsAdminGrant` (the rule for a screen that read the namespace's own
  *   grant list, `grants.list`), `roleOnRepository` and `administersAccess` (a repository's
- *   Access tab and members dialog), `canSeeReads` (the Audit log's Reads tab), `canEditGuide`,
- *   `canUpdateNamespace`, the restricted gate's misses, `canCallOn` (an op on one repository
- *   row's namespace) and `canChangeOrgAdmins` (who makes and removes an org's org admins: a
- *   platform admin, or an org admin of that org,
- *   `server/identity/app/org_admin_changes.py`).
+ *   Access tab and members dialog), `roleOnRow` (a list_mine row's role, a repository's own
+ *   for a row of kind `code`), `canSeeReads` (the Audit log's Reads tab), `canEditGuide`,
+ *   `administersNamespace` and `canUpdateNamespace` (a namespace's settings), the restricted
+ *   gate's misses, `canCallOn` (an op on one repository row's namespace) and
+ *   `canChangeOrgAdmins` (who makes and removes an org's org admins: a platform admin, or an
+ *   org admin of that org, `server/identity/app/org_admin_changes.py`).
  *
  * An `org_admin` claim administers every standard namespace of its org
  * (`server/auth/authz.py::org_reach`); a restricted namespace keeps its own gate
@@ -168,8 +169,11 @@ function flatClaim(whoami: WhoAmI): NamespaceRole | null {
  *    named namespaces does not name. Under a `*` claim that does not name it (`starOnly`),
  *    the higher of the claim and the grant, since the gate admits either, but on a
  *    collection, which only a grant reaches (`server/auth/sharing.py`).
- *  Not seen here, and left to the server: a token's `ns_write`, and a restricted namespace
- *  under a `*` claim, which no `*` claim reads. */
+ *  Not seen here, and left to the server: a token's `ns_write`; a restricted namespace
+ *  under a `*` claim, which no `*` claim reads; and an org or platform admin's own reach
+ *  above a lower direct grant on a restricted namespace, where the gate goes by the grant:
+ *  the row carries no classification, so the dashboard cannot tell, and `heldRole` reads
+ *  the reach. */
 export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry, mine: readonly MyNamespaceEntry[]): HeldRole | null {
   if (row.status === "pending") return null;
   if (row.token_role) return row.token_role;

@@ -499,10 +499,9 @@ class ProcedureLocateOutput(AudienceEcho):
     # 1024 transitions in all, the first of a stored graph that holds more.
     hops: Annotated[list[list[dict[str, Any]]], CONTENT] = Field(default_factory=list)
     # When not matched: node ids with no incoming edge, where the procedure starts; at
-    # most 256, the first of a stored graph that holds more.
+    # most 256.
     entry_nodes: list[str] = Field(default_factory=list)
-    # Next node ids along the proven path from the active node; at most 256, the first
-    # of a stored graph that holds more.
+    # Next node ids along the proven path from the active node; at most 256.
     dominant_next: list[str] = Field(default_factory=list)
     # Trajectory window: visits per node in this run, whether the active node
     # is being revisited, and the untaken exits from it.

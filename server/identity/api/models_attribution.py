@@ -109,7 +109,7 @@ OptOutReadField = Annotated[
         default=None,
         description=(
             "The attribution opt-out list, oldest first; null unless the caller administers "
-            "the namespace."
+            "the namespace, and under an audience that narrows the request."
         ),
     ),
 ]

@@ -79,8 +79,8 @@ export function SlackPrivateChannels({
   }
   const on = form.privateChannels !== "";
   const first: PrivateAccess = members ? "members" : "namespace";
-  // The list answers no member access when sign-in is off or mirrored sources are: name the
-  // one that is.
+  // The list answers no member access when sign-in is off or mirrored sources are off or not
+  // ready: name the one that holds it back.
   const membersOff = signInOff ? WORDS.membersSignInOff : WORDS.membersOff;
   return (
     <fieldset className="space-y-2">

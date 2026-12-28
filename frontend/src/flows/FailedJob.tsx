@@ -1,21 +1,6 @@
 import { Button } from "@clickhouse/click-ui/Button";
 import { CopyButton } from "../components/CopyButton";
-import { holdsAdminGrant } from "../lib/namespaceUpdate";
 import { useNamespaceRole } from "../lib/namespaceRole";
-import { useStore } from "../lib/state";
-
-/** Whether the caller administers `namespace`, which `knowledge.ingest_retry` needs. */
-export function useAdministers(namespace: string): boolean {
-  const whoami = useStore((s) => s.whoami);
-  const mine = useStore((s) => s.myNamespaces);
-  const held = useNamespaceRole(namespace);
-  return holdsAdminGrant(
-    whoami,
-    mine?.find((g) => g.namespace === namespace),
-    held,
-    namespace,
-  );
-}
 
 /** What a namespace admin, or anyone else, does with a failed job: the line after its error. */
 export function retryLine(ingestionId: string, namespace: string, admin: boolean): string {
@@ -41,7 +26,9 @@ export function FailedJob({
   onRetry?: () => void;
   retrying?: boolean;
 }) {
-  const admin = useAdministers(namespace);
+  // `knowledge.ingest_retry` needs admin on the namespace and administers no access: the
+  // role read decides, the gate's own answer of no role included.
+  const admin = useNamespaceRole(namespace) === "admin";
   return (
     <div className="flex flex-col items-start gap-1 text-xs">
       <div className="flex flex-wrap items-center gap-2">

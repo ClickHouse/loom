@@ -153,7 +153,8 @@ class _Row(dict[str, Any]):
 
 class RecordingCH:
     """Async stub for `server.core.ch.CHClient`: records every statement, returns
-    what `rows(sql, params)` says (default: nothing)."""
+    what `rows(sql, params)` says (default: nothing, but the grant map's read answers its
+    one row: no grants)."""
 
     def __init__(self, rows: Callable[[str, dict[str, Any]], list[dict[str, Any]]] | None = None):
         self.calls: list[tuple[str, str, dict[str, Any], ExternalData | None]] = []
@@ -161,9 +162,10 @@ class RecordingCH:
         self.inserts: list[tuple[str, int]] = []
 
     def _answer(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if self._rows is None:
-            return []
-        return [r if isinstance(r, _Row) else _Row(r) for r in self._rows(sql, params)]
+        rows = [] if self._rows is None else self._rows(sql, params)
+        if not rows and "groupArray((namespace, rank, classes))" in sql:
+            rows = [{"grants": [], "expires_at": None}]
+        return [r if isinstance(r, _Row) else _Row(r) for r in rows]
 
     async def query_all(
         self,

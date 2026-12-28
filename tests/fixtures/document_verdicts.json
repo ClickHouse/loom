@@ -1083,6 +1083,91 @@
       ]
     },
     {
+      "name": "moved, checked where it was",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.move",
+          "actor": "human:ana@acme.com",
+          "namespace": "legal",
+          "subject": {
+            "org": "acme",
+            "namespace": "legal",
+            "to_namespace": "eng-archive",
+            "source_uris": [
+              "https://drive.google.com/file/d/1AbC/view"
+            ]
+          }
+        }
+      ],
+      "sentence": "Moved to eng-archive on {when} by ana@acme.com.",
+      "timeline": [
+        {
+          "label": "Moved",
+          "actor": "ana@acme.com",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "moved to a namespace the reader does not read",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.move",
+          "actor": "human:ana@acme.com",
+          "namespace": "legal",
+          "subject": {
+            "org": "acme",
+            "namespace": "legal",
+            "to_namespace": "",
+            "source_uris": [
+              "https://drive.google.com/file/d/1AbC/view"
+            ]
+          }
+        }
+      ],
+      "sentence": "Moved to another namespace on {when} by ana@acme.com.",
+      "timeline": [
+        {
+          "label": "Moved",
+          "actor": "ana@acme.com",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "moved from a namespace the reader does not read",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.move",
+          "actor": "human:ana@acme.com",
+          "namespace": "eng-archive",
+          "subject": {
+            "from_namespace": "",
+            "source_uris": [
+              "https://drive.google.com/file/d/1AbC/view"
+            ]
+          }
+        }
+      ],
+      "sentence": "Moved to eng-archive on {when} by ana@acme.com.",
+      "timeline": [
+        {
+          "label": "Moved",
+          "actor": "ana@acme.com",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
       "name": "excluded from its source",
       "matched": [
         "33aab98c3dec64180ab209683cbb3cd622d28a42d0e3a685ba2e3f8ba96a05f5"

@@ -35,6 +35,9 @@ STAMPED_TABLES: frozenset[str] = frozenset(
         "loom.chunks",
         "loom.chunk_ivf",
         "loom.chunk_vectors",
+        "loom.chunk_vectors_2",
+        "loom.chunk_vectors_3",
+        "loom.chunk_vectors_4",
         "loom.chunk_vectors_staging",
         "loom.documents",
     }

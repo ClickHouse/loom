@@ -9,8 +9,8 @@ import { BusyButton } from "../components/ui/BusyButton";
 import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
+import { roleOnNamespace } from "../lib/namespaceRole";
 import { canUpdateNamespace, restrictedReason } from "../lib/namespaceUpdate";
-import { rowRole } from "../lib/role";
 import { useStore } from "../lib/state";
 import { useGrantRows } from "../lib/useGrantRows";
 
@@ -103,9 +103,9 @@ export function NamespaceReminderInbox({ org, namespace, phone }: { org: string;
   if (info?.reminder_inbox === undefined) return null;
   const inbox = info.reminder_inbox;
 
-  // The rule of the namespace settings dialog, in its words.
+  // The rule of the namespace settings dialog, in its words: a repository's are its
+  // maintainer's.
   const rows = grants.rows;
-  const row = rows?.find((r) => r.namespace === namespace);
   const reason = canUpdateNamespace(whoami, rows, scope, info)
     ? null
     : info.classification === "restricted"
@@ -115,9 +115,9 @@ export function NamespaceReminderInbox({ org, namespace, phone }: { org: string;
         : manageLine(
             whoami,
             holdsDirectRow(rows, namespace),
-            false,
+            info.kind === "code",
             namespace,
-            row ? rowRole(whoami, row, rows) : null,
+            roleOnNamespace(whoami, rows, namespace),
           );
 
   const save = async (to: string) => {

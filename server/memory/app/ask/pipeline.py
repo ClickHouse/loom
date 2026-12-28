@@ -93,11 +93,11 @@ def _world_knowledge_allowed(world_knowledge: str | None, settings: Any) -> bool
     return str(_wk_mode or "forbid").lower() == "allow"
 
 
-def _shows_held_passages(search_input: Any, held_out: bool) -> bool:
-    """Whether the ask shows source passages (`bodies: "source"`) while probation holds
-    rows out of its pool (`held_out`). Probation holds a passage by its evidence row, which
-    no stored window names, so such an ask neither serves nor stores a precedent."""
-    return held_out and getattr(search_input, "bodies", "") == "source"
+def _shows_source_passages(search_input: Any) -> bool:
+    """Whether the ask shows source passages (`bodies: "source"`). A passage is the text of
+    an evidence row, which no stored window names, so such an ask neither serves nor stores
+    a precedent, with the probation hold on or off."""
+    return bool(getattr(search_input, "bodies", "") == "source")
 
 
 def _pin_identity(search_input: Any, precedent_key: str) -> tuple[Any, str]:
@@ -212,6 +212,21 @@ def _answer_class(run: _AskRun, reader: _AskReader, ans: _AskAnswer, block: AskB
     if reader.scratchpad or turns:
         return "imported"
     return answer_class([*run.ranked, *run.memories, *run.followed_from], block.passages)
+
+
+def _read_turns(run: _AskRun, reader: _AskReader, ans: _AskAnswer) -> bool:
+    """Whether the ask read a raw session turn on any of its paths: a batch still waiting
+    for extraction, literal completion, the order window, the not-recorded second reading
+    or the deep pass. Which turns each path reads depends on the caller (its session
+    reach and read scope), so such an answer is the caller's own and is stored as no
+    precedent."""
+    return bool(
+        run.pending_evidence_n
+        or run.literal_turns_n
+        or reader.order_turns_text
+        or ans.when_turns_used > 0
+        or ans.deep_fired
+    )
 
 
 def _synthesized_result(
@@ -426,6 +441,7 @@ async def _generate_answer(
             premise=premise,
             precedent_key=precedent_key,
             precedent_shape=precedent_shape,
+            read_turns=_read_turns(run, reader, ans),
             carried=carried,
         )
     if checked is not None:
@@ -551,10 +567,10 @@ async def ask(
             search_input, question or search_input.query, enabled=knowledge
         )
     with prepared_knowledge.scope():
-        # Run notes are no part of a precedent's key or evidence, and neither is the row
-        # probation holds a source passage by.
-        shows_held = _shows_held_passages(search_input, held_out)
-        if prepared_knowledge.plan.marked or scratchpad or shows_held:
+        # Run notes are no part of a precedent's key or evidence, and neither is the
+        # evidence row a source passage is the text of.
+        shows_passages = _shows_source_passages(search_input)
+        if prepared_knowledge.plan.marked or scratchpad or shows_passages:
             precedent_key = ""
         recent_block = recent_turns_block(recent_messages or [])
         search_input, precedent_key = _pin_identity(_unmarked(search_input), precedent_key)

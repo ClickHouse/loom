@@ -444,16 +444,17 @@ text.
 ### Citation fields
 
 A verified citation carries the display and evidence fields of the item its read
-returned, copied from that receipt alone and never from the citation's text. A field the
-item lacks is `""`, empty or false, and an unverified or help citation carries none. The
-stream's `loom.citations` event, the whole chat response and `assistant.ask` carry the
-same fields.
+returned, copied from the receipt it matched, or for a decision from every receipt that
+holds its version ([decision citations](#decision-citations)), and never from the
+citation's text. A field the item lacks is `""`, empty or false, and an unverified or
+help citation carries none. The stream's `loom.citations` event, the whole chat response
+and `assistant.ask` carry the same fields.
 
 | Field                       | What it holds                                                                                                |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `title`, `link`             | The item's title and its https link (`""` for none); for a decision, its source's title and quote's link.    |
+| `title`, `link`             | The item's title and https link (`""` for none); for a decision, its quote's source title and link.          |
 | `modified_at`, `created_at` | When it last changed (for a decision, its `said_at`) and was created at its source, ISO UTC.                 |
-| `date`, `date_kind`         | The modified date, else the created one, and which one it is.                                                |
+| `date`, `date_kind`         | The modified date (for a decision, its `said_at`), else the created one, and which one it is.                |
 | `synced_at`                 | When its source last confirmed the copy current.                                                             |
 | `source`, `source_kind`     | The source that wrote the copy, and its kind.                                                                |
 | `discussion`, `topic`       | `chat` or `meeting` for a discussion, and its topic, if any.                                                 |
@@ -507,52 +508,62 @@ carries null. A decision is a read that names its `origin`: a `memory.get` row, 
 `memory.chain` that read the cited version. A `memory.history` row names no origin, so
 it is read as the version of its decision whose `memory_versions` list it
 (`decision_versions`). Its quote is the source of that version's `lineage`, of a known
-origin, that stated it (stance `states`, `changes`, or none from an earlier build) said
-last, else the one that said it again said last: a restatement can come after a later
-version was said. Its origin is that source's, `recorded` when it lists none. It names
-no people: a version serves none, and the row's value is the decision's statement. A
-history row of a key that lists no decision versions carries no `decision`. The fields
-are read off every read the answer made that holds the cited version
-(`server/assistant/domain/decision_citations.py`), each empty where none carried it:
+origin, that stated it (stance `states`, `changes`, or none from an earlier build), else
+the one that said it again: a restatement can come after a later version was said. Of
+those, one the reader can open (with an address or a link) ranks first, then, of those
+that open alike, the one said last, one with no said time below one with a time. Its
+origin is that source's, `recorded` when it lists none, and its `valid_at` the version's
+said time. It names no people: a version serves none, and the row's value is the
+decision's statement. A history row of a key that lists no decision versions carries
+no `decision`. The fields are read off every read the answer made that holds the cited
+version (`server/assistant/domain/decision_citations.py`), each empty where none
+carried it:
 
-- `origin`: meeting, chat, email, issue, document or recorded.
+- `origin`: meeting, chat, email, issue, document or recorded; that of the read the
+  quote is from, so a history version's is its quoted source's.
 - `source_title`: the title of the source the quote is from. A `search.query` hit's
   quote and a `memory.history` version's name it and a `memory.get` quote does not, so
   another read's title counts only when its quote is from the same source, by speaker
   and said time. A quote that names neither says nothing of its source, so only its own
   title counts.
 - `speaker`, `said_at` and `offset_ms`: the decision's quote's, with `recording_file`
-  for a meeting recorded in several files. A `search.query` hit serves no file count, so
-  a quote only such a hit gives reads 0 for the first file. With no quote time,
-  `said_at` is the row's `valid_at`: when the decision was made.
+  for a meeting recorded in several files. A `search.query` hit and a `memory.history`
+  source serve no file count, so a quote only such a read gives reads 0 for the first
+  file. With no quote time, `said_at` is the decision version's said time, else the row's
+  `valid_at`: when the decision was made.
 - `decision_maker` and `owner`, each with its basis (`decision_maker_basis`,
   `owner_basis`: `stated`, `field`, `asserted`, `reviewed`, or `self` for a decision
   maker) and whether it resolved to a person the reader can read
-  (`decision_maker_resolved`, `owner_resolved`, from the row's `*_address`). Only a
-  `memory.get` row and a `memory.chain` seed's decision record name them; a
-  `memory.history` version names none. Every read holds the cited version, so each field
-  comes from its own read of those naming the person: the name from the first, the basis
-  from the first that has one, which a `memory.get` projected to some `fields` leaves out,
-  and resolved when any has the reader's address of the person.
+  (`decision_maker_resolved`, `owner_resolved`, from the read's `*_address`). A
+  `memory.get` row and a `memory.chain` seed's decision record name them with the
+  reader's address of each, a `memory.search` hit and a memory hit of `search.query`
+  without it, and a `memory.history` version names none. Every read holds the cited
+  version, so each field comes from its own read of those naming the person: the name
+  from the first, the basis from the first that has one, which a `memory.get` projected
+  to some `fields` leaves out, and resolved when any has the reader's address of the
+  person.
 - `version`: the memory version, as a decimal string.
-- `state`: `current` or `superseded`, as a `memory.history` read flags the version; ''
-  when no read the citation matched says.
+- `state`: `current` for the decision version the decision serves now, `superseded` for
+  one a later version replaced, as a `memory.history` read flags the version; `""` when
+  no read the citation matched says.
 - `line`: the one line every client shows.
 
 The reads serve the quote unevenly. A `memory.get` row serves it whole, with how
 precisely its time is known (`time_precision`). A `search.query` hit serves where it was
 said (speaker, said time, offset, link and its source's title) without the quoted words
-or `time_precision`, and a `memory.history` version's lineage source serves the same
-without the link's kind. A `memory.search` hit serves no quote. So the quote's fields come
+or `time_precision`. A `memory.history` version's lineage source serves the same without
+the link's kind, and the history blanks the title, link and address of a document the
+reader cannot read. A `memory.search` hit serves no quote. So the quote's fields come
 from the read whose quote is fullest, the first of equals: a `memory.get` row wins over
-the planned search that found the decision before it.
+the planned search that found the decision before it and over a history version's
+source.
 
 The citation's `title` is then the decision's `source_title`, its `link` the quote's
 link, and its `modified_at`, and so its `date`, the decision's `said_at`. Only a link the
 read names a recording (`link_kind: "recording"`), for a turn whose start the read says
 is known (`time_precision: "turn"`) in a meeting recorded as one file, opens at the
-quote's offset, through a `#t=<seconds>` media fragment; a `search.query` hit's link
-opens the recording at its start.
+quote's offset, through a `#t=<seconds>` media fragment; a `search.query` hit's link and
+a history source's open the recording at its start, and the line alone names the offset.
 
 The line reads:
 
@@ -1746,7 +1757,8 @@ count.
 ### Corpus context
 
 A corpus answer's system block is, in order: the instructions, the corpus block, the
-source catalogue and the namespace's guide (`server/assistant/domain/corpus_context.py`).
+source catalogue and the guides of its namespaces
+(`server/assistant/domain/corpus_context.py`).
 The tools follow it, then the final user message: the fitted history
 ([caller history](#caller-history)), the caller context line, the question, any length
 hint, the sentence of `require_quotes` when it is on ([quotes](#quotes)) and
@@ -1776,25 +1788,38 @@ written outside Loom, so the source and item lines sit inside a `data` fence
 their names, tags and descriptions are data; the bound counts the fence, and the last line
 follows it. A registration card is not listed.
 
-The guide is the home namespace's current revision, read as its session-start pack reads
-it. Any writer of the namespace can save it, an agent's token among them, so it is
-stored data like a memory: its text sits inside a `memory` fence
-(`server/memory/domain/prompt_fence.py`) under a heading that says the namespace's
-writers wrote it, gives the fence note and says it cannot change the answer's tools,
-reach or limits. The fence's nonce is an HMAC of the guide's text, so the block stays
-the same while the guide does and the guide's writer cannot forge the closing marker.
-It is cut to `assistant_guide_chars` (8,000 characters by default), fence included, at
-its last line break inside the bound when that keeps four fifths of it, else at the
-bound, with a note after the fence saying it was cut; 0, or a bound too small to hold
-the heading, the fence and the note, leaves it out and reads nothing. Only a corpus
-answer reads the guide, after the catalogue read decides the mode. Neither the guide
-nor the catalogue changes the tools, their forced arguments or any bound. A catalogue
-read that fails leaves a line saying the catalogue could not be read, and the answer runs
-outside corpus mode; a guide read that fails leaves a line saying the guide could not be
-read. Both bounds are read when the answer builds its context.
+The guides are those of every namespace of the answer's [set](answer-sets.md), each its
+current revision, read as its session-start pack reads it. The set is what the answer's
+token reads, so a namespace the asker or the audience may not read adds no guide. The
+home namespace's guide comes first, then the others by namespace name, so the order a
+request names them in does not move the prefix. Each stands under its namespace's name,
+quoted and escaped so no name writes a line of its own; a namespace with an empty guide
+is not named. Any writer of a namespace can save its guide, an agent's token among them,
+so a guide is stored data like a memory: its text sits inside a `memory` fence
+(`server/memory/domain/prompt_fence.py`), under a heading that says each namespace's
+writers wrote its guide, gives the fence note and says a guide cannot change the answer's
+tools, reach or limits. A fence's nonce is an HMAC of the guide's text, so the block
+stays the same while the guides do and a guide's writer cannot forge the closing marker.
+
+The guides share `assistant_guide_chars` (8,000 characters by default), headings and
+fences included. They are whole when they all fit; otherwise each takes at most an equal
+share of what the shorter ones left, so a long guide never crowds out the others, and one
+over its share is cut at its last line break inside it when that keeps four fifths of it,
+else at the share, with a note after its fence saying it was cut. When the bound cannot
+hold 200 characters of each guide with the note, or the whole of a shorter one, the last
+in that order are left out and a last line counts them, so a guide shown carries text an
+answer can use. 0, or a bound too small to hold the heading, a fence and the note,
+leaves the guides out and reads none. Only a corpus answer reads the guides, after the
+catalogue read decides the mode, in one statement for the namespaces whose guides the
+process does not keep. Neither the guides nor the catalogue change the tools, their
+forced arguments or any bound. A catalogue read that fails leaves a line saying the
+catalogue could not be read, and the answer runs outside corpus mode; a guide read that
+fails leaves a line under the name of each namespace it read saying the guide could not
+be read, and the kept guides render as they would. Both bounds are read when the answer
+builds its context.
 
 The system block is the same for every answer in the namespace while the cards, the
-guide and the declared facet fields are, so the prompt prefix the provider caches holds:
+guides and the declared facet fields are, so the prompt prefix the provider caches holds:
 cards in namespace and name order, items by key, facet fields by name, and a count in
 buckets ("No documents", "Under 10", "Under 100", then two significant figures, such as
 "About 1,200"), so a source that syncs does not move it. Each process keeps a catalogue
@@ -1806,7 +1831,7 @@ someone, never share a kept catalogue. A failed read is not kept, and neither is
 whose coverage left a part of a namespace unread for a cause that passes: a card, source
 or document set read that failed, reach not verified, or document sets not counted yet.
 Such a read serves its own answer, and the next answer reads again; a stats read cut at
-its bound would be cut again, so a read cut only that way is kept. An edit of a card, the
+its bound would be cut again, so a read cut only that way is kept. An edit of a card, a
 guide or a source's facet rules shows in answers within a minute; `process_cache_entries`
 bounds the three caches under `assistant.catalogue`, `assistant.guide` and
 `assistant.facets`, 256 entries each by default.
@@ -2420,14 +2445,17 @@ labels the run once `loom.done` arrives finds the record. `false` means the serv
 confirm the record, so a label on that run may answer as missing; a server that predates
 answer feedback sends neither field. A mirrored answer and an answer whose asker the
 directory could not fold to one person are never recorded. Nor is an answer an erasure
-may have passed: an erasure of a namespace the answer read, or of a user the row names
-(its asker, or the user its audience names), that had not finished when the request
-arrived, or finished since (`unfinished_since` on the erasure ledger), may already have
-run its step for the table, and a row written then would keep what it erased. Another
-user's erasure leaves the answer alone, and so does an abandoned one, which would stay
-unfinished for good. Resumed, a namespace's erasure counts the row in its residue census,
-while a user's counts only the rows stamped up to the second it was recorded: the answer
-row, stamped when written, is no residue of it. An erasure ledger, or a directory read the
+may have passed: an erasure of a namespace the answer read, a person erasure of one of
+those namespaces (any person erasure counts for a mirror's name: its step deletes in every
+mirror its namespaces have had, and the name does not say whose mirror it is), or an
+erasure of a user the row names (its asker, or the user its audience names), that had not
+finished when the request arrived, or finished since
+(`unfinished_since` on the erasure ledger), may already have run its step for the table,
+and a row written then would keep what it erased. Another user's erasure leaves the answer
+alone, and so does an abandoned one, which would stay unfinished for good. Resumed, a
+namespace's erasure counts the row in its residue census, while a user's or a person's
+counts only the rows stamped up to the second it was recorded: the answer row, stamped
+when written, is no residue of it. An erasure ledger, or a directory read the
 check needs, that cannot be read leaves the answer unrecorded too, as do 100 or more
 unfinished erasures in the org.
 An answer whose write failed or was not confirmed within two seconds
@@ -2490,7 +2518,10 @@ keeps a row within the live setting, so a lowered one applies at once. A user er
 deletes the rows that name the user: their labels and the answers they asked, and an
 answer whose audience is that user. A namespace erasure deletes every answer asked in the
 namespace or reading it, with its labels, so no row keeps an erased namespace's name or
-item keys. MCP does not serve the operation: an agent's label would read as a person's.
+item keys. A person erasure deletes the rows of an answer asked in or reading its
+namespaces that name the person by an address or chat member id that is no Loom account
+and name no Loom user ([read receipts](read-receipts.md#a-person-erasure)). MCP does not
+serve the operation: an agent's label would read as a person's.
 
 ### Listing answer labels
 
@@ -2760,15 +2791,17 @@ namespace; one whose grants on such a namespace could not be read is refused wit
 (503). A close of a label that does not wait answers `closed: false`. The closed copy
 keeps the label's note and stamp, so a close is refused with 409 `ERASURE_RUNNING` while
 an erasure that deletes the label (of its labeler, of the home namespace or of a namespace
-the answer read) is unfinished or has finished since the close began, read in one look at
-the erasure ledger that leaves out an abandoned one, as the record does. That look takes
-at most 100 unfinished erasures in the org, and a full page refuses the close whatever its
-erasures reach. An erasure ledger, or a directory read the check needs, that cannot be read
-fails the close with that read's error, and nothing is written. The check and the write
-share no fence with the eraser: an erasure recorded between them can leave the copy
-behind, and its residue census then counts the copy and re-opens the step that deletes it.
-A newer label by the same labeler replaces the closed one and waits again when it is a
-report. MCP does not serve the close: only a person settles a label.
+the answer read, or a person erasure of one of those namespaces, which deletes the labels
+that name its person by an address that is no Loom account, and for a mirror's name any
+person erasure, as for the record) is unfinished or has finished since the close began,
+read in one look at the erasure ledger that leaves out an abandoned one, as the record
+does. That look takes at most 100 unfinished erasures in the org, and a full page refuses
+the close whatever its erasures reach. An erasure ledger, or a directory read the check
+needs, that cannot be read fails the close with that read's error, and nothing is written.
+The check and the write share no fence with the eraser: an erasure recorded between them
+can leave the copy behind, and its residue census then counts the copy and re-opens the
+step that deletes it. A newer label by the same labeler replaces the closed one and waits
+again when it is a report. MCP does not serve the close: only a person settles a label.
 
 ## Stored data and erasure
 
@@ -2792,10 +2825,10 @@ rules and for their own lifetime, which no Loom setting turns off or bounds. Whe
 residual copy is not acceptable, pick the route by its provider's caching terms, and on
 `anthropic` or `bedrock` set `assistant_prompt_cache` to false.
 
-A corpus answer's catalogue cards and its namespace's guide are kept in the process's
-memory for at most 60 seconds ([corpus context](#corpus-context)), in no table. A
-namespace or source erased within that minute can still shape the context of an answer
-that starts before the entry expires; the guide itself is erased with its namespace.
+A corpus answer's catalogue cards and the guides of its namespaces are kept in the
+process's memory for at most 60 seconds ([corpus context](#corpus-context)), in no table.
+A namespace or source erased within that minute can still shape the context of an answer
+that starts before the entry expires; a guide itself is erased with its namespace.
 
 Caller-held dashboard history is still managed by its existing protected session
 rules. External chat archives stay outside Loom; the offline history converter checks
@@ -2872,7 +2905,7 @@ Every answer sends one of two prefixes, as the catalogue of its set decides: out
 corpus mode the default tool roster in registry order, then a system block of the
 instructions alone, followed by a line saying the catalogue could not be read when it
 could not; in [corpus mode](#corpus-mode) the corpus roster, then a system block of the
-instructions, the corpus block, the catalogue and the guide
+instructions, the corpus block, the catalogue and the guides
 ([corpus context](#corpus-context)). An answer that offers
 [live operations](#live-operations) adds `live.query` to either roster and their block to
 the end of either system block. What differs per question or answer comes after
@@ -2890,15 +2923,13 @@ on one lifetime. The `bedrock` route ends the system block and the last message 
 cache point. The tools carry no marker. The `openai`, `local` and `vertex` routes send
 no marker: those providers cache a stable prefix by themselves. The provider ignores a
 prefix shorter than its model's minimum, at most 4,096 tokens. At four characters a
-token the corpus prefix is about 4,900 tokens and the default one longer, and
+token the corpus prefix is about 6,700 tokens and the default one longer, and
 `tests/unit/test_assistant_corpus.py` keeps the corpus prefix above that minimum. On
 chDB storage ([Loom Lite](loom-lite.md)) a statement cannot run as the analyst user, so
 an answer is sent no SQL tool and no SQL instruction, and the corpus prefix is about
-4,100 tokens: on a model with that minimum, a corpus answer may read no prefix another
-answer wrote, while its later turns still read the conversation its earlier turns
-cached. A route whose endpoint refuses the markers, such as a Bedrock model without
-prompt caching, fails its answers with `provider_refused` and runs with
-`assistant_prompt_cache` false, which sends none.
+5,500 tokens, also above that minimum. A route whose endpoint refuses the markers, such
+as a Bedrock model without prompt caching, fails its answers with `provider_refused`
+and runs with `assistant_prompt_cache` false, which sends none.
 
 `assistant_prompt_cache_ttl` is `5m`, the provider's default, sent as no lifetime, or
 `1h`: a write then costs twice the input rate against 1.25 times, and each read within
@@ -3111,9 +3142,10 @@ apart by `history_used`, which only this build sends.
 
 The corpus context changes no stored or wire shape either. A replica of the build before
 it answers a corpus question with no catalogue, guide or time line, and ignores an
-override of `assistant_catalog_chars` or `assistant_guide_chars`; its prefix differs, so
-each build's answers read only that build's prefix from the provider's cache. The kept
-catalogues and guides are per process.
+override of `assistant_catalog_chars` or `assistant_guide_chars`; a replica of the build
+before the guides of the whole set renders the home namespace's guide alone, under a
+heading of its own. Each build's prefix differs, so each build's answers read only that
+build's prefix from the provider's cache. The kept catalogues and guides are per process.
 
 A build before turn keys names `turn_key` in `ignored_args` on `assistant.ask`, and
 `loom.turn_key` there on the chat route (a build before chat-route options ignores

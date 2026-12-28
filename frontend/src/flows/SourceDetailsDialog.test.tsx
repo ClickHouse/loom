@@ -968,7 +968,7 @@ describe("SourceDetailsDialog", () => {
     collection();
     await screen.findByText("Runbook");
     expect(rowLines("Who reads")).toEqual([
-      "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+      "Nobody can read the copies: permission-checked sources are turned off on this deployment, or not ready on every server yet.",
     ]);
     expect(rowLines("Copies")).toEqual([
       "Loom keeps a copy of each document.",

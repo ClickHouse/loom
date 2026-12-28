@@ -359,8 +359,9 @@ DERIVED = {
     "code_registrations": "read from the source by a pass of an entry indexed here; an entry "
     "indexed elsewhere has no rows",
     "code_hnsw": "`code_vector_index`'s copies of the vectors of code_chunks and of "
-    "code_summaries' file cards; the graph only proposes keys, and the base table's read "
-    "serves the rows",
+    "code_summaries' file cards, from a build's walk and from the rows sent before each "
+    "chunk and file-card insert, an apply's too; the graph only proposes keys, and the "
+    "base table's read serves the rows",
     "code_hnsw_staging": "a build's partitions before they replace `code_hnsw`'s",
 }
 # no freshness-bearing answer reads them as index rows

@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -23,9 +23,43 @@ class _Site(NamedTuple):
     check: _Declaration
 
 
+def _package(path: str) -> str:
+    return path.rpartition("/")[0] + "/__init__.py"
+
+
+def _candidate_calls(catalog: FileCatalog) -> list[Link]:
+    """Find possible endpoints for a source check. Never publish them as catalog links."""
+    files = set(catalog.source_paths)
+    if not files or any(not p.endswith(".py") for p in files):
+        return []
+    checks = {d.qualified for d in catalog._owners.get("__call__", ())}
+    pairs = []
+    for init in catalog._owners.get("__init__", ()):
+        parts = init.qualified.split("::")
+        if len(parts) != 3 or init.kind not in ("function", "method"):
+            continue
+        owners = catalog._owners.get(parts[1], ())
+        if len(owners) != 2:
+            continue
+        for target in owners:
+            if (
+                target.path != init.path
+                and target.qualified + "::__call__" in checks
+                and _package(target.path) in files
+                and target.path[:-3] + "/__init__.py" not in files
+                and not target.path.endswith("/__init__.py")
+            ):
+                pairs.append(Link(init, target, "calls"))
+                if len(pairs) > 8:
+                    return []
+    return pairs
+
+
 def _sites(catalog: FileCatalog) -> list[_Site]:
-    """Two distinct top-level classes and one observed constructor call."""
+    """Require two distinct top-level classes with the indicated roles."""
     calls = [e for e in catalog._links if e.kind == "calls" and e.caller.name == "__init__"]
+    if catalog._links_omitted:
+        calls = _candidate_calls(catalog)
     count = Counter(e.caller for e in calls)
     candidates = [
         e
@@ -89,14 +123,18 @@ _QUEUE = re.compile(
     r"|custom)|the) )?([a-z]{3,})"
     r"(?: (?:that )?i(?:'ve)? (?:provide|supply|pass|add|provided|supplied|passed|added)(?: in)?)?"
 )
-_LOCATION = re.compile(r"(?:where(?:'s| is| does)|(?:which|what) (?:method|function|line|code)) ")
+_LOCATION = re.compile(r"(?:where(?:'s| is| does)?|(?:which|what) (?:method|function|line|code)) ")
 _PLACE = re.compile(
     r"(?:^| )(?:(?:insert|put|place|add|schedule|register|make|run)s?|arrange for)$"
 )
 _PLACED = re.compile(
     r"(?:inserted|put|placed|added|registered|scheduled|set|made)?(?: ?(?:to )?(?:run|execute)s?)?"
 )
-_OWNER = re.compile(r"(?:(?:the|an?|my) )?#(?: ([a-z]{3,}))?|the ([a-z]{3,})|it")
+_NAMED = r"(?:(?:the|an?|my) )?#"
+# An arbitrary word after the class name could negate or qualify the verb.
+_OWNER = re.compile(
+    rf"{_NAMED}|it|(?:{_NAMED}|the) (field|validator|filter|checker|rule|schema|constraint)"
+)
 _TARGET = re.compile(
     r"(?:(?:the|its|an?) )?(?:(?:usual|normal|default|standard) )?(?:([a-z]{3,}) )?"
     r"(?:pattern|regex|regexp|regular expression)(?: check)?"
@@ -123,7 +161,7 @@ def _precedence(clause: str) -> tuple[str, str] | None:
     if actor:
         if not verb or not (owner := _OWNER.fullmatch(actor)):
             return None
-        kind = owner[1] or owner[2] or ""
+        kind = owner[1] or ""
     operation, _, action = left[internal.end() :].strip().partition(" ")
     if (
         not re.fullmatch("[a-z]{3,}", operation)
@@ -199,23 +237,24 @@ def _exception(clause: str) -> tuple[str, str] | None:
 
 
 _GOAL = re.compile(
-    r"^(?:i(?:'m| am) also (?:trying|looking) to )?"
-    r"(?:understand|see|know|find out) (?=(?:why|how) )"
+    r"^(?:i(?:'m| am) also (?:trying|looking) to |i (?:also )?want to )?"
+    r"(?:understand|see|know|find out) (?=(?:why|how|where|which|what) )"
 )
+_WHEN = re.compile(r"^when |,? when ")
 _CONTRAST = re.compile(r",? (?:even (?:when|if|though)|although) ")
 _MISMATCH = re.compile(r" (?:does(?:n't| not) match|fails to match) ")
+_ACCEPTANCE = re.compile(r" (?:accepts? (.+)|lets? (.+) through)$")
 
 
 def _accepted(clause: str) -> tuple[str, str, str] | None:
     """Keep the receiver, the checked part and the complete input distinct."""
-    parts = re.split(r" accepts? ", clause)
-    if len(parts) != 2 or "@" not in parts[1]:
+    if "@" not in clause or not (action := _ACCEPTANCE.search(clause)):
         return None
-    owner = _OWNER.fullmatch(parts[0])
-    value = _value(parts[1])
+    owner = _OWNER.fullmatch(clause[: action.start()])
+    value = _value(action[1] or action[2])
     if not owner or not value:
         return None
-    return owner[1] or owner[2] or "", value[0], value[1]
+    return owner[1] or "", value[0], value[1]
 
 
 class _Request(NamedTuple):
@@ -231,15 +270,11 @@ def _request(query: str, owner: str) -> _Request | None:
     report = None
     contrast = None
     clauses: list[str] = []
-    terms: set[str] = set()
     for sentence in sentences(query):
         text = re.sub(rf"\b{re.escape(owner)}\b", "#", sentence.action).lower()
         text = re.sub(r"^(?:for|in) #,? | (?:in|for) #$", "", " ".join(text.split()))
         for clause in re.split(r",? and ", text):
             clause = _GOAL.sub("", clause)
-            if not re.search(r" accepts? ", clause):
-                clauses.append(clause)
-                continue
             # Only an acceptance tied to a failed match implies a bypass.
             if link := _CONTRAST.search(clause):
                 failed = _MISMATCH.split(clause[link.end() :])
@@ -248,15 +283,26 @@ def _request(query: str, owner: str) -> _Request | None:
                     return None
                 clauses.append(clause)
                 clause = clause[why.end() : link.start()]
-            elif sentence.asked:
+            outcome = _accepted(clause)
+            if not outcome and not link:
+                clauses.append(clause)
+                continue
+            if not outcome or report or (sentence.asked and not link):
                 return None
-            if report or not (report := _accepted(clause)):
-                return None
-            terms.update(_parts(report[0]))
+            report = outcome
     if len(clauses) != 2:
         return None
     reverse = bool(_RELATIVE.search(clauses[1]) or _FRONT.search(clauses[1]))
     order, bypass = clauses[::-1] if reverse else clauses
+    # A condition can supply the accepted input, never the exception itself.
+    if not contrast and (when := _WHEN.search(bypass)):
+        condition = bypass[when.end() :]
+        if when.start():
+            bypass = bypass[: when.start()]
+        else:
+            condition, _, bypass = condition.partition(", ")
+        if report or not (report := _accepted(condition)):
+            return None
     priority = _precedence(order)
     exempt = contrast or _exception(bypass)
     if not priority or not exempt:
@@ -264,7 +310,9 @@ def _request(query: str, owner: str) -> _Request | None:
     subjects = {s for s in (exempt[0], report[1] if report else "") if s}
     if len(subjects) != 1:
         return None
-    terms.update(_parts(priority[1]))
+    terms = _parts(priority[1])
+    if report:
+        terms.update(_parts(report[0]))
     ending = exempt[1] or (report[2] if report else "")
     if ending not in ("input", "inputs", "value", "values"):
         terms.update(_parts(ending))
@@ -276,7 +324,7 @@ def validation_paths(
 ) -> tuple[str, ...]:
     """Require a known constructor and both the precedence and exception roles."""
     if (
-        not catalog._links
+        (not catalog._links and not catalog._links_omitted)
         or len(query) > 256
         or not _PATTERN.search(query)
         or any(not m.path.endswith(".py") for m in catalog._modules)
@@ -323,6 +371,21 @@ def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str
         n = pending.pop()
         if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             names[n.name] += 1
+            # Annotations can also execute in the containing scope.
+            pending.extend(n.decorator_list)
+            if isinstance(n, ast.ClassDef):
+                pending.extend(n.bases)
+                pending.extend(n.keywords)
+            else:
+                pending.extend(
+                    a.annotation
+                    for a in ast.iter_child_nodes(n.args)
+                    if isinstance(a, ast.arg) and a.annotation is not None
+                )
+                if n.returns is not None:
+                    pending.append(n.returns)
+                pending.extend(n.args.defaults)
+                pending.extend(d for d in n.args.kw_defaults if d is not None)
             continue
         if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
             names[n.id] += 1
@@ -332,6 +395,8 @@ def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str
             names[n.arg] += 1
         elif isinstance(n, ast.alias):
             names[n.asname or n.name.split(".")[0]] += 1
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            names[n.rest] += 1
         elif isinstance(n, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and n.name:
             names[n.name] += 1
         pending.extend(ast.iter_child_nodes(n))
@@ -339,10 +404,14 @@ def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str
 
 
 def _member(
-    tree: ast.Module, cls: _Declaration, row: _Declaration
+    tree: ast.Module,
+    cls: _Declaration,
+    row: _Declaration,
+    *,
+    bindings: Callable[[ast.ClassDef], Counter[str]] = _bindings,
 ) -> tuple[ast.ClassDef, ast.FunctionDef] | None:
     owner = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls.name), None)
-    if not owner or _bindings(owner)[row.name] != 1:
+    if not owner or bindings(owner)[row.name] != 1:
         return None
     fn = next(
         (n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == row.name), None
@@ -594,7 +663,9 @@ def _prefix(cls: ast.ClassDef, body: list[ast.stmt], part: str, value: str) -> s
     return marker
 
 
-def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | None:
+def _proof(
+    site: _Site, left: ast.Module, right: ast.Module, *, inferred: bool
+) -> Validation | None:
     ctor = _member(left, site.owner, site.link.caller)
     validator = _member(right, site.link.target, site.check)
     if not ctor or not validator:
@@ -621,7 +692,7 @@ def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | Non
             isinstance(n, ast.Attribute)
             and (n.attr in members or n.attr == cls.name)
             and not isinstance(n.ctx, ast.Load)
-            for scope in (owner, cls)
+            for scope in ((left, right) if inferred else (owner, cls))
             for n in ast.walk(scope)
         )
     ):
@@ -669,6 +740,61 @@ def _proof(site: _Site, left: ast.Module, right: ast.Module) -> Validation | Non
     )
 
 
+def _sibling_import(
+    site: _Site, trees: Mapping[str, ast.Module], sources: Mapping[str, str]
+) -> bool:
+    """A package export or a different import root can mask the sibling module."""
+    path = site.link.target.path
+    package, _, name = path[:-3].rpartition("/")
+    if not name.isidentifier() or not package:
+        return False
+    # Without a recorded edge, do not infer which object a dynamic write targets.
+    for module in (trees[site.owner.path], trees[path]):
+        if any(
+            isinstance(n, ast.Global)
+            or (
+                isinstance(n, ast.Name)
+                and n.id in {"setattr", "delattr", "vars", "globals", "locals", "exec", "eval"}
+            )
+            or (
+                isinstance(n, ast.Attribute)
+                and n.attr in {"__dict__", "__setattr__", "__delattr__"}
+            )
+            for n in ast.walk(module)
+        ):
+            return False
+    root = trees[_package(path)]
+    if _bindings(root).keys() & {name, "*", "__getattr__"}:
+        return False
+    for stmt in root.body:
+        match stmt:
+            case ast.Import() | ast.ImportFrom() | ast.Expr(value=ast.Constant(value=str())):
+                continue
+            case ast.Assign(targets=[ast.Name("__all__")], value=ast.List(elts=values)) if all(
+                isinstance(n, ast.Constant) and isinstance(n.value, str) for n in values
+            ):
+                continue
+            case _:
+                return False
+    # The constructor proof checks the actual receiver alias and its binding.
+    # Here require the import to resolve within this exact package as well.
+    for stmt in trees[site.owner.path].body:
+        if isinstance(stmt, ast.ImportFrom) and any(a.name == name for a in stmt.names):
+            if stmt.level:
+                if stmt.level != 1 or stmt.module is not None:
+                    return False
+            else:
+                relative = package.removeprefix("src/")
+                if stmt.module != relative.replace("/", "."):
+                    return False
+                # Either the repository or its source directory could be the import root.
+                root_name = relative.split("/", 1)[0]
+                other = root_name if relative != package else "src/" + root_name
+                if other + ".py" in sources or any(p.startswith(other + "/") for p in sources):
+                    return False
+    return True
+
+
 def validator_checks(
     catalog: FileCatalog, sources: Mapping[str, str]
 ) -> tuple[dict[Link, Validation], dict[str, ast.Module]]:
@@ -677,6 +803,8 @@ def validator_checks(
         return {}, {}
     sites = _sites(catalog)
     paths = {d.path for site in sites for d in (site.owner, site.check)}
+    if catalog._links_omitted:
+        paths.update(_package(site.check.path) for site in sites)
     if not sites or not paths <= sources.keys() or sum(len(sources[p]) for p in paths) > 256 * 1024:
         return {}, {}
     try:
@@ -686,6 +814,14 @@ def validator_checks(
     evidence = {
         site.link: proof
         for site in sites
-        if (proof := _proof(site, trees[site.owner.path], trees[site.check.path]))
+        if (not catalog._links_omitted or _sibling_import(site, trees, sources))
+        and (
+            proof := _proof(
+                site,
+                trees[site.owner.path],
+                trees[site.check.path],
+                inferred=catalog._links_omitted,
+            )
+        )
     }
     return evidence, trees

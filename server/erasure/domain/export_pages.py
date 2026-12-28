@@ -3,7 +3,7 @@ one section's next page. Pure.
 
 A first page answers every section of its scope; each section with more rows names the
 call for its next page in its `next`, whose cursor carries the section, its position (the
-key of the last row it served, opaque here), the instant the first page answered as of,
+key its next page reads past, opaque here), the instant the first page answered as of,
 when the page that issued it was served and, for a person's export, the Loom user ids
 its first page resolved. The cursor is bound under the root secret's MAC to the op, the
 caller, the org and every argument that decides the rows, so a cursor of another caller,
@@ -90,7 +90,7 @@ def cursor_scope(
 
 
 def encode(scope: Sequence[str], cursor: Cursor) -> str:
-    """`cursor` bound to `scope`. Its position holds the last row's whole key, written as
+    """`cursor` bound to `scope`. Its position holds a row's whole key, written as
     UTF-8: an escaped character would take six bytes."""
     payload = {
         "section": cursor.section,

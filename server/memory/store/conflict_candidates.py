@@ -6,6 +6,7 @@ write's own key."""
 
 from __future__ import annotations
 
+import calendar
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any, NamedTuple
 
@@ -40,16 +41,26 @@ def not_renamed_key(params: Mapping[str, Any], alias: str = "") -> str:
 
 def written_before(params: Mapping[str, Any]) -> str:
     """The clause that keeps stage B of a check made once its own row is in (`before_s`,
-    `before_version` in `params`) to pinned rows and rows written before that row, by
-    `created_at` (which a later version of a row keeps), then `version`: of two close writes
-    that both answer before their verdict, the later judges the earlier and not the reverse.
-    '' for any other check."""
+    `before_version` in `params`) to pinned rows and rows whose value was written before
+    that row's, by `updated_at`, then `version`: of two close writes that both answer before
+    their verdict, the later judges the earlier and not the reverse. A write that stamps
+    `updated_at` (`rows.written_now`: a lock, a label, an unpin) moves it too, so a row
+    written that way after that second is left out; a verdict's mark, a verification and
+    maintenance carry it forward. '' for any other check."""
     if "before_version" not in params:
         return ""
     return (
-        " AND (pinned OR (toUnixTimestamp(created_at), version)"
+        " AND (pinned OR (toUnixTimestamp(updated_at), version)"
         " < ({before_s:UInt32}, {before_version:UInt64}))"
     )
+
+
+def head_written_before(head: Mapping[str, Any], params: Mapping[str, Any]) -> bool:
+    """`written_before` for a head read from the Postgres authority."""
+    if "before_version" not in params:
+        return True
+    written = (calendar.timegm(head["updated_at"].utctimetuple()), int(head["version"]))
+    return bool(head.get("pinned")) or written < (params["before_s"], params["before_version"])
 
 
 async def peer_candidates(

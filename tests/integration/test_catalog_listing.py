@@ -19,6 +19,8 @@ import pytest
 from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
 from tests.integration._resources import unique_org
 
+# The subject of the admin, the owner of the namespace it registers.
+ADMIN = "catalog-admin"
 NAME = "zq-ledger-7f3a"
 DESCRIPTION = "Holds the ledger team's month-end close notes. Dates are when a page was edited."
 TOOLSETS = (
@@ -70,13 +72,15 @@ async def test_adding_a_source_leaves_every_listing_byte_identical(
         source_probes, "probe", AsyncMock(return_value=source_probes.Probe(documents=0, items=[]))
     )
     org, ns = unique_org("catalog-listing"), f"ledger-{uuid.uuid4().hex[:6]}"
-    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=ADMIN
+    )
     viewer = token(mint_test_token, org, [ns], "viewer")
     r = await post(
         served,
         admin,
         "namespace.register",
-        {"org": org, "namespace": ns, "owner_email": "test-suite"},  # the admin's subject
+        {"org": org, "namespace": ns, "owner_email": ADMIN},
     )
     assert r.status_code == 200, r.text[:300]
     before = await _listings(served, viewer, monkeypatch)

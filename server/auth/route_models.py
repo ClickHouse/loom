@@ -89,6 +89,7 @@ class WhoamiAnswer(_Answer):
     sender_constrained: bool = False
     write_labels: WriteLabelsState = "pending"
     declassifies: bool = False
+    publication_requests: int = 0
     audience: str | None = None
     private_notes: PrivateNotes | None = None
     flags: BotFlagsAnswer | None = None

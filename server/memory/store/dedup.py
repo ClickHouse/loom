@@ -144,6 +144,11 @@ class CanonicalRow:
     content_sha256: str = ""
     verified_by: str = ""
     verified_sha256: str = ""
+    run_id: str = "-"
+    temporal_anchor: str = ""
+    temporal_confidence: float = 0.0
+    source_resource_id: str = ""
+    entities: tuple[str, ...] = ()
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> CanonicalRow:
@@ -165,6 +170,11 @@ class CanonicalRow:
             content_sha256=hash_text(r.get("content_sha256")),
             verified_by=_s(r, "verified_by"),
             verified_sha256=hash_text(r.get("verified_sha256")),
+            run_id=_s(r, "run_id") or "-",
+            temporal_anchor=_s(r, "temporal_anchor"),
+            temporal_confidence=float(r.get("temporal_confidence") or 0.0),
+            source_resource_id=_s(r, "source_resource_id"),
+            entities=tuple(str(e) for e in (r.get("entities") or []) if e),
         )
 
 
@@ -431,7 +441,9 @@ async def status_by_rows(
     carries the status.
 
     Only rows inside `scope` and the request's label scope are read, so another user's
-    row, or one the request may not read, never names a canonical for this read.
+    row, or one the request may not read, never names a canonical for this read. The
+    condition names the writer column (`label_scope.OWN_ACTOR_COLUMNS`), so the caller's
+    own rows of a set read on those rows alone, which the legs rank, are judged too.
     """
     wanted = sorted({r for r in rows if r.memory_key})
     if not wanted:
@@ -439,7 +451,7 @@ async def status_by_rows(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "rows": wanted}
     in_label = await label_scope.where(
-        params, org=org, targets={target_of(r.namespace) for r in wanted}
+        params, org=org, targets={target_of(r.namespace) for r in wanted}, table="loom.memory"
     )
     in_scope = scope_and(scope, params)
     found = await query_all_sliced(
@@ -475,8 +487,9 @@ async def canonical_rows_by_ids(
     longer active, so the caller drops the duplicate without a substitute. Malformed ids are
     skipped rather than bound, and the rest are bound one form field of ids per statement. A
     canonical outside `scope` or the request's label scope is not returned: to this read it
-    is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by id
-    scopes its row.
+    is gone. The caller's own row of a set read on those rows alone is inside it, by the
+    writer column, as in `status_by_rows`. Each namespace is scoped by its target
+    (`naming.target_of`), as a read by id scopes its row.
 
     The PREWHERE keeps only the keys that hold one of the ids in some version
     (`final_reads.keys_holding`), so `FINAL` merges those keys and not every granule that
@@ -495,7 +508,7 @@ async def canonical_rows_by_ids(
         return [_canonical_row(h) for h in heads]
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
-    in_label, in_names = await label_scope.terms(params, org=org, targets=nss)
+    in_label, in_names = await label_scope.terms(params, org=org, targets=nss, table="loom.memory")
     in_scope = scope_and(scope, params)
     in_keys = final_reads.keys_holding(
         "loom.memory",
@@ -506,7 +519,10 @@ async def canonical_rows_by_ids(
         ch,
         f"""
         SELECT namespace, toString(memory_id) AS canonical_id, memory_key, memory_type,
-               value, tags, version, agent, session_id, user_id, source_class, sensitivity,
+               value, tags, entities, version, agent, session_id, user_id, run_id,
+               source_class, sensitivity,
+               toString(temporal_anchor) AS temporal_anchor, temporal_confidence,
+               source_resource_id,
                content_sha256, verified_by, verified_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
@@ -548,7 +564,8 @@ async def live_ids_in_scope(
     ch: _CHClient | None = None,
 ) -> set[str]:
     """The ids among `memory_ids` whose row is live (not tombstoned) inside `scope` and the
-    request's label scope, whatever its status: a successor that was itself superseded or
+    request's label scope (the caller's own rows by the writer column, as in
+    `status_by_rows`), whatever its status: a successor that was itself superseded or
     conflicted still names a row this read may see. Each namespace is scoped by its target
     (`naming.target_of`). Malformed ids are skipped rather than bound."""
     ids = _uuid_strings(memory_ids)
@@ -559,7 +576,7 @@ async def live_ids_in_scope(
         return {mid for _, mid in await pg_memory.keys_by_ids(org, nss, ids, scope=scope)}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
-    in_label = await label_scope.where(params, org=org, targets=nss)
+    in_label = await label_scope.where(params, org=org, targets=nss, table="loom.memory")
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""
@@ -587,8 +604,8 @@ async def superseded_successors(
     search pooled: its `superseded_by` id, the successor's memory_key when that row is
     still live, and the retirement instant (`invalid_at`, else the row's own `updated_at`).
     The pooled rows only, a slice of them per statement. Both the superseded row and its
-    successor are read inside `scope` and the request's label scope: a successor outside
-    them is unnamed ('').
+    successor are read inside `scope` and the request's label scope, the caller's own rows
+    by the writer column as in `status_by_rows`: a successor outside them is unnamed ('').
 
     The successors are read keys first, as in `canonical_rows_by_ids` and with its settings:
     `FINAL` merges only the keys that hold, in any version, an id that a version of a pooled
@@ -601,7 +618,7 @@ async def superseded_successors(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "rows": wanted}
     in_label, in_names = await label_scope.terms(
-        params, org=org, targets={target_of(r.namespace) for r in wanted}
+        params, org=org, targets={target_of(r.namespace) for r in wanted}, table="loom.memory"
     )
     in_scope = scope_and(scope, params)
     pooled = (

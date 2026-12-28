@@ -36,10 +36,20 @@ import { OPEN_STATUSES } from "../../../lib/tasks";
 import { stateWord } from "../../../lib/trust";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import {
+  ASKED_TO_PUBLISH,
+  ASKS_TO_PUBLISH,
+  DECLINED,
+  ITEMS_GONE,
+  KEPT_FOR_PEOPLE_WHO_LEFT,
+  keptCount,
   LIST_ALL,
   listAllName,
   NOTHING_IN_WHAT_WAS_READ,
   openSuiteName,
+  PERSON_LEFT,
+  PUBLICATION_DECLINED,
+  PUBLICATION_REQUESTS,
+  READS_FOR_NOBODY,
   REST_UNREAD,
   RETRY,
   retryName,
@@ -279,6 +289,22 @@ const KINDS: Record<string, KindSpec> = {
     fact: (e) => `${e.target_kind === "declared_complete" ? "declared complete" : "labelled rows"} in ${e.target_key}`,
     stateWords: () => WAITING_FOR_REVIEW,
   },
+  // A memory whose label carries an item that left Loom, shown by its id after who it is
+  // kept for (no one for a labelled memory): it reads for nobody, so no drawer opens it,
+  // and the card offers no delete; `loom worklist` prints the command that deletes it.
+  label_item_gone: {
+    label: ITEMS_GONE,
+    stateWords: (state) => sentenceCase(state),
+    fact: () => READS_FOR_NOBODY,
+  },
+  // A memory kept here for a person who left, shown by its id after the person, the
+  // person's first one with the count of the person's memories: as above, nothing opens it
+  // and `loom worklist` prints the command that deletes it.
+  kept_person_inactive: {
+    label: KEPT_FOR_PEOPLE_WHO_LEFT,
+    stateWords: () => PERSON_LEFT,
+    fact: (e) => (e.open_count === undefined ? null : keptCount(e.open_count)),
+  },
   learning: {
     label: "Learnings",
     // The Learnings tab, which lists every producer's candidates; only a drafted answer's
@@ -323,6 +349,27 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: () => WAITING_FOR_REVIEW,
   },
   proposal: { label: "Proposals", opens: "proposal" },
+  // A person's request to publish a memory kept for them, naming the caller: the Review
+  // queue's Labelled outputs tab on its Requests list, which publishes or declines it.
+  publication_requested: {
+    label: PUBLICATION_REQUESTS,
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "labelled", labelled_view: "requests" },
+      name: `Open the publication request of ${e.label} in the Review queue`,
+    }),
+    name: (e) => e.label,
+    fact: () => ASKS_TO_PUBLISH,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
+  // The caller's request a holder declined, named by its target; the memory's drawer shows
+  // it, which the entry, holding the memory's id and not its key, cannot open.
+  publication_declined: {
+    label: PUBLICATION_DECLINED,
+    name: (e) => e.label,
+    fact: () => ASKED_TO_PUBLISH,
+    stateWords: () => DECLINED,
+  },
   // A question an agent asked a person: the Tasks page at it, in its inbox, where a writer
   // answers it.
   question: {

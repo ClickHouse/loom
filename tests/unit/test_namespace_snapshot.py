@@ -212,9 +212,11 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
 ) -> None:
     """A row copied from `notes`, which the caller reads, keeps its lineage; one copied
     from `vault`, which it does not, carries none, and the audit tail follows the same
-    rule. Fails when the snapshot names `vault` or keeps the id of a memory there, drops
-    a source the caller reads, checks a source twice, or when a row without lineage does
-    not restore as an uncopied row."""
+    rule. Each source the caller reads is recorded as one the op named: `ledger`, which
+    a lineage alone names, and `notes`, which the tail names too. Fails when the
+    snapshot names `vault` or keeps the id of a memory there, drops a source the caller
+    reads, checks a source twice, records a source under another transport, or when a
+    row without lineage does not restore as an uncopied row."""
     import asyncio
     import json
     from datetime import UTC, datetime
@@ -224,6 +226,7 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
     import server.memory.app.namespace_types as types
     from server.auth import authz
     from server.identity.api.models import NamespaceSnapshotInput
+    from server.identity.app import restricted_access
     from server.memory.app import snapshot_rows
 
     source_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "source"))
@@ -267,7 +270,7 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
 
     async def _rows(*_a, **_k):
         return snapshot_rows.NamespaceRows(
-            [row("shared", "notes"), row("sealed", "vault"), row("own", "")]
+            [row("shared", "notes"), row("sealed", "vault"), row("kept", "ledger"), row("own", "")]
         )
 
     async def _no_types(org, namespace):
@@ -277,13 +280,20 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
 
     async def row_in_scope(org, namespace, *_a, **_k):
         asked.append(namespace)
-        return namespace == "notes"
+        return namespace in ("notes", "ledger")
+
+    noted: list[tuple[str, str]] = []
+
+    async def note(_auth, *, namespace, transport, **_k):
+        noted.append((namespace, transport))
+        return False
 
     monkeypatch.setattr(ns_handlers, "get_client", lambda: _CH())
     monkeypatch.setattr(snapshot_rows, "read_namespace", _rows)
     monkeypatch.setattr(types, "list_type_configs", _no_types)
     monkeypatch.setattr(registry, "resolve_subject", lambda *a: "alice")
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(restricted_access, "note_restricted_access", note)
     out = asyncio.run(
         ns_handlers.handle_namespace_snapshot(NamespaceSnapshotInput(org="o", namespace="n"))
     )
@@ -291,13 +301,19 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
         m.memory_key: (m.cross_promoted_from_namespace, m.cross_promoted_from_memory_id)
         for m in out.memories
     }
-    assert lineage == {"shared": ("notes", source_id), "sealed": ("", ""), "own": ("", "")}
+    assert lineage == {
+        "shared": ("notes", source_id),
+        "sealed": ("", ""),
+        "kept": ("ledger", source_id),
+        "own": ("", ""),
+    }
     tail = [json.loads(a.subject_json) for a in out.audit_tail]
     assert [(t["from_namespace"], t["from_memory_id"]) for t in tail] == [
         ("notes", source_id),
         ("", ""),
     ]
-    assert sorted(asked) == ["notes", "vault"]
+    assert sorted(asked) == ["ledger", "notes", "vault"]
+    assert sorted(noted) == [("ledger", "op"), ("notes", "op")]
     # The withheld row restores as an uncopied one.
     sealed = next(m for m in out.memories if m.memory_key == "sealed")
     [restored] = snapshot_rows.checked_rows(

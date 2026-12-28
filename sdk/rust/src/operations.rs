@@ -1657,6 +1657,61 @@ impl crate::Client {
         self.call("governance.labelled_list", &request, options)
             .await
     }
+    /// Call `memory.publish_request`.
+    pub async fn memory_publish_request(
+        &self,
+        request: crate::MemoryPublishRequestInput,
+    ) -> Result<crate::MemoryPublishRequestOutput, crate::Error> {
+        self.memory_publish_request_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.publish_request` with per-request options and metadata.
+    pub async fn memory_publish_request_with_options(
+        &self,
+        request: crate::MemoryPublishRequestInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryPublishRequestOutput>, crate::CallFailure> {
+        self.call("memory.publish_request", &request, options).await
+    }
+    /// Call `memory.publish_decline`.
+    pub async fn memory_publish_decline(
+        &self,
+        request: crate::MemoryPublishDeclineInput,
+    ) -> Result<crate::MemoryPublishDeclineOutput, crate::Error> {
+        self.memory_publish_decline_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.publish_decline` with per-request options and metadata.
+    pub async fn memory_publish_decline_with_options(
+        &self,
+        request: crate::MemoryPublishDeclineInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryPublishDeclineOutput>, crate::CallFailure> {
+        self.call("memory.publish_decline", &request, options).await
+    }
+    /// Call `memory.delete_unreadable`.
+    pub async fn memory_delete_unreadable(
+        &self,
+        request: crate::MemoryDeleteUnreadableInput,
+    ) -> Result<crate::MemoryDeleteUnreadableOutput, crate::Error> {
+        self.memory_delete_unreadable_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.delete_unreadable` with per-request options and metadata.
+    pub async fn memory_delete_unreadable_with_options(
+        &self,
+        request: crate::MemoryDeleteUnreadableInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryDeleteUnreadableOutput>, crate::CallFailure> {
+        self.call("memory.delete_unreadable", &request, options)
+            .await
+    }
     /// Call `memory.brief`.
     pub async fn memory_brief(
         &self,
@@ -11345,6 +11400,25 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::VectorSearchSetOutput>, crate::CallFailure> {
         self.call("knowledge.vector_search_set", &request, options)
+            .await
+    }
+    /// Call `knowledge.vector_search_report`.
+    pub async fn knowledge_vector_search_report(
+        &self,
+        request: crate::VectorSearchReportInput,
+    ) -> Result<crate::VectorSearchReportOutput, crate::Error> {
+        self.knowledge_vector_search_report_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.vector_search_report` with per-request options and metadata.
+    pub async fn knowledge_vector_search_report_with_options(
+        &self,
+        request: crate::VectorSearchReportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::VectorSearchReportOutput>, crate::CallFailure> {
+        self.call("knowledge.vector_search_report", &request, options)
             .await
     }
     /// Call `knowledge.grep`.

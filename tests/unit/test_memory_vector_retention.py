@@ -119,7 +119,7 @@ def test_a_part_the_build_moves_in_keeps_the_ttl_it_was_written_under() -> None:
     ttl = [alters["loom.memory_vectors"], alters[_STAGING]]
     tables = [ddl("memory_vectors"), ddl("memory_vectors_staging")]
     codec = "SET enable_quantized_codec = 1"
-    scope = {"org": "o", "ns": "n", "model": "m"}
+    scope = {"org": "o", "ns": "n", "model": "m", "scope": "private"}
     # Resolve the partition ID in a scratch table. Keep the expiring rows and the
     # move in one session so no TTL merge can consume the evidence before the read.
     (pid,) = run([codec, tables[1], _ROW], repo.PARTITION_IDS_STAGING, scope)
@@ -131,7 +131,7 @@ def test_a_part_the_build_moves_in_keeps_the_ttl_it_was_written_under() -> None:
             "SYSTEM STOP TTL MERGES loom.memory_vectors_staging",
             "SYSTEM STOP TTL MERGES loom.memory_vectors",
             _ROW,
-            staging.replace_sql(MEMORY_INDEX),
+            staging.replace_sql(MEMORY_INDEX, MEMORY_INDEX.index_table),
         ],
         _MOVED,
         {"pid": pid["partition_id"]},

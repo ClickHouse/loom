@@ -798,5 +798,7 @@ def test_every_op_on_both_transports_stays_in_its_bound(reader: Any, emitter: _E
 
 def test_no_transport_ticks_the_request_metrics() -> None:
     ticking = {"server/observability/otel.py", "server/observability/ledger.py"}
-    callers = [path for path, text in _server_sources().items() if "record_op(" in text]
+    # The function by its own name: `handle_decision_record_op(` is another one.
+    named = re.compile(r"\brecord_op\b")
+    callers = [path for path, text in _server_sources().items() if named.search(text)]
     assert sorted(callers) == sorted(ticking)

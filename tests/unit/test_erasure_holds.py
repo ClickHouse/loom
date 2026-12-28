@@ -1717,9 +1717,11 @@ def test_a_released_documents_residue_counts_its_versions_and_its_originals() ->
             "namespace",
             "legal",
             keys,
-            skip=("loom.chunk_vectors", "loom.chunk_vectors_staging"),
+            skip=(*steps_held.GRAPH_TABLES, "loom.chunk_vectors_staging"),
             ch=ch,  # type: ignore[arg-type]
         )
     )
     assert out == {"doc://a": 3, "doc://b": 3}
+    # The release runner counts the index copies apart (`released_vectors_left`), in
+    # every graph table.
     assert not any("loom.chunk_vectors" in sql for sql in ch.reads)

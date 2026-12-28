@@ -58,6 +58,11 @@ _SCHEDULED = (
     "Where does a GroupCode field arrange for its built-in check to run before my rules? "
     "What lets a code ending in ~pilot bypass the usual suffix pattern?"
 )
+_CONDITIONAL = (
+    "Why is the suffix exempt from the regex when a GroupCode field lets a code "
+    "ending with ~sandbox through? I also want to know where the field runs its default "
+    "rule ahead of my rules."
+)
 _FIELD = _FORM.replace("class GroupCode(Base):", 'class GroupCode(Base):\n    """A code field."""')
 _FILES = ("src/acme/forms.py", "src/acme/rules.py")
 
@@ -133,6 +138,23 @@ def _catalog(caller=_FORM, validator=_RULE, *, extra="", mode="normal"):
         ),
         (_FILTER, _ACCESS, _SECOND, _FILES[::-1]),
         (_FIELD, _RULE, _SCHEDULED, _FILES),
+        (_FIELD, _RULE, _CONDITIONAL, _FILES[::-1]),
+        (_FIELD.replace("insert(0", "insert(1"), _RULE, _CONDITIONAL, ()),
+        (_FIELD, _RULE.replace("suffix not in", "suffix in"), _CONDITIONAL, ()),
+        (
+            _FILTER,
+            _ACCESS,
+            "When AccessKey accepts the name 'staff', what lets it bypass the pattern? "
+            "I'd like to see where it registers its internal filter before user filters.",
+            _FILES[::-1],
+        ),
+        (
+            _FILTER,
+            _ACCESS,
+            "Where is the default filter put before my filters? "
+            "What exempts the name from the usual regex when AccessKey accepts 'staff'?",
+            _FILES,
+        ),
         (
             _FORM,
             _RULE,
@@ -579,6 +601,22 @@ def test_a_queue_can_have_an_article_without_a_possessive(owner, reverse):
             True,
         ),
         (
+            "My BatchTag field lets a tag ending with ~draft through. "
+            "What exempts that suffix from the regex, and where does the field arrange for "
+            "its own check to run ahead of my rules?",
+            True,
+        ),
+        (
+            "Where is the default rule placed before the rules I supply? "
+            "What lets that suffix skip the pattern? BatchTag lets ~draft through.",
+            False,
+        ),
+        (
+            "Why does BatchTag let a tag ending in ~draft through even though its suffix "
+            "doesn't match the pattern? Where is the default check put before user rules?",
+            True,
+        ),
+        (
             "Where does BatchTag make its standard check run before user-supplied rules "
             "and why is the pattern skipped for the suffix ~draft?",
             False,
@@ -618,6 +656,8 @@ def test_the_literal_can_be_reported_separately_from_either_requested_operation(
         "and where does the built-in filter run ahead of the filters I provide?",
         "AccessKey accepts the name 'staff'. Why is it exempt from the regular expression? "
         "Where does it schedule the standard filter before my own filters?",
+        "AccessKey lets the name 'staff' through. Why is it exempt from the regex? "
+        "Where does it run its own filter before custom filters?",
         "Why does the default pattern get skipped for the name 'staff'? "
         "Where does AccessKey register its built-in filter before custom filters?",
     ],
@@ -813,3 +853,308 @@ def test_first_in_still_identifies_the_queue(qualifier):
     assert local.shortlist(q, expected_commit=_SHA) == _FILES
     assert not local.shortlist(q.replace(" rules", " steps"), expected_commit=_SHA)
     assert not local.shortlist(q.replace("first", "third"), expected_commit=_SHA)
+
+
+_ADMITTED = (
+    "A GroupCode field lets a code ending in ~pilot through. "
+    "Where is its own rule inserted before my rules? What lets that suffix bypass the pattern?"
+)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("lets a code", "doesn't let a code"),
+        ("lets a code", "never lets a code"),
+        ("lets a code", "might let a code"),
+        ("through.", "through only on retry."),
+        ("through.", "through?"),
+        ("through.", "past."),
+        ("in ~pilot through", "through ~pilot"),
+        ("ending in", "starting with"),
+        ("GroupCode field", "GroupCode cache"),
+        ("a code", "a password"),
+        ("~pilot", "~Pilot"),
+        ("that suffix", "the label"),
+        ("before my rules", "after my rules"),
+        ("its own rule", "my own rule"),
+        ("my rules", "my handlers"),
+        ("What lets", "What stops"),
+        ("bypass", "match"),
+    ],
+)
+def test_an_observation_does_not_override_the_request_or_evidence(old, new):
+    catalog, texts = _catalog(_FIELD, _RULE)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert old in _ADMITTED
+    assert local and not local.shortlist(_ADMITTED.replace(old, new), expected_commit=_SHA)
+
+
+def test_admission_needs_the_same_inserted_rule_and_exception():
+    for owner, rule, expected in [
+        (_FIELD, _RULE, _FILES),
+        (_FIELD.replace("insert(0", "insert(1"), _RULE, ()),
+        (_FIELD, _RULE.replace("suffix not in", "suffix in"), ()),
+        (_FIELD, _RULE.replace("~", ":"), ()),
+    ]:
+        catalog, texts = _catalog(owner, rule)
+        local = catalog.with_sources(texts, expected_commit=_SHA)
+        assert local and local.shortlist(_ADMITTED, expected_commit=_SHA) == expected
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("exempt from", "checked against"),
+        ("when", "only when"),
+        ("field lets", "field doesn't let"),
+        ("field lets", "field might let"),
+        ("field lets", "cache lets"),
+        ("ending with", "starting with"),
+        ("a code", "a password"),
+        ("the suffix", "the label"),
+        ("~sandbox", "~other"),
+        ("want to know", "want to change"),
+        ("field runs", "field skips"),
+        ("ahead of", "after"),
+        ("my rules", "my hooks"),
+    ],
+)
+def test_the_condition_and_indirect_question_keep_their_operands(old, new):
+    catalog, texts = _catalog(_FIELD, _RULE)
+    assert old in _CONDITIONAL
+    query = _CONDITIONAL.replace(old, new)
+    for reader in (
+        catalog.with_sources(texts, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: texts, expected_commit=_SHA),
+    ):
+        assert reader and not reader.shortlist(query, expected_commit=_SHA)
+
+
+_LET_CONTRAST = (
+    "Why does GroupCode let a code ending in ~pilot through even though its suffix "
+    "does not match the pattern? Where is the default check put before user rules?"
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "description"),
+    [
+        (
+            _ADMITTED.replace("A GroupCode field lets", "GroupCode cannot let"),
+            "A code field that cannot be empty.",
+        ),
+        (
+            _LET_CONTRAST.replace("GroupCode let", "GroupCode not let"),
+            "A code field that must not be empty.",
+        ),
+        (
+            _SCHEDULED.replace("a GroupCode field", "GroupCode not"),
+            "A code field that must not be empty.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "might let"),
+            "A code field that might be empty.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "sometimes lets"),
+            "A code field that sometimes receives empty values.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "cache lets"),
+            "A code field with a cache.",
+        ),
+    ],
+)
+def test_a_qualifier_in_the_owner_position_cannot_trigger_a_read(query, description):
+    catalog, texts = _catalog(_FIELD.replace("A code field.", description))
+    eager = catalog.with_sources(texts, expected_commit=_SHA)
+    deferred = catalog.defer_sources(
+        lambda *_: pytest.fail("unexpected read"), expected_commit=_SHA
+    )
+    assert eager and deferred
+    assert not eager.shortlist(query, expected_commit=_SHA)
+    assert not catalog.source_paths_for(query, expected_commit=_SHA)
+    assert not deferred.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("role", ["field", "validator", "filter"])
+def test_a_verified_owner_can_let_through_a_value_that_does_not_match(role):
+    catalog, texts = _catalog(_FIELD.replace("code field", "code " + role))
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    query = _LET_CONTRAST.replace("GroupCode let", f"the GroupCode {role} let")
+    assert local and local.shortlist(query, expected_commit=_SHA) == _FILES[::-1]
+    catalog, texts = _catalog()
+    unsupported = catalog.with_sources(texts, expected_commit=_SHA)
+    assert unsupported and not unsupported.shortlist(query, expected_commit=_SHA)
+
+
+def _without_section(
+    caller=_FORM, rule=_RULE, *, package='"Local checks."', extra="", mode="omitted"
+):
+    folder = _FILES[0].rsplit("/", 1)[0]
+    sources = {_FILES[0]: caller, _FILES[1]: rule}
+    if package is not None:
+        sources[folder + "/__init__.py"] = package
+    if extra:
+        sources[folder + "/rules/__init__.py"] = extra
+    if mode == "collision":
+        sources["acme/__init__.py"] = ""
+        sources["acme/rules.py"] = "GroupCode = str"
+    files = [_file(p, s) for p, s in sources.items()]
+    for row in files:
+        del row["links"]
+    if mode == "partial":
+        files[-1]["links"] = []
+    if mode == "malformed":
+        files[0]["links"] = None
+    if mode == "stale":
+        files[0]["declarations"][1]["end_line"] -= 1
+    listing = dict(
+        files=files, total=len(files), truncated=False, as_of={"commit": _SHA, "status": "fresh"}
+    )
+    cat = from_files(
+        "org",
+        "code-one",
+        listing,
+        include_links=mode != "disabled",
+        path_prefix="src/" if mode == "prefix" else "",
+    )
+    assert cat and not cat._links
+    return cat, sources
+
+
+@pytest.mark.parametrize(
+    "caller,rule,query,expected",
+    [
+        (_FORM, _RULE, _QUERY, _FILES),
+        (_FORM.replace("from acme", "from ."), _RULE, _QUERY, _FILES),
+        (_FILTER, _ACCESS, _SECOND, _FILES[::-1]),
+    ],
+)
+def test_omitted_links_can_be_checked_against_a_local_import_and_direct_constructor(
+    caller, rule, query, expected
+):
+    catalog, sources = _without_section(caller, rule)
+    reads = []
+
+    def read(commit, paths):
+        reads.append((commit, paths))
+        return sources
+
+    kw = dict(expected_commit=_SHA)
+    assert not catalog.shortlist(query, **kw)
+    local = catalog.with_sources(sources, **kw)
+    lazy = catalog.defer_sources(read, **kw)
+    assert local and lazy
+    assert not lazy.shortlist(query, expected_commit="e" * 40) and not reads
+    assert catalog.source_paths_for(query, **kw) == tuple(sources)
+    for loader in (local, lazy, lazy):
+        assert loader.shortlist(query, **kw) == expected
+    assert reads == [(_SHA, tuple(sources))]
+    assert not catalog._links
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"mode": "partial"},
+        {"mode": "malformed"},
+        {"mode": "disabled"},
+        {"mode": "prefix"},
+        {"package": None},
+        {"extra": "from other import GroupCode"},
+    ],
+)
+def test_a_partial_or_disabled_link_listing_cannot_start_a_repair(options):
+    catalog, sources = _without_section(**options)
+    kw = dict(expected_commit=_SHA)
+    assert not catalog.source_paths_for(_QUERY, **kw)
+    local = catalog.with_sources(sources, **kw)
+    assert local and not local.shortlist(_QUERY, **kw)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"mode": "stale"},
+        {"package": "from another import rules"},
+        {"package": "from another import *"},
+        {"package": "def __getattr__(key): return alternate"},
+        {"package": "rules = other"},
+        {"caller": _FORM.replace("from acme", "from other")},
+        {"caller": _FORM.replace("builtin.GroupCode()", "factory.GroupCode()")},
+        {"caller": _FORM.replace("insert(0", "insert(1")},
+        {"caller": _FORM.replace("builtin.GroupCode()", "builtin.GroupCode")},
+        {"rule": _RULE.replace("not in", "in")},
+        {"rule": _RULE.replace("'pilot'", "'remote'")},
+    ],
+)
+def test_omitted_links_still_require_the_exact_call_and_both_bodies(change):
+    catalog, sources = _without_section(**change)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "setattr(builtin, 'GroupCode', other)",
+        "delattr(builtin, 'GroupCode')",
+        "builtin.__dict__['GroupCode'] = other",
+        "vars(builtin)['GroupCode'] = other",
+        "builtin.GroupCode.__call__ = other",
+        "builtin.GroupCode = other",
+    ],
+)
+def test_an_explicit_override_can_change_the_imported_constructor(statement):
+    catalog, sources = _without_section(caller=_FORM + "\n" + statement + "\n")
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "class Configure:\n    builtin.GroupCode = str",
+        "def install():\n    builtin.GroupCode = str\ninstall()",
+        "class Remove:\n    del builtin.GroupCode",
+        "class Update:\n    builtin.GroupCode.__call__ = alternative",
+        "def override():\n    builtin.GroupCode.FORMAT = other\noverride()",
+    ],
+)
+def test_a_nested_statement_can_replace_a_module_attribute(extra):
+    catalog, sources = _without_section(caller=_FORM + "\n" + extra + "\n")
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+def test_a_competing_package_blocks_only_the_absolute_import():
+    for caller, expected in ((_FORM, ()), (_FORM.replace("from acme", "from ."), _FILES)):
+        catalog, sources = _without_section(caller=caller, mode="collision")
+        local = catalog.with_sources(sources, expected_commit=_SHA)
+        assert local and local.shortlist(_QUERY, expected_commit=_SHA) == expected
+
+
+def test_a_recorded_call_ignores_an_unrelated_instance_field():
+    text = _FORM + "\nclass Other:\n    def __init__(self): self.FORMAT = 'text'\n"
+    catalog, sources = _catalog(caller=text)
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and local.shortlist(_QUERY, expected_commit=_SHA) == _FILES
+
+
+@pytest.mark.parametrize("target", ["caller", "validator"])
+def test_a_module_binding_can_be_replaced_from_a_setup_function(target):
+    symbol = "builtin" if target == "caller" else "GroupCode"
+    source = _FORM if target == "caller" else _RULE
+    source += f"\ndef install():\n    global {symbol}\n    {symbol} = other\ninstall()\n"
+    catalog, sources = _without_section(**{("caller" if target == "caller" else "rule"): source})
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("mapping", ["globals", "locals"])
+def test_module_dictionary_writes_can_replace_a_constructor(mapping):
+    catalog, sources = _without_section(rule=_RULE + f"\n{mapping}()['GroupCode'] = str\n")
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and not local.shortlist(_QUERY, expected_commit=_SHA)

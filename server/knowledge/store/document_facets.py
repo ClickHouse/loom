@@ -18,11 +18,13 @@ A facet row copies its item head's label set and removals, so a facet count read
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncGenerator, Mapping, Sequence
+from contextlib import aclosing
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
-from server.core.ch import decision_settings, sequential_reads
+from server.core.ch import STOPS_WHEN_CUT, decision_settings, sequential_reads
+from server.core.ch_stream import stream_rows
 from server.core.datetimes import to_naive_utc
 from server.core.field_classes import MASKED
 from server.core.repo_base import _CHClient, _default_client
@@ -340,27 +342,31 @@ async def mirror_groups(
     mirrors: Sequence[str],
     source_tags: Sequence[str],
     coarse: Sequence[str] | None,
-    groups: int,
+    timeout_s: float,
     ch: _CHClient | None = None,
-) -> list[MirrorGroup]:
+) -> AsyncGenerator[MirrorGroup, None]:
     """The access-list groups of the copies in `mirrors` that the chunk terms `where`
-    (bound by `params`, `{nss}` the mirrors) keep, the largest first, at most `groups`:
-    one statement over `loom.documents`, a decision read, since the list each group
-    carries is the one its admission judges. A group is one stored list, its `checked_at`
-    included: a worker's list admits only while read within its source's bound, so lists
-    of the same readers read at other times are judged apart. `coarse`, outside the
-    Postgres authority, keeps the copies whose stored keys may admit the reader."""
+    (bound by `params`, `{nss}` the mirrors) keep, every group, the largest first: one
+    statement over `loom.documents`, a decision read, since the list each group carries
+    is the one its admission judges. Its rows are read off one stream, which holds one of
+    the process's stream slots until this generator is closed, and ClickHouse ends the
+    statement after `timeout_s` seconds (0 is no limit) or once the stream is closed. A
+    group is one stored list, its `checked_at` included: a worker's list admits only
+    while read within its source's bound, so lists of the same readers read at other
+    times are judged apart. `coarse`, outside the Postgres authority, keeps the copies
+    whose stored keys may admit the reader."""
     terms = [
         "org = {org:String}",
         "namespace IN {mirrors:Array(String)}",
         "superseded_at IS NULL",
         "hasAny(tags, {source_tags:Array(String)})",
     ]
-    bound = {**params, "mirrors": list(mirrors), "source_tags": list(source_tags), "groups": groups}
+    bound = {**params, "mirrors": list(mirrors), "source_tags": list(source_tags)}
     if coarse is not None:
         terms.append("hasAny(access_keys, {acl_keys:Array(String)})")
         bound["acl_keys"] = list(coarse)
-    rows = await (ch or _default_client()).query_all(
+    rows = stream_rows(
+        ch or _default_client(),
         f"SELECT namespace, {MIRROR_SID_SQL} AS sid, cityHash64(access_json) AS list_hash, "
         "min(source_uri) AS representative, count() AS items, "
         "uniqExact(access_json) AS lists, any(access_json) AS list_json "
@@ -368,22 +374,26 @@ async def mirror_groups(
         f"WHERE {' AND '.join(terms)} AND (namespace, source_uri) IN "
         f"(SELECT DISTINCT namespace, source_uri FROM loom.chunks WHERE {' AND '.join(where)}) "
         "GROUP BY namespace, sid, list_hash HAVING sid != '' "
-        "ORDER BY items DESC, namespace, sid, list_hash LIMIT {groups:UInt32}",
-        params=bound,
-        settings=decision_settings(),
+        "ORDER BY items DESC, namespace, sid, list_hash",
+        bound,
+        settings={
+            **decision_settings(),
+            **STOPS_WHEN_CUT,
+            # Whole seconds as an int, as the client sends a class's timeout.
+            "max_execution_time": int(timeout_s) if timeout_s.is_integer() else timeout_s,
+        },
     )
-    return [
-        MirrorGroup(
-            str(r["namespace"]),
-            str(r["sid"]),
-            int(r["list_hash"]),
-            str(r["representative"]),
-            int(r["items"]),
-            int(r["lists"]),
-            str(r["list_json"]),
-        )
-        for r in rows
-    ]
+    async with aclosing(rows) as groups:
+        async for r in groups:
+            yield MirrorGroup(
+                str(r["namespace"]),
+                str(r["sid"]),
+                int(r["list_hash"]),
+                str(r["representative"]),
+                int(r["items"]),
+                int(r["lists"]),
+                str(r["list_json"]),
+            )
 
 
 def admission_sql() -> str:

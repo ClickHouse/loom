@@ -35,6 +35,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.memory.domain.vector_index import MEMORY_INDEX
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, ddl, run
 from tests.unit.pg_state_fake import FakePg
 from tests.unit.schema_ddl import column_names, columns
@@ -64,6 +65,8 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         "write_reset": {"server/core/vectors/index/state.py"},
         "write_reset_every_index": {"server/core/vectors/index/state.py"},
         "write_restore_reset": {"server/core/vectors/index/state.py"},
+        # a memory scope's own, which the switch of its method to a graph writes
+        "write_scope_reset": {"server/core/vectors/index/methods.py"},
         # an erasure's step, a write, a move or a restore that raced an erasure, the
         # switch of a method to a graph and the build's discovery of a namespace past the
         # graph minimum, which write it before the queued build row, and the reset of
@@ -159,6 +162,18 @@ def test_each_slot_has_its_writers() -> None:
         or re.search(r"""insert\(\s*["']loom\.chunk_vector_state["']""", text)
     }
     assert writing == {PG_STORE}
+    # The graph slot, which names the graph table a namespace's index was placed in: the
+    # placement alone writes it, through core's state module.
+    call = re.compile(r"(?<![\w.])(?:\w+\.)*write_graph_slot\(")
+    assert {
+        path
+        for path, text in sources.items()
+        if any(
+            call.search(line) and not line.lstrip().startswith(("async def ", "def "))
+            for line in text.splitlines()
+        )
+    } == {"server/core/vectors/index/placement.py", STORE}
+    assert DOCUMENT_INDEX.graph_slot == pg_state.GRAPH_SLOT == "graph/documents"
     inserts = {
         S.write_method: vi.METHOD,
         S.write_unset_methods: vi.METHOD,
@@ -167,9 +182,15 @@ def test_each_slot_has_its_writers() -> None:
         S.write_build: vi.BUILD,
         S.write_purge: vi.PURGE,
         S.write_purge_due: vi.PURGE_DUE,
+        S.write_graph_slot: DOCUMENT_INDEX.graph_slot,
     }
     assert all(s.startswith("INSERT INTO loom.chunk_vector_state ") for s in inserts)
-    assert len(inserts) == (ROOT / STORE).read_text().count('f"INSERT INTO {t} ')
+    # Beside them, a memory scope's own reset (`write_scope_reset`), versioned past the
+    # namespace's reset too.
+    scoped = index_state._scope_reset_sql(MEMORY_INDEX, "private")
+    assert scoped.startswith("INSERT INTO loom.memory_vector_state ")
+    assert ", 'reset/memory/private', " in scoped.split(" FROM ")[0] and "now64(3)" in scoped
+    assert len(inserts) + 1 == (ROOT / STORE).read_text().count('f"INSERT INTO {t} ')
     for statement, slot in inserts.items():
         # the slot is a literal of the statement, and the version is ClickHouse's clock
         written = statement.split(" FROM ")[0]
@@ -187,6 +208,7 @@ def test_each_slot_has_its_writers() -> None:
         pg_state.WRITE_BUILD: vi.BUILD,
         pg_state.WRITE_PURGE: vi.PURGE,
         pg_state.WRITE_PURGE_DUE: vi.PURGE_DUE,
+        pg_state.WRITE_GRAPH_SLOT: pg_state.GRAPH_SLOT,
     }
     statements = {
         v
@@ -194,11 +216,29 @@ def test_each_slot_has_its_writers() -> None:
         if not name.startswith("_") and isinstance(v, str) and v.startswith("INSERT INTO ")
     }
     layered = {pg_state.WRITE_TERMS, pg_state.WRITE_TERMS_RESET}
-    assert statements == set(pg_inserts) | layered | {pg_state.COPY_ROWS}
+    report = {pg_state.WRITE_REPORT_SLOTS}
+    assert statements == set(pg_inserts) | layered | report | {pg_state.COPY_ROWS}
     for statement, slot in pg_inserts.items():
         written = statement.split(" FROM ")[0]
         assert f", '{slot}', " in written and "clock_timestamp()" in statement
         assert not any(f"'{other}'" in written for other in vi.SLOTS if other != slot)
+    # The threshold watch's rows take their slots as parameters, of its own kinds alone.
+    assert not any(f"'{slot}'" in pg_state.WRITE_REPORT_SLOTS for slot in vi.SLOTS)
+    assert "split_part(r.slot, '/', 1) = ANY($7::text[])" in pg_state.WRITE_REPORT_SLOTS
+    assert not set(vi.REPORT_KINDS) & set(vi.SLOTS)
+
+
+def test_only_the_threshold_watch_writes_its_slots() -> None:
+    call = re.compile(r"(?<![\w.])(?:\w+\.)*write_report_slots\(")
+    callers = {
+        path
+        for path, text in _sources().items()
+        if any(
+            call.search(line) and not line.lstrip().startswith(("async def ", "def "))
+            for line in text.splitlines()
+        )
+    }
+    assert callers == {STORE, "server/knowledge/store/vector_method_watch.py"}
 
 
 def test_the_fleet_gate_names_its_migration_file() -> None:
@@ -218,8 +258,8 @@ def test_the_indexed_namespaces_are_those_whose_method_row_says_hnsw() -> None:
         {"namespace": "c", "slot": "reset", "value": "hnsw"},  # another slot's value
         {"namespace": "d", "slot": "build", "value": "ready"},
     ]
-    assert vi.indexed_namespaces(rows) == frozenset({"a"})
-    assert vi.indexed_namespaces([]) == frozenset()
+    assert vi.indexed_namespaces(rows, DOCUMENT_INDEX) == frozenset({"a"})
+    assert vi.indexed_namespaces([], DOCUMENT_INDEX) == frozenset()
 
 
 def _move_row(ns: str, value: str, target: str, serving: str, **detail: Any) -> dict[str, Any]:
@@ -241,7 +281,7 @@ def test_a_move_that_keeps_its_graph_serving_keeps_its_namespace_indexed() -> No
         {"namespace": "passed", "slot": "method", "value": "ivf"},
         _move_row("passed", vi.READY, "ivf", "ivf", **graph),
     ]
-    assert vi.indexed_namespaces(rows) == frozenset({"kept"})
+    assert vi.indexed_namespaces(rows, DOCUMENT_INDEX) == frozenset({"kept"})
 
 
 @pytest.mark.parametrize("store", ["clickhouse", "postgres"])
@@ -343,6 +383,18 @@ def test_a_move_keeps_a_graph_a_search_may_read_with_when_it_was_vouched_for() -
     assert vi.kept_graph(vi.index_state(old)) == {}
 
 
+def test_a_build_row_written_again_with_the_same_value_and_detail_is_another_row() -> None:
+    """A pass that read a `build` row leaves one written since (`vi.same_row`), even with
+    the same value and detail: its write time tells it apart."""
+    written = datetime(2031, 3, 4, 6, 0, 0)
+    row: dict[str, Any] = {"org": "o", "namespace": "a", "method": vi.HNSW, "build": vi.READY}
+    row |= {"build_detail": json.dumps({"reset": 2}), "build_written_at": written}
+    read = vi.index_state(row)
+    assert vi.same_row(read, vi.index_state(row))
+    later = {**row, "build_written_at": written + timedelta(seconds=1)}
+    assert not vi.same_row(read, vi.index_state(later))
+
+
 def test_a_time_is_written_as_the_state_store_stamps_one() -> None:
     assert vi.stamp_text(datetime(2031, 3, 4, 6, 0, 0, 9000)) == "2031-03-04 06:00:00.009"
     aware = datetime(2031, 3, 4, 7, 0, 0, tzinfo=timezone(timedelta(hours=1)))
@@ -395,7 +447,7 @@ def test_the_newest_row_of_a_slot_wins(tmp_path: Path) -> None:
         ("a", "brute_force"),
         ("b", "hnsw"),
     ]
-    assert vi.indexed_namespaces(rows) == frozenset({"b"})
+    assert vi.indexed_namespaces(rows, DOCUMENT_INDEX) == frozenset({"b"})
 
 
 @needs_clickhouse
@@ -506,8 +558,15 @@ def test_the_index_columns_are_listed_once() -> None:
     stamped = [*docs.INDEX_COLUMNS, *STAMP_COLUMNS]
     assert stamped == column_names("chunk_vectors") and docs.INDEX_COLUMNS[-1] == "created_at"
     assert repo._COPIED == ", ".join(stamped)
-    copies = (repo.FILL_VERSIONS, repo.FILL_VERSIONS_UNEXPIRED)
-    given = (repo.COPY_REVISION, repo.COPY_REVISION_SHOWN, repo.COPY_REVISIONS)
+    copies = (
+        repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions,
+        repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions_unexpired,
+    )
+    given = (
+        repo.COPIES[DOCUMENT_INDEX.index_table].revision,
+        repo.COPIES[DOCUMENT_INDEX.index_table].revision_shown,
+        repo.COPIES[DOCUMENT_INDEX.index_table].revisions,
+    )
     for statement in (*copies, *given):
         assert statement.startswith(f"INSERT INTO loom.chunk_vectors ({repo._COPIED}) ")
     for statement in given:
@@ -607,13 +666,13 @@ async def test_a_search_reads_each_copys_model_and_rows_from_the_org_state(
             detail=detail,
         )
     read = await index_state.read_state(DOCUMENT_INDEX, "o", ch=KeptCH(tmp_path))
-    assert index_state._State(read, frozenset(), 0).vectors == want
+    assert index_state._State(DOCUMENT_INDEX, read, frozenset(), 0).vectors == want
 
     db = FakePg().install(monkeypatch)
     for org, ns, slot, value, detail in rows:
         db.put(org, ns, slot, value, json.loads(detail))
     read = await index_state.read_state(DOCUMENT_INDEX, "o")
-    assert index_state._State(read, frozenset(), 0).vectors == want
+    assert index_state._State(DOCUMENT_INDEX, read, frozenset(), 0).vectors == want
     assert db.statements() == [pg_state.STATE]
 
 
@@ -756,7 +815,7 @@ def test_the_ready_graphs_are_the_ready_indexes_of_every_namespace(tmp_path: Pat
         ch.run(_METHOD_ROW, org=org, ns=ns, value="hnsw", at=0)
         ch.run(_GRAPH_ROW, org=org, ns=ns, value=value, detail=json.dumps(detail))
 
-    def graphs() -> dict[tuple[str, str, str], int]:
+    def graphs() -> dict[tuple[str, str, str, str], int]:
         states = [vi.index_state(r) for r in ch.run(S.build_states)]
         return budget.ready_graphs(DOCUMENT_INDEX, states)
 
@@ -771,9 +830,9 @@ def test_the_ready_graphs_are_the_ready_indexes_of_every_namespace(tmp_path: Pat
     ch.run(_METHOD_ROW, org="o", ns="off", value="brute_force", at=1)
     table = DOCUMENT_INDEX.index_table
     assert graphs() == {
-        (table, "o", "mine"): 1,
-        (table, "p", "mine"): 100,
-        (table, "o", "catching-up"): 1000,
+        (table, "o", "mine", ""): 1,
+        (table, "p", "mine", ""): 100,
+        (table, "o", "catching-up", ""): 1000,
     }
 
 
@@ -797,7 +856,7 @@ def test_a_graph_a_build_keeps_serving_is_read_and_counted_in_place_of_its_own(
 
     def room() -> dict[str, int]:
         states = [vi.index_state(r) for r in ch.run(S.build_states)]
-        return {ns: n for (_, _, ns), n in budget.ready_graphs(DOCUMENT_INDEX, states).items()}
+        return {ns: n for (_, _, ns, _), n in budget.ready_graphs(DOCUMENT_INDEX, states).items()}
 
     index("serving", vi.BUILDING, serving)
     index("held", vi.HELD, {**serving, vi.GRAPH: {**graph, vi.GRAPH_BYTES: 40}})
@@ -858,7 +917,7 @@ def test_a_graph_of_the_class_default_is_asked_for_by_its_reset_and_build_row(
 
     asked = {"set", "auto", "cleared"}
     rows = ch.run(S.state, org="o")
-    assert vi.indexed_namespaces(rows) == asked
+    assert vi.indexed_namespaces(rows, DOCUMENT_INDEX) == asked
     assert index_state.SlotValues.of_rows(rows).graphs == asked
     assert {s.namespace for s in map(vi.index_state, ch.run(S.build_states)) if s.asks_graph()} == (
         asked
@@ -1184,7 +1243,7 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
 ) -> None:
     """Postgres's read of an org's state returns namespace, slot and value: every caller of
     the document index's cached or fresh rows (the state, the indexed namespaces, the
-    pending drop and a purge request's method check) answers on them as on ClickHouse's
+    pending drop, a purge request's method check and the tables a write copies into) answers on them as on ClickHouse's
     rows, which also hold each detail and version."""
     full = [
         {"namespace": "a", "slot": vi.METHOD, "value": vi.HNSW},
@@ -1204,7 +1263,9 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     narrow = [{k: r[k] for k in ("namespace", "slot", "value")} for r in full]
 
     async def answers(rows: list[dict[str, Any]]) -> Any:
-        state = index_state._State(rows, vi.indexed_namespaces(rows), 0)
+        state = index_state._State(
+            DOCUMENT_INDEX, rows, vi.indexed_namespaces(rows, DOCUMENT_INDEX), 0
+        )
 
         async def cached(spec: Any, org: str, *, fresh: bool = False) -> index_state._State:
             return state
@@ -1212,13 +1273,16 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
         monkeypatch.setattr(index_state, "_state", cached)
         drops = {ns: vi.drop_to_come(rows, ns) for ns in "abcdef"}
         purges = {ns: await index_state._has_method(DOCUMENT_INDEX, "o", ns) for ns in "abcdef"}
-        return state.indexed, state.values, drops, purges
+        return state.indexed, state.values, drops, purges, state.copied
 
     got = await answers(narrow)
     assert got == await answers(full)
     assert got[2] == dict.fromkeys("abcdef", False) | {"b": True}
     # a purge request is written for a namespace with a method row
     assert got[3] == dict.fromkeys("abcdef", False) | dict.fromkeys("abcf", True)
+    # a write copies index rows for the namespace whose method is `hnsw` and whose build
+    # has begun
+    assert got[4] == {"a": DOCUMENT_INDEX.index_table}
     # with every index turned off, for the `ivf` one alone, as with the index on, and for
     # any namespace while the state cannot be read
     monkeypatch.setattr(index_state, "switched_off", lambda: True)
@@ -1233,26 +1297,29 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
 
 def test_only_the_memory_indexes_read_the_build_targets() -> None:
     """`build_targets` reads each build row's detail, which Postgres's read of an org's
-    state leaves out: only `index_targets` calls it on the org's rows, of the index's own
-    `build` row, and only for the memory indexes and the class indexes, whose state stays
-    in ClickHouse. A document caller would find no target, so no document write would get
-    an index row."""
+    state leaves out: only the cached read's targets call it on the org's rows, which
+    only `index_targets` hands out, and only for the memory indexes and the class
+    indexes, whose state stays in ClickHouse. A document caller would find no target, so
+    no document write would get an index row."""
     call = re.compile(r"(?<![\w.])(?:\w+\.)*(index_targets|build_targets)\((\w*)")
-    calls = {
+    calls = sorted(
         (path, m.group(1), m.group(2))
         for path, text in _sources().items()
         for line in text.splitlines()
         if not line.lstrip().startswith(("async def ", "def "))
         for m in call.finditer(line)
-    }
-    assert calls == {
-        ("server/core/vectors/index/state.py", "build_targets", "state"),
-        ("server/memory/store/vector_index.py", "index_targets", "MEMORY_INDEX"),
+    )
+    assert calls == [
         ("server/core/vectors/index/class_index.py", "index_targets", "index"),
+        ("server/core/vectors/index/state.py", "build_targets", "self"),
+        ("server/core/vectors/index/state.py", "build_targets", "self"),
         ("server/memory/store/chunk_vector_index.py", "index_targets", "MEMORY_CHUNK_INDEX"),
-    }
-    index_targets = (ROOT / STORE).read_text().split("async def index_targets(")[1]
-    assert "build_targets(state.rows, spec.slot(BUILD))" in index_targets.split("\nasync def ")[0]
+        ("server/memory/store/vector_index.py", "index_targets", "MEMORY_INDEX"),
+    ]
+    text = (ROOT / STORE).read_text()
+    for prop in ("targets", "whole_targets"):
+        body = text.split(f"    def {prop}(self)")[1].split("\n    @")[0]
+        assert "build_targets(self.rows, self.spec" in body, prop
 
 
 def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:
@@ -1263,8 +1330,8 @@ def test_a_search_reads_no_namespace_that_holds_only_postings_rows() -> None:
         {"org": "o", "namespace": "a", "method": vi.HNSW, "build": vi.READY, "build_detail": "{}"}
     )
     empty = [vi.index_state({"org": "o", "namespace": ns}) for ns in ("p", "q")]
-    without = index_state.Verified({"a": ready}, 0, 0, 0.0)
-    padded = index_state.Verified({s.namespace: s for s in [ready, *empty]}, 0, 0, 0.0)
+    without = index_state.Verified({("a", ""): ready}, 0, 0, 0.0)
+    padded = index_state.Verified({(s.namespace, s.scope): s for s in [ready, *empty]}, 0, 0, 0.0)
     for ns in ("a", "p", "q", "z"):
         assert padded.indexed(ns) == without.indexed(ns) == (ns == "a")
     assert padded.refusal("a", model="m", width=4) == without.refusal("a", model="m", width=4)

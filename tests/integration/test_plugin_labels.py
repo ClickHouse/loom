@@ -82,8 +82,9 @@ def world(control_plane_url: str) -> dict[str, str]:
     ch_target()  # skips without LOOM_CH_HOST
     if not auth_on_sync(control_plane_url):
         pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
-    health = httpx.get(f"{control_plane_url}/health", timeout=30.0, trust_env=False).json()
-    if health.get("storage_authority") == "postgres":
+    health = httpx.get(f"{control_plane_url}/v1/health", timeout=30.0, trust_env=False)
+    assert health.status_code == 200, health.text
+    if health.json()["storage_authority"] == "postgres":
         pytest.skip("the stored note is read from ClickHouse")
     url, org, tag = control_plane_url, unique_org("plugin-labels"), uuid.uuid4().hex[:6]
     person, teammate = f"maya-{tag}", f"sam-{tag}"

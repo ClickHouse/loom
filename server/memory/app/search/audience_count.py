@@ -16,6 +16,14 @@ memory that ranks at or above the pool's `top_k`-th hit, or every one when the p
 fewer. Their rows never enter the pool, so the page the search serves is a whole page of
 rows the audience reads.
 
+The rows of each namespace's shadow whose label sets the caller reads and the audience
+does not (`LabelScope.withhold`), in the namespaces the search reads or the audience cut,
+are read beside them the same way, one fact leg a namespace over those rows alone
+(`label_scope.withheld_scope`), and counted under `label` by their shadow. A count that
+read a shadow settles it (`coverage_tally.labels_counted`); one that did not leaves the
+tally marked. Those reads start once the namespaces' label scopes are loaded, inside the
+task, and only when the pool has a free slot for each of their statements.
+
 An audience also costs the search the rows of each user (`user_id` other than `-`) of
 every namespace it reads, cut or not: a read for an audience serves the rows of no user.
 No count covers those, so one more statement beside the reads asks whether the namespaces
@@ -45,8 +53,11 @@ from typing import Any, NamedTuple
 
 from server.auth import reach
 from server.auth.fanout import AudienceCut
+from server.core import label_scope
 from server.core.background import create_deferred_task, gather_or_cancel
 from server.core.ch import pool_has_room, query_step_tag, stops_when_cut
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.knowledge.app import coverage_tally
 from server.memory.app import retrieval
 from server.memory.app.search import type_check, vector_legs
@@ -73,10 +84,12 @@ class _FailedOpen(Exception):
 
 class _Reads(NamedTuple):
     """What `launch`'s reads found: whether a namespace the search reads holds a row of
-    one user, and each cut namespace's fact-leg hits."""
+    one user, each cut namespace's fact-leg hits, and those of each namespace's rows the
+    audience withheld for their label, by the namespace."""
 
     user_rows: bool
     cut: list[tuple[str, list[Any]]]
+    labelled: list[tuple[str, list[Any]]]
 
 
 def launch(
@@ -116,8 +129,10 @@ def launch(
 async def count(ctx: SearchContext) -> None:
     """Join the reads `launch` started, `coverage_tally.COUNT_WAIT_S` at most, and count
     their memories that rank at or above the `top_k`-th hit of the main pool
-    (`ctx.all_hits`, ranked by the legs' own score), each `(namespace, memory_key)` once;
-    mark the tally when a namespace the search reads holds a row of one user."""
+    (`ctx.all_hits`, ranked by the legs' own score), each `(namespace, memory_key)` once,
+    those of a namespace the audience cut under `audience` and those of the rows it
+    withheld for their label under `label`, by their shadow, which the count settles; mark
+    the tally when a namespace the search reads holds a row of one user."""
     task: asyncio.Task[_Reads] | None = ctx.audience_count
     if task is None:
         return
@@ -131,46 +146,75 @@ async def count(ctx: SearchContext) -> None:
     top_k = int(ctx.input.top_k)
     pool = ctx.all_hits
     floor = float(pool[top_k - 1].rank_score) if len(pool) >= top_k else float("-inf")
-    coverage_tally.add_withheld(
-        "audience",
-        {
-            (ns, h.memory_key)
-            for ns, hits in reads.cut
-            for h in hits
-            if float(h.rank_score) >= floor
-        },
-    )
+    coverage_tally.add_withheld("audience", _ranked(reads.cut, floor))
+    if reads.labelled:
+        shadows = [(shadow_of(ns), hits) for ns, hits in reads.labelled]
+        coverage_tally.add_withheld("label", _ranked(shadows, floor))
+        coverage_tally.labels_counted(shadow for shadow, _ in shadows)
+
+
+def _ranked(found: list[tuple[str, list[Any]]], floor: float) -> set[tuple[str, str]]:
+    """Each `(namespace, memory_key)` of `found` whose hit ranks at or above `floor`."""
+    return {(ns, h.memory_key) for ns, hits in found for h in hits if float(h.rank_score) >= floor}
 
 
 async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, ...]) -> _Reads:
-    """Whether any of `namespaces` holds a row of one user the search would serve, and
-    the main vector search of each of `cut` under `nested`'s plan, at once. Their notes
-    are their own: one means part of them failed open, so what they hold cannot be
-    counted, and they fail as a whole. Their statements stop when the task is cancelled
-    (`stops_when_cut`). They run under the request's query tag with a step of their own,
-    so the request's work counts them (`query_step_tag`)."""
+    """Whether any of `namespaces` holds a row of one user the search would serve, the
+    main vector search of each of `cut` under `nested`'s plan, and that of the rows of
+    each of `namespaces` the audience withheld for their label (`_withheld_scopes`), at
+    once. Their notes are their own: one means part of them failed open, so what they hold
+    cannot be counted, and they fail as a whole. Their statements stop when the task is
+    cancelled (`stops_when_cut`). They run under the request's query tag with a step of
+    their own, so the request's work counts them (`query_step_tag`)."""
     input = nested.input
     statuses = served_statuses(
         include_duplicates=input.include_duplicates,
         include_superseded=input.include_superseded,
         include_proposed=input.include_proposed,
     )
+    labelled = await _withheld_scopes(nested, namespaces)
     parts: tuple[Awaitable[Any], ...] = (
         embeddings.holds_user_rows(input.org, namespaces, statuses),
         *(_read(nested, ns) for ns in cut),
+        *(_read(nested, ns, label) for ns, label in labelled),
     )
     with query_step_tag("audience_count"), degradations.scoped(), stops_when_cut():
         user_rows, *found = await gather_or_cancel(*parts)
         noted = degradations.current()
     if noted:
         raise _FailedOpen(noted)
-    return _Reads(user_rows, found)
+    return _Reads(user_rows, found[: len(cut)], found[len(cut) :])
 
 
-async def _read(nested: SearchContext, ns: str) -> tuple[str, list[Any]]:
-    """The cut namespace `ns` and the hits of its main vector search, which records in no
-    report (`SearchQuery.reports_vector_leg`)."""
+async def _withheld_scopes(
+    nested: SearchContext, namespaces: list[str]
+) -> list[tuple[str, LabelScope]]:
+    """Each of `namespaces` whose label scope holds sets the audience withheld, with the
+    scope of their rows alone (`label_scope.withheld_scope`): none when the pool has no
+    slot for each statement their reads send at once, which marks the tally."""
+    org = nested.input.org
+    scopes = await gather_or_cancel(*(label_scope.scope(org, [ns]) for ns in namespaces))
+    found = [
+        (ns, label_scope.withheld_scope(scope))
+        for ns, scope in zip(namespaces, scopes, strict=True)
+        if scope.withhold
+    ]
+    statements = _statements(nested.search_plan.planes, nested.input.search_mode)
+    if found and not pool_has_room(statements * len(found)):
+        _uncounted("no free ClickHouse pool slots")
+        return []
+    return found
+
+
+async def _read(
+    nested: SearchContext, ns: str, label: LabelScope | None = None
+) -> tuple[str, list[Any]]:
+    """`ns` and the hits of its main vector search, which records in no report
+    (`SearchQuery.reports_vector_leg`): of the cut namespace's rows, or under `label` of
+    the rows that scope reads alone, in ClickHouse, without the Postgres overlay."""
     query = replace(vector_legs._search_query_for(nested, ns), reports_vector_leg=False)
+    if label is not None:
+        query = replace(query, label=label, overlay=None)
     return ns, await retrieval.vector_search(query)
 
 
