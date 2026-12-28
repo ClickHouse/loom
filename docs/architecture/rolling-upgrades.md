@@ -24633,7 +24633,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      checks the writer and `tests/unit/test_mirror_names_refused.py` the constraint; the
      mixed-version gate does not check this rule.
 
-992. **`procedure.add` and `procedure.revise` answer 422 for a graph the graph's model
+992. **`memory.ask` neither serves nor stores a stored answer for an ask that shows
+     source passages, whatever the probation hold is set to** (no migration; no wire
+     field added or removed; a stored answer's key is unchanged). Where stored answers
+     are on, by `LOOM_MEMORY_ASK_PRECEDENTS` or by a request's `precedents: true`, N
+     looks up no stored answer for an ask with `bodies: "source"` and stores none, with
+     `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` on or off: a passage is the text of
+     an evidence row, and no stored answer's window names one. N-1 does so only while
+     `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on; with it off N-1 treats such an
+     ask as any other. So while both builds serve with it off, the same ask can be
+     answered from the store by N-1 and through retrieval by N. Both builds read and
+     write stored answers in one shape, and N writes nothing N-1 does not. No operator
+     step is needed, and a rollback needs none.
+     `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+993. **`procedure.add` and `procedure.revise` answer 422 for a graph the graph's model
      refuses** (no migration; no field added). For a caller's `graph` that holds a node
      or an edge in another shape than the model reads (a node with no `id`, an edge
      whose `src` or `dst` is no string, a `kind` outside the enum, a field of another
