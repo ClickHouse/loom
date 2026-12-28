@@ -287,10 +287,14 @@ def writer_key(p: Principal | None, auth: AuthInfo | None) -> str:
 
 
 def person_read_as(auth: AuthInfo) -> str:
-    """The person a request's item reads are made as: the person a delegated or strict
-    acting-for read reads as, '' for a bot reading under its own roles, else the person
-    of the caller's own credential (`reader_subject`)."""
+    """The person a request's item reads are made as: '' under an audience that narrows
+    the read, where only a bot's audience-admitted read serves a per-item item, which no
+    one person reads (`audience_admission`); the person a delegated or strict acting-for
+    read reads as; '' for a bot reading under its own roles; else the person of the
+    caller's own credential (`reader_subject`)."""
     bound = reach.current()
+    if bound is not None and bound.narrowed:
+        return ""
     if bound is not None and bound.mode in ("delegated", "strict"):
         return bound.person
     if bound is not None and bound.mode == "attribution":

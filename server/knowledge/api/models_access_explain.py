@@ -22,10 +22,12 @@ class KnowledgeAccessExplainInput(BaseModel):
     """Say why a person can or cannot read one item of the namespace, as reason codes.
 
     The codes name what gives the person viewer on the namespace, judge each copy's access
-    list, and say when reads withhold a copy or search and listing leave an admitted one
-    out. A namespace admin explains the items of the namespace's shared sources, a platform
-    admin any item; a missing item and one the caller may not explain both answer
-    `item_not_found`."""
+    list (on an observed source, the person's own presenter row and listing), and say when
+    reads withhold a copy or search and listing leave an admitted one out. With `audience`
+    they say whether a bot's read under that group audience reads the item, as the
+    source's audience admission decides it, never naming a member. A namespace admin
+    explains the items of the namespace's shared sources, a platform admin any item; a
+    missing item and one the caller may not explain both answer `item_not_found`."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
@@ -37,7 +39,19 @@ class KnowledgeAccessExplainInput(BaseModel):
         ..., description="The item's address as its source names it."
     )
     principal: Annotated[str, _stripped(max_length=320)] = Field(
-        ..., description="The person: an email or a sign-in subject."
+        ...,
+        description=(
+            "The person: an email or a sign-in subject. With `audience`, the bot as its "
+            "subject names it: `sa:<bot>`."
+        ),
+    )
+    audience: str = Field(
+        "",
+        max_length=256,
+        description=(
+            "A group audience, `group:<id>`: explain the read of the bot `principal` names "
+            "under it, as the bindings of each copy's source admit it. Empty for a person."
+        ),
     )
 
 

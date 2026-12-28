@@ -112,6 +112,21 @@ describe("Explain access", () => {
     expect(sent()).toEqual([{ org: "dev", namespace: ROLE_NAMESPACE, item: ITEM, principal: PERSON }]);
   });
 
+  // Fails when a typed group audience is not sent beside the bot, or an admission code is
+  // shown without its sentence.
+  it("sends a typed group audience with the bot, and words the admission codes", async () => {
+    answers = [{ reads: false, codes: ["namespace_grant", "audience_member_not_listed"] }];
+    render(<ExplainAccess place={PLACE} caller={ADMIN} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Audience"), "group:eng");
+    await ask(ITEM, "sa:helper");
+    expect(sent()).toEqual([
+      { org: "dev", namespace: ROLE_NAMESPACE, item: ITEM, principal: "sa:helper", audience: "group:eng" },
+    ]);
+    const rows = reasons();
+    expect(rows[1]).toHaveTextContent(ACCESS_CODE_WORDS.audience_member_not_listed);
+  });
+
   // Fails when the panel shows any field of the answer but `reads` and `codes`, or loses
   // the server's order of the codes.
   it("shows the codes in the answer's order with their words, and never the item's title or text", async () => {

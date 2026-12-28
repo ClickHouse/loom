@@ -10,6 +10,7 @@ from typing import Any, NamedTuple
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_params, pg
+from server.core.ch import decision_reads
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.assigned_source import ASSIGNMENT
@@ -22,6 +23,10 @@ from server.knowledge.store.group_members import GROUPS
 from server.knowledge.store.pg_documents import decode_row
 from server.knowledge.store.source_documents import COPY_SOURCE_SQL, MIRROR_COPY_SQL
 from server.settings import settings
+
+# not a setting: the distinct lists one conversation's copies may hold mid-turn, past which
+# the conversation's members read as unknown
+CONVERSATION_LISTS_MAX = 2
 
 # Content and arbitrary metadata are read only after admission, at the checked version.
 _METADATA = (
@@ -386,6 +391,33 @@ async def distinct_lists(
             raise
         return None
     return None if len(rows) > most else rows
+
+
+async def conversation_lists(
+    org: str, mirror: str, source_id: str, prefix: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The distinct stored access lists (`access_json`) of a chat source's live copies of
+    one conversation in `mirror`: those whose address starts with `prefix`, the
+    conversation's (`slack.channel_prefix`). A sync writes every copy of a conversation
+    under its one member list, so a turn that rewrote them answers one; [] when the
+    mirror holds none. One decision statement on the key's prefix, for the read-time
+    check of a binding's conversation: the list never leaves the private work it is read
+    in."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT access_json FROM loom.documents FINAL WHERE org = {org:String} "
+            "AND namespace = {mirror:String} AND startsWith(source_uri, {prefix:String}) "
+            f"AND superseded_at IS NULL AND {MIRROR_COPY_SQL} "
+            f"AND {COPY_SOURCE_SQL} = {{source:String}} LIMIT {{limit:UInt32}}",
+            params={
+                "org": org,
+                "mirror": mirror,
+                "prefix": prefix,
+                "source": source_id,
+                "limit": CONVERSATION_LISTS_MAX + 1,
+            },
+        )
+    return [str(r["access_json"]) for r in rows]
 
 
 async def count_named(

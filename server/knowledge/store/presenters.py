@@ -13,7 +13,8 @@ reads with sequential consistency, which finds a row a write committed a moment 
 another replica. A listing is written a page at a time under its pass id
 (`write_listing`); the source's current listings, the `complete_pass` of each presenting
 row, are read back whole, grouped by address, off one streamed response
-(`current_addresses`), and the addresses one listing held that a later one did not
+(`current_addresses`), the presenters whose current listing holds one address
+(`listing_holders`), and the addresses one listing held that a later one did not
 (`dropped_addresses`). A read of a page of observed copies asks which of their sets name
 the reader (`sets_naming`). A listing no presenter row names any more is deleted once a
 pass has moved past it (`delete_superseded`). A source's presenter and listing rows leave
@@ -374,6 +375,29 @@ async def current_addresses(
                 )
             )
     return found
+
+
+async def listing_holders(
+    org: str, source_id: str, address: str, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The presenters, sorted, whose current listing holds `address`, read on the sort
+    key: a presenter's current listing is the `complete_pass` of their row while they
+    present, read in the same statement with sequential consistency, as
+    `current_addresses` reads it."""
+    with query_tag("knowledge.presenters.holders"), decision_reads(), own_write_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT presenter FROM {LISTING_TABLE} WHERE org = {{org:String}} "
+            "AND source_id = {id:String} "
+            f"AND (presenter, pass_id) IN ({_CURRENT_PASSES}) "
+            "AND address = {address:String} ORDER BY presenter",
+            params={
+                "org": org,
+                "id": source_id,
+                "presenting": str(PresenterState.PRESENTING),
+                "address": address,
+            },
+        )
+    return [str(r["presenter"]) for r in found]
 
 
 async def dropped_addresses(

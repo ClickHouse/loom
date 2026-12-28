@@ -26381,14 +26381,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `audience_admission` adds one, its dry run included, answers 503 `OVERLOADED`
       `rollout_incomplete` with a 30-second retry. A change that only keeps or removes
       bindings, `[]` included, does not wait: N-1 dropping what is left narrows it further.
-      N-1 names `audience_admission` in `ignored_args`. Neither build serves a per-item
-      item under an audience on an enrolment alone, so a mixed fleet admits nothing wider
-      than either build. A rollback leaves the key in place until an older build rewrites
-      the row; N reads it again on the next upgrade, and a value that does not read enrols
-      no bot. `tests/unit/test_schema_baseline.py` checks that the constant names the
-      migration and `tests/unit/test_audience_admission_update.py` that an added binding
-      waits for the mark and a removal does not; the mixed-version gate does not check
-      this rule.
+      N-1 names `audience_admission` in `ignored_args`. A build that checks bindings at
+      read serves a per-item item under a group audience only through them, and one that
+      does not serves none under any audience, which is narrower, so a mixed fleet admits
+      nothing wider than the newer build. A rollback leaves the key in place until an
+      older build rewrites the row; N reads it again on the next upgrade, and a value that
+      does not read enrols no bot. `tests/unit/test_schema_baseline.py` checks that the
+      constant names the migration and `tests/unit/test_audience_admission_update.py`
+      that an added binding waits for the mark and a removal does not; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

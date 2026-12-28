@@ -17,6 +17,12 @@ export const ACCESS_CODE_WORDS: Record<string, string> = {
     "Reads leave the item out: its source was not verified recently, switched to provider permissions, is set to withhold and past its deletion bound, or this deployment stops its copies: sign-in is off, or an operator turned connected and crawl sources off.",
   list_unread: "A copy has no current access list, so nobody reads it.",
   list_stale: "A copy's access list, or its source's listing, is older than the source allows.",
+  not_presenting: "The person does not present their own account to the observed source that holds a copy.",
+  listing_in_progress: "The person presented to the observed source, and their first listing has not finished yet.",
+  listing_stale:
+    "The person's last complete listing of the observed source is older than the source allows, or it failed.",
+  single_presenter_not_opted_in:
+    "The source stores no copy: only the person's own listing holds the item, and they did not opt in to storing items only they can open.",
   anyone: "A copy's access list admits anyone.",
   listed_owner: "The person owns a copy.",
   listed_email: "A verified email of the person is on a copy's access list.",
@@ -27,6 +33,17 @@ export const ACCESS_CODE_WORDS: Record<string, string> = {
   group_cap_unknown: "A listed group holds the person, but how many of the source's groups they are in is not known.",
   not_listed: "No entry of a copy's access list names the person, or the copy is kept for its owner alone.",
   not_discoverable: "A copy's access list admits the person, but search and listing leave it out for them.",
+  audience_unbound: "No binding of the source names this bot and this group audience.",
+  audience_too_large: "The group has more members than a binding admits.",
+  audience_too_small: "The group has fewer members than a binding admits.",
+  audience_stale: "The group's members were not read recently enough.",
+  conversation_unverified:
+    "A binding's conversation has no member list synced recently enough, and its host does not enforce the group.",
+  conversation_member_outside_group: "A binding's conversation has a member who is not in the group.",
+  accountable_person_inactive: "A binding's accountable person is no longer an active person of the org.",
+  audience_member_not_listed: "A copy's access list leaves out a member of the group, or a member does not present it.",
+  accountable_person_not_listed:
+    "A copy's access list leaves out a binding's accountable person, or they do not present it.",
 };
 
 export const UNKNOWN_CODE = "This dashboard has no description for this code yet.";
@@ -41,7 +58,9 @@ export const EXPLAIN = "Explain";
 export const ITEM_LABEL = "Item";
 export const ITEM_HINT = "Its address as its source names it";
 export const PRINCIPAL_LABEL = "Person";
-export const PRINCIPAL_HINT = "An email or a sign-in subject";
+export const PRINCIPAL_HINT = "An email or a sign-in subject; with an audience, the bot as sa:<bot>";
+export const AUDIENCE_LABEL = "Audience";
+export const AUDIENCE_HINT = "Optional: a group audience, group:<id>, the bot reads under";
 export const FILL_BOTH = "Enter an item and a person.";
 export const ASKING = "Explaining access";
 /** Echoes what was typed, never words of the answer. */

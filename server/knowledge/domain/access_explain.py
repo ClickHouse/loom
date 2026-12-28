@@ -2,15 +2,20 @@
 `knowledge.access.explain` answers: never a title, a text, a name or a count. Pure: the
 handler reads the evidence and `list_reasons` judges a mirrored copy's list with the
 rules a read admits it by (`access_list.allows`) and search and listing show it by
-(`access_list.discoverable`)."""
+(`access_list.discoverable`); `presenter_code` says why the person's own presenter row
+admits no observed copy; and `admission_codes` why a bot's read under a group audience
+admits a copy or not, never naming the member or person a list leaves out."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from functools import partial
 from typing import Literal, get_args
 
 from server.core.principals import AGENT, EVERYONE, GROUP, SERVICE_ACCOUNT
 from server.knowledge.domain.access_list import AccessList, allows, discoverable
+from server.knowledge.domain.audience_admission import BindingCode
+from server.knowledge.domain.observed import FirstListingState, PresenterState, joined
 
 # Each code once, in the order an answer lists them.
 AccessCode = Literal[
@@ -43,6 +48,18 @@ AccessCode = Literal[
     "list_unread",
     # The copy's list, or its source's listing, is older than the source's bound.
     "list_stale",
+    # An observed copy: the person does not present to its source (they never presented,
+    # or stopped, or the source stopped listing them).
+    "not_presenting",
+    # An observed copy: the person presented, and their first complete listing has not
+    # ended yet, or waits for the source's listing budget.
+    "listing_in_progress",
+    # An observed copy: the person's last complete listing ended past the source's bound,
+    # or their listing failed with none complete within it.
+    "listing_stale",
+    # An observed source stores no copy of the item: the person's current listing alone
+    # holds it, and they did not opt in to storing what only they can open.
+    "single_presenter_not_opted_in",
     # The list admits anyone.
     "anyone",
     # The person owns the copy.
@@ -69,6 +86,30 @@ AccessCode = Literal[
     # org-wide or link-shared copy, of a source that does not set `discover_org_wide`, whose
     # owner, email and group entries do not name them. A fetch by its address serves it.
     "not_discoverable",
+    # The codes below explain a bot's read under a group audience. No binding of the
+    # copy's source names the bot and that group.
+    "audience_unbound",
+    # The group resolves to more members than a binding admits
+    # (`knowledge_audience_admission_max_members`).
+    "audience_too_large",
+    # The group resolves to fewer members than a binding admits
+    # (`knowledge_audience_admission_min_members`).
+    "audience_too_small",
+    # The group's membership was not read within the source's bound.
+    "audience_stale",
+    # A binding's conversation has no member list synced within the bound, and the binding
+    # is not host-enforced.
+    "conversation_unverified",
+    # A binding's conversation's synced member list holds someone outside the group.
+    "conversation_member_outside_group",
+    # A binding's accountable person is not an active person of the org.
+    "accountable_person_inactive",
+    # The copy's list leaves out a member of the group, or on an observed source a member
+    # does not present it with a fresh listing. The member is not named.
+    "audience_member_not_listed",
+    # The copy's list leaves out a binding's accountable person, or on an observed source
+    # they do not present it with a fresh listing.
+    "accountable_person_not_listed",
 ]
 ACCESS_CODES: tuple[AccessCode, ...] = get_args(AccessCode)
 
@@ -148,4 +189,50 @@ def list_reasons(
     return reads, [code for code, hit in hits if hit]
 
 
-__all__ = ["ACCESS_CODES", "AccessCode", "is_person", "list_reasons"]
+def presenter_code(
+    state: str | None, first_listing_state: str, complete: bool, fresh: bool
+) -> AccessCode | None:
+    """Why the person's own presenter row on an observed source admits none of its copies,
+    from the row's `state` (None: they never presented), its `first_listing_state`,
+    whether it holds a `complete` listing and whether that listing is `fresh` as a read
+    judges it (`observed.fresh`); None when it admits, and the copy's presenter set
+    decides."""
+    if state is None or not joined(state):
+        return "not_presenting"
+    if fresh:
+        return None
+    if state == PresenterState.WAITING or (
+        not complete and first_listing_state != FirstListingState.FAILED
+    ):
+        return "listing_in_progress"
+    return "listing_stale"
+
+
+def admission_codes(
+    binding: BindingCode | None,
+    *,
+    members_admitted: bool,
+    accountable_admitted: bool,
+) -> tuple[bool, list[AccessCode]]:
+    """Whether a bot's read under a group audience admits a copy whose list is current,
+    and the codes that say why not: the `binding` code when the bindings of its source
+    admit none, else a member of the group the list leaves out and an accountable person
+    it leaves out. No code names whom."""
+    if binding is not None:
+        return False, [binding]
+    hits: Iterable[tuple[AccessCode, bool]] = (
+        ("audience_member_not_listed", not members_admitted),
+        ("accountable_person_not_listed", not accountable_admitted),
+    )
+    codes: list[AccessCode] = [code for code, hit in hits if hit]
+    return not codes, codes
+
+
+__all__ = [
+    "ACCESS_CODES",
+    "AccessCode",
+    "admission_codes",
+    "is_person",
+    "list_reasons",
+    "presenter_code",
+]

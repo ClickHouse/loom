@@ -4471,14 +4471,50 @@ writes nothing into the namespace, such as a `viewer` token, has no such row to 
 An answer posted in a team's conversation is read by every member of it, so a per-item
 item may reach such an answer only when each member's own access list admits it. A read
 cut to an audience checks a mirrored copy for one reader, never for a group, so it admits
-no per-item item (`source_access.prepare`). An audience admission is the standing decision
-that may later let one: a namespace admin enrols a bot on a source read per item and binds
-it to group audiences (`audience_admission` on `knowledge.source.update`). Each binding
-names the group (`group:<id>`, a group entry whose members the source's group evidence
-holds), the private conversation the bot answers its members in, or `host_enforced` when
-the bot's host keeps its answers to the group, and the person accountable for it. This
-build stores and previews enrolments; a read under a narrowed audience still admits no
-per-item item.
+no per-item item (`source_access.prepare`), with one exception: an audience admission. A
+namespace admin enrols a bot on a source read per item and binds it to group audiences
+(`audience_admission` on `knowledge.source.update`). Each binding names the group
+(`group:<id>`, a group entry whose members the source's group evidence holds), the private
+conversation the bot answers its members in, or `host_enforced` when the bot's host keeps
+its answers to the group, and the person accountable for it.
+
+- **The check at read.** A request the bot makes under `group:<id>` reads the per-item
+  copies of only the sources whose bindings name that bot and that group
+  (`audience_admission.audience_read`, `source_access.prepare`); any other audience, the
+  whole-org audience, a person's, or a bot not enrolled reads none. The request carries
+  no conversation, so every binding of that bot and group on a source must hold
+  (`audience_admission.bind`): the group resolves within the source's bound to between
+  `knowledge_audience_admission_min_members` and `_max_members` members
+  (`audience_too_small`, `audience_too_large`, `audience_stale`); each binding's
+  conversation's member list, as the collection's chat source last synced it into the
+  mirror within the bound, lies within the group, unless the binding is host-enforced
+  (`conversation_unverified`, `conversation_member_outside_group`); and each binding's
+  accountable person is an active person of the org (`accountable_person_inactive`). A
+  source whose bindings fail reads no copy. A copy is then served only when its own list,
+  current as for any read, admits every member, every accountable person and the person
+  the bot acts for (`audience_admission.admit`), one batched check per hit set: every
+  person resolved at once and the groups read once, an observed source's presenter sets
+  in one statement, where each of them must present with a fresh listing. Any read of
+  that evidence that fails serves no copy. A conversation's member list is the union of
+  the addresses its private-channel copies' lists hold: a member whose identity the chat
+  sync could not read is not on it, so host enforcement, not the list, is what keeps an
+  answer to a conversation with such members.
+- **Nothing is counted for the audience.** A copy the check withholds is never counted in
+  coverage, so a count says nothing of an item a member may not read, and a stale copy
+  is withheld uncounted as well. A copy past its source's recheck age is withheld: no live
+  re-read answers for an audience.
+- **Each admitted read is recorded.** The read receipt of an admitted copy records the
+  item, the audience and, as its `op_digest`, a digest of the group's member set
+  (`audience_admission.members_digest`), never a member; it goes to the private receipts,
+  as every mirrored copy's does. The per-item read entry names no reading person, so no
+  one person's history holds the audience's read.
+- **Explain access names why.** `knowledge.access.explain` with `audience` and the bot
+  as principal answers which binding condition fails, or that a copy's list leaves out a
+  member or an accountable person, never whom
+  ([explaining access](access-lists.md#explaining-access)).
+- **A lost accountable person stops the binding.** Once SCIM deactivates the accountable
+  person, the binding admits nothing at the next read, and the namespace's worklist lists
+  it as `accountable_person_needed` until an admin names another person or removes it.
 
 - **The enrolment is a person's act.** Only a namespace admin stores one, over HTTP;
   MCP refuses the field (`OP_NOT_ON_MCP`), so no agent enrols a bot or picks the people

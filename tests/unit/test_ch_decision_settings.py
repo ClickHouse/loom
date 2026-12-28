@@ -242,6 +242,7 @@ from server.knowledge.store import org_identity as org_identity_store
 from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import screen_terms as screen_terms_store
+from server.knowledge.store import source_access as knowledge_access_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
@@ -3059,6 +3060,23 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
             {"ada@example.com"},
             ch=c,  # type: ignore[arg-type]
         )
+    ),
+    # Which presenters' current listing holds one address: an explanation says whether an
+    # item is held back for the person alone on it.
+    "presenter listing holders": lambda c: presenter_store.listing_holders(
+        "acme",
+        "src-1",
+        "page/1",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A binding's conversation's member list, as its chat source's copies hold it: a bot's
+    # read under a group audience admits a copy only while it lies within the group.
+    "conversation member lists": lambda c: knowledge_access_store.conversation_lists(
+        "acme",
+        "acl-mirror",
+        "chat-1",
+        "slack://T1/C1/",
+        ch=c,  # type: ignore[arg-type]
     ),
     # The shared proven-query records a user erasure purges by their writer.
     "proven query rows": lambda c: steps_proven.proven_query_rows(

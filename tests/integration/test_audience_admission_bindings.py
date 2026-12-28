@@ -11,7 +11,8 @@ The conversation checks, the rollout gate, the MCP refusal, the journal record a
 counts over group evidence are `tests/unit/test_audience_admission_update.py` and
 `tests/unit/test_audience_admission_domain.py`: they need a chat source's synced members,
 an older replica, an MCP client or a drained journal, which this server's fixtures do not
-hold. A read under a bound audience still admits no per-item copy."""
+hold. What a read under a bound audience admits is
+`tests/integration/test_audience_admission.py`."""
 
 from __future__ import annotations
 

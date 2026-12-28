@@ -12,22 +12,31 @@ binding's person or conversation. `dry_run` answers what each binding admits now
 group's members as the source's group evidence holds them within its bound, the copies
 whose stored list admits every member and the accountable person, an observed source's
 presenting members, and each bot's write cost once it reads an admitted item.
-`preview_hash` is what a confirm of an added binding sends. Storing a binding serves
-nothing by itself: a read under an audience serves a per-item copy only where the read's
-own admission check admits it.
+`preview_hash` is what a confirm of an added binding sends.
+
+At read, a bot's request under a group audience (`audience_read`) reads a per-item copy
+only through the bindings of the copy's source that name the bot and that group, every
+one of them holding (`bind`): the group resolves within the source's bound to between
+`knowledge_audience_admission_min_members` and `_max_members` members, each binding's
+conversation's synced member list lies within the group unless the binding is
+host-enforced, and each binding's accountable person is an active person of the org.
+`admit` then serves a copy only when its list admits every member, every accountable
+person and the person the bot acts for, judged per hit set in one batch.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.auth import authz, reach, reader_identity, scim
 from server.auth.context import current_auth
 from server.auth.reader_identity import ReaderIdentity
 from server.core import request_work
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
+from server.core.datetimes import as_aware_utc, parse_iso_aware
 from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError, BadConfigError, ValidationError
 from server.core.principals import GROUP
@@ -46,13 +55,14 @@ from server.knowledge.app import item_check, slack_sources, source_access
 from server.knowledge.app.mirrors import live_mirror
 from server.knowledge.domain import audience_admission as admission
 from server.knowledge.domain import observed
+from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.access_list import AccessList, from_json
-from server.knowledge.domain.audience_admission import Binding, Enrolment
+from server.knowledge.domain.access_list import AccessList, from_json, named_only
+from server.knowledge.domain.audience_admission import Binding, BindingCode, Enrolment
 from server.knowledge.domain.document_access import fresh
 from server.knowledge.domain.org_identity import as_declared
 from server.knowledge.domain.refusal_text import shown
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
@@ -63,7 +73,8 @@ LISTS_MAX: Final = 5_000
 # not a setting: the judgements one dry run makes, its lists times the people, the group
 # members and the bindings it judges them for, and apart its people times the lists and
 # the group rows the list check reads (`item_check.lists_admitting`), past which it counts
-# no copy: the CPU one admin's check spends on a replica
+# no copy: the CPU one admin's check spends on a replica. An audience read's list check
+# past it refuses (`people_admitted`).
 JUDGED_MAX: Final = 2_000_000
 _FIELD: Final = "audience_admission"
 # A chat source's channel statuses that say the conversation is not private: a public
@@ -100,6 +111,8 @@ class _Group:
     members: tuple[str, ...] | None
     # How many; None when the group does not resolve.
     count: int | None
+    # When the oldest of the rows it resolved from leaves the source's bound.
+    until: datetime | None = None
 
 
 def _not_admitting(src: KnowledgeSource) -> str:
@@ -447,7 +460,9 @@ async def _groups(
         listed = sorted({str(m) for r in current for m in r["members"]})
         whole = all(int(r["n"]) <= most for r in current)
         count = len(listed) if whole else max(int(r["n"]) for r in current)
-        out[group] = _Group(tuple(listed) if whole else None, count)
+        reads = [t for r in current if (t := as_aware_utc(r["read_at"])) is not None]
+        until = min(reads) + timedelta(seconds=bound_s) if reads else None
+        out[group] = _Group(tuple(listed) if whole else None, count, until)
     return out
 
 
@@ -530,19 +545,31 @@ async def _observed_admitted(
     presence: _Presence,
 ) -> list[frozenset[str]]:
     """For each observed list, which of `people` it admits: a person its presenter set
-    names who presents with a fresh listing, as a read admits an observed copy. Each list
-    costs the spellings its set names, never the people asked."""
+    names who presents with a fresh listing, as a read admits an observed copy."""
+    presenting = frozenset(p for p in people if presence.presents(p))
+    return await _set_admitted(src.org, mirror, lists, presence.spellings, presenting)
+
+
+async def _set_admitted(
+    org: str,
+    mirror: str,
+    lists: Sequence[AccessList],
+    spellings: Mapping[str, Sequence[str]],
+    presenting: frozenset[str],
+) -> list[frozenset[str]]:
+    """For each observed list, which of the `presenting` people the presenter set it names
+    holds by one of their `spellings`, read in one statement (`presenters.sets_holding`).
+    Each list costs the spellings its set names, never the people asked."""
     sets = await presenter_store.sets_holding(
-        src.org,
+        org,
         mirror,
         {a.presenters for a in lists if a.presenters},
-        {s for named in presence.spellings.values() for s in named},
+        {s for p in presenting for s in spellings.get(p, ())},
     )
     named_by: dict[str, set[str]] = {}
-    for person in people:
-        if presence.presents(person):
-            for spelling in presence.spellings[person]:
-                named_by.setdefault(spelling, set()).add(person)
+    for person in presenting:
+        for spelling in spellings.get(person, ()):
+            named_by.setdefault(spelling, set()).add(person)
     return [
         frozenset(p for s in sets.get(access.presenters, ()) for p in named_by.get(s, ()))
         for access in lists
@@ -669,15 +696,328 @@ async def _bot_preview(org: str, bot: str) -> KnowledgeSourceAudienceBotPreview:
     )
 
 
+# ------------------------------------------------- the check at read
+
+
+@dataclass(frozen=True, slots=True)
+class AudienceRead:
+    """A bot's read under a group audience: the bot by name, the audience as `group:<id>`
+    and the person the bot acts for, '' for none."""
+
+    bot: str
+    group: str
+    asker: str
+
+
+def audience_read() -> AudienceRead | None:
+    """The bound request's read under a group audience, when a bot makes it
+    (`reach.Reach.bot`): the one read under an audience that may serve a per-item copy,
+    through the bindings of the copy's source. None for any other: no audience, the
+    caller alone, a person or the whole-org audience, or no bot behind the call."""
+    r = reach.current()
+    if r is None or not r.narrowed or r.audience.kind != "group" or not r.bot:
+        return None
+    return AudienceRead(r.bot, r.audience.wire(), r.person)
+
+
+def row_binds(row: Mapping[str, Any], read: AudienceRead) -> bool:
+    """Whether an `active_sources` row read with its options (`mappings`) binds the bot of
+    `read` to its audience: a shared or assigned source's, as an enrolment is stored
+    only on one. False for options that do not read."""
+    mode = row.get("credential_mode")
+    if not (mode == "shared" or (mode == "worker" and row.get("worker_subject"))):
+        return False  # an enrolment belongs to a shared or assigned source (`require_admits`)
+    options = domain.json_object(str(row.get("options_json") or ""))
+    enrolments = admission.parse(options.get(admission.AUDIENCE_ADMISSION)) or ()
+    return bool(admission.bound_for(enrolments, read.bot, read.group))
+
+
+@dataclass(frozen=True, slots=True)
+class Bound:
+    """How a bot's read under a group audience reads one source's per-item copies while
+    its bindings hold: the people every copy's list must admit (the group's members, each
+    binding's accountable person and the person the bot acts for), the digest of the
+    group's member set its receipts record, and when its evidence leaves the source's
+    bound. On an observed source, the spellings each person's presenter sets name them by
+    and those of them who present with a fresh listing. With `code`, why the bindings
+    admit no copy."""
+
+    people: tuple[str, ...] = ()
+    members: frozenset[str] = frozenset()
+    accountable: frozenset[str] = frozenset()
+    digest: str = ""
+    until: datetime | None = None
+    code: BindingCode | None = None
+    spellings: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    presenting: frozenset[str] | None = None
+
+    def current(self, at: datetime) -> bool:
+        """Whether the bindings admit at `at`: they hold and their evidence is within
+        the source's bound."""
+        return self.code is None and self.until is not None and at < self.until
+
+
+async def bind(src: KnowledgeSource, mirror: str, read: AudienceRead) -> Bound:
+    """The `Bound` of the bindings of `src` (its copies in `mirror`) that name the bot and
+    the audience of `read`, read now. Every binding must hold: the group's members as the
+    source's group evidence holds them within the source's bound (`_groups`), between the
+    bounds a binding admits; each binding's conversation's member list as the
+    collection's chat source last synced it within the bound (`conversation_members`),
+    every member in the group, unless the binding is host-enforced; and each binding's
+    accountable person an active person of the org. On an observed source it reads who
+    of the people present with a fresh listing. A read that fails raises."""
+    bindings = admission.bound_for(src.audience_admission, read.bot, read.group)
+    if not bindings:
+        return Bound(code="audience_unbound")
+    least = int(settings.knowledge_audience_admission_min_members)
+    most = int(settings.knowledge_audience_admission_max_members)
+    bound_s = source_access.membership_bound_s(src)
+    group = (await _groups(src, mirror, {read.group}, most, bound_s))[read.group]
+    if code := admission.group_size_code(group.count, least, most):
+        return Bound(code=code)
+    members = frozenset(group.members or ())
+    until = group.until
+    stale_s = timedelta(seconds=int(settings.knowledge_source_acl_stale_seconds))
+    for conversation in sorted({b.conversation for b in bindings if not b.host_enforced}):
+        held = await conversation_members(src, conversation)
+        if held is None:
+            return Bound(code="conversation_unverified")
+        listed, read_at = held
+        if not listed <= members:
+            return Bound(code="conversation_member_outside_group")
+        until = min(filter(None, (until, read_at + stale_s)))
+    accountable = frozenset(b.accountable for b in bindings)
+    if not await _all_active(src.org, accountable):
+        return Bound(code="accountable_person_inactive")
+    people = tuple(sorted(members | accountable | ({read.asker} if read.asker else set())))
+    bound = Bound(people, members, accountable, admission.members_digest(members), until)
+    if src.access != domain.OBSERVED_ACCESS:
+        return bound
+    return await _presenting_bound(src, bound)
+
+
+async def _presenting_bound(src: KnowledgeSource, bound: Bound) -> Bound:
+    """`bound` of the observed `src`, with who of its people present with a fresh listing
+    and the spellings their presenter sets name them by; its evidence leaves the bound
+    with the oldest of their listings."""
+    identities = await reader_identity.resolve_readers(src.org, bound.people)
+    spellings = {
+        p: tuple(source_access.person_spellings(r.subject)) if (r := identities.get(p)) else ()
+        for p in bound.people
+    }
+    stale_s = int(settings.knowledge_source_acl_stale_seconds)
+    at = source_access.now()
+    ended = {
+        spelling: as_aware_utc(row.last_complete_listing_at)
+        for row in await presenter_store.source_rows(src.org, src.source_id)
+        if observed.fresh(row, stale_s, at)
+        for spelling in source_access.person_spellings(row.person)
+    }
+    presenting = frozenset(p for p in bound.people if ended.keys() & set(spellings[p]))
+    ends = [ended[s] for p in presenting for s in spellings[p] if s in ended]
+    until = bound.until
+    if presenting == set(bound.people) and ends:
+        until = min(filter(None, (until, min(ends) + timedelta(seconds=stale_s))))
+    return replace(
+        bound,
+        until=until,
+        spellings=spellings,
+        presenting=presenting,
+    )
+
+
+async def _all_active(org: str, handles: Iterable[str]) -> bool:
+    """Whether each of `handles` names an active person of the org (`inactive_people`)."""
+    return not await inactive_people(org, handles)
+
+
+async def inactive_people(org: str, handles: Iterable[str]) -> frozenset[str]:
+    """Those of `handles` that name no active person of the org: no account with a
+    verified address, or one an address of which SCIM deactivated. A directory that
+    cannot be read raises."""
+    wanted = sorted(set(handles))
+    # The word a user erasure writes in a person's place names no one.
+    asked = [h for h in wanted if h != admission.ERASED]
+    identities = await reader_identity.resolve_readers(org, asked) if asked else {}
+    inactive: set[str] = set()
+    for handle in wanted:
+        identity = identities.get(handle)
+        if (
+            identity is None
+            or not identity.emails
+            or await scim.any_deactivated(sorted(identity.emails), org=org)
+        ):
+            inactive.add(handle)
+    return frozenset(inactive)
+
+
+async def conversation_members(
+    src: KnowledgeSource, conversation: str
+) -> tuple[frozenset[str], datetime] | None:
+    """The member list of `conversation`, as the chat sources of `src`'s collection that
+    read private channels into its mirror last synced it, with when it was read (the
+    oldest of their reads): the lower-cased addresses of the members whose identity the
+    sync read, the union of its copies' lists while a turn rewrites them. None when no
+    such source holds it with a list read within `knowledge_source_acl_stale_seconds`,
+    when a source of the collection reports it public or a group conversation, or when
+    its copies' lists do not read as a list of addresses: its members are not known."""
+    with sequential_reads():
+        chats = [
+            s
+            for s in await source_store.list_sources(src.org, src.namespace)
+            if s.kind == domain.CHAT_KIND and s.active
+        ]
+    mirror = await live_mirror(src.org, src.namespace)
+    at = source_access.now()
+    stale_s = int(settings.knowledge_source_acl_stale_seconds)
+    members: set[str] = set()
+    oldest: datetime | None = None
+    for chat in chats:
+        detail = domain.json_object((await slack_sources.state_of(chat)).get("detail", ""))
+        entry = slack_sources.entries_of(detail).get(conversation)
+        if entry is None:
+            continue
+        private = domain.private_slack(chat)
+        status = entry["status"]
+        if (private and status in _NOT_PRIVATE) or (not private and status == "ok"):
+            return None
+        read_at = parse_iso_aware(entry["members_read_at"])
+        team = str(slack_sources.config_of(chat, detail).get("team_id") or "")
+        if not (
+            domain.slack_mirrored(chat)
+            and private
+            and status == "ok"
+            and entry["acl_state"] == "ok"
+            and fresh(read_at, at, stale_s)
+            and team
+            and mirror
+        ):
+            continue
+        prefix = slack_domain.channel_prefix(team, conversation)
+        lists = await access_store.conversation_lists(src.org, mirror, chat.source_id, prefix)
+        if not lists or len(lists) > access_store.CONVERSATION_LISTS_MAX:
+            return None
+        for raw in lists:
+            listed = from_json(raw)
+            if listed.unread or listed.anyone or listed.domains or listed.groups or listed.owner:
+                return None
+            members.update(e.lower() for e in listed.emails)
+        assert read_at is not None  # `fresh` holds
+        oldest = read_at if oldest is None else min(oldest, read_at)
+    return None if oldest is None else (frozenset(members), oldest)
+
+
+# A list's admission for a source the plan reads: (mirror, source id, the list).
+ListKey = tuple[str, str, AccessList]
+
+
+async def admit(
+    plan: source_access.ReadPlan, evidence: Iterable[source_access.AccessEvidence]
+) -> dict[ListKey, bool]:
+    """Whether each distinct list of `evidence`, copies of sources `plan` reads under a
+    bound group audience (`ReadPlan.admission`), admits every person its source's
+    bindings name, and the same of the readers it names by owner, email and group alone
+    (`access_list.named_only`), which search and listing ask; for each list the plan has
+    not judged yet (`ReadPlan.audience_lists`). One check per source and hit set: every
+    person and owner resolved in one batch and the groups read once for all of them
+    (`item_check.lists_admitting`), an observed source's presenter sets in one statement.
+    No list of a source whose bindings do not hold is judged. Evidence that cannot be read
+    raises, and the plan fails."""
+    held = plan.admission or {}
+    wanted: dict[tuple[str, str], dict[AccessList, None]] = {}
+    for e in evidence:
+        key = (e.namespace, e.source_id)
+        bound = held.get(key)
+        if bound is None or bound.code is not None:
+            continue
+        unjudged = wanted.setdefault(key, {})
+        for access in (e.access, named_only(e.access)):
+            if (*key, access) not in plan.audience_lists:
+                unjudged[access] = None
+    out: dict[ListKey, bool] = {}
+    for key in sorted(wanted):
+        lists = list(wanted[key])
+        if not lists:
+            continue
+        bound = held[key]
+        # An assigned source's memberships count only while its identity stream or the
+        # org's evidence writes them, as for any read.
+        trusted = (
+            key not in plan.document_bounds
+            or key in plan.identity_streams
+            or key in plan.org_evidence
+        )
+        admitted = await people_admitted(
+            plan.org,
+            key,
+            lists,
+            bound,
+            observed=key in plan.observed,
+            evidence=plan.org_evidence.get(key, GroupEvidence()),
+            bound_s=plan.group_bound_s(key) if trusted else 0,
+            identities=plan.audience_identities,
+        )
+        everyone = set(bound.people)
+        out.update({(*key, a): everyone <= who for a, who in zip(lists, admitted, strict=True)})
+    return out
+
+
+async def people_admitted(
+    org: str,
+    key: tuple[str, str],
+    lists: list[AccessList],
+    bound: Bound,
+    *,
+    observed: bool,
+    evidence: GroupEvidence,
+    bound_s: int,
+    identities: dict[str, reader_identity.ReaderIdentity | None],
+) -> list[frozenset[str]]:
+    """Which of `bound`'s people each list of the source `key` (its mirror and source id)
+    admits. On an observed source: a person who presents with a fresh listing and whom
+    the list's presenter set names. On any other, as a fetch of its copy admits a reader:
+    by owner, email, domain, or a group whose membership was read within `bound_s` (0
+    trusts none), every person resolved in one batch into `identities`
+    (`item_check.lists_admitting`). They decide what the read serves, so they run as
+    decision reads. Evidence that cannot be read, or past JUDGED_MAX judgements, raises."""
+    with decision_reads():
+        if observed:
+            presenting = bound.presenting or frozenset()
+            return await _set_admitted(org, key[0], lists, bound.spellings, presenting)
+        found = await item_check.lists_admitting(
+            org,
+            key,
+            lists,
+            bound.people,
+            evidence=evidence,
+            bound_s=bound_s,
+            most=JUDGED_MAX,
+            identities=identities,
+        )
+    if found is None:
+        raise BackendUnavailableError("the access evidence of an audience read could not be read")
+    return found
+
+
 __all__ = [
     "LISTS_MAX",
+    "AudienceRead",
+    "Bound",
+    "ListKey",
     "Resolved",
+    "admit",
     "admits",
     "answer",
+    "audience_read",
+    "bind",
+    "conversation_members",
     "conversation_states",
     "dry_run",
+    "inactive_people",
+    "people_admitted",
     "preview_hash",
     "require_admits",
     "resolve",
+    "row_binds",
     "stored_shown",
 ]
