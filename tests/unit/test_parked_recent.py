@@ -113,6 +113,12 @@ def _call(**fields: Any) -> SearchInput:
     return SearchInput(org=ORG, namespace=NS, query="", kinds=["wiki"], **fields)
 
 
+def _whole() -> Coverage:
+    """The coverage of an answer that searched each of its legs whole: its list holds no
+    leg."""
+    return Coverage(complete=True, summary="")
+
+
 def _document(ref: str, uri: str) -> dict[str, Any]:
     return {
         "ref": ref,
@@ -132,7 +138,7 @@ async def test_a_listing_with_more_documents_names_the_page_of_the_next(
     version 4 list holding the cursor, the scope's digest, when page one was read and the
     first call's arguments, or a listing at its end stores a list."""
     knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
-    await parked.continue_listing(_call(reply_chars=4000), knowledge, _note(), None)
+    await parked.continue_listing(_call(reply_chars=4000), knowledge, _note(), _whole())
     [row] = blobs
     blob = row["blob"]
     assert (blob["v"], blob["op"]) == (parked.PAGE_VERSION_RECENT, "search.query")
@@ -156,7 +162,7 @@ async def test_a_listing_with_more_documents_names_the_page_of_the_next(
     SearchInput.model_validate(cut["next"]["arguments"])
 
     ended: dict[str, Any] = {"results": []}
-    await parked.continue_listing(_call(), ended, _note(cursor=None), None)
+    await parked.continue_listing(_call(), ended, _note(cursor=None), _whole())
     assert "cut" not in ended and len(blobs) == 1
 
 
@@ -268,7 +274,7 @@ async def test_a_cut_of_a_listing_that_cannot_be_stored_keeps_the_listing_page(
     assert reply["degraded"] == [f"search.query: {CUT_NEXT_DROPPED} (RuntimeError)"]
     assert "insert refused" in caplog.text
     with pytest.raises(RuntimeError, match="insert refused"):
-        await parked.continue_listing(_call(), {"results": []}, _note(), None)
+        await parked.continue_listing(_call(), {"results": []}, _note(), _whole())
 
 
 def _scoped(namespaces: tuple[str, ...] = (NS,), **fields: Any) -> SearchRequest:
@@ -592,7 +598,7 @@ async def test_a_later_page_sheds_linked_items_under_the_first_calls_expand(
     monkeypatch.setattr(parked.links_expand, "decorate", decorate)
     note = _note()._replace(args={**_note().args, "expand": expand})
     first: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
-    await parked.continue_listing(_call(reply_chars=4000, expand=expand), first, note, None)
+    await parked.continue_listing(_call(reply_chars=4000, expand=expand), first, note, _whole())
     arguments = first["cut"]["next"]["arguments"]
     assert arguments["expand"] == expand
     [row] = blobs
@@ -1220,7 +1226,7 @@ async def test_a_version_4_page_is_read_by_its_principal_alone(
     caller is answered `page_expired`, or when a reader of version 3 pages serves it."""
     _Listing(monkeypatch)
     knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
-    await parked.continue_listing(_call(), knowledge, _note(), None)
+    await parked.continue_listing(_call(), knowledge, _note(), _whole())
     _stored(monkeypatch, blobs)
     sent = SearchInput.model_validate(knowledge["cut"]["next"]["arguments"])
     set_current_auth(_auth("bob"))
@@ -1250,7 +1256,7 @@ async def test_a_listing_s_next_call_reads_its_next_documents(
     cursor."""
     listing = _Listing(monkeypatch)
     knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
-    await parked.continue_listing(_call(), knowledge, _note(), None)
+    await parked.continue_listing(_call(), knowledge, _note(), _whole())
     _stored(monkeypatch, blobs)
     arguments = knowledge["cut"]["next"]["arguments"]
     assert arguments["query"] == "" and "kinds" not in arguments

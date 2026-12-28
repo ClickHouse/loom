@@ -794,10 +794,7 @@ async def _store(auth: AuthInfo | None, input: BaseModel, blob: dict[str, Any]) 
 
 
 def _recent_blob(
-    note: RecentNote,
-    refs: list[ParkedRef],
-    kept: int,
-    legs: Mapping[str, dict[str, Any]] | None = None,
+    note: RecentNote, refs: list[ParkedRef], kept: int, legs: Mapping[str, dict[str, Any]]
 ) -> dict[str, Any]:
     """One version 4 blob: `refs`, the hits a reply budget cut from a page of the listing
     `note` continues (empty when nothing was cut), the items the page kept, the
@@ -818,7 +815,7 @@ def _recent_blob(
 
 
 async def continue_listing(
-    call: SearchInput, knowledge: dict[str, Any], note: RecentNote, coverage: Coverage | None
+    call: SearchInput, knowledge: dict[str, Any], note: RecentNote, coverage: Coverage
 ) -> None:
     """Set the knowledge section `knowledge` of a page of the listing `note` continues,
     answering `call`, to name the page of its next documents (`cut`), when any follow.
