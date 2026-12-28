@@ -848,6 +848,94 @@ async def test_pinned_short_circuits_conflicting_write(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["allow", "revise", "contract", "bulk"])
+async def test_a_decision_on_one_pair_keeps_the_remaining_comparisons(
+    control_plane_url, mint_test_token, decision: str
+) -> None:
+    """Three mutually disputed claims. Settle just the first two, then
+    decide each remaining pair using the IDs the queue still offers."""
+    from loom import Agent, LoomError
+
+    ns = f"peers-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["admin", "writer"])
+    scope = {"org": ORG, "namespace": ns}
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=token
+    ) as a:
+        await a.namespaces.register(
+            owner_email="test-suite",
+            conflict_threshold=0.60,
+            default_conflict_policy="manual_review",
+        )
+        ids = []
+        for month, limit in enumerate([12, 40, 65], 1):
+            key = f"sync/rule-{month}"
+            result = await a.memory.set(
+                key,
+                f"The maximum retry count for the sync service is {limit} attempts per batch.",
+                valid_at=datetime(2025, month, 2, tzinfo=UTC),
+                memory_type="semantic",
+                labels=[],
+                wait_for_verdict=True,
+            )
+            ids.append(result["memory_id"])
+            await _wait_for_embedding(a, "maximum retry count", key)
+        old, current, other = ids
+
+        async def pairs(want: set[frozenset[str]]) -> dict[str, Any] | None:
+            page = await a.transport.post("/v1/conflicts.list", {**scope, "fresh": True})
+            rows = {v["memory_id"]: v for v in page["rows"]}
+            actual = {
+                frozenset([mid, p])
+                for mid, row in rows.items()
+                for p in row["conflict_with"]
+                if p in rows and mid in rows[p]["conflict_with"]
+            }
+            if actual != want or set(rows) != {mid for pair in want for mid in pair}:
+                return None
+            return page
+
+        original = {frozenset([old, current]), frozenset([old, other]), frozenset([current, other])}
+        visible = await eventually(lambda: pairs(original), description="three open pairs")
+        before = {r["memory_id"]: r for r in visible["rows"]}
+        pair = {"memory_id": current, "peer_id": old}
+        if decision == "bulk":
+            item = {
+                **pair,
+                "memory_sha256": before[current]["content_sha256"],
+                "peer_sha256": before[old]["content_sha256"],
+            }
+            out = await a.transport.post("/v1/conflicts.bulk_accept", {**scope, "items": [item]})
+        else:
+            out = await a.transport.post(
+                "/v1/conflicts.resolve", {**scope, **pair, "decision": decision}
+            )
+        assert out["resolved"], out
+        remaining = (
+            [old, current] if decision == "allow" else [old if decision == "contract" else current]
+        )
+        if decision == "allow":
+            # Neither of the two remaining comparisons can be changed by
+            # submitting the same decision on an unmarked pair.
+            with pytest.raises(LoomError) as refusal:
+                await a.transport.post(
+                    "/v1/conflicts.resolve", {**scope, **pair, "decision": "allow"}
+                )
+            assert refusal.value.status == 422
+        while remaining:
+            want = {frozenset([kept, other]) for kept in remaining}
+            await eventually(
+                lambda want=want: pairs(want), description="other comparisons still open"
+            )
+            chosen = await a.transport.post(
+                "/v1/conflicts.resolve",
+                {**scope, "memory_id": remaining.pop(), "peer_id": other, "decision": "allow"},
+            )
+            assert chosen["resolved"]
+        await eventually(lambda: pairs(set()), description="all comparisons settled")
+
+
+@pytest.mark.asyncio
 async def test_resolve_revise_supersedes_peers(
     control_plane_url,
     mint_test_token,

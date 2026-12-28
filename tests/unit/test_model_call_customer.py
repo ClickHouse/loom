@@ -787,6 +787,7 @@ def test_code_ingest_names_each_repos_org_in_its_commits_bootstrap_and_walk(
 
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget, repo_registry
+    from tests.unit.claims_fake import held_leases
 
     seen: list[str] = []
     cfg = SimpleNamespace(org="acme", namespace="code-a", label="code-a", source="config")
@@ -815,6 +816,7 @@ def test_code_ingest_names_each_repos_org_in_its_commits_bootstrap_and_walk(
     monkeypatch.setattr(w, "_bootstrap_leg", leg)
     monkeypatch.setattr(w, "_walk_leg", leg)
     monkeypatch.setattr(w, "_owes_drain", no_drain)
+    held_leases(monkeypatch)
     result = pass_budget.CodeIngestResult()
     asyncio.run(w._run(result))
     assert seen == ["acme"] * 3 and not result.errors
