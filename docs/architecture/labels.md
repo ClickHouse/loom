@@ -2041,8 +2041,9 @@ section among them. Its `memory_key` and the identifiers, digests and answer fie
 removed or was served such a row keeps no payload (`request_work.args_withheld`,
 `ledger.emit_agent_event`), as the row of an op that retains no payload does: its op, run,
 timing, outcome and spend stay, its `memory_key` is empty, and of the request's work columns
-it keeps the numeric counters and waits, how its idempotency key answered it and the
-writer rule and kind of its label, closed words that name no row
+it keeps the numeric counters and waits, its stage timings and the vector legs it ran, how
+its idempotency key answered it and the writer rule and kind of its label, closed words and
+figures that name no row
 (`event_args.private_work_columns`), never a marked or covering section, which names a
 document's address, nor the cut of its reply. Its `args` hold `args_withheld = "true"`. The
 row of an op that retains no payload and touched no labelled row keeps every work column.

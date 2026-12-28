@@ -224,13 +224,17 @@ class MemoryLegPlan:
     full: bool = False
     # The probes a clustered read routed and kept, when the scan threshold cut them.
     clamped: tuple[int, int] | None = None
+    # The memory scope the leg reads, `private` or `shared`: every plan names it, so a
+    # private read is never counted as a shared one.
+    scope: str = dataclasses.field(kw_only=True)
 
     def fell(self) -> MemoryLegPlan:
         """The plan once the graph's page came back short: the scan, named with the
         reason the plan gave a short page, else `filtered`: the clock's terms and the
         heads' state filter what the graph proposes."""
         reason = self.leg.fallback or vi.SKIP_FILTERED
-        return MemoryLegPlan(LegPlan(self.leg.namespace, self.scan, reason), self.scan)
+        leg = LegPlan(self.leg.namespace, self.scan, reason, would_skip=reason)
+        return MemoryLegPlan(leg, self.scan, scope=self.scope)
 
 
 class FactRows(NamedTuple):
@@ -316,7 +320,7 @@ async def _scan(ch: _CHClient) -> Method:
 
 
 def _scanned(q: SearchQuery, scan: Method, reason: str | None = None) -> MemoryLegPlan:
-    return MemoryLegPlan(LegPlan(q.namespace, scan, reason), scan)
+    return MemoryLegPlan(LegPlan(q.namespace, scan, reason), scan, scope=q.scope)
 
 
 def _index_serves(state: methods.MethodState) -> tuple[bool, str | None]:
@@ -384,8 +388,27 @@ async def plan_leg(
     q: SearchQuery, where: Sequence[str], params: Mapping[str, Any], *, ch: _CHClient
 ) -> MemoryLegPlan:
     """How the fact statement whose WHERE is `where`, with its `params`, ranks the
-    request's scope. An unreadable state serves the scan."""
+    request's scope, with why a graph could not serve it whatever the scope's method
+    (`LegPlan.would_skip`): on a scope a scan serves, the request's own reason or what its
+    filters and label removals narrow; on one whose graph serves, only the filter that
+    sent the read to the scan. An unreadable state serves the scan."""
     state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
+    plan = await _plan_leg(q, state, where, params, ch=ch)
+    would = ""
+    if budget.switched_off() or state.serving != "hnsw":
+        narrowing = _narrowing(q, where)
+        would = _request_reason(q) or (narrowing.reason() if narrowing.terms() else "")
+    return dataclasses.replace(plan, leg=vector_index_read.with_would_skip(plan.leg, would))
+
+
+async def _plan_leg(
+    q: SearchQuery,
+    state: methods.MethodState,
+    where: Sequence[str],
+    params: Mapping[str, Any],
+    *,
+    ch: _CHClient,
+) -> MemoryLegPlan:
     scan = await _scan(ch)
     serves, reason = _index_serves(state)
     if not serves:
@@ -424,7 +447,7 @@ async def past_leg(org: str, namespace: str, scope: str, *, ch: _CHClient) -> Me
     scan = await _scan(ch)
     serves, reason = _index_serves(state)
     reason = vi.SKIP_VERSION_RESOLVED if serves else reason
-    return MemoryLegPlan(LegPlan(namespace, scan, reason), scan)
+    return MemoryLegPlan(LegPlan(namespace, scan, reason), scan, scope=scope)
 
 
 def _graph_state(
@@ -497,7 +520,7 @@ async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method)
         return _scanned(q, scan, vi.SKIP_FAILED)
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "hnsw", count=count, fallback=fallback)
-    return MemoryLegPlan(leg, scan, tuple(map(_fact_key, rows)), full)
+    return MemoryLegPlan(leg, scan, tuple(map(_fact_key, rows)), full, scope=q.scope)
 
 
 async def _narrowed_count(
@@ -603,7 +626,7 @@ async def _clustered(
         return _scanned(q, scan, vi.SKIP_FAILED)
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "ivf", count=count, fallback=fallback)
-    return MemoryLegPlan(leg, scan, tuple(map(_fact_key, rows)), full, clamped)
+    return MemoryLegPlan(leg, scan, tuple(map(_fact_key, rows)), full, clamped, scope=q.scope)
 
 
 class PeerKeys(NamedTuple):
@@ -1254,4 +1277,10 @@ def record(plan: MemoryLegPlan) -> None:
     answer, or of the count of a namespace the request's audience cut, records nothing
     (`SearchQuery.reports_vector_leg`)."""
     clamped = {plan.leg.namespace: plan.clamped} if plan.clamped else None
-    vector_index_read.record(vector_index_read.Plan((plan.leg,)), clamped, op="memory.search")
+    vector_index_read.record(
+        vector_index_read.Plan((plan.leg,)),
+        clamped,
+        op="memory.search",
+        cls="memory",
+        scope=plan.scope,
+    )
