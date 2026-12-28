@@ -30478,6 +30478,7 @@ class KnowledgeSourceConsolidateOutput(TypedDict, total=False):
     retiring: NotRequired[list["ConsolidateRetiring"]]
     losing_reach: NotRequired[list[str]]
     losing_reach_truncated: NotRequired[bool]
+    losing_reach_count: NotRequired[int]
     offers: NotRequired[list["ConsolidateGrantOffer"]]
     preview_sha256: NotRequired[str]
 

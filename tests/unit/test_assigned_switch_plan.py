@@ -39,7 +39,8 @@ class _World:
     first) and the caller's role on each, the people they admit (`readers`), the decisions
     people stand behind among those mined from the source's copies (`frozen`), its mirror
     ('' for none), each full turn asked for, each source whose pending retention change was
-    cancelled, and the stale copies `count_stale_lists` answers per source."""
+    cancelled, the stale copies `count_stale_lists` answers per source, and how many times
+    the lineage's grants were read."""
 
     grants: list[tuple[str, str]] = field(
         default_factory=lambda: [("alice", "reader"), (HOST, "admin")]
@@ -48,6 +49,7 @@ class _World:
     roles: dict[str, Any] = field(default_factory=dict)
     readers: int = 2
     frozen: int = 0
+    grant_reads: int = 0
     mirror: str = ""
     full: list[KnowledgeSource] = field(default_factory=list)
     retention_cancelled: list[KnowledgeSource] = field(default_factory=list)
@@ -70,6 +72,16 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def readers(org: str, namespace: str) -> collection_readers.Readers:
         return collection_readers.Readers(frozenset(), others=state.readers)
+
+    async def grants_on(org: str, places: list[str]) -> list[collection_readers.Grant]:
+        state.grant_reads += 1
+        return [(ns, s, 10) for ns in places for s, _ in (await grants(org, ns))]
+
+    async def readers_in(
+        org: str, namespaces: list[str], *, grants_read: Any = None
+    ) -> dict[str, collection_readers.Readers]:
+        assert grants_read is not None  # the preview's one read of the lineage's grants
+        return {ns: await readers(org, ns) for ns in namespaces}
 
     async def source_decisions(
         org: str, namespace: str, source_name: str
@@ -94,6 +106,8 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(direct_roles, "namespace_grants", grants)
     monkeypatch.setattr(collection_readers, "lineage", lineage)
     monkeypatch.setattr(collection_readers, "readers", readers)
+    monkeypatch.setattr(collection_readers, "grants_on", grants_on)
+    monkeypatch.setattr(collection_readers, "readers_in", readers_in)
     monkeypatch.setattr(sharing, "roles", roles)
     monkeypatch.setattr(decision_lineage, "source_decisions", source_decisions)
     monkeypatch.setattr(source_ops, "request_full_turn", full)
@@ -333,6 +347,7 @@ def test_a_narrowing_preview_names_who_loses_reach(registry: _Registry, world: _
     assert (preview.losing_reach_truncated, preview.readers) == (False, 7)
     assert preview.decisions is not None and preview.decisions.move == 3
     assert preview.preview_sha256 == ""
+    assert world.grant_reads == 1  # the lineage's grants, read once for both answers
 
 
 def test_a_narrowing_lists_200_subjects_and_says_more_read(

@@ -25,7 +25,15 @@ export const SYNCED_COLUMNS = [
 /** The live sources' columns, in order. No in-flight count: each process holds its own. */
 export const LIVE_COLUMNS = ["Namespace", "Name", "Engine", "Breaker", "Outcomes (24 h)"] as const;
 /** The duplicate registrations' columns, in order; the last holds Consolidate…. */
-export const DUPLICATE_COLUMNS = ["Namespace", "Name", "Kind", "Read", "Also registered", "Kept because", ""] as const;
+export const DUPLICATE_COLUMNS = [
+  "Namespace",
+  "Name",
+  "Kind",
+  "Read",
+  "Also registered",
+  "Kept because",
+  "",
+] as const;
 
 /** How a registration's copies are read, as the Duplicates table words it. */
 export function accessWords(access: string): string {
@@ -36,10 +44,10 @@ export function accessWords(access: string): string {
 }
 
 /** The other registrations of a duplicate's tenant: those the caller sees by path, then how
- *  many more it does not. */
+ *  many more are in namespaces it does not read. */
 export function othersWords(others: { namespace: string; name: string }[], hidden: number): string {
   const named = others.map((o) => `${o.namespace}/${o.name}`);
-  if (hidden) named.push(`${fmtInt(hidden)} more (an org admin of their namespace can see where)`);
+  if (hidden) named.push(`${fmtInt(hidden)} more in namespaces you do not read`);
   return named.join(", ");
 }
 
@@ -121,10 +129,14 @@ const COUNTED = new Set(["failed", "timeout"]);
 /** A source's last probe: "Failed ×3: credential refused", "Skipped: rate limit could not be
  *  checked", with when it ended as `at`; a dash, with no time, before one. A status a later
  *  server sends reads as its code. */
-export function probeCell(probe: SyncProbe | null | undefined): { words: string; at: string | null } {
+export function probeCell(probe: SyncProbe | null | undefined): {
+  words: string;
+  at: string | null;
+} {
   if (!probe) return { words: ABSENT, at: null };
   const status = own(PROBE_WORDS, probe.status) ?? probe.status;
-  const counted = COUNTED.has(probe.status) && probe.failures > 1 ? `${status} ×${probe.failures}` : status;
+  const counted =
+    COUNTED.has(probe.status) && probe.failures > 1 ? `${status} ×${probe.failures}` : status;
   const reason = own(PROBE_REASON_WORDS, probe.reason);
   return { words: reason ? `${counted}: ${reason}` : counted, at: probe.at || null };
 }
@@ -148,7 +160,10 @@ export function outcomeWord(key: string): string {
 
 // Outcomes by their words, counts summed over keys that read alike, the largest first and
 // ties by words; only the keys `keep` keeps.
-function ranked(outcomes: Readonly<Record<string, number>>, keep: (key: string) => boolean): [string, number][] {
+function ranked(
+  outcomes: Readonly<Record<string, number>>,
+  keep: (key: string) => boolean,
+): [string, number][] {
   const summed = new Map<string, number>();
   for (const [key, n] of Object.entries(outcomes)) {
     if (n <= 0 || !keep(key)) continue;
@@ -171,11 +186,17 @@ const BREAKER_OPEN = "unavailable:breaker_open";
 /** Why a breaker opened, most likely: the largest failing outcome of the last day, worded;
  *  null with none. */
 export function breakerReason(outcomes: Readonly<Record<string, number>>): string | null {
-  const failed = ranked(outcomes, (key) => key !== BREAKER_OPEN && FAILING.has(key.split(":", 1)[0]));
+  const failed = ranked(
+    outcomes,
+    (key) => key !== BREAKER_OPEN && FAILING.has(key.split(":", 1)[0]),
+  );
   return failed[0]?.[0] ?? null;
 }
 
-const BREAKER_WORDS: Readonly<Record<string, string>> = { closed: "Closed", half_open: "Half open" };
+const BREAKER_WORDS: Readonly<Record<string, string>> = {
+  closed: "Closed",
+  half_open: "Half open",
+};
 
 /** A breaker's cell: "Closed", "Half open", or "Open: <its likeliest reason>" with the time
  *  it opened as `since`; a state a later server sends reads as its code. */

@@ -1505,23 +1505,29 @@ async def held_items(org: str, held: CopySet, *, ch: _CHClient | None = None) ->
     return int(row["n"]) if row else 0
 
 
-# The item addresses one copy set holds past a bound, in address order, whose copy the
-# other set holds (`IN`) or does not (`NOT IN`). Either set's stored address is its item's
-# address with a suffix after it, so one past the bound is stored past it too: each scan
-# starts at the bound on the table key's `source_uri`, and the other's is read once.
-_ADDRESSES = (
-    "SELECT address FROM (SELECT DISTINCT if(endsWith(source_uri, {own_suffix:String}), "
-    "substring(source_uri, 1, length(source_uri) - length({own_suffix:String})), "
-    "source_uri) AS address FROM loom.documents FINAL "
-    "WHERE org = {org:String} AND namespace = {own_ns:String} "
-    "AND source_uri > {after:String} "
-    "AND superseded_at IS NULL AND has(tags, {own_tag:String})) "
-    "WHERE address > {after:String} AND concat(address, {other_suffix:String}) {held} ("
+class AddressPage(NamedTuple):
+    """One page of `item_addresses`: of the page's item addresses, those the other copy
+    set holds too (`shared`) and those it does not (`only`), each in stored order; and the
+    stored address to read past for the next page, '' once none is left."""
+
+    shared: list[str]
+    only: list[str]
+    after: str
+
+
+# A page of one copy set's stored addresses past a bound, read in the table key's order
+# from the bound; then the other set's copies at those addresses, point reads of the key.
+_STORED_PAGE = (
     "SELECT source_uri FROM loom.documents FINAL "
-    "WHERE org = {org:String} AND namespace = {other_ns:String} "
-    "AND source_uri > {after:String} "
-    "AND superseded_at IS NULL AND has(tags, {other_tag:String})) "
-    "ORDER BY address LIMIT {limit:UInt32}"
+    "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String} "
+    "AND superseded_at IS NULL AND has(tags, {tag:String}) "
+    "ORDER BY source_uri LIMIT {limit:UInt32}"
+)
+_STORED_AT = (
+    "SELECT DISTINCT source_uri FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri IN {uris:Array(String)} "
+    "AND superseded_at IS NULL AND has(tags, {tag:String})"
 )
 
 
@@ -1530,30 +1536,33 @@ async def item_addresses(
     own: CopySet,
     other: CopySet,
     *,
-    shared: bool,
     after: str,
     limit: int,
     ch: _CHClient | None = None,
-) -> list[str]:
-    """One page of the item addresses `own` holds a live copy of, past `after` in address
-    order and at most `limit`: those `other` holds a live copy of too (`shared`), or
-    those it does not. An address is the stored address less `own`'s suffix, so
-    `address + suffix` is where either set stores it; no text is read."""
-    rows = await (ch or _default_client()).query_all(
-        _ADDRESSES.replace("{held}", "IN" if shared else "NOT IN"),
-        params={
-            "org": org,
-            "own_ns": own.namespace,
-            "own_tag": own.tag,
-            "own_suffix": own.suffix,
-            "other_ns": other.namespace,
-            "other_tag": other.tag,
-            "other_suffix": other.suffix,
-            "after": after,
-            "limit": limit,
-        },
+) -> AddressPage:
+    """One page of `own`'s live copies past the stored address `after`, at most `limit`,
+    split by whether `other` holds a live copy of the same item. An address is the stored
+    address less `own`'s suffix, so `address + suffix` is where either set stores it. Each
+    statement reads the table key: the page from its bound, then `other`'s copies at the
+    page's addresses, one statement per part that fits a form field; no text is read."""
+    client = ch or _default_client()
+    rows = await client.query_all(
+        _STORED_PAGE,
+        params={"org": org, "ns": own.namespace, "tag": own.tag, "after": after, "limit": limit},
     )
-    return [str(r["address"]) for r in rows]
+    stored = [str(r["source_uri"]) for r in rows]
+    addresses = [uri.removesuffix(own.suffix) for uri in stored]
+    held: set[str] = set()
+    for part in ch_params.chunks([a + other.suffix for a in addresses]):
+        found = await client.query_all(
+            _STORED_AT,
+            params={"org": org, "ns": other.namespace, "tag": other.tag, "uris": part},
+        )
+        held.update(str(r["source_uri"]) for r in found)
+    page = AddressPage([], [], stored[-1] if len(stored) == limit else "")
+    for address in addresses:
+        (page.shared if address + other.suffix in held else page.only).append(address)
+    return page
 
 
 class StoredFields(NamedTuple):

@@ -8,12 +8,16 @@ import {
   listOrgSources,
   syncKnowledgeSourceNow,
   type ConsolidateAnswer,
+  type ConsolidateOffer,
+  type ConsolidateRetiring,
   type OrgDuplicateRow,
   type OrgLiveRow,
   type OrgSourcePage,
   type OrgSourceRow,
 } from "../../api/knowledgeSources";
+import { createGrant } from "../../api/grants";
 import { listLiveSources, LIVE_SOURCES_MAX, type LiveSourceRow } from "../../api/live";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
 import { ListTime } from "../../components/ui/ListTime";
 import { ApiError } from "../../lib/errors";
@@ -48,6 +52,14 @@ vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
 vi.mock("../../api/live", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/live")>()),
   listLiveSources: vi.fn(),
+}));
+vi.mock("../../api/grants", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/grants")>()),
+  createGrant: vi.fn(),
+}));
+vi.mock("../../components/ConfirmDialog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/ConfirmDialog")>()),
+  confirmAction: vi.fn(),
 }));
 vi.mock("../../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/Toast")>()),
@@ -93,12 +105,21 @@ const live = (over: Partial<OrgLiveRow> = {}): OrgLiveRow => ({
   ...over,
 });
 
-const page = (over: Partial<OrgSourcePage> = {}): OrgSourcePage => ({ sources: [], live: [], next: null, ...over });
+const page = (over: Partial<OrgSourcePage> = {}): OrgSourcePage => ({
+  sources: [],
+  live: [],
+  next: null,
+  ...over,
+});
 
 type Read = (body: Parameters<typeof listOrgSources>[0]) => OrgSourcePage | Promise<OrgSourcePage>;
 
 /** Answers each table's read from its own function of the request. */
-function answer(sources: Read, lives: Read = () => page({ live: [live()] }), dupes: Read = () => page()) {
+function answer(
+  sources: Read,
+  lives: Read = () => page({ live: [live()] }),
+  dupes: Read = () => page(),
+) {
   vi.mocked(listOrgSources).mockImplementation(async (body) =>
     body.rows === "live" ? lives(body) : body.rows === "duplicates" ? dupes(body) : sources(body),
   );
@@ -223,16 +244,30 @@ const backfill: KnowledgeSourceProgress = {
 };
 // A source whose copies only some readers read, as anyone but a platform admin sees it:
 // its Progress reads a dash, whatever count it carries.
-const admitted: KnowledgeSourceProgress = { engine: "native", scope: "admitted", documents_done: 7 };
+const admitted: KnowledgeSourceProgress = {
+  engine: "native",
+  scope: "admitted",
+  documents_done: 7,
+};
 const FIRST_COMPLETE = ago(30 * 86_400_000);
 // A list entry's sync block as far as the Library row reads it.
-const listedSync = (first_full_at: string) => ({ first_full_at, documents_seen: 40, unconverted_reasons: {} });
+const listedSync = (first_full_at: string) => ({
+  first_full_at,
+  documents_seen: 40,
+  unconverted_reasons: {},
+});
 
 /** The Library row's Progress text and the Coverage line of a source's details, for the
  *  `knowledge.source.list` entry `s`: the words the tab's Progress cell must equal. */
 function libraryProgress(s: KnowledgeSource): { row: string; coverage: string } {
   const row = sourceColumns(s).find((c) => c.key === "progress")?.text ?? "";
-  const caller = { subject: undefined, admin: false, writer: false, platformAdmin: false, closed: false };
+  const caller = {
+    subject: undefined,
+    admin: false,
+    writer: false,
+    platformAdmin: false,
+    closed: false,
+  };
   const channels = {
     busy: null,
     expired: false,
@@ -252,7 +287,9 @@ function libraryProgress(s: KnowledgeSource): { row: string; coverage: string } 
       onWaitingChanged={() => {}}
     />,
   );
-  const coverage = within(container).getByText("Progress", { selector: "dt" }).nextElementSibling?.textContent ?? "";
+  const coverage =
+    within(container).getByText("Progress", { selector: "dt" }).nextElementSibling?.textContent ??
+    "";
   unmount();
   return { row, coverage };
 }
@@ -333,9 +370,13 @@ describe("HealthSources for an org admin", () => {
 
     const warehouse = cells(await rowOf("Live sources", "warehouse"));
     expect(warehouse).toEqual(["team-a", "warehouse", "clickhouse", "Closed", "searched 12"]);
-    expect(screen.getByText("This org may run 4 live legs at once across the deployment.")).toBeInTheDocument();
     expect(
-      screen.getByText("Sources with a live read in the last 24 hours or a breaker change in the last 7 days."),
+      screen.getByText("This org may run 4 live legs at once across the deployment."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Sources with a live read in the last 24 hours or a breaker change in the last 7 days.",
+      ),
     ).toBeInTheDocument();
   });
 
@@ -359,7 +400,9 @@ describe("HealthSources for an org admin", () => {
     const marked = cellsOf(await rowOf("Synced sources", "marked"))[3];
     expect(within(marked).getByText("<b>x</b>")).toBeInTheDocument();
     expect(marked.querySelector("b")).toBeNull();
-    expect(within(cellsOf(await rowOf("Synced sources", "quiet"))[3]).queryByText("Show all")).toBeNull();
+    expect(
+      within(cellsOf(await rowOf("Synced sources", "quiet"))[3]).queryByText("Show all"),
+    ).toBeNull();
   });
 
   // Fails when a status whose tip names the remedy shows its raw code or the upstream's
@@ -407,9 +450,13 @@ describe("HealthSources for an org admin", () => {
     expect(limited).toContain("Rate limited");
     expect(limited).toContain(listTimeTitle(until));
     expect(limited).not.toContain("rate_limited");
-    expect(cells(await rowOf("Synced sources", "failing"))[3]).toBe(`${STATE_WORDS.not_syncing}http_500`);
+    expect(cells(await rowOf("Synced sources", "failing"))[3]).toBe(
+      `${STATE_WORDS.not_syncing}http_500`,
+    );
     // An older server's row carries no status: its detail line stays.
-    expect(cells(await rowOf("Synced sources", "older"))[3]).toBe(`${STATE_WORDS.not_syncing}http_502`);
+    expect(cells(await rowOf("Synced sources", "older"))[3]).toBe(
+      `${STATE_WORDS.not_syncing}http_502`,
+    );
   });
 
   // Fails when a source behind through one container does not name it as the State cell's
@@ -442,9 +489,13 @@ describe("HealthSources for an org admin", () => {
       }),
     );
     render(<HealthSources />);
-    expect(cells(await rowOf("Synced sources", "chat"))[3]).toBe(`${STATE_WORDS.behind}Behind: design`);
+    expect(cells(await rowOf("Synced sources", "chat"))[3]).toBe(
+      `${STATE_WORDS.behind}Behind: design`,
+    );
     const tracker = cells(await rowOf("Synced sources", "tracker"))[3];
-    expect(tracker).toBe(`${STATE_WORDS.behind}listing: a container could not be readBehind: project 0b6d7a52`);
+    expect(tracker).toBe(
+      `${STATE_WORDS.behind}listing: a container could not be readBehind: project 0b6d7a52`,
+    );
     const issues = cells(await rowOf("Synced sources", "issues"))[3];
     expect(issues).toContain("Rate limited");
     expect(issues.endsWith("Behind: acme/api")).toBe(true);
@@ -503,7 +554,12 @@ describe("HealthSources for an org admin", () => {
     expect(within(pager).getByRole("button", { name: "Previous" })).toBeDisabled();
     await userEvent.click(within(pager).getByRole("button", { name: "Next" }));
     await rowOf("Synced sources", "second");
-    expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50, cursor: "c2" });
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({
+      org: "acme",
+      rows: "synced",
+      page_size: 50,
+      cursor: "c2",
+    });
     expect(within(pager).getByText("Page 2")).toBeInTheDocument();
     await userEvent.click(within(pager).getByRole("button", { name: "Previous" }));
     await rowOf("Synced sources", "first");
@@ -562,13 +618,28 @@ describe("HealthSources for an org admin", () => {
     await rowOf("Synced sources", "handbook");
     await userEvent.click(screen.getByLabelText(/^State$/));
     const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
-    const offered = [...options.querySelectorAll("[cui-select-item]")].map((item) => item.textContent);
-    expect(offered).toEqual(["All states", "Current", "Behind", "Not syncing", "Paused", "Unknown"]);
+    const offered = [...options.querySelectorAll("[cui-select-item]")].map(
+      (item) => item.textContent,
+    );
+    expect(offered).toEqual([
+      "All states",
+      "Current",
+      "Behind",
+      "Not syncing",
+      "Paused",
+      "Unknown",
+    ]);
   });
 
   // Fails when the filter keeps the cursor of the page shown, or Next drops the filter.
   it("sends a picked state from the first page, and Next sends the page's next arguments", async () => {
-    const next = { org: "acme", rows: "synced" as const, page_size: 50, states: ["paused"], cursor: "p2" };
+    const next = {
+      org: "acme",
+      rows: "synced" as const,
+      page_size: 50,
+      states: ["paused"],
+      cursor: "p2",
+    };
     answer((body) => {
       if (body.states?.includes("paused"))
         return body.cursor
@@ -594,7 +665,12 @@ describe("HealthSources for an org admin", () => {
     await rowOf("Synced sources", "second");
     await pickState(STATE_WORDS.paused);
     await rowOf("Synced sources", "paused-1");
-    expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50, states: ["paused"] });
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({
+      org: "acme",
+      rows: "synced",
+      page_size: 50,
+      states: ["paused"],
+    });
     expect(within(pager()).getByText("Page 1")).toBeInTheDocument();
     await userEvent.click(within(pager()).getByRole("button", { name: "Next" }));
     await rowOf("Synced sources", "paused-2");
@@ -649,7 +725,9 @@ describe("HealthSources for an org admin", () => {
     render(<HealthSources />);
     await rowOf("Synced sources", "first");
     await pickState(STATE_WORDS.not_syncing);
-    expect(await screen.findByText("No matching sources among the sources this page read")).toBeInTheDocument();
+    expect(
+      await screen.findByText("No matching sources among the sources this page read"),
+    ).toBeInTheDocument();
     const pager = screen.getByRole("navigation", { name: "Pages of synced sources" });
     expect(within(pager).getByRole("button", { name: "Next" })).toBeEnabled();
     more = false;
@@ -685,7 +763,9 @@ describe("HealthSources for an org admin", () => {
     await rowOf("Synced sources", "handbook");
     expect(screen.queryByText("This server does not filter by state yet.")).toBeNull();
     await pickState(STATE_WORDS.paused);
-    expect(await screen.findByText("This server does not filter by state yet.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("This server does not filter by state yet."),
+    ).toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Synced sources" })).toHaveTextContent("handbook");
     const pager = screen.getByRole("navigation", { name: "Pages of synced sources" });
     await userEvent.click(within(pager).getByRole("button", { name: "Next" }));
@@ -716,7 +796,12 @@ describe("HealthSources for an org admin", () => {
     act(() => {
       useStore.setState({
         identity: { org: "globex", namespace: "team-a", agent: "loom-ui" },
-        whoami: { authenticated: true, subject: "o@example.com", org: "globex", roles: ["ORG_ADMIN"] },
+        whoami: {
+          authenticated: true,
+          subject: "o@example.com",
+          org: "globex",
+          roles: ["ORG_ADMIN"],
+        },
       });
     });
     await rowOf("Synced sources", "theirs");
@@ -730,7 +815,8 @@ describe("HealthSources for an org admin", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let fail = false;
     answer(() => {
-      if (fail) throw new ApiError({ status: 503, code: "", message: "unavailable", requestId: "req-42" });
+      if (fail)
+        throw new ApiError({ status: 503, code: "", message: "unavailable", requestId: "req-42" });
       return page({ sources: [synced({ name: "handbook" })] });
     });
     render(<HealthSources />);
@@ -743,7 +829,9 @@ describe("HealthSources for an org admin", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     const before = orgCalls("synced").length;
     fail = false;
-    fireEvent.click(within(line.closest("[role=status]") as HTMLElement).getByRole("button", { name: "Retry" }));
+    fireEvent.click(
+      within(line.closest("[role=status]") as HTMLElement).getByRole("button", { name: "Retry" }),
+    );
     await waitFor(() => expect(screen.queryByText(/couldn't refresh the sources/)).toBeNull());
     expect(orgCalls("synced")).toHaveLength(before + 1);
     expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50 });
@@ -764,7 +852,9 @@ describe("HealthSources for an org admin", () => {
     await tick();
     await screen.findByText(/couldn't refresh the sources/);
     expect(screen.getByRole("table", { name: "Synced sources" })).toHaveTextContent("handbook");
-    expect(screen.queryByText("This server does not serve the org-wide source list yet.")).toBeNull();
+    expect(
+      screen.queryByText("This server does not serve the org-wide source list yet."),
+    ).toBeNull();
     absent = false;
     name = "faq";
     await tick();
@@ -808,7 +898,8 @@ describe("HealthSources for an org admin", () => {
   it("shows a failed first read's error with its request id, keeps the other table, and retries that page", async () => {
     let fail = true;
     answer(() => {
-      if (fail) throw new ApiError({ status: 503, code: "", message: "unavailable", requestId: "req-7" });
+      if (fail)
+        throw new ApiError({ status: 503, code: "", message: "unavailable", requestId: "req-7" });
       return page({ sources: [synced({ name: "handbook" })] });
     });
     render(<HealthSources />);
@@ -830,7 +921,9 @@ describe("HealthSources for an org admin", () => {
     render(<HealthSources />);
     expect(await screen.findByText("No document sources in this org.")).toBeInTheDocument();
     expect(
-      await screen.findByText("No live source ran in the last 24 hours or changed its breaker in the last 7 days."),
+      await screen.findByText(
+        "No live source ran in the last 24 hours or changed its breaker in the last 7 days.",
+      ),
     ).toBeInTheDocument();
     cleanup();
     answer(
@@ -841,7 +934,9 @@ describe("HealthSources for an org admin", () => {
     expect(
       await screen.findByText("Live sources could not be read; this table may be missing rows."),
     ).toBeInTheDocument();
-    expect(screen.getByText("Upstream rates could not be read; the Rate column shows none.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Upstream rates could not be read; the Rate column shows none."),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/No live source ran/)).toBeNull();
   });
 
@@ -852,10 +947,14 @@ describe("HealthSources for an org admin", () => {
     answer(() => page({ sources: [synced({ name: "handbook" })], sync_concurrency: concurrency }));
     render(<HealthSources />);
     await rowOf("Synced sources", "handbook");
-    expect(await screen.findByText("Up to 4 sync turns at once on each pod that runs sync turns.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Up to 4 sync turns at once on each pod that runs sync turns."),
+    ).toBeInTheDocument();
     concurrency = 8;
     await tick();
-    expect(await screen.findByText("Up to 8 sync turns at once on each pod that runs sync turns.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Up to 8 sync turns at once on each pod that runs sync turns."),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/Up to 4 sync turns/)).toBeNull();
   });
 
@@ -867,22 +966,36 @@ describe("HealthSources for an org admin", () => {
   });
 
   it("says a server without the op does not serve the list", async () => {
-    vi.mocked(listOrgSources).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "" }));
+    vi.mocked(listOrgSources).mockRejectedValue(
+      new ApiError({ status: 404, code: "UNKNOWN_OP", message: "" }),
+    );
     render(<HealthSources />);
-    expect(await screen.findByText("This server does not serve the org-wide source list yet.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("This server does not serve the org-wide source list yet."),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("falls back to the namespaces it administers when the server refuses the org-wide list", async () => {
     useStore.setState({ myNamespaces: [grant("team-a")] });
-    vi.mocked(listOrgSources).mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "" }));
-    vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [entry("handbook", {})], enabled: true });
+    vi.mocked(listOrgSources).mockRejectedValue(
+      new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "" }),
+    );
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [entry("handbook", {})],
+      enabled: true,
+    });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
     render(<HealthSources />);
     await rowOf("Synced sources", "handbook");
-    expect(vi.mocked(listKnowledgeSources).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team-a" });
+    expect(vi.mocked(listKnowledgeSources).mock.calls[0][0]).toEqual({
+      org: "acme",
+      namespace: "team-a",
+    });
     // The namespace's own list holds every live source registered in it, so no window is named.
-    expect(await screen.findByText("No live sources in the namespaces you administer.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("No live sources in the namespaces you administer."),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/in the last 24 hours/)).toBeNull();
     // Nor the sync concurrency, which only the org-wide list carries.
     expect(screen.queryByText(/sync turns? at once/)).toBeNull();
@@ -901,7 +1014,11 @@ describe("Health → Sources listing columns", () => {
       page({
         sources: [
           synced({ name: "orders", kind: "mcp", first_full_at: "", progress: backfill }),
-          synced({ name: "handbook", first_full_at: FIRST_COMPLETE, progress: { ...backfill, engine: "native" } }),
+          synced({
+            name: "handbook",
+            first_full_at: FIRST_COMPLETE,
+            progress: { ...backfill, engine: "native" },
+          }),
           synced({ name: "private", first_full_at: "", progress: admitted }),
           synced({ name: "older" }),
         ],
@@ -931,7 +1048,10 @@ describe("Health → Sources listing columns", () => {
     asNamespaceAdmin(["team-a"]);
     const listed = entry("orders", listedSync(""), null, { progress: backfill });
     vi.mocked(listKnowledgeSources).mockResolvedValue({
-      sources: [listed, entry("handbook", listedSync(FIRST_COMPLETE), null, { progress: admitted })],
+      sources: [
+        listed,
+        entry("handbook", listedSync(FIRST_COMPLETE), null, { progress: admitted }),
+      ],
       enabled: true,
     });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
@@ -949,8 +1069,17 @@ describe("Health → Sources listing columns", () => {
 
 describe("HealthSources for a namespace admin", () => {
   it("lists the active namespaces the caller administers, sorted", () => {
-    const whoami = { authenticated: true as const, subject: "n@example.com", org: "acme", roles: ["USER"] };
-    const mine = [grant("zeta"), grant("alpha"), { ...grant("pending"), status: "pending" as const }];
+    const whoami = {
+      authenticated: true as const,
+      subject: "n@example.com",
+      org: "acme",
+      roles: ["USER"],
+    };
+    const mine = [
+      grant("zeta"),
+      grant("alpha"),
+      { ...grant("pending"), status: "pending" as const },
+    ];
     mine.push({ ...grant("viewed"), role: "viewer" });
     expect(administered(whoami, mine, "acme")).toEqual(["alpha", "zeta"]);
     expect(administered(whoami, null, "acme")).toEqual([]);
@@ -959,7 +1088,12 @@ describe("HealthSources for a namespace admin", () => {
   // An org or platform admin's own reach covers no repository: its sources are read only
   // by a maintainer.
   it("counts a repository by the repository's own role, never by an admin's reach alone", () => {
-    const own = { authenticated: true as const, subject: "o@example.com", org: "acme", roles: ["ORG_ADMIN"] };
+    const own = {
+      authenticated: true as const,
+      subject: "o@example.com",
+      org: "acme",
+      roles: ["ORG_ADMIN"],
+    };
     const whoami = { ...own, reads_org: true };
     const mine = Object.assign(
       [
@@ -983,7 +1117,8 @@ describe("HealthSources for a namespace admin", () => {
     }));
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
     const calls = () =>
-      vi.mocked(listKnowledgeSources).mock.calls.length + vi.mocked(listLiveSources).mock.calls.length;
+      vi.mocked(listKnowledgeSources).mock.calls.length +
+      vi.mocked(listLiveSources).mock.calls.length;
     render(<HealthSources />);
     await rowOf("Synced sources", "ns-04-docs");
     expect(calls()).toBe(2 * NS_PAGE);
@@ -1015,7 +1150,8 @@ describe("HealthSources for a namespace admin", () => {
     vi.mocked(listKnowledgeSources).mockImplementation(
       (id) =>
         new Promise((resolve) => {
-          const answered = () => resolve({ sources: [entry(`${id.namespace}-docs`, {})], enabled: true });
+          const answered = () =>
+            resolve({ sources: [entry(`${id.namespace}-docs`, {})], enabled: true });
           if (id.namespace === "ns-6" || id.namespace === "ns-7") held[id.namespace] = answered;
           else answered();
         }),
@@ -1097,8 +1233,17 @@ describe("HealthSources for a namespace admin", () => {
       "—",
       "—",
     ]);
-    expect(cells(await rowOf("Live sources", "warehouse"))).toEqual(["team-a", "warehouse", "clickhouse", "—", "—"]);
-    expect(cells(await rowOf("Live sources", "events")).slice(3)).toEqual(["Half open", outcomeSummary(outcomes)]);
+    expect(cells(await rowOf("Live sources", "warehouse"))).toEqual([
+      "team-a",
+      "warehouse",
+      "clickhouse",
+      "—",
+      "—",
+    ]);
+    expect(cells(await rowOf("Live sources", "events")).slice(3)).toEqual([
+      "Half open",
+      outcomeSummary(outcomes),
+    ]);
     expect(screen.queryByText(/live legs at once/)).toBeNull();
     // The columns drawn, and no other: the list reads no operation, budget or pending spec.
     expect(vi.mocked(listLiveSources).mock.calls[0][1]?.fields).toEqual([
@@ -1127,7 +1272,10 @@ describe("HealthSources for a namespace admin", () => {
               judged("faq", "ok"),
               judged("waiting", "dependency_hold"),
               entry("mirror", { status: "failed" }, null, { access: "mirrored" }),
-              entry("worker", { status: "failed" }, null, { kind: "mcp", credential_mode: "worker" }),
+              entry("worker", { status: "failed" }, null, {
+                kind: "mcp",
+                credential_mode: "worker",
+              }),
             ]
           : [judged("theirs", "failed")],
       enabled: true,
@@ -1136,7 +1284,9 @@ describe("HealthSources for a namespace admin", () => {
     render(<HealthSources />);
     await rowOf("Synced sources", "handbook");
     expect(screen.getByText("6 sources · 2 failing")).toBeInTheDocument();
-    expect(vi.mocked(listKnowledgeSources).mock.calls.map(([id]) => id.namespace)).toEqual(["team-a"]);
+    expect(vi.mocked(listKnowledgeSources).mock.calls.map(([id]) => id.namespace)).toEqual([
+      "team-a",
+    ]);
     expect(screen.queryByText("theirs")).toBeNull();
   });
 
@@ -1151,14 +1301,19 @@ describe("HealthSources for a namespace admin", () => {
           error: "the upstream API is turned off (accessnotconfigured)",
           disabled: { reason: "accessnotconfigured", action, at: ago(60_000) },
         }),
-        entry("budget", { status: "upstream_budget_unavailable", error: "upstream_budget_unavailable" }),
+        entry("budget", {
+          status: "upstream_budget_unavailable",
+          error: "upstream_budget_unavailable",
+        }),
         entry("failing", { status: "failed", error: "http_500" }),
       ],
       enabled: true,
     });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
     render(<HealthSources />);
-    expect(cells(await rowOf("Synced sources", "off"))[3]).toBe(`—Upstream API turned off${action}`);
+    expect(cells(await rowOf("Synced sources", "off"))[3]).toBe(
+      `—Upstream API turned off${action}`,
+    );
     const budget = cells(await rowOf("Synced sources", "budget"))[3];
     expect(budget).toContain("Waiting to sync");
     expect(budget).not.toContain("upstream_budget_unavailable");
@@ -1170,19 +1325,31 @@ describe("HealthSources for a namespace admin", () => {
     const failed = "listing: a container could not be read";
     vi.mocked(listKnowledgeSources).mockResolvedValue({
       sources: [
-        entry("chat", { health: "behind", error: failed, containers_total: 2, lagging_container: "design" }, null, {
-          kind: "slack",
-        }),
-        entry("tracker", { health: "behind", containers_total: 1, lagging_container: "0b6d7a52" }, null, {
-          kind: "linear",
-        }),
+        entry(
+          "chat",
+          { health: "behind", error: failed, containers_total: 2, lagging_container: "design" },
+          null,
+          {
+            kind: "slack",
+          },
+        ),
+        entry(
+          "tracker",
+          { health: "behind", containers_total: 1, lagging_container: "0b6d7a52" },
+          null,
+          {
+            kind: "linear",
+          },
+        ),
         entry("handbook", { health: "current", lagging_container: "" }),
       ],
       enabled: true,
     });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
     render(<HealthSources />);
-    expect(cells(await rowOf("Synced sources", "chat"))[3]).toBe(`${STATE_WORDS.behind}${failed}Behind: design`);
+    expect(cells(await rowOf("Synced sources", "chat"))[3]).toBe(
+      `${STATE_WORDS.behind}${failed}Behind: design`,
+    );
     const tracker = cells(await rowOf("Synced sources", "tracker"))[3];
     expect(tracker).toBe(`${STATE_WORDS.behind}Behind: project 0b6d7a52`);
     expect(cells(await rowOf("Synced sources", "handbook"))[3]).toBe(STATE_WORDS.current);
@@ -1206,25 +1373,35 @@ describe("HealthSources for a namespace admin", () => {
 
   it("hides the live table with a line where the server does not list live sources", async () => {
     asNamespaceAdmin(["team-a"]);
-    vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [entry("handbook", {})], enabled: true });
-    vi.mocked(listLiveSources).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "" }));
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [entry("handbook", {})],
+      enabled: true,
+    });
+    vi.mocked(listLiveSources).mockRejectedValue(
+      new ApiError({ status: 404, code: "UNKNOWN_OP", message: "" }),
+    );
     render(<HealthSources />);
     await rowOf("Synced sources", "handbook");
-    expect(await screen.findByText("This server does not list live sources yet.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("This server does not list live sources yet."),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("table", { name: "Live sources" })).toBeNull();
   });
 
   it("names the namespaces whose read failed and keeps the others' rows", async () => {
     asNamespaceAdmin(["team-a", "team-b"]);
     vi.mocked(listKnowledgeSources).mockImplementation(async (id) => {
-      if (id.namespace === "team-b") throw new ApiError({ status: 503, code: "", message: "", requestId: "req-9" });
+      if (id.namespace === "team-b")
+        throw new ApiError({ status: 503, code: "", message: "", requestId: "req-9" });
       return { sources: [entry("handbook", {})], enabled: true };
     });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
     render(<HealthSources />);
     await rowOf("Synced sources", "handbook");
     // team-b shows no rows, so the line names no read time.
-    const line = (await screen.findByText(/^Couldn't read the sources of team-b/)).closest("[role=status]");
+    const line = (await screen.findByText(/^Couldn't read the sources of team-b/)).closest(
+      "[role=status]",
+    );
     expect(line).toHaveTextContent("Request id req-9.");
     expect(line).not.toHaveTextContent("Showing the read from");
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1236,7 +1413,8 @@ describe("HealthSources for a namespace admin", () => {
     asNamespaceAdmin(["team-a", "team-b"]);
     let readsOfB = 0;
     vi.mocked(listKnowledgeSources).mockImplementation(async (id) => {
-      if (id.namespace === "team-b" && ++readsOfB > 1) throw new ApiError({ status: 503, code: "", message: "" });
+      if (id.namespace === "team-b" && ++readsOfB > 1)
+        throw new ApiError({ status: 503, code: "", message: "" });
       return { sources: [entry(`${id.namespace}-docs`, {})], enabled: true };
     });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
@@ -1244,7 +1422,9 @@ describe("HealthSources for a namespace admin", () => {
     await rowOf("Synced sources", "team-b-docs");
     const firstRead = Date.now();
     await tick();
-    const line = (await screen.findByText(/couldn't read the sources of team-b/)).closest("[role=status]");
+    const line = (await screen.findByText(/couldn't read the sources of team-b/)).closest(
+      "[role=status]",
+    );
     const shown = line?.querySelector("time")?.getAttribute("dateTime") ?? "";
     expect(Date.parse(shown)).toBeLessThanOrEqual(firstRead);
     expect(screen.getByText("team-b-docs")).toBeInTheDocument();
@@ -1258,7 +1438,8 @@ describe("HealthSources for a namespace admin", () => {
     let late: (e: unknown) => void = () => {};
     let reads = 0;
     vi.mocked(listKnowledgeSources).mockImplementation((id) => {
-      if (id.namespace === "team-a") return Promise.resolve({ sources: [entry("handbook", {})], enabled: true });
+      if (id.namespace === "team-a")
+        return Promise.resolve({ sources: [entry("handbook", {})], enabled: true });
       reads += 1;
       if (reads === 1) return Promise.reject(down());
       // The poll's read of team-b, answered after Retry's.
@@ -1281,7 +1462,8 @@ describe("HealthSources for a namespace admin", () => {
 
 describe("Retry failed on a source row", () => {
   const counts = { item: 3, dependency: 12, queued: 0 };
-  const menu = (name: string) => screen.findByRole("button", { name: `Retry failed items of ${name}` });
+  const menu = (name: string) =>
+    screen.findByRole("button", { name: `Retry failed items of ${name}` });
 
   // Fails when the menu offers a class with no failed items, or when it shows on a row
   // whose namespace the caller does not administer.
@@ -1307,7 +1489,9 @@ describe("Retry failed on a source row", () => {
     ]);
     await userEvent.keyboard("{Escape}");
     await userEvent.click(await menu("wiki"));
-    expect((await screen.findAllByRole("menuitem")).map((m) => m.textContent)).toEqual(["Dependency failures (4)"]);
+    expect((await screen.findAllByRole("menuitem")).map((m) => m.textContent)).toEqual([
+      "Dependency failures (4)",
+    ]);
     expect(screen.queryByRole("button", { name: "Retry failed items of other" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry failed items of clean" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry failed items of older" })).toBeNull();
@@ -1324,7 +1508,9 @@ describe("Retry failed on a source row", () => {
     });
     render(<HealthSources />);
     await userEvent.click(await menu("handbook"));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Dependency failures (12)" }));
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Dependency failures (12)" }),
+    );
     await waitFor(() =>
       expect(syncKnowledgeSourceNow).toHaveBeenCalledWith(
         { org: "acme", namespace: "team-a" },
@@ -1334,20 +1520,32 @@ describe("Retry failed on a source row", () => {
         ["dependency"],
       ),
     );
-    expect(toast).toHaveBeenCalledWith("12 items will be tried again in the next full sync of handbook");
+    expect(toast).toHaveBeenCalledWith(
+      "12 items will be tried again in the next full sync of handbook",
+    );
   });
 
   it("says 1 item for one, and names a server that did not read retry", async () => {
     asOrgAdmin();
     answer(() =>
-      page({ sources: [synced({ name: "handbook", failed_counts: { item: 1, dependency: 0, queued: 0 } })] }),
+      page({
+        sources: [
+          synced({ name: "handbook", failed_counts: { item: 1, dependency: 0, queued: 0 } }),
+        ],
+      }),
     );
-    vi.mocked(syncKnowledgeSourceNow).mockResolvedValueOnce({ name: "handbook", enabled: true, requeued: { item: 1 } });
+    vi.mocked(syncKnowledgeSourceNow).mockResolvedValueOnce({
+      name: "handbook",
+      enabled: true,
+      requeued: { item: 1 },
+    });
     render(<HealthSources />);
     await userEvent.click(await menu("handbook"));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Item failures (1)" }));
     await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith("1 item will be tried again in the next full sync of handbook"),
+      expect(toast).toHaveBeenCalledWith(
+        "1 item will be tried again in the next full sync of handbook",
+      ),
     );
     vi.mocked(syncKnowledgeSourceNow).mockResolvedValueOnce({
       name: "handbook",
@@ -1382,7 +1580,9 @@ describe("Retry failed on a source row", () => {
     expect((await menu("handbook")).textContent).toBe("Retrying…");
     const err = new ApiError({ status: 403, code: "FORBIDDEN", message: "no" });
     await act(async () => refuse(err));
-    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't retry the failed items of handbook", err));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Couldn't retry the failed items of handbook", err),
+    );
     expect(await menu("handbook")).toBeEnabled();
   });
 
@@ -1394,7 +1594,11 @@ describe("Retry failed on a source row", () => {
       enabled: true,
     });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
-    vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({ name: "handbook", enabled: true, requeued: { item: 3 } });
+    vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({
+      name: "handbook",
+      enabled: true,
+      requeued: { item: 3 },
+    });
     render(<HealthSources />);
     await userEvent.click(await menu("handbook"));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Item failures (3)" }));
@@ -1429,10 +1633,55 @@ const dryRun = (over: Partial<ConsolidateAnswer> = {}): ConsolidateAnswer => ({
   retiring: [],
   losing_reach: ["person:bo"],
   losing_reach_truncated: false,
+  losing_reach_count: 1,
   offers: [],
   preview_sha256: "a".repeat(64),
   ...over,
 });
+
+const retiringRow = (over: Partial<ConsolidateRetiring> = {}): ConsolidateRetiring => ({
+  namespace: "col-team",
+  name: "wiki",
+  items: 2,
+  shared: 2,
+  only_here: 0,
+  only_here_named: [],
+  only_here_named_truncated: false,
+  labelled_rows: 0,
+  labelled_rows_truncated: false,
+  decisions: 0,
+  decisions_kept: 0,
+  extendable: false,
+  outcome: "retire",
+  done: false,
+  ...over,
+});
+
+const offer = (over: Partial<ConsolidateOffer> = {}): ConsolidateOffer => ({
+  namespace: "col-company",
+  subject: "group:team",
+  role: "viewer",
+  keeps: 1,
+  opens: [{ namespace: "col-eng", name: "notes", items: 3 }],
+  opens_truncated: false,
+  renewal: { renewals: [], renewals_truncated: false, preview_sha256: "b".repeat(64) },
+  ...over,
+});
+
+/** Opens Consolidate… on the one duplicate row and waits for its dry run. */
+async function openConsolidate(first: ConsolidateAnswer) {
+  asOrgAdmin();
+  answer(
+    () => page(),
+    undefined,
+    () => page({ duplicates: [duplicate()] }),
+  );
+  vi.mocked(consolidateSources).mockResolvedValueOnce(first);
+  render(<HealthSources />);
+  const table = await screen.findByRole("table", { name: "Duplicates" });
+  await userEvent.click(within(table).getByRole("button", { name: "Consolidate…" }));
+  return screen.findByRole("dialog");
+}
 
 describe("Health → Sources → Duplicates", () => {
   beforeEach(() => {
@@ -1440,6 +1689,8 @@ describe("Health → Sources → Duplicates", () => {
     vi.mocked(listKnowledgeSources).mockReset();
     vi.mocked(listLiveSources).mockReset();
     vi.mocked(consolidateSources).mockReset();
+    vi.mocked(createGrant).mockReset();
+    vi.mocked(confirmAction).mockReset();
   });
   afterEach(() => cleanup());
 
@@ -1452,7 +1703,12 @@ describe("Health → Sources → Duplicates", () => {
         page({
           duplicates: [
             duplicate(),
-            duplicate({ namespace: "col-team", others: [], hidden: 0, duplicate_reason: "segmentation" }),
+            duplicate({
+              namespace: "col-team",
+              others: [],
+              hidden: 0,
+              duplicate_reason: "segmentation",
+            }),
           ],
         }),
     );
@@ -1465,7 +1721,7 @@ describe("Health → Sources → Duplicates", () => {
       "wiki",
       "Notion",
       "Collection-wide",
-      "col-team/wiki, 1 more (an org admin of their namespace can see where)",
+      "col-team/wiki, 1 more in namespaces you do not read",
       "—",
     ]);
     expect(within(row).getByRole("button", { name: "Consolidate…" })).toBeTruthy();
@@ -1485,7 +1741,7 @@ describe("Health → Sources → Duplicates", () => {
     render(<HealthSources />);
     const table = await screen.findByRole("table", { name: "Duplicates" });
     await userEvent.click(within(table).getByRole("button", { name: "Consolidate…" }));
-    expect(await screen.findByText(/^1 person would lose reach: person:bo$/)).toBeTruthy();
+    expect(await screen.findByText(/^1 person would lose reach: person:bo\.$/)).toBeTruthy();
     expect(vi.mocked(consolidateSources).mock.calls[0][0]).toEqual({
       org: "acme",
       survivor: { namespace: "col-company", name: "wiki" },
@@ -1527,13 +1783,19 @@ describe("Health → Sources → Duplicates", () => {
       undefined,
       () => page({ duplicates: [duplicate({ others, hidden: 0 })] }),
     );
-    vi.mocked(consolidateSources).mockResolvedValue(dryRun({ losing_reach: [] }));
+    vi.mocked(consolidateSources).mockResolvedValue(
+      dryRun({ losing_reach: [], losing_reach_count: 0 }),
+    );
     render(<HealthSources />);
     const table = await screen.findByRole("table", { name: "Duplicates" });
     await userEvent.click(within(table).getByRole("button", { name: "Consolidate…" }));
     await screen.findByText("No reader of a retiring copy loses reach.");
-    expect(vi.mocked(consolidateSources).mock.calls[0][0].retiring).toEqual([{ namespace: "col-team", name: "wiki" }]);
-    const kept = screen.getByRole("checkbox", { name: "Retire col-ops/wiki (kept because: segmentation)" });
+    expect(vi.mocked(consolidateSources).mock.calls[0][0].retiring).toEqual([
+      { namespace: "col-team", name: "wiki" },
+    ]);
+    const kept = screen.getByRole("checkbox", {
+      name: "Retire col-ops/wiki (kept because: segmentation)",
+    });
     expect(kept).not.toBeChecked();
     await userEvent.click(kept);
     await waitFor(() => expect(consolidateSources).toHaveBeenCalledTimes(2));
@@ -1543,13 +1805,95 @@ describe("Health → Sources → Duplicates", () => {
     ]);
   });
 
+  // Fails when the confirm is sent without a prompt, without the dry run's hash or with
+  // other values than the dry run's, or when a dry run follows it.
+  it("confirms with the dry run's hash after a prompt and runs no dry run after", async () => {
+    const dialog = await openConsolidate(dryRun({ retiring: [retiringRow()] }));
+    await within(dialog).findByText(/^1 person would lose reach/);
+    vi.mocked(confirmAction).mockResolvedValue(true);
+    vi.mocked(consolidateSources).mockResolvedValueOnce(
+      dryRun({
+        dry_run: false,
+        preview_sha256: "",
+        losing_reach: [],
+        losing_reach_count: 0,
+        retiring: [retiringRow({ done: true })],
+      }),
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Consolidate" }));
+    expect(await within(dialog).findByText("Done.")).toBeTruthy();
+    expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      title: "Consolidate into col-company/wiki?",
+      message: "1 person would lose reach: person:bo. Registrations retired go with their copies.",
+    });
+    expect(consolidateSources).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(consolidateSources).mock.calls[1][0]).toEqual({
+      org: "acme",
+      survivor: { namespace: "col-company", name: "wiki" },
+      retiring: [{ namespace: "col-team", name: "wiki" }],
+      dry_run: false,
+      preview_sha256: "a".repeat(64),
+    });
+    expect(within(dialog).queryByText(/lose reach|loses reach/)).toBeNull();
+  });
+
+  // Fails when an offered grant is created without a prompt naming who it opens what to,
+  // without its renewal's hash, or when no dry run follows it; and when a declined prompt
+  // grants anything.
+  it("grants an offer after a prompt, then runs the dry run again", async () => {
+    const dialog = await openConsolidate(dryRun({ offers: [offer()] }));
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Grant" }));
+    expect(createGrant).not.toHaveBeenCalled();
+    expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      title: "Grant group:team reader on col-company?",
+      message:
+        "group:team will read col-company and every collection under it, which hold col-eng/notes (3 items).",
+    });
+    vi.mocked(confirmAction).mockResolvedValueOnce(true);
+    vi.mocked(consolidateSources).mockResolvedValueOnce(
+      dryRun({ losing_reach: [], losing_reach_count: 0 }),
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
+    expect(
+      await within(dialog).findByText("No reader of a retiring copy loses reach."),
+    ).toBeTruthy();
+    expect(vi.mocked(createGrant).mock.calls[0]).toEqual([
+      { org: "acme", namespace: "col-company" },
+      "group:team",
+      "viewer",
+      { previewSha256: "b".repeat(64) },
+    ]);
+    expect(consolidateSources).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(consolidateSources).mock.calls[1][0].dry_run).toBe(true);
+  });
+
+  it("counts everyone apart from the people it names", async () => {
+    const dialog = await openConsolidate(
+      dryRun({
+        losing_reach: ["everyone", "person:bo"],
+        losing_reach_count: 40,
+        losing_reach_truncated: false,
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "40 people would lose reach: everyone in the org, person:bo.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("shows no Duplicates table on a server that does not list them", async () => {
     asOrgAdmin();
     answer(
       () => page({ sources: [synced()] }),
       undefined,
       () => {
-        throw new ApiError({ status: 422, code: "VALIDATION_FAILED", message: "rows: unknown value" });
+        throw new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: "rows: unknown value",
+        });
       },
     );
     render(<HealthSources />);
@@ -1562,7 +1906,10 @@ describe("Health → Sources → Duplicates", () => {
 
   it("shows a collection admin no Duplicates table", async () => {
     asNamespaceAdmin(["col-team"]);
-    vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [entry("handbook", {})], enabled: true });
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [entry("handbook", {})],
+      enabled: true,
+    });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
     render(<HealthSources />);
     await syncedTable();

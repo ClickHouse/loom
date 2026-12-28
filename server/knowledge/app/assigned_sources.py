@@ -64,7 +64,7 @@ import dataclasses
 import json
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import Any, NamedTuple, TypeGuard
 
@@ -1141,40 +1141,42 @@ async def _switch_readers(switch: _Switch, row: KnowledgeSource) -> dict[str, An
     narrowing) or will (a widening), the count a collection-wide source's acknowledgement
     records (`collection_readers.readers`). A widening adds the hash over the live grants
     on the namespace that confirms it; a narrowing the grant subjects who lose reach
-    (`_losing_reach`) and the decisions mined from the copies that people stand behind,
-    the frozen ones of `decision_lineage.source_decisions`."""
+    (`_losing_reach`), from the same one read of the lineage's grants, and the decisions
+    mined from the copies that people stand behind, the frozen ones of
+    `decision_lineage.source_decisions`."""
     held = switch.held
-    readers = (await collection_readers.readers(held.org, held.namespace)).count
+    org, namespace = held.org, held.namespace
     if switch.way == "widen":
-        grants = await direct_roles.namespace_grants(held.org, held.namespace)
-        return {"readers": readers, "preview_sha256": _hash_of(held, row, grants)}
-    losing, truncated = await _losing_reach(held)
-    kept = await decision_lineage.source_decisions(held.org, held.namespace, held.name)
+        readers = await collection_readers.readers(org, namespace)
+        grants = await direct_roles.namespace_grants(org, namespace)
+        return {"readers": readers.count, "preview_sha256": _hash_of(held, row, grants)}
+    line = await collection_readers.lineage(org, namespace)
+    granted = await collection_readers.grants_on(org, line)
+    found = await collection_readers.readers_in(org, [namespace], grants_read=granted)
+    losing, truncated = await _losing_reach(org, line, granted)
+    kept = await decision_lineage.source_decisions(org, namespace, held.name)
     return {
-        "readers": readers,
+        "readers": found[namespace].count,
         "losing_reach": losing,
         "losing_reach_truncated": truncated,
         "decisions": DecisionSwitchPreview(move=kept.frozen),
     }
 
 
-async def _losing_reach(held: KnowledgeSource) -> tuple[list[str], bool]:
-    """The grant subjects who lose reach when `held`'s copies leave its namespace: the
-    distinct subjects of the live grants on the namespace and, for a collection, on each
-    collection above it (its lineage, as `collection_readers.lineage` reads it), sorted,
-    at most LOSING_REACH_MAX; and whether more read it than are listed. A collection above
-    it is listed only where the caller holds viewer there, as `grants.list` needs
+async def _losing_reach(
+    org: str, line: list[str], granted: Sequence[collection_readers.Grant]
+) -> tuple[list[str], bool]:
+    """The grant subjects who lose reach when a source's copies leave the namespace that
+    heads `line`, its lineage as `collection_readers.lineage` reads it: the distinct
+    subjects of `granted`, the live grants on it, sorted, at most LOSING_REACH_MAX; and
+    whether more read it than are listed. A collection above the namespace is listed only
+    where the caller holds viewer there, as `grants.list` needs
     (`collection_readers.listed_to_caller`), and with no request bound every one is; one
     the caller may not list whose grants name a subject not listed marks the list
     truncated, as the cut does."""
-    org = held.org
-    line = await collection_readers.lineage(org, held.namespace)
     shown = {line[0], *await collection_readers.listed_to_caller(org, line[1:])}
-    listed: set[str] = set()
-    hidden: set[str] = set()
-    for place in line:
-        subjects = {subject for subject, _role in await direct_roles.namespace_grants(org, place)}
-        (listed if place in shown else hidden).update(subjects)
+    listed = {subject for place, subject, _rank in granted if place in shown}
+    hidden = {subject for place, subject, _rank in granted if place not in shown}
     names = sorted(listed)
     return names[:LOSING_REACH_MAX], len(names) > LOSING_REACH_MAX or bool(hidden - listed)
 

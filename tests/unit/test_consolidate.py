@@ -3,8 +3,9 @@
 holds and who is told their names, the rows carrying a copy no survivor's stands in for),
 the hash a confirm needs, what a confirm does for each outcome and that a confirm sent
 again after a crash redoes nothing a step finished, the refusals of a registration
-Duplicates does not list, of an extension that cannot be made and of copies that cannot be
-found, and the readiness rule that blocks a survivor."""
+Duplicates does not list, of an extension that cannot be made, of copies that cannot be
+found and of labelled rows no label entry can carry over, and the readiness rule that
+blocks a survivor."""
 
 from __future__ import annotations
 
@@ -14,13 +15,13 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from server.auth import authz, sharing
 from server.cli import journal_replay
-from server.core import governance_journal, leases, request_work
+from server.core import diagnostics, governance_journal, leases, request_work
 from server.core.errors import AuthInsufficientError, LoomServerError
 from server.core.label_scope import ItemRef, ItemsChecked
 from server.identity.api.models_grants import GrantRenewalPreview
@@ -55,6 +56,24 @@ MIRROR = "acl-team"
 TENANT = "notion:ws1"
 
 
+def _clocks(at: datetime | None, state: str = "current") -> str:
+    """A clocks row's body whose permission clock was last read `at`, with a one-hour
+    bound; every other clock does not apply."""
+    clock = {"at": at.isoformat() if at else None, "bound_s": 3600, "state": state}
+    other = {"at": None, "bound_s": 0, "state": "not_applicable"}
+    names = ("content", "permissions", "discoverability", "deletion")
+    return json.dumps({"clocks": {n: clock if n == "permissions" else other for n in names}})
+
+
+def _per_item(world: World, *namespaces: str) -> list[KnowledgeSource]:
+    """The registrations of `namespaces` read per item, their copies in the mirror."""
+    for ns in namespaces:
+        world.rows[(ns, "wiki")] = replace(
+            world.rows[(ns, "wiki")], access="observed", mirror=MIRROR
+        )
+    return [world.rows[(ns, "wiki")] for ns in namespaces]
+
+
 def _src(namespace: str, name: str, **over: Any) -> KnowledgeSource:
     base: dict[str, Any] = {
         "org": ORG,
@@ -84,7 +103,12 @@ class World:
     hidden: set[str] = field(default_factory=set)  # collections the caller may not list
     homes: dict[str, str] = field(default_factory=dict)  # namespace -> its one live mirror
     others: list[KnowledgeSource] = field(default_factory=list)
-    clocks: str = ""
+    clocks: str = field(default_factory=lambda: _clocks(datetime.now(UTC)))
+    labelled: set[str] = field(default_factory=set)  # stored addresses labelled rows carry
+    left: bool = False  # whether a label re-point leaves a row behind
+    public: set[str] = field(default_factory=set)  # namespaces a public grant opens
+    wide: dict[str, int] = field(default_factory=dict)  # everyone's namespaces: the others
+    private_writes: list[str] = field(default_factory=list)  # writes run as private work
     journal: list[governance_journal.Change] = field(default_factory=list)
     repointed: list[dict[Any, Any]] = field(default_factory=list)
     labels_repointed: list[dict[ItemRef, ItemRef]] = field(default_factory=list)
@@ -129,17 +153,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return len(w.held.get(tag(own), set()) & w.held.get(tag(other), set()))
 
     async def item_addresses(
-        org: str,
-        own: documents.CopySet,
-        other: documents.CopySet,
-        *,
-        shared: bool,
-        after: str,
-        limit: int,
-    ) -> list[str]:
+        org: str, own: documents.CopySet, other: documents.CopySet, *, after: str, limit: int
+    ) -> documents.AddressPage:
         mine, theirs = w.held.get(tag(own), set()), w.held.get(tag(other), set())
-        picked = mine & theirs if shared else mine - theirs
-        return sorted(a for a in picked if a > after)[:limit]
+        stored = sorted(u for u in (a + own.suffix for a in mine) if u > after)[:limit]
+        page = documents.AddressPage([], [], stored[-1] if len(stored) == limit else "")
+        for address in (u.removesuffix(own.suffix) for u in stored):
+            (page.shared if address in theirs else page.only).append(address)
+        return page
 
     async def source_decisions(org: str, ns: str, name: str) -> decision_lineage.SourceTally:
         return decision_lineage.SourceTally(unfrozen=2, frozen=1)
@@ -148,7 +169,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         org: str, nss: list[str], *, grants_read: Any = None
     ) -> dict[str, collection_readers.Readers]:
         assert grants_read is not None  # the plan's one read, passed along
-        return {ns: collection_readers.Readers(w.readers.get(ns, frozenset())) for ns in nss}
+        return {
+            ns: collection_readers.Readers(
+                w.readers.get(ns, frozenset()), ns in w.public, ns in w.wide, w.wide.get(ns, 0)
+            )
+            for ns in nss
+        }
 
     async def lineage(org: str, ns: str) -> list[str]:
         return w.lines.get(ns, [ns])
@@ -173,7 +199,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return [s for s in w.rows.values() if s.namespace in nss and s.active]
 
     async def tenant_registrations(org: str, tenant: str) -> list[KnowledgeSource]:
-        return [s for s in w.rows.values() if s.active] + w.others
+        return [s for s in w.rows.values() if s.active and s.tenant_key == tenant] + w.others
 
     async def newest_clocks_of(org: str, nss: list[str], ids: list[str]) -> dict[Any, Any]:
         return {(nss[0], ids[0]): (datetime.now(UTC), w.clocks)} if w.clocks else {}
@@ -182,7 +208,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return ItemsChecked(frozenset(i for i in items if i.source_uri in w.admitted))
 
     async def rows_carrying_items(org: str, items: Any, limit: int) -> tuple[int, bool]:
-        return len(items), False
+        return len([i for i in items if i.source_uri in w.labelled]), False
 
     async def row_in_scope(org: str, ns: str, role: Any = None, **_: Any) -> bool:
         return ns in w.admins_of
@@ -199,7 +225,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.labels_repointed.append(dict(mapping))
         return len(mapping)
 
+    async def repoint_left(org: str, mapping: dict[ItemRef, ItemRef]) -> bool:
+        return w.left
+
     async def remove(input: Any) -> Any:
+        if diagnostics.codes_only():
+            w.private_writes.append("remove")
         w.removed.append(input.name)
         assert input.delete_documents and input.confirm == input.name
         w.rows[(input.namespace, input.name)] = replace(
@@ -241,6 +272,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(item_check, "check", check)
     monkeypatch.setattr(labels, "rows_carrying_items", rows_carrying_items)
     monkeypatch.setattr(labels, "repoint_items", repoint_items)
+    monkeypatch.setattr(labels, "repoint_left", repoint_left)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: True)
     monkeypatch.setattr(governance_journal, "record", record)
@@ -271,8 +303,11 @@ def _refused(**over: Any) -> LoomServerError:
 
 
 def test_a_dry_run_lists_who_loses_reach_and_the_grant_that_keeps_it(world: World) -> None:
+    world.rows[(TEAM, "notes")] = _src(TEAM, "notes", tenant_key="notion:ws2")
+    world.held[f"source:notes@{TEAM}"] = {"n1", "n2", "n3"}
     out = _call()
     assert out.dry_run and out.losing_reach == ["person:bo"] and not out.losing_reach_truncated
+    assert out.losing_reach_count == 1
     [offer] = out.offers
     assert (offer.namespace, offer.subject, offer.role, offer.keeps) == (
         SURVIVOR,
@@ -280,7 +315,8 @@ def test_a_dry_run_lists_who_loses_reach_and_the_grant_that_keeps_it(world: Worl
         "viewer",
         1,
     )
-    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(TEAM, "wiki", 2)]
+    # The grant opens another source under the survivor, never one the confirm retires.
+    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(TEAM, "notes", 3)]
     [retiring] = out.retiring
     assert (retiring.items, retiring.shared, retiring.only_here) == (2, 1, 1)
     assert retiring.only_here_named == ["v1"] and retiring.outcome == "retire"
@@ -300,11 +336,28 @@ def test_a_parent_the_caller_cannot_list_names_no_one_it_admits(world: World) ->
     world.hidden = {"col-parent"}
     out = _call()
     assert out.losing_reach == ["person:bo"] and out.losing_reach_truncated
+    assert out.losing_reach_count == 2  # the person only the hidden grant admits is counted
     assert [o.subject for o in out.offers] == ["group:team"]
     world.hidden = set()
     out = _call()
     assert out.losing_reach == ["person:bo", "person:cy"] and not out.losing_reach_truncated
     assert [o.subject for o in out.offers] == ["group:team", "person:cy"]
+
+
+def test_everyone_and_a_public_grant_on_a_retiring_copy_lose_reach(world: World) -> None:
+    """Fails when the dry run says no one loses reach while a public grant opens a
+    retiring copy and not the survivor, or counts everyone losing reach as one person
+    rather than the org's people who would not read the survivor."""
+    world.readers[SURVIVOR] = world.readers[TEAM]
+    world.public = {TEAM}
+    out = _call()
+    assert (out.losing_reach, out.losing_reach_count, out.offers) == (["public"], 0, [])
+    world.readers[SURVIVOR] = frozenset({"person:ann"})
+    world.grants.append((TEAM, "everyone", 10))
+    world.wide = {TEAM: 5}
+    out = _call()
+    assert out.losing_reach == ["everyone", "person:bo", "public"]
+    assert out.losing_reach_count == 6  # ann, bo and 5 others read it; ann reads the survivor
 
 
 def test_a_grant_on_the_survivor_leaves_no_one_losing_reach(world: World) -> None:
@@ -317,31 +370,52 @@ def test_a_grant_on_the_survivor_leaves_no_one_losing_reach(world: World) -> Non
 
 
 def test_a_per_item_copy_names_only_the_items_its_list_admits(world: World) -> None:
-    team = replace(world.rows[(TEAM, "wiki")], access="observed")
-    world.rows[(TEAM, "wiki")] = team
+    [team] = _per_item(world, TEAM)
     world.held[f"source-id:{team.source_id}@{MIRROR}"] = {"u1", "v1", "v2"}
     world.admitted = {f"v2#{team.source_id}"}
+    world.labelled = {f"v1#{team.source_id}", f"v2#{team.source_id}"}
     [retiring] = _call().retiring
     assert retiring.only_here == 2 and retiring.only_here_named == ["v2"]
-    # A collection-wide survivor's copy stands in for none of its per-item copies: the
-    # rows carrying u1, which both hold, are counted with those carrying v1 and v2.
-    assert retiring.only_here_named_truncated and retiring.labelled_rows == 3
+    assert retiring.only_here_named_truncated and retiring.labelled_rows == 2
+
+
+def test_labelled_rows_no_label_entry_can_carry_over_refuse_the_retirement(
+    world: World,
+) -> None:
+    """Fails when a per-item copy whose item a collection-wide survivor also holds is
+    retired while a labelled or kept row carries it: no label entry names a collection-wide
+    copy, so the row would be served to nobody where the survivor's readers who read the
+    retiring namespace should keep it. Checked by the dry run and again, over every page,
+    by the confirm."""
+    [team] = _per_item(world, TEAM)
+    world.held[f"source-id:{team.source_id}@{MIRROR}"] = {"u1", "v1"}
+    sent = _call().preview_sha256  # no row carries u1 yet
+    world.labelled = {f"u1#{team.source_id}"}
+    refused = _refused()
+    assert (refused.code, refused.extra["reason"]) == (
+        "PRECONDITION_FAILED",
+        "labels_not_repointable",
+    )
+    assert _refused(dry_run=False, preview_sha256=sent).extra["reason"] == "labels_not_repointable"
+    assert world.journal == [] and world.removed == []
+    # Kept with its reason, the registration stays and no row loses its reader.
+    kept = _call(keep_reason="read by support only").retiring[0]
+    assert kept.outcome == "keep"
 
 
 def test_a_per_item_survivor_stands_in_for_the_copies_both_hold(world: World) -> None:
     """Fails when the rows carrying an item a per-item survivor also holds, whose label
     entries the confirm re-points, are counted as served to nobody."""
-    for ns in (SURVIVOR, TEAM):
-        world.rows[(ns, "wiki")] = replace(world.rows[(ns, "wiki")], access="observed")
-    survivor, team = world.rows[(SURVIVOR, "wiki")], world.rows[(TEAM, "wiki")]
+    survivor, team = _per_item(world, SURVIVOR, TEAM)
     world.held[f"source-id:{survivor.source_id}@{MIRROR}"] = {"u1"}
     world.held[f"source-id:{team.source_id}@{MIRROR}"] = {"u1", "v1", "v2"}
+    world.labelled = {f"{a}#{team.source_id}" for a in ("u1", "v1", "v2")}
     [retiring] = _call().retiring
     assert (retiring.shared, retiring.only_here, retiring.labelled_rows) == (1, 2, 2)
 
 
 def test_per_item_copies_on_a_request_that_reads_no_mirror_are_refused(world: World) -> None:
-    world.rows[(TEAM, "wiki")] = replace(world.rows[(TEAM, "wiki")], access="observed")
+    _per_item(world, TEAM)
     world.marked = False
     assert _refused().code == "BACKEND_UNAVAILABLE"
 
@@ -384,9 +458,7 @@ def test_a_confirm_repoints_what_both_hold_and_retires_the_duplicate(world: Worl
 
 
 def test_per_item_copies_repoint_their_label_entries(world: World) -> None:
-    for ns in (SURVIVOR, TEAM):
-        world.rows[(ns, "wiki")] = replace(world.rows[(ns, "wiki")], access="observed")
-    survivor, team = world.rows[(SURVIVOR, "wiki")], world.rows[(TEAM, "wiki")]
+    survivor, team = _per_item(world, SURVIVOR, TEAM)
     world.held[f"source-id:{survivor.source_id}@{MIRROR}"] = {"u1"}
     world.held[f"source-id:{team.source_id}@{MIRROR}"] = {"u1"}
     sent = _call().preview_sha256
@@ -394,6 +466,50 @@ def test_per_item_copies_repoint_their_label_entries(world: World) -> None:
     old = ItemRef(MIRROR, f"u1#{team.source_id}")
     assert world.labels_repointed == [{old: ItemRef(MIRROR, f"u1#{survivor.source_id}")}]
     assert world.repointed == []  # a copy in a mirror is never mined: no decision cites it
+    assert world.private_writes == []  # only the reads of the copies run as private work
+
+
+def test_a_row_the_repoint_left_keeps_the_registration_until_a_resend(world: World) -> None:
+    """Fails when a registration is retired while a live row still carries one of its
+    copies that the re-point moves, as one does whose head another write moved: the row
+    would be served to nobody, and a resend skips a retired registration."""
+    survivor, team = _per_item(world, SURVIVOR, TEAM)
+    world.held[f"source-id:{survivor.source_id}@{MIRROR}"] = {"u1"}
+    world.held[f"source-id:{team.source_id}@{MIRROR}"] = {"u1"}
+    sent = _call().preview_sha256
+    world.left = True
+    refused = _refused(dry_run=False, preview_sha256=sent)
+    assert (refused.code, refused.extra["reason"]) == ("OVERLOADED", "labels_moving")
+    assert refused.extra["retryable"] is True
+    assert world.removed == [] and [c.body["step"] for c in world.journal] == ["repoint"]
+    world.left = False
+    assert _call(dry_run=False, preview_sha256=sent).retiring[0].done
+    assert world.removed == ["wiki"] and len(world.labels_repointed) == 2
+
+
+def test_only_a_held_lease_answers_that_another_consolidation_runs(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a confirm whose tenant lease another holds is not answered OVERLOADED, or
+    when a LeaseBusy a step raises once the lease is held, such as a removal's, is answered
+    as another consolidation running."""
+    sent = _call().preview_sha256
+
+    @contextlib.asynccontextmanager
+    async def held(name: str, **_: Any) -> AsyncIterator[None]:
+        raise leases.LeaseBusy(name)
+        yield  # pragma: no cover — a generator for asynccontextmanager
+
+    async def remove(input: Any) -> Any:
+        raise leases.LeaseBusy("sources")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(leases, "cluster_lease", held)
+        assert _refused(dry_run=False, preview_sha256=sent).code == "OVERLOADED"
+    assert world.journal == [] and world.removed == []
+    monkeypatch.setattr(sources, "handle_knowledge_source_remove", remove)
+    with pytest.raises(leases.LeaseBusy):
+        _call(dry_run=False, preview_sha256=sent)
 
 
 def test_a_kept_registration_records_its_reason_and_stays(world: World) -> None:
@@ -427,10 +543,22 @@ def test_an_extension_where_no_item_list_is_read_is_refused(world: World) -> Non
     assert world.journal == [] and world.removed == []
 
 
+def test_an_extension_that_adds_no_entry_is_refused(world: World) -> None:
+    """Fails when `extend` is offered or confirmed for a registration whose item list the
+    survivor's names whole already: no entry is added, so the registration would stay with
+    outcome `extend` at every consolidation after."""
+    page = [{"type": "page", "id": "p1"}]
+    world.rows[(SURVIVOR, "wiki")] = replace(world.rows[(SURVIVOR, "wiki")], items=page)
+    world.rows[(TEAM, "wiki")] = replace(world.rows[(TEAM, "wiki")], items=page)
+    assert _call().retiring[0].extendable is False
+    assert _refused(extend=True).extra["reason"] == "not_extendable"
+    assert world.updated == [] and world.removed == []
+
+
 def test_a_per_item_registration_whose_copies_cannot_be_found_is_refused(world: World) -> None:
     """Fails when a registration read per item whose namespace has no single live mirror is
     previewed or retired without the re-point its copies need."""
-    world.rows[(TEAM, "wiki")] = replace(world.rows[(TEAM, "wiki")], access="observed")
+    _per_item(world, TEAM)
     world.homes[TEAM] = ""
     refused = _refused()
     assert (refused.code, refused.extra["reason"]) == ("PRECONDITION_FAILED", "copies_unresolved")
@@ -458,14 +586,36 @@ def test_more_than_one_copy_per_item_blocks_the_survivor(world: World) -> None:
     assert _call().dry_run  # a kept registration with its reason is reported apart
 
 
-def test_a_permission_lag_past_its_bound_for_a_week_blocks_the_survivor(world: World) -> None:
-    late = (datetime.now(UTC) - timedelta(days=9)).isoformat()
-    clock = {"at": late, "bound_s": 3600, "state": "withheld"}
-    current = {"at": None, "bound_s": 0, "state": "not_applicable"}
-    names = ("content", "permissions", "discoverability", "deletion")
-    world.clocks = json.dumps(
-        {"clocks": {n: clock if n == "permissions" else current for n in names}}
+def test_every_other_registration_counts_against_the_survivor(world: World) -> None:
+    """Fails when the readiness check stops counting after some number of the tenant's
+    other registrations, or counts as nothing one whose copies it cannot find."""
+    world.others = [_src(f"other-{i:02d}", "wiki") for i in range(30)]
+    world.held["source:wiki@other-29"] = {"u1", "u2"}
+    assert _refused().extra["measure"] == "copies_per_item"
+    world.held.pop("source:wiki@other-29")
+    world.others.append(_src("other-mirrored", "wiki", access="observed"))
+    world.homes["other-mirrored"] = ""
+    refused = _refused()
+    assert (refused.extra["reason"], refused.extra["measure"]) == (
+        "consolidation_blocked",
+        "copies_per_item",
     )
+
+
+def test_a_permission_lag_past_its_bound_for_a_week_blocks_the_survivor(world: World) -> None:
+    _per_item(world, SURVIVOR)
+    world.clocks = _clocks(datetime.now(UTC) - timedelta(days=9), "withheld")
+    assert _refused().extra["measure"] == "permission_lag"
+
+
+def test_a_permission_clock_not_known_blocks_a_per_item_survivor(world: World) -> None:
+    """Fails when a survivor read per item whose permission clock was never computed, or
+    cannot be read, is taken as ready; a collection-wide survivor keeps no such clock."""
+    world.clocks = ""
+    assert _call().dry_run
+    _per_item(world, SURVIVOR)
+    assert _refused().extra["measure"] == "permission_lag"
+    world.clocks = "{}"
     assert _refused().extra["measure"] == "permission_lag"
 
 
@@ -551,3 +701,32 @@ def test_a_repoint_cites_the_survivors_copy_once(monkeypatch: pytest.MonkeyPatch
     )
     assert edge.state == "live" and edge.version == 0
     assert run() == 0 and len(written) == 1
+
+
+def test_a_page_of_addresses_reads_the_other_set_only_at_its_own() -> None:
+    """Fails when a page of one copy set's items reads the other set at other than the
+    page's addresses with the other's suffix, splits them by other than whether the other
+    set holds each, or asks for another page after a short one."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            self.calls.append(params)
+            if "ORDER BY source_uri LIMIT" in sql:
+                return [{"source_uri": u} for u in ("a#s1", "b#s1")][: params["limit"]]
+            return [{"source_uri": "a"}]
+
+    own = documents.CopySet(MIRROR, "source-id:s1", "#s1")
+    other = documents.CopySet(SURVIVOR, "source:wiki", "")
+    ch = _CH()
+
+    def read(limit: int) -> documents.AddressPage:
+        return asyncio.run(
+            documents.item_addresses(ORG, own, other, after="", limit=limit, ch=cast(Any, ch))
+        )
+
+    assert read(2) == documents.AddressPage(["a"], ["b"], "b#s1")
+    assert (ch.calls[1]["ns"], ch.calls[1]["uris"]) == (SURVIVOR, ["a", "b"])
+    assert read(3).after == ""  # a short page is the last

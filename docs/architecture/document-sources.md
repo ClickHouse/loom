@@ -3335,76 +3335,103 @@ source. Every registration named must be one Duplicates lists, of the survivor's
 mirror its copies are found in (`copies_unresolved`, 409). A copy in a mirror is read on
 a request marked as reading one, as private work.
 
-The dry run reads, and the confirm reads again under the lease, with the live grants on
-every lineage named read once:
+The dry run reads the following, with the live grants on every lineage named read once.
+The confirm reads again under the lease what it decides on, never who loses reach or the
+offers:
 
 - who loses reach: the people `collection_readers` counts on each retiring namespace and
-  not on the survivor's, and, while `everyone` reads a retiring copy and not the
-  survivor, `everyone`. A person is named only where a grant that admits them is one the
-  caller may list: on the retiring namespace, or on a collection above it where
-  `sharing.roles` gives the caller viewer, as `grants.list` needs
-  (`collection_readers.listed_to_caller`). The rest are counted in
-  `losing_reach_truncated`;
+  not on the survivor's; while `everyone` reads a retiring copy and not the survivor,
+  `everyone`; and while a public grant opens a retiring namespace and not the survivor's,
+  `public`. A person is named only where a grant that admits them is one the caller may
+  list: on the retiring namespace, or on a collection above it where `sharing.roles`
+  gives the caller viewer, as `grants.list` needs
+  (`collection_readers.listed_to_caller`). `losing_reach_truncated` says more lose reach
+  than are named, and `losing_reach_count` how many people do, named or not: with
+  `everyone`, the org's people the retiring namespace's readers count, less the
+  survivor's;
 - the grants it offers: each subject the caller may list granted read on a retiring
   copy's lineage whose people include someone losing reach, offered at viewer on the
   survivor's own namespace, a group's or `everyone`'s only when that is a collection,
-  with the other active sources at and under it and their item counts, and the renewal
-  dry run `grants.create` takes for it (`collection_wide_ack.renew_for_grant`), read side
-  by side. The grants are separate widenings, confirmed through `grants.create`: each
-  keeps its own acknowledgement renewal, person check and audit row, and changes the
-  grants the consolidation's hash covers, so the dialog runs the dry run again after it;
+  with the other active sources at and under it that the consolidation does not retire
+  and their item counts, and the renewal dry run `grants.create` takes for it
+  (`collection_wide_ack.renew_for_grant`), read side by side. The grants are separate
+  widenings, confirmed through `grants.create`: each keeps its own acknowledgement
+  renewal, person check and audit row, and changes the grants the consolidation's hash
+  covers, so the dialog runs the dry run again after it. A public grant is not offered;
 - per retiring registration, the item addresses it holds, those the survivor holds too
-  (`documents.shared_items`) and a page of those only it holds
-  (`documents.item_addresses`): named to the caller where the item's list admits them
-  (`item_check.check`) for a per-item copy, and to its namespace's admin for a
-  collection-wide one. Then the labelled and kept rows carrying a per-item copy of it
-  that the survivor's does not stand in for (`labels.rows_carrying_items`): an item only
-  it holds, or any of its items when the survivor's copies are read collection-wide. A
-  label entry names a per-item copy, which the item check reads through its mirror's
-  list, and a collection-wide copy has no list to name, so those rows are served to
-  nobody once the retiring copy goes and listed `label_item_gone`. Last, the decisions
-  mined from its copies in its namespace (`decision_lineage.source_decisions`): a mirror's
-  documents are never mined.
+  (`documents.shared_items`), and the first 2,000 of its copies split by whether the
+  survivor holds each item (`documents.item_addresses`: a page of its stored addresses
+  read from its bound on the table key, then the survivor's copies at those addresses).
+  Of those, the items only it holds are named to the caller where the item's list admits
+  them (`item_check.check`) for a per-item copy, and to its namespace's admin for a
+  collection-wide one; and for a per-item copy the labelled and kept rows carrying one of
+  them are counted (`labels.rows_carrying_items`), which are served to nobody once the
+  retiring copy goes and listed `label_item_gone`. Last, the decisions mined from its
+  copies in its namespace (`decision_lineage.source_decisions`): a mirror's documents are
+  never mined.
+
+A label entry names a per-item copy by its mirror, whose list the item check reads, and a
+collection-wide copy has no list to name. So a per-item retiring copy whose survivor is
+read collection-wide refuses `labels_not_repointable` (409) while a labelled or kept row
+carries its copy of an item the survivor holds too (`_require_repointable`): retiring it
+would serve the row to nobody, where the readers of its namespace who read the survivor
+should keep it. The dry run reads the first page of its copies; the confirm reads every
+page before it changes anything. A registration kept with `keep_reason`, or extended,
+stays, and its rows with it.
 
 `preview_sha256` covers the registrations by id, `extend`, `keep_reason` and the live
-grants on every lineage named, never a count. `extend` where a registration holding items
-the survivor does not, or the survivor, reads no item list refuses `not_extendable` (422).
-The confirm is a person's act over HTTP
+grants on every lineage named, never a count. `extend` adds the entries of a retiring
+registration's item list that the survivor's lacks; where the survivor reads no item list,
+or its list names every entry already, it adds nothing and refuses `not_extendable` (422),
+since only the survivor's selection and its next listing decide whether it takes those
+items. The confirm is a person's act over HTTP
 (`document_rules.require_person("consolidation")`); it runs under the cluster lease of
 the org and tenant, checks the survivor's readiness and the hash, then for each retiring
 registration records each step before running it as a `source_consolidation` evidence
 record (`governance_journal.EVIDENCE_KINDS`, which `loom reconcile` reads and never makes
 again), with a record id every attempt at the same confirm shares
-(`governance_journal.evidence_change`):
+(`governance_journal.evidence_change`). Only the reads of copies in a mirror run as
+private work, on a request marked as reading one, which keeps its logs and metrics
+private; the steps' writes run outside it and keep their traces.
 
 - `keep`: the registration stays, with `keep_reason` as its `duplicate_reason`, stored
   through `knowledge.source.update`;
-- `extend`: the registration's items the survivor's do not hold are added to the
-  survivor's (`knowledge.source.update` `add_items`), and the registration stays until a
-  later consolidation, after the survivor's next listing, finds nothing only it holds;
-- `repoint`, then `retire`: each item both hold, in pages of 1,000 addresses, each read
-  from the page's bound on the table key, is mapped to the survivor's copy. For a
-  collection-wide retiring copy every decision citing it gains an edge at the survivor's
-  copy, its pass naming the consolidation (`decision_lineage.repoint_edges`); where both
-  copies are read per item, each per-item label entry naming the retiring copy names the
-  survivor's (`labels.repoint_items`). The registration is then removed with its
-  documents (`knowledge.source.remove` with `delete_documents`), which records its own
-  removal and whose cascade keeps each decision citing a live document elsewhere and
-  applies the derived-record rule to the rest.
+- `extend`: those entries are added to the survivor's (`knowledge.source.update`
+  `add_items`), and the registration stays until a later consolidation, after the
+  survivor's next listing, finds nothing only it holds;
+- `repoint`, then `retire`: each item both hold, in pages of 1,000 of its copies, is
+  mapped to the survivor's copy. For a collection-wide retiring copy every decision
+  citing it gains an edge at the survivor's copy, its pass naming the consolidation
+  (`decision_lineage.repoint_edges`); where both copies are read per item, each per-item
+  label entry naming the retiring copy names the survivor's (`labels.repoint_items`), and
+  a live row still carrying a label it re-points, one a write moved meanwhile
+  (`labels.repoint_left`), answers `OVERLOADED` (503, `reason: labels_moving`,
+  retryable) before the registration is retired, so the same confirm sent again
+  re-points it. The registration is then removed with its documents
+  (`knowledge.source.remove` with `delete_documents`), which records its own removal and
+  whose cascade keeps each decision citing a live document elsewhere and applies the
+  derived-record rule to the rest.
 
 Each step is idempotent, so a confirm sent again after a failure repeats none a previous
 attempt finished: it skips a registration already retired, writes no edge or label entry
 twice and no second record. Links name an item's upstream address, which the survivor's
-copy shares, so none is rewritten.
+copy shares, so none is rewritten. A busy tenant lease answers `OVERLOADED`; a lease a
+step takes past it answers as that step does.
 
 The survivor's readiness refuses `consolidation_blocked` (409) with its `measure`: its
 items stored more than `COPIES_PER_ITEM_MAX` (1.05) times per item across the tenant's
-other central registrations kept without a reason, at most 20 counted side by side
-(`copies_per_item`), or its permission clock, as its newest catalogue clocks row holds
-it, more than `LAG_MISSED_S` (7 days) past its bound (`permission_lag`). Nothing new is
-stored about people. An N-1 replica answers the op `UNKNOWN_OP` and refuses
-`rows: "duplicates"` as an unknown value, and the dashboard shows no Duplicates table
-then.
+other central registrations kept without a reason, each counted, eight side by side until
+the count passes the bound, and one read per item whose copies cannot be found refusing
+as a count it cannot make (`copies_per_item`); or its permission clock, as its newest
+catalogue clocks row holds it, more than `LAG_MISSED_S` (7 days) past its bound, or not
+known for a survivor read per item (`permission_lag`): no clocks row, a body this build
+cannot read or no listing yet, as the clock's own state fails closed. A collection-wide
+survivor keeps no permission clock. A person's connected copy is not counted: a connected
+source stores no item a central copy already gives its owner
+([covered items](#covered-items-and-duplicate-registrations)), so the registrations
+alone decide whether the survivor can take the tenant's copies. Nothing new is stored
+about people. An N-1 replica answers the op `UNKNOWN_OP` and refuses `rows: "duplicates"`
+as an unknown value, and the dashboard shows no Duplicates table then.
 
 ### Org-wide crawl
 

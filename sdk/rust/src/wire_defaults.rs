@@ -13038,6 +13038,9 @@ fn default_knowledge_source_consolidate_output_losing_reach() -> Vec<String> {
 fn default_knowledge_source_consolidate_output_losing_reach_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_consolidate_output_losing_reach_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_consolidate_grant_offer_role() -> ConsolidateGrantOfferRole {
     serde_json::from_str("\"viewer\"").expect("schema default")
 }

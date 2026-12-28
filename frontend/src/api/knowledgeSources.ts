@@ -229,7 +229,11 @@ export function parseKnowledgeSourceLinks(
   links: string[],
   opts: RequestOpts = {},
 ): Promise<{ links: KnowledgeSourceParsedLink[] }> {
-  return post("/v1/knowledge.source.parse_links", { org: id.org, namespace: id.namespace, links }, opts.signal);
+  return post(
+    "/v1/knowledge.source.parse_links",
+    { org: id.org, namespace: id.namespace, links },
+    opts.signal,
+  );
 }
 
 export function updateKnowledgeSource(
@@ -238,7 +242,11 @@ export function updateKnowledgeSource(
   changes: KnowledgeSourceUpdateChanges,
   opts: RequestOpts = {},
 ): Promise<KnowledgeSourceUpdateResult> {
-  return post("/v1/knowledge.source.update", { ...changes, org: id.org, namespace: id.namespace, name }, opts.signal);
+  return post(
+    "/v1/knowledge.source.update",
+    { ...changes, org: id.org, namespace: id.namespace, name },
+    opts.signal,
+  );
 }
 
 interface ProfileUpdateResult {
@@ -249,8 +257,20 @@ interface ProfileUpdateResult {
 
 const UPDATE_OP = "knowledge.source.update";
 
-function sendProfile(id: Ns, name: string, profile: Partial<SourceProfile>, dryRun: boolean, opts: RequestOpts) {
-  const body = { org: id.org, namespace: id.namespace, name, profile, ...(dryRun ? { dry_run: true } : {}) };
+function sendProfile(
+  id: Ns,
+  name: string,
+  profile: Partial<SourceProfile>,
+  dryRun: boolean,
+  opts: RequestOpts,
+) {
+  const body = {
+    org: id.org,
+    namespace: id.namespace,
+    name,
+    profile,
+    ...(dryRun ? { dry_run: true } : {}),
+  };
   return post<ProfileUpdateResult>(`/v1/${UPDATE_OP}`, body, opts.signal);
 }
 
@@ -263,7 +283,10 @@ export async function previewSourceProfile(
   profile: Partial<SourceProfile>,
   opts: RequestOpts = {},
 ): Promise<ProfilePreview> {
-  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, true, opts), ["profile", "dry_run"]);
+  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, true, opts), [
+    "profile",
+    "dry_run",
+  ]);
   if (!answer.preview) throw new Error("The server answered no preview of the profile change.");
   return answer.preview;
 }
@@ -276,7 +299,9 @@ export async function setSourceProfile(
   profile: Partial<SourceProfile>,
   opts: RequestOpts = {},
 ): Promise<ProfileAnswer> {
-  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, false, opts), ["profile"]);
+  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, false, opts), [
+    "profile",
+  ]);
   if (!answer.profile) throw new Error("The server answered no stored profile.");
   return answer.profile;
 }
@@ -304,8 +329,17 @@ export async function setSourceDerivation(
 
 /** Pause or resume a worker source: `paused` is the one change the request names, since
  *  the server refuses it beside any other change but an assigned source's `rate_budget`. */
-export function pauseSource(id: Ns, name: string, paused: boolean): Promise<KnowledgeSourcePauseResult> {
-  return post("/v1/knowledge.source.update", { org: id.org, namespace: id.namespace, name, paused });
+export function pauseSource(
+  id: Ns,
+  name: string,
+  paused: boolean,
+): Promise<KnowledgeSourcePauseResult> {
+  return post("/v1/knowledge.source.update", {
+    org: id.org,
+    namespace: id.namespace,
+    name,
+    paused,
+  });
 }
 
 /** `knowledge.source.list`. `unresolved` asks for each source's unresolved-reference
@@ -445,7 +479,10 @@ export interface OrgSourcesRequest {
 /** A page of the org's document sources (`rows: "synced"`) or live registrations
  *  (`rows: "live"`), for an org admin; the next page's request is the last page's
  *  `next.arguments`. */
-export function listOrgSources(body: OrgSourcesRequest, opts: RequestOpts = {}): Promise<OrgSourcePage> {
+export function listOrgSources(
+  body: OrgSourcesRequest,
+  opts: RequestOpts = {},
+): Promise<OrgSourcePage> {
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
 }
 
@@ -502,15 +539,22 @@ export interface ConsolidateAnswer {
   survivor: SourceAt;
   dry_run: boolean;
   retiring: ConsolidateRetiring[];
+  /** A dry run: who loses reach, named where you may list a grant that admits them;
+   *  `everyone` and `public` stand for those grants. */
   losing_reach: string[];
   losing_reach_truncated: boolean;
+  /** A dry run: how many people lose reach, named or not. */
+  losing_reach_count: number;
   offers: ConsolidateOffer[];
   preview_sha256: string;
 }
 
 /** Consolidate registrations of one upstream into `survivor`: an org admin's act, a dry run
  *  first, then its confirm with the dry run's hash. */
-export function consolidateSources(body: ConsolidateRequest, opts: RequestOpts = {}): Promise<ConsolidateAnswer> {
+export function consolidateSources(
+  body: ConsolidateRequest,
+  opts: RequestOpts = {},
+): Promise<ConsolidateAnswer> {
   return post<ConsolidateAnswer>("/v1/knowledge.source.consolidate", body, opts.signal);
 }
 
@@ -519,7 +563,11 @@ export async function inspectKnowledgeSource(
   name: string,
   opts: RequestOpts = {},
 ): Promise<KnowledgeSourceDetail> {
-  return post("/v1/knowledge.source.inspect", { org: id.org, namespace: id.namespace, name }, opts.signal);
+  return post(
+    "/v1/knowledge.source.inspect",
+    { org: id.org, namespace: id.namespace, name },
+    opts.signal,
+  );
 }
 
 /** Whether a person reads an item, and why, as reason codes only: the answer holds no title,
@@ -548,7 +596,11 @@ export async function explainAccess(
 /** Where Loom stands on `entries`, links or stored addresses, across the place's sources:
  *  read from stored state, with no upstream call. Closing the dialog aborts the call
  *  through `opts.signal`. */
-export async function locateLinks(id: Ns, entries: string[], opts: RequestOpts = {}): Promise<LocateAnswer> {
+export async function locateLinks(
+  id: Ns,
+  entries: string[],
+  opts: RequestOpts = {},
+): Promise<LocateAnswer> {
   return post<LocateAnswer>(
     "/v1/knowledge.source.locate",
     { org: id.org, namespace: id.namespace, entries },
@@ -639,7 +691,11 @@ export async function syncKnowledgeSourceNow(
 /** Ask the worker of a source assigned to a worker subject to qualify the source's spec at
  *  its next claim, or, with `profileDigest`, the revision of that digest mounted beside it.
  *  `qualify` runs alone; `profile_digest` is sent only for a revision. */
-export function requestQualification(id: Ns, name: string, profileDigest = ""): Promise<KnowledgeSourceSyncNowResult> {
+export function requestQualification(
+  id: Ns,
+  name: string,
+  profileDigest = "",
+): Promise<KnowledgeSourceSyncNowResult> {
   return post<KnowledgeSourceSyncNowResult>("/v1/knowledge.source.sync_now", {
     org: id.org,
     namespace: id.namespace,
@@ -699,16 +755,34 @@ export interface SetRetentionResult {
 
 /** Sets, previews or cancels a source's retention (namespace admins). Not idempotent: a
  *  failed confirm may have opened its pending change. */
-export function setSourceRetention(id: Ns, name: string, body: SetRetentionBody): Promise<SetRetentionResult> {
-  return post("/v1/knowledge.source.set_retention", { ...body, org: id.org, namespace: id.namespace, name });
+export function setSourceRetention(
+  id: Ns,
+  name: string,
+  body: SetRetentionBody,
+): Promise<SetRetentionResult> {
+  return post("/v1/knowledge.source.set_retention", {
+    ...body,
+    org: id.org,
+    namespace: id.namespace,
+    name,
+  });
 }
 
 /** Stops a chat source's archive import job, or counts what an undo of an ended one
  *  removes and then starts that undo (namespace admins). Not idempotent: a failed undo
  *  confirm may have queued the undo. The import's own preview and confirm are the command
  *  line's, which uploaded the export. */
-export function importArchive(id: Ns, name: string, body: ImportArchiveBody): Promise<ImportArchiveResult> {
-  return post("/v1/knowledge.source.import_archive", { ...body, org: id.org, namespace: id.namespace, name });
+export function importArchive(
+  id: Ns,
+  name: string,
+  body: ImportArchiveBody,
+): Promise<ImportArchiveResult> {
+  return post("/v1/knowledge.source.import_archive", {
+    ...body,
+    org: id.org,
+    namespace: id.namespace,
+    name,
+  });
 }
 
 /** A change of a source's exclusion rules. A rule that deletes stored items, and any
@@ -745,7 +819,12 @@ export interface SetRulesResult {
 /** Adds, previews, removes or cancels a source's exclusion rules (namespace admins). Not
  *  idempotent: a failed confirm may have written its rule. */
 export function setSourceRules(id: Ns, name: string, body: SetRulesBody): Promise<SetRulesResult> {
-  return post("/v1/knowledge.source.set_rules", { ...body, org: id.org, namespace: id.namespace, name });
+  return post("/v1/knowledge.source.set_rules", {
+    ...body,
+    org: id.org,
+    namespace: id.namespace,
+    name,
+  });
 }
 
 /** Lists a source's held values (`cursor`: the last answer's `next_cursor`), or
@@ -754,7 +833,12 @@ export function setSourceRules(id: Ns, name: string, body: SetRulesBody): Promis
 export function knowledgeSourceHeld(
   id: Ns,
   name: string,
-  body: { action?: "list" | "release" | "purge"; item_id?: string; confirm?: string; cursor?: string },
+  body: {
+    action?: "list" | "release" | "purge";
+    item_id?: string;
+    confirm?: string;
+    cursor?: string;
+  },
   opts: RequestOpts = {},
 ): Promise<HeldAnswer> {
   return post<HeldAnswer>(
@@ -917,8 +1001,7 @@ export interface SourceAssignment {
 }
 
 export type MailboxAttestation =
-  | { address: string; purpose: string; owner: string }
-  | { address: string; withdraw: true };
+  { address: string; purpose: string; owner: string } | { address: string; withdraw: true };
 
 /** One mailbox of a mail source with the personal-mailbox guard's verdict. The texts are
  *  the server's: `text` the card's line, `scope_text` a second line, `refusal` a refused
@@ -953,14 +1036,20 @@ export interface AssignmentPreview {
   permission_lag_bound_default_s?: number;
   /** A switch of a held source's access: `narrow` (namespace to mirrored) or `widen`
    *  (mirrored to namespace), "" for none; then the copies the source holds now, of a
-   *  mirrored source's those whose list is past its bound, and for a widening the live
-   *  grants on the namespace and the `preview_sha256` that confirms it. Absent from an
-   *  older server. */
+   *  mirrored source's those whose list is past its bound, and the people who read them
+   *  through grants on the namespace and the collections above it. A widening answers the
+   *  `preview_sha256` that confirms it; a narrowing the grant subjects you can see who
+   *  lose reach and the decisions it keeps. Absent from an older server. */
   switch?: "" | "narrow" | "widen";
   copies?: number;
   access_stale?: number;
   readers?: number;
   preview_sha256?: string;
+  losing_reach?: string[];
+  /** More lose reach than `losing_reach` lists. */
+  losing_reach_truncated?: boolean;
+  /** The decisions mined from the copies that people stand behind, which the switch keeps. */
+  decisions?: { move: number } | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the
    *  assignment would answer it. Absent from a server a release behind, which names the
    *  mail fields in `ignored_args`. */
@@ -1020,7 +1109,11 @@ export async function accessListsState(signal?: AbortSignal): Promise<AccessList
 
 /** Send a source's whole assignment; only the subject that assigned it is answered. */
 export function assignSource(id: Ns, assignment: SourceAssignment): Promise<AssignmentSaved> {
-  return post("/v1/knowledge.source.worker_assign", { org: id.org, namespace: id.namespace, ...assignment });
+  return post("/v1/knowledge.source.worker_assign", {
+    org: id.org,
+    namespace: id.namespace,
+    ...assignment,
+  });
 }
 
 /** Position in a collection's ordered worker profile list: an answer's `next_page`. */
@@ -1094,7 +1187,12 @@ export interface WorkerEnrollResult {
 export function enrollWorkerAccount(
   org: string,
   namespace: string,
-  account: { workerId: string; profileDigest: string; connectionId: string; connectionGeneration: string },
+  account: {
+    workerId: string;
+    profileDigest: string;
+    connectionId: string;
+    connectionGeneration: string;
+  },
 ): Promise<WorkerEnrollResult> {
   return post("/v1/knowledge.source.worker_enroll", {
     org,
@@ -1117,7 +1215,12 @@ export function linkWorkerSource(
   name: string,
   connectionId: string,
 ): Promise<WorkerLinkResult> {
-  return post("/v1/knowledge.source.worker_link", { org, namespace, name, connection_id: connectionId });
+  return post("/v1/knowledge.source.worker_link", {
+    org,
+    namespace,
+    name,
+    connection_id: connectionId,
+  });
 }
 
 /** End the caller's own link to the worker source `name`, or, with `reader`, the links of
@@ -1265,13 +1368,7 @@ export interface WorkerResource {
 }
 
 export type WorkerResourcesStatus =
-  | "ok"
-  | "denied"
-  | "reconnect"
-  | "unsupported"
-  | "overloaded"
-  | "timeout"
-  | "unavailable";
+  "ok" | "denied" | "reconnect" | "unsupported" | "overloaded" | "timeout" | "unavailable";
 
 /** One page of an account's resources. `next_cursor` reads the page after it, with the
  *  same query. `complete` says this page is the last the server offers and holds every row

@@ -8826,6 +8826,11 @@ fn knowledge_source_consolidate() {
         "knowledge.source.consolidate:losing_reach_truncated"
     );
     assert_eq!(
+        encoded["losing_reach_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.consolidate:losing_reach_count"
+    );
+    assert_eq!(
         encoded["offers"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.consolidate:offers"

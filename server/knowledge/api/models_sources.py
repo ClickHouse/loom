@@ -6255,8 +6255,10 @@ class KnowledgeSourceConsolidateInput(BaseModel):
     retiring copy holds and the rows citing them, and the `preview_sha256` the confirm
     sends back. 409 consolidation_blocked while the survivor's items are stored more than
     1.05 times per item across the tenant's other registrations kept without a reason, or
-    its permission clock has been past its bound for more than 7 days; 409
-    copies_unresolved while a registration's copies cannot be found."""
+    its permission clock has been past its bound for more than 7 days or is not known; 409
+    copies_unresolved while a registration's copies cannot be found; 409
+    labels_not_repointable while a labelled or kept row carries a per-item copy of an item
+    a collection-wide survivor holds."""
 
     org: str = Field(..., description="The org.")
     survivor: KnowledgeSourceRegistration = Field(
@@ -6276,10 +6278,11 @@ class KnowledgeSourceConsolidateInput(BaseModel):
     )
     extend: bool = Field(
         False,
-        description="Add the items of each retiring registration that holds items the "
-        "survivor does not to the survivor's items; that registration is retired by a "
-        "consolidation after the survivor's next listing holds them. 422 not_extendable "
-        "when such a registration or the survivor reads no item list.",
+        description="Add the entries of each retiring registration's item list that the "
+        "survivor's lacks, for each that holds items the survivor does not; that "
+        "registration is retired by a consolidation after the survivor's next listing holds "
+        "them. 422 not_extendable when the survivor reads no item list or already lists "
+        "every entry of such a registration's.",
     )
     keep_reason: _Reason = Field(
         "",
@@ -6291,9 +6294,9 @@ class KnowledgeSourceConsolidateInput(BaseModel):
 class ConsolidateOpened(BaseModel):
     """Another source an offered grant opens, and its items."""
 
-    namespace: str
-    name: str
-    items: int = Field(0, ge=0)
+    namespace: str = Field(description="The source's namespace: the survivor's or one under it.")
+    name: str = Field(description="The source's name.")
+    items: int = Field(0, ge=0, description="Item addresses it holds a live copy of.")
 
 
 class ConsolidateGrantOffer(BaseModel):
@@ -6302,7 +6305,10 @@ class ConsolidateGrantOffer(BaseModel):
     again."""
 
     namespace: str = Field(description="The survivor's namespace, never a child of it.")
-    subject: str
+    subject: str = Field(
+        description="Who the grant is to: a person, a group, or everyone on a collection."
+    )
+    # The role granted: reader.
     role: Literal["viewer"] = "viewer"
     keeps: int = Field(
         0,
@@ -6315,7 +6321,7 @@ class ConsolidateGrantOffer(BaseModel):
         max_length=CONSOLIDATE_OPENS_MAX,
         description="The other sources at and under the namespace the grant opens, at most 20.",
     )
-    opens_truncated: bool = False
+    opens_truncated: bool = Field(False, description="The grant opens more sources than listed.")
     renewal: GrantRenewalPreview = Field(
         default_factory=GrantRenewalPreview,
         description="What grants.create renews with it: the acknowledgements it widens and "
@@ -6327,8 +6333,8 @@ class ConsolidateRetiring(BaseModel):
     """One retiring registration: what it holds against the survivor and what the confirm
     does with it."""
 
-    namespace: str
-    name: str
+    namespace: str = Field(description="The registration's namespace.")
+    name: str = Field(description="The registration's name.")
     items: int = Field(0, ge=0, description="Item addresses it holds a live copy of.")
     shared: int = Field(0, ge=0, description="Of those, the items the survivor holds too.")
     only_here: int = Field(0, ge=0, description="Items only this registration holds.")
@@ -6338,16 +6344,20 @@ class ConsolidateRetiring(BaseModel):
         description="The addresses of items only it holds, each only where its list admits "
         "the caller, at most 200; the rest are counted in `only_here`.",
     )
-    only_here_named_truncated: bool = False
+    only_here_named_truncated: bool = Field(
+        False, description="More items only it holds than `only_here_named` names."
+    )
     labelled_rows: int = Field(
         0,
         ge=0,
-        description="Labelled and kept rows carrying one of its per-item copies that the "
-        "survivor's copy does not stand in for: an item only it holds, or any of its items "
-        "when the survivor's copies are read collection-wide, which no label entry names. "
-        "Served to nobody after it is retired, and listed label_item_gone.",
+        description="Labelled and kept rows carrying a per-item copy of an item only it "
+        "holds, among the first 2,000 of its copies, at most 1,000: served to nobody after "
+        "it is retired, and listed label_item_gone.",
     )
-    labelled_rows_truncated: bool = False
+    labelled_rows_truncated: bool = Field(
+        False,
+        description="More such rows than counted: past 1,000, or among copies not read.",
+    )
     decisions: int = Field(
         0, ge=0, description="Served decisions mined from its copies in its namespace."
     )
@@ -6359,7 +6369,8 @@ class ConsolidateRetiring(BaseModel):
     )
     extendable: bool = Field(
         False,
-        description="Whether `extend` can add its items to the survivor's: both read an item list.",
+        description="Whether `extend` can add its items to the survivor's: the survivor reads "
+        "an item list that lacks an entry of its list.",
     )
     outcome: Literal["retire", "extend", "keep"] = Field(
         "retire",
@@ -6370,22 +6381,37 @@ class ConsolidateRetiring(BaseModel):
 
 
 class KnowledgeSourceConsolidateOutput(BaseModel):
-    org: str
-    survivor: KnowledgeSourceRegistration
-    dry_run: bool
-    retiring: list[ConsolidateRetiring] = Field(default_factory=list)
+    org: str = Field(description="The org.")
+    survivor: KnowledgeSourceRegistration = Field(description="The registration that stays.")
+    dry_run: bool = Field(description="Whether this answers a dry run, which changed nothing.")
+    retiring: list[ConsolidateRetiring] = Field(
+        default_factory=list,
+        description="Each registration named to retire: what it holds against the survivor "
+        "and what the confirm does with it, in the order sent.",
+    )
     losing_reach: list[str] = Field(
         default_factory=list,
         max_length=CONSOLIDATE_NAMED_MAX,
-        description="People who read a retiring copy through grants and would not read the "
-        "survivor, sorted, at most 200; `everyone` stands for the org's people when a "
-        "retiring copy is granted to everyone.",
+        description="A dry run: people who read a retiring copy through grants and would not "
+        "read the survivor, each named only where you may list a grant that admits them, "
+        "sorted, at most 200; `everyone` stands for the org's people when a retiring copy is "
+        "granted to everyone, and `public` for a public grant on a retiring copy.",
     )
-    losing_reach_truncated: bool = False
+    losing_reach_truncated: bool = Field(
+        False,
+        description="More lose reach than `losing_reach` names: past 200, or admitted only "
+        "by a grant on a collection above a retiring one that you may not list.",
+    )
+    losing_reach_count: int = Field(
+        0,
+        ge=0,
+        description="A dry run: how many people lose reach, named or not; with `everyone` in "
+        "`losing_reach`, the org's people who would not read the survivor.",
+    )
     offers: list[ConsolidateGrantOffer] = Field(
         default_factory=list,
         max_length=CONSOLIDATE_OFFERS_MAX,
-        description="The grants that keep `losing_reach` reading, at most 50.",
+        description="A dry run: the grants that keep `losing_reach` reading, at most 50.",
     )
     preview_sha256: str = Field(
         "",

@@ -157,6 +157,26 @@ def test_a_dry_run_prints_the_switch_and_its_hash(
     assert "access" not in server.requests[-1][1]
 
 
+def test_a_narrowing_names_who_loses_reach_and_the_decisions_it_keeps() -> None:
+    """Fails when a narrowing's preview prints no line of the grant subjects who lose
+    reach, does not say when more do than it names, or leaves out the decisions it keeps."""
+    narrow = {"switch": "narrow", "copies": 7, "decisions": {"move": 2}}
+    lines = cli._switch_lines(
+        {**narrow, "losing_reach": ["group:eng", "person:ann"], "losing_reach_truncated": True},
+        "docs",
+    )
+    assert lines[2] == (
+        "Loses reach: group:eng, person:ann and others you cannot see. Each then reads only "
+        "the items whose list names them."
+    )
+    assert lines[3] == "Decisions kept: 2."
+    assert cli._switch_lines({"switch": "narrow"}, "docs")[2:] == [
+        "Loses reach: no grant subject you can see. Each then reads only the items whose "
+        "list names them.",
+        "Decisions kept: 0.",
+    ]
+
+
 def test_the_identity_options_are_sent_only_when_given(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

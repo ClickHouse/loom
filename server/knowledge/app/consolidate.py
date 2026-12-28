@@ -9,9 +9,11 @@ Duplicates lists (`source_covering.duplicable`). The dry run answers, under one
 - the people who read a retiring copy through grants on its collection and the collections
   above it and would not read the survivor (`collection_readers`), each named only where
   the caller may list a grant that admits them (on the retiring collection, or on a
-  collection above it where the caller holds viewer, as `grants.list` needs), the rest
-  counted; and for them the grants it offers: each subject granted read where the caller
-  may list it that admits someone losing reach, offered on the survivor's own collection,
+  collection above it where the caller holds viewer, as `grants.list` needs), and how many
+  lose reach, named or not; `everyone` while the org's people read a retiring copy and not
+  the survivor, and `public` while a public grant opens a retiring copy and not the
+  survivor. For them the grants it offers: each subject granted read where the caller may
+  list it that admits someone losing reach, offered on the survivor's own collection,
   never a child, with the other sources and item counts that grant opens and the
   acknowledgement renewal grants.create takes with it
   (`collection_wide_ack.renew_for_grant`). The grants are confirmed apart, through
@@ -19,44 +21,49 @@ Duplicates lists (`source_covering.duplicable`). The dry run answers, under one
 - for each retiring registration, the items it and the survivor hold, the items only it
   holds (each named only where its list admits the caller: a per-item copy through the
   item check, a collection-wide one to its collection's admin), the labelled and kept
-  rows carrying a per-item copy of it that the survivor's copy does not stand in for, and
-  the decisions mined from its copies.
+  rows carrying a per-item copy of one of those, which a retirement leaves served to
+  nobody, and the decisions mined from its copies.
 
 The lineage grants are read once per plan, and the hash covers the registrations, the
-options and those grants, never a count. A registration's copies held in a mirror are
-read on a request marked as reading one, as private work. A confirm is a person's act
-over HTTP (`document_rules.require_person`). It runs under one cluster lease per tenant,
-and records each step before it runs it as a `source_consolidation` evidence record, with
-a record id the same for every attempt. A confirm sent again after a failure repeats no
-step, since each is idempotent: an edge or a label already re-pointed is left as it is,
-and a retired registration is skipped. For each retiring registration it keeps the
-registration with `keep_reason` as its duplicate reason, or extends the survivor's items
-with its own and leaves it until the survivor's next listing holds them (`extend`), or
+options and those grants, never a count. Reads of a registration's copies held in a mirror
+run on a request marked as reading one, as private work; the writes run outside it. A
+confirm is a person's act over HTTP (`document_rules.require_person`). It reads the
+survivor's readiness and the retiring registrations again, never who loses reach, under
+one cluster lease per tenant, and records each step before it runs it as a
+`source_consolidation` evidence record, with a record id the same for every attempt. A
+confirm sent again after a failure repeats no step, since each is idempotent: an edge or
+a label already re-pointed is left as it is, and a retired registration is skipped. For
+each retiring registration it keeps the registration with `keep_reason` as its duplicate
+reason, or extends the survivor's item list with the entries of its list the survivor's
+lacks and leaves it until the survivor's next listing holds its items (`extend`), or
 retires it. Retiring maps each item both hold to the survivor's copy, page by page: the
 decisions citing a collection-wide retiring copy gain an edge at the survivor's copy
 whose pass names the consolidation (`decision_lineage.repoint_edges`; a copy in a mirror
-is never mined, so no decision cites one), per-item label entries name the survivor's
-copy where both are per item (`labels.repoint_items`), and then the registration is
+is never mined, so no decision cites one), and per-item label entries name the survivor's
+copy where both are per item (`labels.repoint_items`), until no live row carries a
+retiring copy the re-point moves (`labels.repoint_left`). Then the registration is
 removed with its copies (`sources.handle_knowledge_source_remove`), which records its own
-removal and whose cascade keeps each decision citing a live copy elsewhere and applies
-the derived-record rule to the rest. A label entry naming a retiring item that a
-collection-wide survivor holds, or that no survivor holds, is then served to nobody and
-listed `label_item_gone`: a label entry names a per-item copy, and a collection-wide copy
-has none to name. The dry run counts those rows.
+removal and whose cascade keeps each decision citing a live copy elsewhere and applies the
+derived-record rule to the rest. A label entry naming an item only the retiring copy holds
+is then served to nobody and listed `label_item_gone`; the dry run counts those rows.
 
 The op refuses 409 `consolidation_blocked` while the survivor is not ready to take the
 tenant's copies (`_blocked`): its items are stored more than COPIES_PER_ITEM_MAX times per
 item across the tenant's other registrations kept without a reason, or its permission
-clock is more than LAG_MISSED_S past its bound; 409 `copies_unresolved` while a
-registration read per item has no single live mirror to find its copies in; and 422
-`not_extendable` for `extend` where a registration holding items the survivor does not,
-or the survivor, reads no item list. Nothing new is stored about people.
+clock is more than LAG_MISSED_S past its bound or not known; 409 `copies_unresolved` while
+a registration read per item has no single live mirror to find its copies in; 409
+`labels_not_repointable` while a labelled or kept row carries a per-item copy of an item
+a collection-wide survivor holds, since a label entry names only a per-item copy; and 422
+`not_extendable` for `extend` where the survivor reads no item list or already lists every
+entry of the retiring one's. Nothing new is stored about people.
 """
 
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -78,7 +85,8 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import ItemRef
-from server.core.principals import EVERYONE, ORG_WIDE
+from server.core.listed_names import quoted_name
+from server.core.principals import EVERYONE, ORG_WIDE, PUBLIC
 from server.identity.app import collection_readers
 from server.identity.domain import widening
 from server.knowledge.api.models_sources import (
@@ -105,7 +113,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain import modes
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.sources import MIRROR_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import MIRROR_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import documents
 from server.knowledge.store import sources as store
@@ -122,14 +130,13 @@ JOURNAL_KIND: Final = "source_consolidation"
 # reason, and how far past its bound its permission clock runs.
 COPIES_PER_ITEM_MAX: Final = 1.05
 LAG_MISSED_S: Final = 7 * 86_400
-# not a setting: the item addresses one page of the confirm's map reads
+# not a setting: the copies one page of the confirm's map reads
 _PAGE: Final = 1000
-# not a setting: the item addresses whose labelled rows a dry run counts per registration
+# not a setting: the copies of a retiring registration a dry run reads item by item, whose
+# items only it holds it names and whose labelled rows it counts
 _LABELLED_ITEMS_MAX: Final = 2000
 # not a setting: the labelled rows one retiring copy's count reads
 _LABELLED_ROWS_MAX: Final = 1000
-# not a setting: the other registrations the readiness check counts against the survivor
-_OTHERS_MAX: Final = 20
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _AT_ONCE: Final = 8
 # The lease one tenant's consolidation holds: renewed while it runs, so its TTL bounds
@@ -145,31 +152,38 @@ class _Retiring:
     src: KnowledgeSource
     copies: documents.CopySet | None  # None once it is retired
     view: ConsolidateRetiring
+    # The entries of its item list the survivor's lacks: what `extend` adds.
+    added: list[dict[str, object]]
 
 
 @dataclass(frozen=True)
 class _Reach:
     """Who loses reach, named where the caller may list a grant that admits them, sorted,
-    at most CONSOLIDATE_NAMED_MAX (`losing`); whether more do (`truncated`); and for each
-    subject the caller may list granted read on a retiring copy's lineage that the
-    survivor's namespace takes a grant of and that keeps someone reading, how many of the
-    people named it keeps (`keeps`)."""
+    at most CONSOLIDATE_NAMED_MAX (`losing`); whether more do (`truncated`); how many
+    people do, named or not (`count`); and for each subject the caller may list granted
+    read on a retiring copy's lineage that the survivor's namespace takes a grant of and
+    that keeps someone reading, how many of the people named it keeps (`keeps`)."""
 
     losing: list[str]
     truncated: bool
+    count: int
     keeps: dict[str, int]
 
 
-_NO_ONE: Final = _Reach([], False, {})
+_NO_ONE: Final = _Reach([], False, 0, {})
 
 
 @dataclass(frozen=True)
 class _Plan:
+    """The parties and what the confirm reads again: the survivor's copies, each retiring
+    registration's, the lineage of each namespace named and the live grants on them, and
+    the hash over them."""
+
     survivor: KnowledgeSource
     copies: documents.CopySet
     retiring: list[_Retiring]
-    reach: _Reach
-    offers: list[ConsolidateGrantOffer]
+    lines: dict[str, list[str]]
+    granted: list[collection_readers.Grant]
     preview_sha256: str
 
 
@@ -183,29 +197,36 @@ async def handle_knowledge_source_consolidate(
         document_rules.require_person("consolidation")
     await _require_admin(input)
     survivor, retiring = await _parties(input, confirming=not input.dry_run)
-    with _mirror_reads([survivor, *retiring]):
-        if input.dry_run:
+    parties = [survivor, *retiring]
+    if input.dry_run:
+        with _mirror_reads(parties):
             plan = await _plan(input, survivor, retiring)
             await _blocked(plan)
-            return _answer(input, plan, dry_run=True)
+            reach = await _reach(plan)
+            offers = await _offers(plan, reach.keeps)
+        return _answer(input, plan, reach, offers)
+    async with contextlib.AsyncExitStack() as held:
         lease = f"consolidate:{_lease_key(input.org, survivor.tenant_key)}"
         try:
-            async with leases.cluster_lease(lease, ttl_s=_LEASE_TTL_S, wait_s=_LEASE_WAIT_S):
-                plan = await _plan(input, survivor, retiring)
-                await _blocked(plan)
-                widening.require_preview(
-                    input.preview_sha256,
-                    plan.preview_sha256,
-                    needs="a consolidation needs the preview_sha256 of its dry run "
-                    "(knowledge.source.consolidate with dry_run=true)",
-                )
-                done = [await _run(input, plan, r) for r in plan.retiring]
+            await held.enter_async_context(
+                leases.cluster_lease(lease, ttl_s=_LEASE_TTL_S, wait_s=_LEASE_WAIT_S)
+            )
         except leases.LeaseBusy:
             raise OverloadedError(
                 "another consolidation of this upstream is running; retry once it ends"
             ) from None
+        with _mirror_reads(parties):
+            plan = await _plan(input, survivor, retiring)
+            await _blocked(plan)
+        widening.require_preview(
+            input.preview_sha256,
+            plan.preview_sha256,
+            needs="a consolidation needs the preview_sha256 of its dry run "
+            "(knowledge.source.consolidate with dry_run=true)",
+        )
+        done = [await _run(input, plan, r) for r in plan.retiring]
     note_budget_shape("confirm")  # after the removals, which note their own
-    out = _answer(input, plan, dry_run=False)
+    out = _answer(input, plan, _NO_ONE, [])
     for view, finished in zip(out.retiring, done, strict=True):
         view.done = finished
     return out
@@ -218,7 +239,8 @@ def _lease_key(org: str, tenant: str) -> str:
 def _mirror_reads(held: Iterable[KnowledgeSource]) -> contextlib.AbstractContextManager[None]:
     """The scope a read of `held`'s copies runs in: for any whose copies live in a mirror,
     private work on a request marked as reading one (503 where it cannot be marked, which
-    no op call meets)."""
+    no op call meets). Only reads run in it, so a write keeps its traces; the marked
+    request keeps its logs and metrics private (`diagnostics.public_diagnostics`)."""
     if not any(s.access in MIRROR_ACCESS for s in held):
         return contextlib.nullcontext()
     if not request_work.mark_mirrored():
@@ -305,13 +327,12 @@ async def _plan(
             for src, copies in zip(retiring, held, strict=True)
         ],
     )
-    reach = await _reach(org, survivor, [s for s in retiring if s.active], lines, granted)
     return _Plan(
         survivor=survivor,
         copies=own,
         retiring=views,
-        reach=reach,
-        offers=await _offers(org, survivor, reach.keeps),
+        lines=lines,
+        granted=granted,
         preview_sha256=_hash(input, survivor, retiring, granted),
     )
 
@@ -323,7 +344,7 @@ def _copies(src: KnowledgeSource, homes: Mapping[str, str]) -> documents.CopySet
     if found is None:
         raise PreconditionFailedError(
             f"the copies of source {src.name!r} cannot be found: namespace "
-            f"{src.namespace!r} has no single live mirror. Try again once it has one",
+            f"{quoted_name(src.namespace)} has no single live mirror. Try again once it has one",
             reason="copies_unresolved",
         )
     return found
@@ -359,34 +380,40 @@ async def _retiring(
 ) -> _Retiring:
     org = input.org
     view = ConsolidateRetiring.model_validate({"namespace": src.namespace, "name": src.name})
-    view.extendable = bool(src.items) and bool(survivor.items)
+    added = _extension(survivor, src)
+    view.extendable = bool(added)
     if copies is None:  # retired by an earlier attempt at the same confirm
         view.done = True
-        return _Retiring(src, None, view)
+        return _Retiring(src, None, view, added)
     view.items = await documents.held_items(org, copies)
     view.shared = await documents.shared_items(org, copies, own)
     view.only_here = max(0, view.items - view.shared)
-    first: list[str] = []
-    if view.only_here:
+    per_item = src.access in MIRROR_ACCESS
+    # A per-item copy whose survivor is read collection-wide: no label entry names that.
+    stranded = per_item and survivor.access not in MIRROR_ACCESS and view.shared > 0
+    first = documents.AddressPage([], [], "")
+    if view.only_here or stranded:
         first = await documents.item_addresses(
-            org, copies, own, shared=False, after="", limit=_LABELLED_ITEMS_MAX
+            org, copies, own, after="", limit=_LABELLED_ITEMS_MAX
         )
-        await _name(org, src, copies, first, view)
-    if src.access in MIRROR_ACCESS:
-        every = survivor.access not in MIRROR_ACCESS
-        await _labelled(org, own, copies, first, view, every=every)
+    if view.only_here:
+        await _name(org, src, copies, first.only, view)
+        if per_item:
+            await _labelled(org, copies, first.only, view)
     # Edges cite the source's documents in its namespace: a mirror's are never mined.
     tally = await decision_lineage.source_decisions(org, src.namespace, src.name)
     view.decisions, view.decisions_kept = tally.unfrozen + tally.frozen, tally.frozen
     view.outcome = _outcome(input, src, view)
-    return _Retiring(src, copies, view)
+    if stranded and view.outcome == "retire":
+        await _require_repointable(org, src, own, copies, first, every=not input.dry_run)
+    return _Retiring(src, copies, view, added)
 
 
 def _outcome(
     input: KnowledgeSourceConsolidateInput, src: KnowledgeSource, view: ConsolidateRetiring
 ) -> Outcome:
     """What the confirm does with `src`; 422 not_extendable for `extend` where it holds
-    items the survivor does not and either reads no item list to add them to."""
+    items the survivor does not and its item list has no entry the survivor's lacks."""
     if not view.only_here:
         return "retire"
     if input.keep_reason:
@@ -395,12 +422,22 @@ def _outcome(
         return "retire"
     if not view.extendable:
         raise BadConfigError(
-            f"source {src.name!r} holds items the survivor does not, and extend cannot add "
-            "them: it or the survivor reads no item list. Retire it with them, or keep it "
-            "with keep_reason",
+            f"source {src.name!r} holds items the survivor does not, and extend adds none of "
+            "them: the survivor reads no item list, or its list already names every entry of "
+            "this one's, which leaves those items to the survivor's selection and its next "
+            "listing. Retire it with them, or keep it with keep_reason",
             reason="not_extendable",
         )
     return "extend"
+
+
+def _extension(survivor: KnowledgeSource, src: KnowledgeSource) -> list[dict[str, object]]:
+    """The entries of `src`'s item list the survivor's lacks; none where the survivor reads
+    no item list, which has nothing to add them to."""
+    if not survivor.items:
+        return []
+    held = {domain.item_key(i) for i in survivor.items}
+    return [i for i in src.items if domain.item_key(i) not in held]
 
 
 async def _name(
@@ -428,68 +465,84 @@ async def _name(
 
 
 async def _labelled(
+    org: str, copies: documents.CopySet, only_here: list[str], view: ConsolidateRetiring
+) -> None:
+    """The labelled and kept rows carrying a per-item copy of `copies` of an item only it
+    holds, of `only_here` (those its first page read): a retirement leaves them served to
+    nobody."""
+    refs = [ItemRef(copies.namespace, a + copies.suffix) for a in only_here]
+    view.labelled_rows, more = await labels.rows_carrying_items(org, refs, _LABELLED_ROWS_MAX)
+    view.labelled_rows_truncated = more or view.only_here > len(only_here)
+
+
+async def _require_repointable(
     org: str,
+    src: KnowledgeSource,
     own: documents.CopySet,
     copies: documents.CopySet,
-    only_here: list[str],
-    view: ConsolidateRetiring,
+    page: documents.AddressPage,
     *,
     every: bool,
 ) -> None:
-    """The labelled and kept rows carrying a per-item copy of `copies` that a retirement
-    leaves served to nobody: one of the items only it holds (`only_here`, their first
-    page) and, when the survivor's copies are read collection-wide (`every`), which no
-    label entry names, one of those it shares too."""
-    gone = view.items if every else view.only_here
-    if not gone:
-        return
-    addresses = list(only_here)
-    if every and len(addresses) < _LABELLED_ITEMS_MAX:
-        addresses += await documents.item_addresses(
-            org, copies, own, shared=True, after="", limit=_LABELLED_ITEMS_MAX - len(addresses)
-        )
-    refs = [ItemRef(copies.namespace, a + copies.suffix) for a in addresses]
-    view.labelled_rows, more = await labels.rows_carrying_items(org, refs, _LABELLED_ROWS_MAX)
-    view.labelled_rows_truncated = more or gone > len(addresses)
+    """409 labels_not_repointable while a labelled or kept row carries a per-item copy of
+    `src` of an item the survivor, read collection-wide, holds too: a label entry names
+    only a per-item copy, so a retirement would serve the row to nobody, where the readers
+    of its namespace who read the survivor's should keep it. A dry run reads `page`, the
+    first; a confirm reads every page."""
+    while True:
+        refs = [ItemRef(copies.namespace, a + copies.suffix) for a in page.shared]
+        rows, _more = await labels.rows_carrying_items(org, refs, _LABELLED_ROWS_MAX)
+        if rows:
+            raise PreconditionFailedError(
+                f"at least {rows} labelled or kept rows carry per-item copies of source "
+                f"{src.name!r} of items the survivor holds collection-wide, and a label "
+                "entry names only a per-item copy: retiring it would serve them to nobody. "
+                "Pick a survivor read per item, or consolidate once those rows are gone",
+                reason="labels_not_repointable",
+            )
+        if not (every and page.after):
+            return
+        page = await documents.item_addresses(org, copies, own, after=page.after, limit=_PAGE)
 
 
-async def _reach(
-    org: str,
-    survivor: KnowledgeSource,
-    retiring: Sequence[KnowledgeSource],
-    lines: Mapping[str, list[str]],
-    granted: Sequence[collection_readers.Grant],
-) -> _Reach:
+async def _reach(plan: _Plan) -> _Reach:
     """The people who read a retiring copy through grants and would not read the
-    survivor, with `everyone` while it reads a retiring copy and not the survivor. A grant
-    the caller may not list (on a collection above a retiring one where it holds no
-    viewer) names no one: the people only such a grant admits are counted, and the
-    subjects it names are not offered. A group's grant or everyone's is offered only on a
-    collection, which alone takes them."""
-    if not retiring:
-        return _NO_ONE
+    survivor, with `everyone` while the org's people read a retiring copy and not the
+    survivor, and `public` while a public grant opens a retiring copy and not the
+    survivor. A grant the caller may not list (on a collection above a retiring one where
+    it holds no viewer) names no one: the people only such a grant admits are counted, and
+    the subjects it names are not offered. A group's grant or everyone's is offered only on
+    a collection, which alone takes them."""
+    survivor, org = plan.survivor, plan.survivor.org
+    retiring = [r.src for r in plan.retiring]
     found = await collection_readers.readers_in(
-        org, sorted({survivor.namespace, *(s.namespace for s in retiring)}), grants_read=granted
+        org,
+        sorted({survivor.namespace, *(s.namespace for s in retiring)}),
+        grants_read=plan.granted,
     )
     kept = found[survivor.namespace]
-    if kept.org_wide:
-        return _NO_ONE
     losing: set[str] = set()
-    everyone = False
+    everyone = public = False
+    org_people = 0  # with everyone losing reach, the org's people as its readers count them
     for src in retiring:
         readers = found[src.namespace]
-        losing |= readers.people - kept.people
-        everyone = everyone or readers.org_wide
+        public = public or (readers.public and not kept.public)
+        if not kept.org_wide:
+            losing |= readers.people - kept.people
+            if readers.org_wide:
+                everyone, org_people = True, max(org_people, readers.count)
     if not losing and not everyone:
-        return _NO_ONE
-    above = {place for src in retiring for place in lines[src.namespace][1:]}
+        return _Reach([PUBLIC], False, 0, {}) if public else _NO_ONE
+    count = max(len(losing), org_people - len(kept.people)) if everyone else len(losing)
+    above = {place for src in retiring for place in plan.lines[src.namespace][1:]}
     listed = {s.namespace for s in retiring} | await collection_readers.listed_to_caller(org, above)
     viewer = grant_rank("viewer")
     subjects = {
         subject.strip().lower()
         for src in retiring
         for subject, rank in sharing.reach_map(
-            src.namespace, [g for g in granted if g[0] in lines[src.namespace] and g[0] in listed]
+            src.namespace,
+            [g for g in plan.granted if g[0] in plan.lines[src.namespace] and g[0] in listed],
         ).items()
         if rank >= viewer
     }
@@ -509,27 +562,32 @@ async def _reach(
         if (admitted or wide) and (collection or not (wide or subject in members)):
             keeps[subject] = len(admitted)
     everyone_shown = everyone and not subjects.isdisjoint(ORG_WIDE)
-    named = sorted(shown | ({EVERYONE} if everyone_shown else set()))
+    standing_for = {EVERYONE} if everyone_shown else set()  # the subjects for many people
+    if public:
+        standing_for.add(PUBLIC)
+    named = sorted(shown | standing_for)
     hidden = bool(losing - shown) or (everyone and not everyone_shown)
     return _Reach(
-        named[:CONSOLIDATE_NAMED_MAX], len(named) > CONSOLIDATE_NAMED_MAX or hidden, keeps
+        named[:CONSOLIDATE_NAMED_MAX],
+        len(named) > CONSOLIDATE_NAMED_MAX or hidden,
+        count,
+        keeps,
     )
 
 
-async def _offers(
-    org: str, survivor: KnowledgeSource, keeps: Mapping[str, int]
-) -> list[ConsolidateGrantOffer]:
+async def _offers(plan: _Plan, keeps: Mapping[str, int]) -> list[ConsolidateGrantOffer]:
     """For each subject of `keeps`, a viewer grant of it on the survivor's namespace, never
     a child, with the sources it opens and its renewal dry run, read side by side."""
     subjects = sorted(keeps)[:CONSOLIDATE_OFFERS_MAX]
     if not subjects:
         return []
-    opens, truncated = await _opened(org, survivor)
+    survivor = plan.survivor
+    opens, truncated = await _opened(survivor, {r.src.source_id for r in plan.retiring})
     renewals = await bounded_gather(
         _AT_ONCE,
         [
             collection_wide_ack.renew_for_grant(
-                org,
+                survivor.org,
                 survivor.namespace,
                 subject,
                 "viewer",
@@ -555,14 +613,17 @@ async def _offers(
     return out
 
 
-async def _opened(org: str, survivor: KnowledgeSource) -> tuple[list[ConsolidateOpened], bool]:
+async def _opened(
+    survivor: KnowledgeSource, leaving: set[str]
+) -> tuple[list[ConsolidateOpened], bool]:
     """The other active sources a grant on the survivor's namespace opens, at it and in
     the collections under it, each with the items it holds, at most CONSOLIDATE_OPENS_MAX,
-    counted side by side."""
+    counted side by side: never the survivor, nor a registration the consolidation
+    retires (`leaving`)."""
+    org = survivor.org
     under = await collection_readers.below(org, survivor.namespace)
-    found = [
-        s for s in await store.active_sources_in(org, under) if s.source_id != survivor.source_id
-    ]
+    skipped = {survivor.source_id, *leaving}
+    found = [s for s in await store.active_sources_in(org, under) if s.source_id not in skipped]
     found.sort(key=lambda s: (s.namespace, s.name))
     shown = found[:CONSOLIDATE_OPENS_MAX]
     homes = await mirrors.single_live_mirrors(
@@ -587,8 +648,12 @@ async def _opened(org: str, survivor: KnowledgeSource) -> tuple[list[Consolidate
 async def _blocked(plan: _Plan) -> None:
     """409 consolidation_blocked, naming the measure, while the survivor is not ready to
     take the tenant's copies: its items stored more than COPIES_PER_ITEM_MAX times per
-    item across the tenant's other registrations kept without a reason, counted side by
-    side, or a permission clock more than LAG_MISSED_S past its bound."""
+    item across the tenant's other registrations kept without a reason, every one counted,
+    _AT_ONCE side by side until the count passes the bound, and one whose copies cannot
+    be found refusing as copies it cannot count; or a permission clock more than
+    LAG_MISSED_S past its bound, or not known (`_permission_lag`). A person's connected
+    copy is not counted: a connected source stores no item a central copy already gives
+    its owner (`source_covering`)."""
     survivor, own = plan.survivor, plan.copies
     leaving = {r.src.source_id for r in plan.retiring}
     if held := await documents.held_items(survivor.org, own):
@@ -598,55 +663,75 @@ async def _blocked(plan: _Plan) -> None:
             if r.source_id != survivor.source_id
             and r.source_id not in leaving
             and not r.duplicate_reason
-        ][:_OTHERS_MAX]
+        ]
         homes = await mirrors.single_live_mirrors(
             survivor.org, (r.namespace for r in others if r.access in MIRROR_ACCESS)
         )
-        theirs = [overlap.copy_set(r, homes.get(r.namespace, "")) for r in others]
-        with _mirror_reads(others):
-            shared = await bounded_gather(
-                _AT_ONCE,
-                [documents.shared_items(survivor.org, own, c) for c in theirs if c is not None],
-            )
-        ratio = (held + sum(shared)) / held
-        if ratio > COPIES_PER_ITEM_MAX:
+        found = [overlap.copy_set(r, homes.get(r.namespace, "")) for r in others]
+        theirs = [c for c in found if c is not None]
+        if len(theirs) < len(found):
             raise PreconditionFailedError(
-                f"source {survivor.name!r} is stored {ratio:.2f} times per item across the "
-                f"registrations of its upstream kept without a reason, above "
-                f"{COPIES_PER_ITEM_MAX}: consolidate those or record their reason first, or "
-                "pick another survivor",
+                f"the copies per item of source {survivor.name!r} cannot be counted: another "
+                "registration of its upstream kept without a reason is read per item in a "
+                "namespace with no single live mirror. Try again once it has one",
                 reason="consolidation_blocked",
                 measure="copies_per_item",
             )
-    lag = await _lag_missed_s(survivor)
+        stored = held
+        with _mirror_reads(others):
+            for part in itertools.batched(theirs, _AT_ONCE):
+                shared = await bounded_gather(
+                    _AT_ONCE, [documents.shared_items(survivor.org, own, c) for c in part]
+                )
+                stored += sum(shared)
+                if stored / held > COPIES_PER_ITEM_MAX:
+                    raise PreconditionFailedError(
+                        f"source {survivor.name!r} is stored more than {COPIES_PER_ITEM_MAX} "
+                        "times per item across the registrations of its upstream kept "
+                        "without a reason: consolidate those or record their reason first, "
+                        "or pick another survivor",
+                        reason="consolidation_blocked",
+                        measure="copies_per_item",
+                    )
+    lag = await _permission_lag(survivor)
     if lag is not None and lag > LAG_MISSED_S:
+        missed = (
+            "is not known"
+            if math.isinf(lag)
+            else f"has missed its bound for {int(lag) // 86_400} days"
+        )
         raise PreconditionFailedError(
-            f"source {survivor.name!r} has missed its permission lag bound for "
-            f"{lag // 86_400} days: bring its listing within bound, or pick another survivor",
+            f"the permission clock of source {survivor.name!r} {missed}: bring its listing "
+            "within bound, or pick another survivor",
             reason="consolidation_blocked",
             measure="permission_lag",
         )
 
 
-async def _lag_missed_s(src: KnowledgeSource) -> int | None:
-    """How long the source's permission clock, as its newest catalogue clocks hold it, has
-    been past its bound, in seconds; None where the clock does not apply or no clocks
-    were computed."""
+async def _permission_lag(src: KnowledgeSource) -> float | None:
+    """How long the source's permission clock, as its newest catalogue clocks row holds
+    it, has been past its bound, in seconds. None for a source read collection-wide, which
+    keeps no such clock; infinite for a clock not known (no clocks row, a body this build
+    cannot read, no listing yet), which fails closed as the clock's state does
+    (`modes.clock_state`)."""
+    if src.access == NAMESPACE_ACCESS:
+        return None
     try:
         home, _tag = domain.home(src)
     except ValueError:
-        return None
+        return math.inf
     newest = (await catalog_store.newest_clocks_of(src.org, [home], [src.source_id])).get(
         (home, src.source_id)
     )
     clocks = modes.clocks_from_body(newest[1]) if newest else None
-    if clocks is None or clocks.permissions.state == "not_applicable":
+    if clocks is None:
+        return math.inf
+    if clocks.permissions.state == "not_applicable":
         return None
-    at = clocks.permissions.at
-    if at is None:
-        return None
-    due = at + timedelta(seconds=clocks.permissions.bound_s)
-    return max(0, int((utc_now() - due).total_seconds()))
+    if clocks.permissions.at is None:
+        return math.inf
+    due = clocks.permissions.at + timedelta(seconds=clocks.permissions.bound_s)
+    return max(0.0, (utc_now() - due).total_seconds())
 
 
 async def _run(input: KnowledgeSourceConsolidateInput, plan: _Plan, retiring: _Retiring) -> bool:
@@ -660,13 +745,11 @@ async def _run(input: KnowledgeSourceConsolidateInput, plan: _Plan, retiring: _R
         await _update(input, src, {"duplicate_reason": input.keep_reason})
         return True
     if view.outcome == "extend":
-        added = _extension(plan.survivor, src)
-        await _journal(plan, src, "extend", {"items": len(added)})
-        if added:
-            await _update(input, plan.survivor, {"add_items": added})
+        await _journal(plan, src, "extend", {"items": len(retiring.added)})
+        await _update(input, plan.survivor, {"add_items": retiring.added})
         return False
     await _journal(plan, src, "repoint", {"shared": view.shared})
-    await _repoint(plan.survivor, plan.copies, src, copies)
+    await _repoint(plan, src, copies)
     await _journal(plan, src, "retire", {})
     await sources.handle_knowledge_source_remove(
         KnowledgeSourceRemoveInput(
@@ -692,50 +775,49 @@ async def _update(
     )
 
 
-def _extension(survivor: KnowledgeSource, src: KnowledgeSource) -> list[dict[str, object]]:
-    held = {domain.item_key(i) for i in survivor.items}
-    return [i for i in src.items if domain.item_key(i) not in held]
-
-
-async def _repoint(
-    survivor: KnowledgeSource,
-    own: documents.CopySet,
-    src: KnowledgeSource,
-    copies: documents.CopySet,
-) -> None:
-    """Map each item both hold to the survivor's copy, a page at a time: the decisions
-    citing a collection-wide retiring copy gain an edge at the survivor's (a copy in a
-    mirror is never mined, so no decision cites one), and per-item label entries name the
-    survivor's copy where both copies are per item (a label entry names only a per-item
-    copy)."""
+async def _repoint(plan: _Plan, src: KnowledgeSource, copies: documents.CopySet) -> None:
+    """Map each item both hold to the survivor's copy, a page at a time, each page read as
+    private work where a copy is in a mirror: the decisions citing a collection-wide
+    retiring copy gain an edge at the survivor's (a copy in a mirror is never mined, so no
+    decision cites one), and per-item label entries name the survivor's copy where both
+    copies are per item, until no live row carries one the re-point moves (503, retryable,
+    while one does: a row it left since another write moved it). A per-item copy with a
+    collection-wide survivor has nothing to map: the plan found no labelled row carrying
+    one of its shared items (`_require_repointable`)."""
+    survivor, own = plan.survivor, plan.copies
     edges = src.access not in MIRROR_ACCESS
     if not edges and survivor.access not in MIRROR_ACCESS:
         return
     after = ""
-    while page := await documents.item_addresses(
-        src.org, copies, own, shared=True, after=after, limit=_PAGE
-    ):
-        if edges:
+    while True:
+        with _mirror_reads([src, survivor]):
+            page = await documents.item_addresses(src.org, copies, own, after=after, limit=_PAGE)
+        if page.shared and edges:
             await decision_lineage.repoint_edges(
                 src.org,
                 {
                     (copies.namespace, a + copies.suffix): (own.namespace, a + own.suffix)
-                    for a in page
+                    for a in page.shared
                 },
                 source_name=survivor.name,
                 pass_id=f"consolidation:{src.source_id}",
             )
-        else:
-            await labels.repoint_items(
-                src.org,
-                {
-                    ItemRef(copies.namespace, a + copies.suffix): ItemRef(
-                        own.namespace, a + own.suffix
-                    )
-                    for a in page
-                },
-            )
-        after = page[-1]
+        elif page.shared:
+            moved = {
+                ItemRef(copies.namespace, a + copies.suffix): ItemRef(own.namespace, a + own.suffix)
+                for a in page.shared
+            }
+            await labels.repoint_items(src.org, moved)
+            if await labels.repoint_left(src.org, moved):
+                raise OverloadedError(
+                    "a labelled row changed while its label was re-pointed, so the "
+                    "registration is not retired yet: send the same confirm again",
+                    reason="labels_moving",
+                    retryable=True,
+                )
+        if not page.after:
+            return
+        after = page.after
 
 
 async def _journal(plan: _Plan, src: KnowledgeSource, step: str, extra: dict[str, object]) -> None:
@@ -760,19 +842,23 @@ async def _journal(plan: _Plan, src: KnowledgeSource, step: str, extra: dict[str
 
 
 def _answer(
-    input: KnowledgeSourceConsolidateInput, plan: _Plan, *, dry_run: bool
+    input: KnowledgeSourceConsolidateInput,
+    plan: _Plan,
+    reach: _Reach,
+    offers: list[ConsolidateGrantOffer],
 ) -> KnowledgeSourceConsolidateOutput:
     return KnowledgeSourceConsolidateOutput(
         org=input.org,
         survivor=KnowledgeSourceRegistration(
             namespace=plan.survivor.namespace, name=plan.survivor.name
         ),
-        dry_run=dry_run,
+        dry_run=input.dry_run,
         retiring=[r.view.model_copy() for r in plan.retiring],
-        losing_reach=plan.reach.losing,
-        losing_reach_truncated=plan.reach.truncated,
-        offers=plan.offers,
-        preview_sha256=plan.preview_sha256 if dry_run else "",
+        losing_reach=reach.losing,
+        losing_reach_truncated=reach.truncated,
+        losing_reach_count=reach.count,
+        offers=offers,
+        preview_sha256=plan.preview_sha256 if input.dry_run else "",
     )
 
 

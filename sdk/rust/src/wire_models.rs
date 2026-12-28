@@ -80097,6 +80097,8 @@ pub struct KnowledgeSourceConsolidateOutput {
     pub losing_reach: Vec<String>,
     #[serde(default = "default_knowledge_source_consolidate_output_losing_reach_truncated")]
     pub losing_reach_truncated: bool,
+    #[serde(default = "default_knowledge_source_consolidate_output_losing_reach_count")]
+    pub losing_reach_count: Integer,
     #[serde(default = "default_knowledge_source_consolidate_output_offers")]
     pub offers: Vec<ConsolidateGrantOffer>,
     #[serde(default = "default_knowledge_source_consolidate_output_preview_sha256")]

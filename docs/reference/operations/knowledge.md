@@ -1990,18 +1990,19 @@ Consolidate registrations of one upstream tenant into one: `survivor` stays and 
 | `retiring` | `list[KnowledgeSourceRegistration]` | required | The registrations of the same tenant to retire, at most 10. |
 | `dry_run` | `bool` | `True` | Answer what the confirm would do; change nothing. |
 | `preview_sha256` | `str` | `''` | The confirm: the dry run's preview_sha256 for the same values. |
-| `extend` | `bool` | `False` | Add the items of each retiring registration that holds items the survivor does not to the survivor's items; that registration is retired by a consolidation after the survivor's next listing holds them. 422 not_extendable when such a… |
+| `extend` | `bool` | `False` | Add the entries of each retiring registration's item list that the survivor's lacks, for each that holds items the survivor does not; that registration is retired by a consolidation after the survivor's next listing holds them. 422… |
 | `keep_reason` | `str` | `''` | Keep each retiring registration that holds items the survivor does not, with this reason as its duplicate_reason; it stays in Duplicates. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `org` | `str` | The tenant (first element of the identity tuple). |
-| `survivor` | `KnowledgeSourceRegistration` |  |
-| `dry_run` | `bool` |  |
-| `retiring` | `list[ConsolidateRetiring]` |  |
-| `losing_reach` | `list[str]` | People who read a retiring copy through grants and would not read the survivor, sorted, at most 200; `everyone` stands for the org's people when a retiring copy is granted to everyone. |
-| `losing_reach_truncated` | `bool` |  |
-| `offers` | `list[ConsolidateGrantOffer]` | The grants that keep `losing_reach` reading, at most 50. |
+| `org` | `str` | The org. |
+| `survivor` | `KnowledgeSourceRegistration` | The registration that stays. |
+| `dry_run` | `bool` | Whether this answers a dry run, which changed nothing. |
+| `retiring` | `list[ConsolidateRetiring]` | Each registration named to retire: what it holds against the survivor and what the confirm does with it, in the order sent. |
+| `losing_reach` | `list[str]` | A dry run: people who read a retiring copy through grants and would not read the survivor, each named only where you may list a grant that admits them, sorted, at most 200; `everyone` stands for the org's people when a retiring copy is… |
+| `losing_reach_truncated` | `bool` | More lose reach than `losing_reach` names: past 200, or admitted only by a grant on a collection above a retiring one that you may not list. |
+| `losing_reach_count` | `int` | A dry run: how many people lose reach, named or not; with `everyone` in `losing_reach`, the org's people who would not read the survivor. |
+| `offers` | `list[ConsolidateGrantOffer]` | A dry run: the grants that keep `losing_reach` reading, at most 50. |
 | `preview_sha256` | `str` | A dry run: send it back to confirm. |
 
 ## `knowledge.source.exclude`

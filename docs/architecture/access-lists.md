@@ -875,11 +875,13 @@ never a narrowing's copies left in the namespace with no entry that withholds th
   narrowed source is served again. Its preview names who loses reach: a namespace
   source stores no list, so every reader of the namespace does. `losing_reach` holds the
   subjects of the live grants on each place of the namespace's lineage (the namespace,
-  and for a collection the collections above it), read strongly, at most 200 sorted; a
-  collection above it is listed only where `sharing.roles` gives the caller viewer on it,
-  as `grants.list` needs, and `losing_reach_truncated` says the cut dropped a subject or
-  a hidden collection grants one not listed. `readers`, filled both ways, is the count
-  `collection_readers` gives, the one the source's acknowledgement stores, and
+  and for a collection the collections above it), at most 200 sorted, from one read of
+  those grants past every acknowledged write (`collection_readers.grants_on`) that the
+  narrowing's `readers` count reads too; a collection above it is listed only where
+  `sharing.roles` gives the caller viewer on it, as `grants.list` needs, and
+  `losing_reach_truncated` says the cut dropped a subject or a hidden collection grants
+  one not listed. `readers`, filled both ways, is the count `collection_readers` gives,
+  the one the source's acknowledgement stores, and
   `decisions.move` the decisions mined from the copies a person confirmed or pinned, or
   whose outcome was recorded, which the switch keeps (`decision_lineage.source_decisions`,
   which reads no edit). None of them is in the hash.

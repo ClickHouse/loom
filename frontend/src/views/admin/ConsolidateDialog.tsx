@@ -18,12 +18,19 @@ import { humanizeError } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { isOpAbsent } from "../../lib/opAbsent";
 
-const NOT_SERVED = "This server does not consolidate registrations yet. Try again once the upgrade completes.";
+const NOT_SERVED =
+  "This server does not consolidate registrations yet. Try again once the upgrade completes.";
 // The people the dialog names before it counts the rest.
 const NAMED = 20;
 
 const path = (s: SourceAt) => `${s.namespace}/${s.name}`;
-const people = (n: number, more: boolean) => `${fmtInt(n)}${more ? "+" : ""} ${n === 1 && !more ? "person" : "people"}`;
+const people = (n: number) => `${fmtInt(n)} ${n === 1 ? "person" : "people"}`;
+// How the dialog names the subjects that stand for more than one person.
+const WIDE: Readonly<Record<string, string>> = {
+  everyone: "everyone in the org",
+  public: "the public",
+};
+const who = (subject: string) => WIDE[subject] ?? subject;
 
 /** What the confirm does with one retiring registration, and what it holds. */
 function retiringLine(r: ConsolidateRetiring): string {
@@ -44,27 +51,51 @@ function decisionsLine(r: ConsolidateRetiring): string {
 function labelledLine(r: ConsolidateRetiring): string | null {
   if (!r.labelled_rows || r.outcome !== "retire") return null;
   const n = `${fmtInt(r.labelled_rows)}${r.labelled_rows_truncated ? "+" : ""}`;
-  return `${n} labelled or kept rows carry one of its copies that the survivor's copy does not stand in for: after it retires they are served to nobody and listed for deletion.`;
+  return `${n} labelled or kept rows carry an item only it holds: after it retires they are served to nobody and listed for deletion.`;
 }
 
-function offerLine(o: ConsolidateOffer): string {
+/** Who loses reach: how many people, then those named, `everyone` and `public` in words;
+ *  null when no one does. */
+function losingLine(a: ConsolidateAnswer): string | null {
+  if (!a.losing_reach.length && !a.losing_reach_count) return null;
+  const named = a.losing_reach.slice(0, NAMED).map(who);
+  if (a.losing_reach_truncated || a.losing_reach.length > NAMED)
+    named.push("others you are not shown");
+  return `${a.losing_reach_count ? `${people(a.losing_reach_count)} would lose reach` : "Would lose reach"}: ${named.join(", ")}.`;
+}
+
+/** The other sources an offered grant opens, and the acknowledgements it renews. */
+function opensWords(o: ConsolidateOffer): { opens: string; renewals: string } {
   const opens = o.opens.map((s) => `${s.namespace}/${s.name} (${fmtInt(s.items)} items)`);
   if (o.opens_truncated) opens.push("more");
   const renewals = o.renewal.renewals.length
     ? ` Renews the acknowledgement of ${o.renewal.renewals.map((r) => `${r.namespace}/${r.name}`).join(", ")}.`
     : "";
-  return `Grant ${o.subject} reader on ${o.namespace}: keeps ${people(o.keeps, false)} reading.${opens.length ? ` Also opens ${opens.join(", ")}.` : ""}${renewals}`;
+  return { opens: opens.join(", "), renewals };
+}
+
+function offerLine(o: ConsolidateOffer): string {
+  const { opens, renewals } = opensWords(o);
+  return `Grant ${who(o.subject)} reader on ${o.namespace}: keeps ${people(o.keeps)} reading.${opens ? ` Also opens ${opens}.` : ""}${renewals}`;
+}
+
+/** What the prompt before an offered grant says it opens, and to whom. */
+function grantMessage(o: ConsolidateOffer): string {
+  const { opens, renewals } = opensWords(o);
+  const reader = o.subject === "everyone" ? "Everyone in the org" : o.subject;
+  return `${reader} will read ${o.namespace} and every collection under it${opens ? `, which hold ${opens}` : ""}.${renewals}`;
 }
 
 /**
  * Consolidate… from Health → Sources → Duplicates: the row's registration stays and the
  * others the admin ticks retire into it, at first those kept with no recorded reason. The
  * dry run runs as the dialog opens and again after each change, never once the confirm is
- * sent: who would lose reach, the grants that keep it (each confirmed on its own, then the
- * dry run runs again), what each retiring registration holds and what the confirm does
- * with it. Items only a retiring registration holds are extended into the survivor's, kept
- * with a reason, or left to go with it. The confirm sends the dry run's hash. Only the
- * newest call's answer is shown. `onClose` says whether it ran.
+ * sent: who would lose reach, the grants that keep it (each confirmed on its own after a
+ * prompt that says what it opens, then the dry run runs again), what each retiring
+ * registration holds and what the confirm does with it. Items only a retiring registration
+ * holds are extended into the survivor's, kept with a reason, or left to go with it. The
+ * confirm sends the dry run's hash after a prompt. Only the newest call's answer is shown.
+ * `onClose` says whether it ran.
  */
 export function ConsolidateDialog({
   org,
@@ -75,12 +106,18 @@ export function ConsolidateDialog({
   row: OrgDuplicateRow;
   onClose: (done: boolean) => void;
 }) {
-  const survivor = useMemo<SourceAt>(() => ({ namespace: row.namespace, name: row.name }), [row.namespace, row.name]);
+  const survivor = useMemo<SourceAt>(
+    () => ({ namespace: row.namespace, name: row.name }),
+    [row.namespace, row.name],
+  );
   const [picked, setPicked] = useState<ReadonlySet<string>>(
     () => new Set(row.others.filter((o) => !o.duplicate_reason).map(path)),
   );
   const retiring = useMemo<SourceAt[]>(
-    () => row.others.filter((o) => picked.has(path(o))).map((o) => ({ namespace: o.namespace, name: o.name })),
+    () =>
+      row.others
+        .filter((o) => picked.has(path(o)))
+        .map((o) => ({ namespace: o.namespace, name: o.name })),
     [row.others, picked],
   );
   const [extend, setExtend] = useState(false);
@@ -136,6 +173,12 @@ export function ConsolidateDialog({
     });
 
   const grant = async (offer: ConsolidateOffer) => {
+    const ok = await confirmAction({
+      title: `Grant ${who(offer.subject)} reader on ${offer.namespace}?`,
+      message: grantMessage(offer),
+      confirmLabel: "Grant",
+    });
+    if (!ok) return;
     setBusy(true);
     setError(null);
     try {
@@ -152,12 +195,10 @@ export function ConsolidateDialog({
 
   const confirm = async () => {
     if (!answer) return;
-    const losing = answer.losing_reach.length;
+    const losing = losingLine(answer);
     const ok = await confirmAction({
       title: `Consolidate into ${path(survivor)}?`,
-      message: losing
-        ? `${people(losing, answer.losing_reach_truncated)} stop reading what the retiring copies held. Registrations retired go with their copies.`
-        : "Registrations retired go with their copies.",
+      message: `${losing ? `${losing} ` : ""}Registrations retired go with their copies.`,
       confirmLabel: "Consolidate",
       danger: true,
     });
@@ -188,7 +229,7 @@ export function ConsolidateDialog({
   const onlyHere = answer?.retiring.filter((r) => r.only_here > 0) ?? [];
   // `extend` adds items only where every registration holding some reads an item list.
   const extendable = onlyHere.length > 0 && onlyHere.every((r) => r.extendable);
-  const losing = answer?.losing_reach ?? [];
+  const losing = answer && losingLine(answer);
   return (
     <Modal
       open
@@ -215,23 +256,25 @@ export function ConsolidateDialog({
         </section>
         {answer && (
           <>
-            <section aria-label="Who loses reach" className="space-y-1">
-              {losing.length === 0 ? (
-                <p className="m-0">No reader of a retiring copy loses reach.</p>
-              ) : (
-                <p className="m-0">
-                  {`${people(losing.length, answer.losing_reach_truncated)} would lose reach: ${losing.slice(0, NAMED).join(", ")}${losing.length > NAMED ? ", …" : ""}`}
-                </p>
-              )}
-              {answer.offers.map((o) => (
-                <div key={o.subject} className="flex items-start justify-between gap-2">
-                  <p className="m-0">{offerLine(o)}</p>
-                  <Button type="secondary" htmlType="button" disabled={busy || done} onClick={() => void grant(o)}>
-                    Grant
-                  </Button>
-                </div>
-              ))}
-            </section>
+            {/* A confirm's answer lists no one: who lost reach is the dry run's to say. */}
+            {!done && (
+              <section aria-label="Who loses reach" className="space-y-1">
+                <p className="m-0">{losing ?? "No reader of a retiring copy loses reach."}</p>
+                {answer.offers.map((o) => (
+                  <div key={o.subject} className="flex items-start justify-between gap-2">
+                    <p className="m-0">{offerLine(o)}</p>
+                    <Button
+                      type="secondary"
+                      htmlType="button"
+                      disabled={busy}
+                      onClick={() => void grant(o)}
+                    >
+                      Grant
+                    </Button>
+                  </div>
+                ))}
+              </section>
+            )}
             <section aria-label="Retiring registrations" className="space-y-2">
               {answer.retiring.map((r) => (
                 <div key={path(r)} className="space-y-1">
@@ -243,7 +286,11 @@ export function ConsolidateDialog({
                   )}
                   <p className="m-0 text-text-muted">{decisionsLine(r)}</p>
                   {labelledLine(r) && <p className="m-0 text-warn">{labelledLine(r)}</p>}
-                  {done && <p className="m-0">{r.done ? "Done." : "Waiting for the survivor's next listing."}</p>}
+                  {done && (
+                    <p className="m-0">
+                      {r.done ? "Done." : "Waiting for the survivor's next listing."}
+                    </p>
+                  )}
                 </div>
               ))}
             </section>

@@ -14935,14 +14935,16 @@ export interface KnowledgeSourceConsolidateInput {
   dry_run?: boolean;
   /** The confirm: the dry run's preview_sha256 for the same values. */
   preview_sha256?: string;
-  /** Add the items of each retiring registration that holds items the survivor does not to the survivor's items; that registration is retired by a consolidation afte */
+  /** Add the entries of each retiring registration's item list that the survivor's lacks, for each that holds items the survivor does not; that registration is retir */
   extend?: boolean;
   /** Keep each retiring registration that holds items the survivor does not, with this reason as its duplicate_reason; it stays in Duplicates. */
   keep_reason?: string;
 }
 
 export interface ConsolidateRetiring {
+  /** The registration's namespace. */
   namespace: string;
+  /** The registration's name. */
   name: string;
   /** Item addresses it holds a live copy of. */
   items?: number;
@@ -14952,15 +14954,17 @@ export interface ConsolidateRetiring {
   only_here?: number;
   /** The addresses of items only it holds, each only where its list admits the caller, at most 200; the rest are counted in `only_here`. */
   only_here_named?: string[];
+  /** More items only it holds than `only_here_named` names. */
   only_here_named_truncated?: boolean;
-  /** Labelled and kept rows carrying one of its per-item copies that the survivor's copy does not stand in for: an item only it holds, or any of its items when the s */
+  /** Labelled and kept rows carrying a per-item copy of an item only it holds, among the first 2,000 of its copies, at most 1,000: served to nobody after it is retir */
   labelled_rows?: number;
+  /** More such rows than counted: past 1,000, or among copies not read. */
   labelled_rows_truncated?: boolean;
   /** Served decisions mined from its copies in its namespace. */
   decisions?: number;
   /** Of those, the decisions a person confirmed or pinned, or whose outcome was recorded: they stay, citing the survivor's copy where it holds the item. */
   decisions_kept?: number;
-  /** Whether `extend` can add its items to the survivor's: both read an item list. */
+  /** Whether `extend` can add its items to the survivor's: the survivor reads an item list that lacks an entry of its list. */
   extendable?: boolean;
   /** What the confirm does: retire it; extend the survivor's items and leave it until the survivor holds them; or keep it with keep_reason. */
   outcome?: "retire" | "extend" | "keep";
@@ -14971,32 +14975,44 @@ export interface ConsolidateRetiring {
 export interface ConsolidateGrantOffer {
   /** The survivor's namespace, never a child of it. */
   namespace: string;
+  /** Who the grant is to: a person, a group, or everyone on a collection. */
   subject: string;
   role?: "viewer";
   /** The people named in losing_reach the grant keeps reading; a grant to everyone also keeps the org's other people. */
   keeps?: number;
   /** The other sources at and under the namespace the grant opens, at most 20. */
   opens?: ConsolidateOpened[];
+  /** The grant opens more sources than listed. */
   opens_truncated?: boolean;
   /** What grants.create renews with it: the acknowledgements it widens and the preview_sha256 that grant sends. */
   renewal?: GrantRenewalPreview;
 }
 
 export interface ConsolidateOpened {
+  /** The source's namespace: the survivor's or one under it. */
   namespace: string;
+  /** The source's name. */
   name: string;
+  /** Item addresses it holds a live copy of. */
   items?: number;
 }
 
 export interface KnowledgeSourceConsolidateOutput {
+  /** The org. */
   org: string;
+  /** The registration that stays. */
   survivor: KnowledgeSourceRegistration;
+  /** Whether this answers a dry run, which changed nothing. */
   dry_run: boolean;
+  /** Each registration named to retire: what it holds against the survivor and what the confirm does with it, in the order sent. */
   retiring?: ConsolidateRetiring[];
-  /** People who read a retiring copy through grants and would not read the survivor, sorted, at most 200; `everyone` stands for the org's people when a retiring copy */
+  /** A dry run: people who read a retiring copy through grants and would not read the survivor, each named only where you may list a grant that admits them, sorted,  */
   losing_reach?: string[];
+  /** More lose reach than `losing_reach` names: past 200, or admitted only by a grant on a collection above a retiring one that you may not list. */
   losing_reach_truncated?: boolean;
-  /** The grants that keep `losing_reach` reading, at most 50. */
+  /** A dry run: how many people lose reach, named or not; with `everyone` in `losing_reach`, the org's people who would not read the survivor. */
+  losing_reach_count?: number;
+  /** A dry run: the grants that keep `losing_reach` reading, at most 50. */
   offers?: ConsolidateGrantOffer[];
   /** A dry run: send it back to confirm. It covers the registrations, the options and the live grants on every collection named and above, never the counts. */
   preview_sha256?: string;

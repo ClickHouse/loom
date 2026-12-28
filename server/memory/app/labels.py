@@ -2954,17 +2954,15 @@ async def repoint_items(org: str, mapping: Mapping[ItemRef, ItemRef]) -> int:
     `RETIRED_ITEM`) is left as it is: no list admits it again. A row whose head moved since
     it was read is left to the next call. Returns the rows re-pointed. Raises what a read
     or a write raises: what was re-pointed stays so, and a call again re-points the rest."""
-    moved = {
-        old: new for old, new in mapping.items() if old != new and old != label_scope.RETIRED_ITEM
-    }
+    moved = _moved(mapping)
     if not moved:
         return 0
     done = 0
     for shadow, old_set in sorted(await sets_carrying(org, moved)):
-        item_set, items = await items_of_set(org, shadow, old_set)
-        entries = (await namespace_labels.sets_by_id(org, shadow, [old_set])).get(old_set)
-        if not item_set or label_scope.RETIRED_ITEM in items or entries is None:
+        found = await _repointable(org, shadow, old_set)
+        if found is None:
             continue
+        items, entries = found
         new_items = tuple(sorted({moved.get(i, i) for i in items}))
         label = LabelSet(
             entries=tuple(entries),
@@ -2978,6 +2976,40 @@ async def repoint_items(org: str, mapping: Mapping[ItemRef, ItemRef]) -> int:
             await set_stored(org, naming.target_of(shadow))
         done += await _repoint_rows(org, shadow, old_set, label.label_set_id)
     return done
+
+
+async def repoint_left(org: str, mapping: Mapping[ItemRef, ItemRef]) -> bool:
+    """Whether a live row still carries a label set that `repoint_items` re-points for
+    `mapping`: one it left because the row's head moved or its write was contended, which
+    a call again re-points. A set it leaves as it is is not counted."""
+    from server.memory.store import label_item_upkeep
+
+    for shadow, label_set_id in sorted(await sets_carrying(org, _moved(mapping))):
+        if await label_item_upkeep.rows_carrying(
+            org, shadow, [label_set_id], 1
+        ) and await _repointable(org, shadow, label_set_id):
+            return True
+    return False
+
+
+def _moved(mapping: Mapping[ItemRef, ItemRef]) -> dict[ItemRef, ItemRef]:
+    return {
+        old: new for old, new in mapping.items() if old != new and old != label_scope.RETIRED_ITEM
+    }
+
+
+async def _repointable(
+    org: str, shadow: str, label_set_id: int
+) -> tuple[tuple[ItemRef, ...], tuple[str, ...]] | None:
+    """The items and entries of a label set of `shadow` that a re-point stores again; None
+    for one it leaves as it is: a set that lost an item for good (it carries
+    `RETIRED_ITEM`), which no list admits again, or one whose item set or entries are not
+    found."""
+    item_set, items = await items_of_set(org, shadow, label_set_id)
+    entries = (await namespace_labels.sets_by_id(org, shadow, [label_set_id])).get(label_set_id)
+    if not item_set or label_scope.RETIRED_ITEM in items or entries is None:
+        return None
+    return items, entries
 
 
 async def _repoint_rows(org: str, shadow: str, old_set: int, new_set: int) -> int:

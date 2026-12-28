@@ -4106,8 +4106,9 @@ def _rule_line(out: Mapping[str, Any]) -> str:
 def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
     """What a previewed switch of a held source's access does, as of the preview: which
     way, the copies the source holds now, of a mirrored source's those whose list is past
-    its bound, and for a widening the people who then read them through grants on the
-    namespace and the collections above it. None for an answer with no switch."""
+    its bound; for a widening the people who then read them through grants on the
+    namespace and the collections above it, and for a narrowing the grant subjects who
+    lose reach and the decisions it keeps. None for an answer with no switch."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)
     held = f"Copies now: {copies}" + (f", {stale} with a list past its bound." if stale else ".")
@@ -4121,10 +4122,16 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
             "on the namespace and the collections above it.",
         ]
     if switch == "narrow":
+        losing = list(out.get("losing_reach") or [])
+        more = " and others you cannot see" if out.get("losing_reach_truncated") else ""
+        kept = (out.get("decisions") or {}).get("move", 0)
         return [
             f"This narrows who reads the copies: they stop being shown to every reader of "
             f"{namespace} at once, and each document is sent again with its list.",
             held,
+            f"Loses reach: {', '.join(losing) or 'no grant subject you can see'}{more}. Each "
+            "then reads only the items whose list names them.",
+            f"Decisions kept: {kept}.",
         ]
     return []
 

@@ -14849,6 +14849,7 @@ type KnowledgeSourceConsolidateOutput struct {
 	Retiring             *[]ConsolidateRetiring      `json:"retiring,omitempty"`
 	LosingReach          *[]string                   `json:"losing_reach,omitempty"`
 	LosingReachTruncated *bool                       `json:"losing_reach_truncated,omitempty"`
+	LosingReachCount     *int64                      `json:"losing_reach_count,omitempty"`
 	Offers               *[]ConsolidateGrantOffer    `json:"offers,omitempty"`
 	PreviewSHA256        *string                     `json:"preview_sha256,omitempty"`
 }
