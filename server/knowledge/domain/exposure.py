@@ -1,0 +1,198 @@
+"""What a source exposes to every reader of its collection, and when a person must
+acknowledge it before the source's copies are read collection-wide. Pure: no I/O.
+
+A source whose upstream could restrict its items per reader, read collection-wide, shows
+every copy to every reader of its collection. A person acknowledges that once: the dry run
+answers what the source exposes (`Exposure`, from the kind's own read or `stored_exposure`)
+and the readers who would read it, and `ack_hash` binds both, so a confirmation after the
+roots or the readers changed is refused, while a page added under a known root is not. A
+worker, push or table source declares instead whether its upstream restricts items at all
+(`upstream_rights`), and acknowledges only when it says `per_item`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
+from typing import Any, Final, Literal
+
+from server.core.hashing import sha256_text
+from server.knowledge.domain.assigned_source import with_ack_options
+from server.knowledge.domain.kinds.base import Exposure, ExposureRoot, Support, exposure_of
+from server.knowledge.domain.source_contract import Word
+from server.knowledge.domain.sources import (
+    MIRROR_ACCESS,
+    NAMESPACE_ACCESS,
+    KnowledgeSource,
+    has_private_containers,
+    is_assigned,
+    json_object,
+    private_access,
+    served,
+    stored_items,
+)
+
+# The migration whose build first keeps a source's acknowledgement, declaration and due
+# stamp (`sources.COLLECTION_WIDE_ACK`), refuses a person's registration that lacks a
+# needed one, and renews or stamps an acknowledged source on a grant that widens it.
+COLLECTION_WIDE_ACK_MIGRATION: Final = 514
+
+# `upstream_rights`: whether a worker, push or table source's upstream restricts items per
+# reader (`per_item`, so its copies read collection-wide need an acknowledgement) or not
+# (`none`).
+PER_ITEM_RIGHTS: Final = "per_item"
+NO_RIGHTS: Final = "none"
+RIGHTS: Final = (PER_ITEM_RIGHTS, NO_RIGHTS)
+
+# The roots an acknowledgement keeps of the exposure it was given for, the largest first;
+# the rest are counted.
+SUMMARY_ROOTS: Final = 20  # not a setting: what the source card shows of a stored one
+
+# A source's acknowledgement state (`collection_wide_ack.card_state`): `ok`, or due an
+# acknowledgement or a declaration it lacks.
+State = Literal["ok", "ack_due", "declaration_due"]
+# The capability cell of a kind whose content is meant for the whole namespace.
+_WHOLE_NAMESPACE: Final = "-"
+
+
+def ack_hash(exposure: Exposure, reader_count: int) -> str:
+    """What a confirmation of an acknowledgement must send: the SHA-256 over what the
+    exposure hashes (`Exposure.hash_parts`) and the reader count. Neither depends on the
+    permission path, so one dry run serves a pick of any path it offered."""
+    return sha256_text("\n".join((*exposure.hash_parts(), f"readers:{reader_count}")))
+
+
+def needs_declaration(src: KnowledgeSource) -> bool:
+    """Whether `src` must declare `upstream_rights`: a source assigned to a worker whose
+    copies every reader of the namespace reads, with no declaration stored."""
+    return is_assigned(src) and src.access == NAMESPACE_ACCESS and not src.upstream_rights
+
+
+def needs_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool = False) -> bool:
+    """Whether `src`, as it stands, needs a person's acknowledgement before its copies are
+    read collection-wide. A source read per item or observed never does, nor one read
+    under its owner's account or a crawl. A source assigned to a worker does when it
+    declared `per_item` rights or carries `mail`. A native source holding its own
+    credential does when its kind's `document_permissions` cell (`caps`) says its
+    upstream can restrict items, unless it reads only what the upstream shows the whole
+    workspace (a chat or tracker source with no private container)."""
+    if src.access in MIRROR_ACCESS:
+        return False
+    if is_assigned(src):
+        return src.upstream_rights.get("value") == PER_ITEM_RIGHTS or mail
+    if not served(src) or caps.get("document_permissions", _WHOLE_NAMESPACE) == _WHOLE_NAMESPACE:
+        return False
+    if has_private_containers(src.kind):
+        return private_access(src.kind, src.kind_options) == NAMESPACE_ACCESS
+    return True
+
+
+def names_mail(mail: Any) -> bool:
+    """Whether a source card's `mail` column, as stored or as an assignment writes it,
+    names mail."""
+    return bool(json_object(mail) if isinstance(mail, str) else mail)
+
+
+def item_roots(items: Sequence[Mapping[str, Any]]) -> list[ExposureRoot]:
+    """The roots a source's items name, each a container titled as the item names it, its
+    pages not counted: a kind with no exposure read of its own."""
+    roots: dict[str, ExposureRoot] = {}
+    for item in items:
+        root_id = str(item.get("id") or item.get("url") or item.get("type") or "")
+        if root_id and root_id not in roots:
+            title = str(item.get("name") or item.get("title") or "")
+            roots[root_id] = ExposureRoot(root_id, title, "container", None)
+    return list(roots.values())
+
+
+def source_roots(src: KnowledgeSource) -> list[ExposureRoot]:
+    """The roots `src`'s items name (`item_roots`): a source assigned to a worker keeps its
+    items in its history row, any other in its items."""
+    history = src.worker_history
+    if is_assigned(src) and history is not None:
+        return item_roots(stored_items(history.items_json))
+    return item_roots(src.items)
+
+
+def adds_root(held: KnowledgeSource, row: KnowledgeSource) -> bool:
+    """Whether `row`, a change of `held`, names a root `held` does not (`source_roots`):
+    what it exposes grew past what an acknowledgement of `held` covered. A removed root
+    only narrows it."""
+    before = {r.id for r in source_roots(held)}
+    return any(r.id not in before for r in source_roots(row))
+
+
+def stored_exposure(roots: Iterable[ExposureRoot], *, counted: int) -> Exposure:
+    """What a source exposes from its scope `roots` and the `counted` copies it stores:
+    every root named, none of the pages placed under one, and complete, since the roots
+    are the source's own."""
+    listed = list(roots)
+    return exposure_of(listed, other=counted, counted=counted, complete=True, every_root=True)
+
+
+def summary(exposure: Exposure) -> dict[str, Any]:
+    """What an acknowledgement keeps of the exposure it was given for: the first
+    SUMMARY_ROOTS roots with their titles and counts, and the counts of the rest. No title
+    of an item under a root."""
+    shown = exposure.roots[:SUMMARY_ROOTS]
+    return {
+        "roots": [{"id": r.id, "title": r.title, "kind": r.kind, "items": r.items} for r in shown],
+        "more_roots": exposure.more_roots + len(exposure.roots) - len(shown),
+        "other": exposure.other,
+        "counted": exposure.counted,
+        "narrower": exposure.narrower,
+    }
+
+
+def ack_record(
+    at: str, reader_count: int, preview_sha256: str, exposure: Exposure
+) -> dict[str, Any]:
+    """The acknowledgement a source stores: when it was given, the readers it counted, the
+    hash it confirmed and the exposure summary. It names no person: the governance journal's
+    record of the write names who gave it, so no source option needs a person erasure."""
+    return {
+        "at": at,
+        "reader_count": reader_count,
+        "preview_sha256": preview_sha256,
+        "exposure": summary(exposure),
+    }
+
+
+def with_ack(
+    src: KnowledgeSource,
+    *,
+    ack: Mapping[str, Any] | None = None,
+    rights: Mapping[str, Any] | None = None,
+    due: str | None = None,
+) -> KnowledgeSource:
+    """`src` with the acknowledgement, declaration and due stamp sent set (None keeps the
+    stored one, '' and {} clear it), in its fields and, for a source assigned to a worker,
+    in its history options."""
+    row = replace(
+        src,
+        collection_wide_ack=src.collection_wide_ack if ack is None else dict(ack),
+        upstream_rights=src.upstream_rights if rights is None else dict(rights),
+        ack_due_at=src.ack_due_at if due is None else due,
+    )
+    return with_ack_options(row) if is_assigned(row) else row
+
+
+__all__ = [
+    "COLLECTION_WIDE_ACK_MIGRATION",
+    "NO_RIGHTS",
+    "PER_ITEM_RIGHTS",
+    "RIGHTS",
+    "SUMMARY_ROOTS",
+    "State",
+    "ack_hash",
+    "ack_record",
+    "adds_root",
+    "item_roots",
+    "names_mail",
+    "needs_ack",
+    "needs_declaration",
+    "source_roots",
+    "stored_exposure",
+    "summary",
+    "with_ack",
+]

@@ -1,8 +1,9 @@
 """Capacity classes and the search bounds each vector class is sized to.
 
-A capacity class is a size a deployment is admitted to once the class run at that size
-passed on its reference shape: the bounds it admits, the SLOs it publishes, and the state
-of a deployment against the class a platform admin declared for it (`capacity_class`).
+A capacity class is a size a deployment is admitted to once the class runs at that size,
+one against a deployment of each memory authority, passed on its reference shape: the
+bounds it admits, the SLOs it publishes, and the state of a deployment against the class
+a platform admin declared for it (`capacity_class`).
 Pure: no I/O. `READING_SQL` is the one statement text that reads a deployment's size,
 shared by `ops.health`, `loom doctor --capacity` and the state gauges.
 
@@ -321,8 +322,8 @@ def next_run(j: Judgement) -> str:
         wanted = f"a class that admits more {_and(j.blocks)}" if j.blocks else "a larger class"
         return f"{wanted}, and none is defined"
     run = (
-        f"the {nxt} class run on the reference shape (docs/benchmarks/running.md), then set "
-        f"capacity_class to {nxt}"
+        f"the {nxt} class runs, one per memory authority, on the reference shape "
+        f"(docs/benchmarks/running.md), then set capacity_class to {nxt}"
         if j.next_built
         else f"the {nxt} class run, which is not built yet"
     )

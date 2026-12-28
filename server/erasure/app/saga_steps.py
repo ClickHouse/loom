@@ -1922,20 +1922,36 @@ async def _clustered_of(
     chunk rows not copied yet, and the build trains again (a build where the user wrote
     nothing keeps its progress); and those that serve a generation, whose every cluster
     the erasure moves, since a centroid may hold the vector of a row of the user's the
-    copy's retention TTL took."""
+    copy's retention TTL took. A derived shadow is building when its target's
+    `build/documents/derived` row is clustering or verifying, and serving when its
+    target's `generation/documents/derived` row names a generation; the erasure drops its
+    clusters (`vector_ivf_maintenance.drop_shadow_clusters`)."""
     states, rows = state
     graphs = {s.namespace for s in states if s.asks_graph()}
-    building = {s.namespace for s in states if s.method == IVF and clusters_in_flight(s.build)} | {
-        str(r["namespace"])
-        for r in rows
-        if r["slot"] == methods.CLUSTERS_SLOT
-        and clusters_in_flight(str(r["value"]))
-        and r["namespace"] in graphs
-    }
+    building = (
+        {s.namespace for s in states if s.method == IVF and clusters_in_flight(s.build)}
+        | {
+            str(r["namespace"])
+            for r in rows
+            if r["slot"] == methods.CLUSTERS_SLOT
+            and clusters_in_flight(str(r["value"]))
+            and r["namespace"] in graphs
+        }
+        | {
+            shadow_of(str(r["namespace"]))
+            for r in rows
+            if r["slot"] == methods.SHADOW_BUILD_SLOT and clusters_in_flight(str(r["value"]))
+        }
+    )
     serving = {
         str(r["namespace"])
         for r in rows
         if r["slot"] == methods.GENERATION_SLOT and methods.generation_of(str(r["value"] or ""))
+    } | {
+        shadow_of(str(r["namespace"]))
+        for r in rows
+        if r["slot"] == methods.SHADOW_GENERATION_SLOT
+        and methods.generation_of(str(r["value"] or ""))
     }
     with own_write_reads(), decision_reads():
         written = set(
@@ -1985,10 +2001,12 @@ async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: 
     `chunks.supersede` ended would write its copy row back after the delete, and a
     training that sampled it would write centroids the erasure did not see. The back-fill
     records each one's start on the namespace's `copy/documents` row first, and a shadow's
-    fill on its target's row of it."""
+    fill on its target's row of it. A shadow's clusters build stamps its own row, which
+    the erasure waits out under the shadow's clusters lease
+    (`vector_ivf_maintenance.drop_shadow_clusters`)."""
     targets = None if namespaces is None else sorted(shadow_targets(namespaces).values())
-    copy_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
-    shadow_s = await memory_steps.fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
+    copy_s = await index_state.slot_fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
+    shadow_s = await index_state.slot_fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
     if (wait_s := max(copy_s, shadow_s)) > 0:
         await sleep(wait_s)
 
@@ -2066,7 +2084,7 @@ async def _wait_out_terms_fill(org: str, namespaces: Sequence[str] | None, sleep
     The worker records each fill statement's start before it sends it, and a statement
     that starts later reads no erased chunk. Nothing, unless a namespace filled inside
     the fence."""
-    wait_s = await memory_steps.fill_wait_seconds(memory_steps.TERMS_FILL, org, namespaces)
+    wait_s = await index_state.slot_fill_wait_seconds(memory_steps.TERMS_FILL, org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
 

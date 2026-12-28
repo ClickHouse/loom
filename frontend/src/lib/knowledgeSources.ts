@@ -451,6 +451,18 @@ export interface AccessRule {
    *  serving it; 0 when off. Null or absent for a source that takes none, which is offered
    *  no age. */
   recheck_after_s?: number | null;
+  /** A collection-wide source a person acknowledged: when, and the readers it counted.
+   *  Null or absent for any other source and from an older server. */
+  acknowledged_at?: string | null;
+  reader_count?: number | null;
+  /** A collection-wide source that takes an acknowledgement: `ok` while it holds a current
+   *  one, `ack_due` while it lacks one or a grant widened it since, `declaration_due` while
+   *  a worker source has not declared its upstream's rights. Null or absent for a source
+   *  that takes none, and from an older server. */
+  acknowledgement?: "ok" | "ack_due" | "declaration_due" | null;
+  /** On list and inspect, of a source that takes an acknowledgement: a `public` grant
+   *  opens its collection past any reader count. */
+  public_grant?: boolean;
 }
 
 /** One team of a tracker source of team or workspace items, as its sync turns left it. */
@@ -2157,6 +2169,34 @@ export interface KnowledgeSourceAddResult {
   /** What the add stored the source despite, a dry run's included; absent from an older
    *  server. */
   warnings?: KnowledgeSourceWarning[];
+  /** A dry run's Who reads offers; null or absent where the credential mode or the
+   *  source's options set who reads it, and from an older server. */
+  paths?: PathOffer[] | null;
+  /** With an offer, or a source, that needs the acknowledgement: what it exposes, the
+   *  readers and the hash an add sends as `collection_wide_ack`. */
+  exposure?: SourceExposure | null;
+  reader_count?: number | null;
+  ack_hash?: string;
+}
+
+/** A permission path a dry run offers: the `access` the add takes, whether picking it needs
+ *  the acknowledgement, and the capability word the kind proved for it. */
+export interface PathOffer {
+  access: string;
+  needs_ack: boolean;
+  word?: string;
+}
+
+/** What a source exposes to every reader of its collection: its roots, the largest first,
+ *  and the counts. */
+export interface SourceExposure {
+  roots: { id: string; title: string; kind: string; items?: number | null }[];
+  more_roots: number;
+  other: number;
+  counted: number;
+  complete: boolean;
+  narrower?: string;
+  flagged?: string[];
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -2345,18 +2385,55 @@ const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
 
 // The same rules in a list's few words: who reads the copies.
 const POLICY_SHORT = new Map<string, string>([
-  ["collection_wide", "Everyone here"],
-  ["source_permission_checked", "Per provider permissions"],
-  ["owner_only", "Its owner"],
-  ["current_team_access", "Its owner and linked members"],
-  ["presenters_listed", "Presenters who can open it"],
+  ["collection_wide", "Collection-wide"],
+  ["source_permission_checked", "Per item"],
+  ["owner_only", "Own account"],
+  ["current_team_access", "Own account"],
+  ["presenters_listed", "Observed"],
   ["unavailable", "Nobody for now"],
 ]);
 
 /** Who reads a source's copies, in a list column's few words; "—" where the server states
- *  no rule, or one this dashboard does not know. */
+ *  no rule, or one this dashboard does not know. A collection-wide source a person
+ *  acknowledged names the readers it counted and when, or, while a public grant opens its
+ *  collection, that grant in place of the count. */
 export function readerPolicyShort(rule: AccessRule | null | undefined): string {
-  return POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
+  const short = POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
+  if (rule?.reader_policy !== "collection_wide") return short;
+  const n = rule.reader_count;
+  const at = typeof n === "number" ? rule.acknowledged_at : null;
+  const readers = rule.public_grant ? "public grant" : at ? `${fmtInt(n ?? 0)} ${n === 1 ? "reader" : "readers"}` : "";
+  return [short, readers, at ? `acknowledged ${listTimeTitle(at)}` : ""].filter(Boolean).join(" · ");
+}
+
+/** The source card's Renew confirm: what the source exposes and who reads it now. */
+export function renewMessage(readers: number, exposure: SourceExposure | null): string {
+  const roots = (exposure?.roots.length ?? 0) + (exposure?.more_roots ?? 0);
+  const named = exposure?.roots
+    .slice(0, 5)
+    .map((r) => r.title || r.id)
+    .join("; ");
+  return [
+    `Every reader of this source's collection reads its copies: ${fmtInt(readers)} ${readers === 1 ? "reader" : "readers"} now.`,
+    roots ? `It exposes ${fmtInt(roots)} ${roots === 1 ? "root" : "roots"}${named ? `: ${named}` : ""}.` : "",
+    "Renewing records you as acknowledging it at this count.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** The reader policy each Who reads offer's `access` stores. */
+export const PATH_POLICY: Readonly<Record<string, string>> = {
+  mirrored: "source_permission_checked",
+  namespace: "collection_wide",
+  observed: "presenters_listed",
+};
+
+/** A Who reads offer in the Library column's word for its policy, so a radio and the column
+ *  never name one path two ways; its `access` code for one this dashboard does not know. */
+export function pathWord(offer: Pick<PathOffer, "access">): string {
+  const policy = PATH_POLICY[offer.access];
+  return (policy && POLICY_SHORT.get(policy)) || offer.access;
 }
 
 const UNAVAILABLE_WORDS = new Map([
@@ -4230,6 +4307,8 @@ export const MAX_TEAMS = 100;
 export interface SourceForm {
   name: string;
   kind: SourceKind;
+  /** The Who reads pick, an offer's `access` from the check; "" until picked. */
+  access: string;
   credentialMode: "shared" | "connected" | "worker";
   inputMode: "ids" | "links";
   links: string;
@@ -4520,6 +4599,7 @@ export function emptySourceForm(): SourceForm {
   return {
     name: "",
     kind: "gdrive",
+    access: "",
     credentialMode: "shared",
     inputMode: "ids",
     links: "",
@@ -5808,6 +5888,9 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
           ...duplicateReason(f),
+          // Namespace is the add's default, so it is never sent: an older server would name
+          // the key in `ignored_args` of an add it stored as asked.
+          ...(f.access && f.access !== "namespace" ? { access: f.access } : {}),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
     ...tierFields(f),
@@ -5851,6 +5934,8 @@ export function sourceFormFingerprint(f: SourceForm): string {
     recording_links: __,
     kind_options: ___,
     duplicate_reason: _____,
+    // The Who reads pick is made from the check's own offers: a pick keeps the check.
+    access: ______,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
   if (checked.config && typeof checked.config === "object") {
@@ -6346,6 +6431,8 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   unfurl: "the unfurl setting",
   disclosure: "the disclosure setting",
   duplicate_reason: "the reason for keeping both",
+  access: "the Who reads choice",
+  collection_wide_ack: "the acknowledgement",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
@@ -6394,6 +6481,9 @@ export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
   kind_options: "Set the source's options in Edit items after the upgrade.",
+  access:
+    "It is read by the whole collection: remove it with its documents, then add it again once every replica runs this build.",
+  collection_wide_ack: "Renew its acknowledgement on the source card once every replica runs this build.",
 };
 
 /** The keys every add carries, which any server reads: where the source goes, its name and
@@ -7301,6 +7391,9 @@ export interface AssignmentDraft {
   paused: boolean;
   /** Who reads the copies: every reader of the namespace, or each copy's own list. */
   access: "namespace" | "mirrored";
+  /** Of a source every reader of the namespace reads: whether its provider restricts items
+   *  per person; "" until chosen. */
+  upstreamRights: "" | "per_item" | "none";
   /** How long a mirrored copy's list is trusted, in `trustUnit`; "" for the default. */
   trust: string;
   trustUnit: "hours" | "minutes";
@@ -7350,6 +7443,7 @@ export function emptyAssignmentDraft(): AssignmentDraft {
     maxDocuments: "2000",
     paused: false,
     access: "namespace",
+    upstreamRights: "",
     trust: "",
     trustUnit: "hours",
     ownerWebhook: "",
@@ -7408,6 +7502,12 @@ export const ASSIGN_WORDS = {
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
   mirroredOff: "Needs mirrored sources, which are off or not ready yet on this deployment",
+  upstreamRights: "The provider's item permissions",
+  perItemRights: "Some items are only for some people",
+  noRights: "Every item is meant for the whole namespace",
+  upstreamRightsNote:
+    "Every reader of this namespace reads every copy. Say whether the provider lets only some people open some items.",
+  ackChanged: `What the source exposes, or who reads it, changed since the review. Review again. ${NOTHING_SAVED}`,
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

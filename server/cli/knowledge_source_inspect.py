@@ -179,8 +179,8 @@ SYNC = "sync"
 # The fields whose `false` prints no line either: `retention_unreadable` is false for
 # every source whose retention settings Loom reads, `identity_stream` for every source
 # whose worker reads no users and groups, `removal_purges` for every source a removal
-# retires restorably.
-QUIET_WHEN_FALSE = ("retention_unreadable", "identity_stream", "removal_purges")
+# retires restorably, `public_grant` for every source no `public` grant opens.
+QUIET_WHEN_FALSE = ("retention_unreadable", "identity_stream", "removal_purges", "public_grant")
 # A recording source's own fields: every other kind answers them false, so they print only
 # for a recording source, where `no` says its links are off or it does not follow the store.
 RECORDING_ONLY = ("recording_links", "follow_store")

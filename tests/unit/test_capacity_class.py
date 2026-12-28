@@ -25,8 +25,8 @@ from server.settings import Settings, settings
 
 ROOT = Path(__file__).resolve().parents[2]
 NEXT_100M = (
-    "the 100m class run on the reference shape (docs/benchmarks/running.md), then set "
-    "capacity_class to 100m"
+    "the 100m class runs, one per memory authority, on the reference shape "
+    "(docs/benchmarks/running.md), then set capacity_class to 100m"
 )
 
 

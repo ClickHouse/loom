@@ -21,6 +21,7 @@ from server.code.domain.index.test_gate import is_test_path
 from server.code.store.index import CodeRepo
 from server.code.store.index.edges import EDGE_READ_IDS_MAX
 from server.core import ch, request_work
+from server.core.ch_errors import timed_out
 from server.embedding.embedder import served_model_label
 from server.observability import budgets, degradations
 from server.settings import settings
@@ -186,7 +187,13 @@ async def _read(
                 disputed.add(edge["from_symbol_id"])
             else:
                 observations.add((edge["from_symbol_id"], edge["to_symbol_id"], kind))
-    endpoints = {sid for a, b, _ in observations for sid in (a, b)} - disputed
+    # A disputed pair can spend the last owner read on its other endpoint.
+    endpoints = {
+        sid
+        for caller, callee, _ in observations
+        if caller not in disputed and callee not in disputed
+        for sid in (caller, callee)
+    }
     edge_batches = ceil(len(nodes) / EDGE_READ_IDS_MAX)
     owner_batches = ceil(len(endpoints) / EDGE_READ_IDS_MAX)
     if edge_batches + owner_batches > _MAX_READS or owner_batches > budget.left:
@@ -273,8 +280,8 @@ async def linked_files(
         except TimeoutError:
             span_attrs(span, route="timeout")
             return None
-        except Exception:  # noqa: BLE001 — an unavailable graph leaves the declarations intact
-            span_attrs(span, route="unavailable")
+        except Exception as exc:  # noqa: BLE001 — a failed graph read leaves declarations intact
+            span_attrs(span, route="timeout" if timed_out(exc) else "unavailable")
             return None
         span_attrs(span, results=sum(map(len, links.values())))
         return _project(files, nodes, links)

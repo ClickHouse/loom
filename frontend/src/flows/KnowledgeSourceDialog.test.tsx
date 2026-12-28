@@ -2002,3 +2002,155 @@ describe("RetireSourceDialog and legal holds", () => {
     expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(/ 1 document on legal hold stays\.$/);
   });
 });
+
+// Fails when Who reads offers other paths than the check answered, names a path otherwise
+// than the Library column, lets a collection-wide pick through without its
+// acknowledgement, or a stored source missing a pick or an acknowledgement reads as added.
+describe("AddSourceDialog's Who reads", () => {
+  const HASH = "a".repeat(64);
+  const PER_ITEM_RULE = { ...SHARED_RULE, reader_policy: "source_permission_checked" };
+  const BOTH = [
+    { access: "mirrored", needs_ack: false, word: "" },
+    { access: "namespace", needs_ack: true, word: "" },
+  ];
+  const EXPOSURE = {
+    roots: [{ id: "r1", title: "Handbook", kind: "folder", items: 40 }],
+    more_roots: 0,
+    other: 0,
+    counted: 40,
+    complete: true,
+  };
+  const answer = (dryRun: boolean, over: Record<string, unknown> = {}) => ({
+    ...addResult(dryRun),
+    ...(dryRun ? { exposure: EXPOSURE, reader_count: 12, ack_hash: HASH } : {}),
+    ...over,
+  });
+  const ACK = "I acknowledge that every reader of this repository reads these copies";
+  const PER_ITEM_LINE = /provider's permissions, as Loom last listed them, also admit them/;
+  const WIDE_LINE = /Everyone who can see this repository can read the copies/;
+
+  async function check() {
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+  }
+
+  it("says what Check will show, then offers exactly the check's paths in the column's words", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => answer(dryRun, { paths: BOTH }));
+    renderAdd();
+    expect(screen.getByText("Press Check to see who can read this source.")).toBeInTheDocument();
+    await fill();
+    await check();
+    expect(screen.queryByText("Press Check to see who can read this source.")).toBeNull();
+    const group = screen.getByRole("radiogroup", { name: "Who reads" });
+    const radios = within(group).getAllByRole("radio");
+    expect(radios.map((r) => r.getAttribute("aria-label"))).toEqual(["Per item", "Collection-wide"]);
+    expect(radios.map((r) => (r as HTMLInputElement).value)).toEqual(["mirrored", "namespace"]);
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+  });
+
+  it("adds a per-item pick with no second check and no acknowledgement", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? answer(true, { paths: BOTH }) : answer(false, { access_rule: PER_ITEM_RULE }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    expect(screen.getByText(PER_ITEM_LINE)).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: ACK })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false, true, ""));
+    expect(addKnowledgeSource).toHaveBeenCalledTimes(2);
+    expect(sentBody(1)).toMatchObject({ access: "mirrored", dry_run: false });
+    expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[3]).toBeUndefined();
+  });
+
+  it("keeps a collection-wide pick off until its acknowledgement, then sends the check's hash", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => answer(dryRun, { paths: BOTH }));
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
+    expect(screen.getByText(WIDE_LINE)).toBeInTheDocument();
+    expect(screen.getByText(/12 readers now/)).toBeInTheDocument();
+    expect(screen.getByText(/Handbook · 40 items/)).toBeInTheDocument();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+    expect(add).toBeEnabled();
+    fireEvent.click(add);
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true, ""));
+    expect(addKnowledgeSource).toHaveBeenCalledTimes(2);
+    expect(sentBody(1)).not.toHaveProperty("access");
+    expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[3]).toBe(HASH);
+  });
+
+  it("drops the check and its offers when another field changes after a pick", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => answer(dryRun, { paths: BOTH }));
+    renderAdd();
+    await fill();
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "design-notes" } });
+    expect(screen.queryByRole("radiogroup", { name: "Who reads" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+  });
+
+  it("shows the acknowledgement alone for an answer with a hash and no offers", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => answer(dryRun));
+    renderAdd();
+    await fill();
+    await check();
+    expect(screen.queryByRole("radiogroup", { name: "Who reads" })).toBeNull();
+    const add = screen.getByRole("button", { name: "Add source" });
+    expect(add).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+    expect(add).toBeEnabled();
+  });
+
+  it("picks a lone collection-wide offer that needs no acknowledgement and sends no access", async () => {
+    const lone = [{ access: "namespace", needs_ack: false, word: "" }];
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      answer(dryRun, { paths: lone, ack_hash: "", exposure: null }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    expect(screen.getByRole("radio", { name: "Collection-wide" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true, true, ""));
+    expect(sentBody(1)).not.toHaveProperty("access");
+  });
+
+  it("fails a per-item add an older server stored collection-wide", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? answer(true, { paths: BOTH }) : answer(false, { ignored_args: ["access"] }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Added without the Who reads choice. It is read by the whole collection: remove it with its documents, then add it again once every replica runs this build.",
+    );
+    expectAddedWithout(onAdded);
+  });
+
+  it("warns of a collection-wide add an older server stored without its acknowledgement", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? answer(true, { paths: BOTH }) : answer(false, { ignored_args: ["collection_wide_ack"] }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent(
+      "Added without the acknowledgement. Renew its acknowledgement on the source card once every replica runs this build.",
+    );
+    expectAddedWithout(onAdded);
+  });
+});
