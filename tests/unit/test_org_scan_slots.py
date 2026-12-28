@@ -755,6 +755,77 @@ async def test_a_deferred_tasks_claim_waits_as_its_search_does_until_the_search_
     assert table.sent == ["claim", "renew", "renew", "release", "claim"]
 
 
+async def test_the_closer_read_claims_as_a_request_does_after_its_search_answered(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Other searches of the consumer wait for the closer read's answer, so a claim or
+    # renewal its statement sends waits as a request's does, also once the search that
+    # started it has answered.
+    from server.memory.app import recall_credit
+
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
+    table.seed("acme", 2, 0)
+    client, _ = _client()
+    sent = pg.fetchrow
+    waits: list[tuple[str, float]] = []
+    claimed, renewed = asyncio.Event(), asyncio.Event()
+
+    async def _fetchrow(sql: str, *args: Any) -> Any:
+        kind = "claim" if sql == scan_slots.CLAIM_SQL else "renew"
+        waits.append((kind, pg.acquire_wait_s()))
+        return await sent(sql, *args)
+
+    class _Gated:
+        """The client, once `go` is set: the read's statement starts after the search."""
+
+        def __init__(self, go: asyncio.Event) -> None:
+            self.go = go
+
+        async def query_all(self, sql: str, **kw: Any) -> Any:
+            await self.go.wait()
+            return await client.query_all(sql, **kw)
+
+    def _closer_read(consumer: str, go: asyncio.Event) -> asyncio.Task[bool]:
+        return asyncio.create_task(
+            recall_credit.consumer_closed_loop("acme", consumer, ch=_Gated(go))
+        )
+
+    async def _search() -> tuple[Any, list[asyncio.Task[bool]]]:
+        pg.answer_request()
+        with scan_slots.counting("acme"):
+            await client.query_all("SELECT 'search'")
+            reads = [_closer_read("claims", claimed), _closer_read("renews", renewed)]
+            await asyncio.sleep(0)
+            return scan_slots.ACCOUNT.get(), reads
+
+    async def _joining_search() -> bool:
+        pg.answer_request()
+        return await _closer_read("claims", asyncio.Event())
+
+    recall_credit._reset_for_tests()
+    monkeypatch.setattr(pg, "fetchrow", _fetchrow)
+    try:
+        account, (claims, renews) = await asyncio.create_task(
+            _search(), context=contextvars.copy_context()
+        )
+        joined = asyncio.create_task(_joining_search(), context=contextvars.copy_context())
+        await asyncio.sleep(0.06)
+        await _released()
+        assert table.sent == ["claim", "release"]
+        # After the release the read claims again; while that claim lingers, the other read,
+        # more than 10 s into the hold, renews it.
+        claimed.set()
+        assert await claims and await joined
+        account.confirmed_at -= scan_slots.RENEW_AFTER_S
+        renewed.set()
+        assert await renews
+    finally:
+        recall_credit._reset_for_tests()
+    assert waits == [("claim", 0.25), ("claim", 0.25), ("renew", 0.25)]
+    assert table.sent == ["claim", "release", "claim", "renew"]
+
+
 async def test_an_insert_counts_on_no_slot_nor_do_its_own_reads(table: _Table) -> None:
     # A deferred insert and one awaited inside the search, each a quorum insert whose first
     # attempt fails: neither its column types nor its retry's replica count counts.

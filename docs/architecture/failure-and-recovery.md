@@ -1325,15 +1325,18 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   cache or snapshot, a namespace's map of user corrections, the mentor's profile read)
   starts without the account, through `shared_context()`, `shared_work()`, `detached_task`
   or, for the mentor's read, a context with `scan_slots.ACCOUNT` cleared, and counts on
-  none, so one request's refusal is never every caller's answer; a single-flight load
-  started with no context of its own (`SingleFlight.run`, `start`) copies its starter's and
-  counts on the claim of the search that started it. A `loom_search`, a `memory.stack` and a
+  none, so one request's refusal is never every caller's answer. Two such loads count on the
+  claim of the search that starts them: a single-flight load started with no context of its
+  own (`SingleFlight.run`, `start`), which copies its starter's, and the recall-credit
+  closer read below, which puts the account back. A `loom_search`, a `memory.stack` and a
   `context.pack` each count on one claim, a pack's stack on the pack's; a `code.ask`
   enrichment counts on the asking org, and a search a worker runs outside a request counts
   too. A request keeps one claim, which its first statement sends and its concurrent
   statements await. While the search that opened the claim runs, the claim and each renewal
-  wait for Postgres as the search does, whichever of its tasks sends them; one sent after
-  the search answered waits as background work does. Once its last statement ends the claim
+  wait for Postgres as the search does, whichever of its tasks sends them. One sent after
+  the search answered waits as background work does, unless the statement that sends it
+  answers a request: the closer read, which other searches join, keeps a request's wait
+  after the search that started it has answered. Once its last statement ends the claim
   lingers `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within it
   sends no claim, and then the release is sent. A model or embed call longer than the linger
   holds no slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's lowest

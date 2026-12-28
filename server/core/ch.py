@@ -1114,8 +1114,10 @@ def shared_context() -> Context:
     none of a best-effort claim's slots, are never refused for them and keep no deadline of
     the claim's, take no slot of the pool's share or of the org's scan slots, are sent as
     any read and are counted in no search's leg; a `statement_timeout()` around the block (a
-    claim's bound) still applies. A deferred task (`background.outside_request`) starts from
-    it with the scan slot account put back: its reads are its request's."""
+    claim's bound) still applies. Two callers put the scan slot account back: a deferred task
+    (`background.outside_request`), whose reads are its request's, and the recall-credit
+    closer read (`recall_credit.consumer_closed_loop`), which counts on the claim of the
+    search that starts it."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
