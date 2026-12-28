@@ -240,6 +240,15 @@ def _option_keys(
     return keys
 
 
+def _compares_key(test: ast.expr, key: str) -> bool:
+    # Using the key to choose a validator is not a comparison of the key itself.
+    return any(
+        isinstance(term, ast.Compare)
+        and (_name(term.left) == key or any(_name(n) == key for n in term.comparators))
+        for term in ast.walk(test)
+    )
+
+
 def _nested_key_guard(step: ast.If | ast.Assert, key: str) -> bool:
     if isinstance(step, ast.Assert) or not any(
         isinstance(node, (ast.Raise, ast.Assert))
@@ -248,13 +257,9 @@ def _nested_key_guard(step: ast.If | ast.Assert, key: str) -> bool:
         for node in ast.walk(branch)
     ):
         return False
-    # Using the key to choose a validator is not a comparison of the key itself.
     return any(
-        isinstance(term, ast.Compare)
-        and (_name(term.left) == key or any(_name(n) == key for n in term.comparators))
+        isinstance(node, (ast.If, ast.Assert)) and _compares_key(node.test, key)
         for node in ast.walk(step)
-        if isinstance(node, (ast.If, ast.Assert))
-        for term in ast.walk(node.test)
     )
 
 
@@ -280,7 +285,12 @@ def _key_rejected(loop: ast.For, mapping: str, keys: Mapping[str, int]) -> bool:
         # A value check can quote the key in the exception without rejecting it.
         if _nested_key_guard(step, key):
             return True
-        match step.test:
+        test = step.test
+        negated = False
+        while isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            negated = not negated
+            test = test.operand
+        match test:
             case ast.Compare(ast.Name(name), [ast.In() | ast.NotIn() as op], [values]) if (
                 name == key
             ):
@@ -309,12 +319,17 @@ def _key_rejected(loop: ast.For, mapping: str, keys: Mapping[str, int]) -> bool:
             ) if name == key:
                 literals = {value}
             case _:
-                if isinstance(step, ast.Assert):
+                if isinstance(step, ast.Assert) or (
+                    _compares_key(test, key)
+                    and any(
+                        isinstance(n, (ast.Raise, ast.Assert)) for n in (*step.body, *step.orelse)
+                    )
+                ):
                     return True
                 continue
         yes = not supplied.isdisjoint(literals)
         no = not supplied.issubset(literals)
-        if isinstance(op, (ast.NotEq, ast.NotIn)):
+        if negated != isinstance(op, (ast.NotEq, ast.NotIn)):
             yes, no = no, yes
         if isinstance(step, ast.Assert):
             if no:

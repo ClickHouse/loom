@@ -471,6 +471,9 @@ def test_rejection_after_conversion_can_prevent_the_parser_from_returning(reject
         "if key not in ('path', 'fragment'): raise TypeError(key)",
         "if key in ['path', 'query']: raise TypeError(key)",
         "assert key in {'fragment', 'path'}",
+        "if not (key in ('path', 'fragment')): raise TypeError(key)",
+        "assert not (key not in ('path', 'fragment'))",
+        "if not not (key == 'query'): raise TypeError(key)",
         "assert key in ('fragment')",
         "if 'query' in key: raise TypeError(key)",
         "assert 'fragment' in key",
@@ -677,3 +680,13 @@ def test_a_key_in_the_initializer_can_enable_a_write_to_the_default(initial: str
     _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, (), links=_LINKS)
     allowed = read.replace("'query' in defaults", "'address' in defaults")
     _check({_WRITER: _FORWARD, _LOADER: allowed}, _QUERY, _EXPECT, links=_LINKS)
+
+
+def test_a_compound_literal_key_check_can_reject_the_requested_option() -> None:
+    writer = _FORWARD.replace(
+        "self.parts =",
+        "for key in options:\n"
+        "            if key != 'path' and key != 'query': raise TypeError(key)\n"
+        "        self.parts =",
+    )
+    _check({_WRITER: writer, _LOADER: _FROM_OPTIONS}, _QUERY, (), links=_LINKS)
