@@ -2958,6 +2958,106 @@ A connected source reads the person's own files, the files and folders shared wi
 their recordings folder, and the pages and projects they can read. It reads no
 directory, so it expands no group ([below](#who-may-read)).
 
+### Covered items and duplicate registrations
+
+A connected source does not store an item that a central copy already gives its owner. A
+central copy belongs to an active source of the same org that holds its own credential
+(`credential_mode: shared`), is not a worker source, and reads the same upstream tenant:
+a page store's workspace, a tracker's organization or a chat workspace's team. The tenant
+key is `<kind>:<tenant id>` as the upstream reports it to the credential
+(`server/knowledge/app/source_covering.py`), never the credential's subject, so two
+credentials of one tenant name one tenant. A shared source learns its tenant when it is
+added or its credential is rotated and keeps it in its options (`tenant_key`); a shared
+source that holds none asks for it after each turn that ends ok, one more upstream
+request, until it learns it. A connected source keeps its tenant in its sync state. A
+page store's is the workspace its owner's connection was granted in, read from the
+connection. A tracker's, whose connected source reads projects alone, is its
+organization, asked of the upstream with the token its project turn already holds once
+the org has a central source of its kind. Covering never refreshes a connection. A kind
+whose upstream reports no tenant (Drive, GitHub, recordings) covers nothing and warns of
+nothing.
+
+Before a connected page store or tracker turn fetches an item, it asks whether a central
+copy covers it:
+
+- the central source holds a live copy at the item's address: in its namespace when its
+  copies are read collection-wide, or in the namespace's one live mirror when they are
+  read per item;
+- that copy admits the connected source's owner as the pass reads it, with no request
+  auth, since the owner is not calling. Every reader of a copy reads its namespace, so
+  the owner's own grants must give them at least viewer on the central source's
+  namespace (`sharing.person_role`), whichever way its copies are read. A collection-wide
+  copy then admits the owner while a read of its namespace serves it: a native source
+  whose admin chose `withhold` serves none of its copies while its deletion clock is past
+  its bound or unknown, a new source's before its first complete listing included. A
+  per-item copy admits an owner whom its access list names by a spelling the directory
+  ties to them (`aliases.aliases_of`), while its source's last listing started within
+  `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`.
+
+A group, domain or link share on a per-item copy admits no owner here, so such an item
+stays the owner's own copy. A read that fails covers nothing that pass, and the owner
+keeps their copy. Every one of these reads is a decision read, sequential and with the
+query condition cache off. An item the source's retention or exclusion rules keep out is
+recorded as kept out before it is asked about, and is never covered. A covered item is not
+fetched, and a turn that handled every listed item keeps the count in its sync state
+(`covered`); a turn that fails or stops short keeps the count before it. A covered page
+store page is still read for the child pages it holds, once a revision and at the cost of
+one of the pass bound, and is neither converted nor written, so a child page no central
+copy holds is stored all the same; the revision read is kept in the sync state
+(`covered_pages`). A read that fails for a reason that may pass waits as a fetch does and
+is given up after as many passes, and the page keeps the child pages it held meanwhile.
+The copies of covered items the source stored are retired after its listing as items
+that left the source's scope (`scope_change`), a page at a time within the pass bound; a
+copy a legal hold keeps stays, and unread holds retire none, so the next pass decides it
+again. Their removal records name cause `store_retired`, as a chat channel dropped from a
+source's scope does: a restore brings a copy back, and the next pass retires it again
+while the central copy covers it. The check runs at every pass, so an item the central copy retires, or stops
+admitting the owner to, is stored again at the next pass. A turn decides the addresses of
+each listing page it holds, up to 500 at a time, before it handles them, in as few
+statements as a parameter carries for every central copy together: a page store's
+listing and a tracker's project documents. An address found otherwise, such as a page
+store's child page, is decided alone.
+
+`knowledge.source.inspect` answers `covered` to the owner of a connected page store or
+tracker source once a complete turn counted it. The source card's Coverage section shows
+it as Covered when it is above 0, and Settings → Connected accounts shows the sum for
+each provider (`connection.list`'s `covered`), each read from the sync state under the
+namespace's live mirror where the turns write it. Either read of a mirror marks the
+request.
+
+An add of a shared source whose tenant another active central source holds stores the
+source and answers a `warnings` entry with `code: already_registered`. The warning names
+each such registration whose namespace the caller reads, and counts the others as
+"another registration (an org admin can see where)". An upstream that does not answer
+the credential's tenant leaves the add unchecked, which `degraded` names
+(`tenant_unread`), and the source learns its tenant after its next turn that ends ok.
+`duplicate_reason`, at most 200 characters, records why both are kept: it is sent with
+the add, or alone in a `knowledge.source.update` by a namespace admin, where `''` clears
+it, and inspect shows it. A chat source's add warns of nothing: sources of one team each
+read the channels they name, several of them in one namespace too, so a second one is no
+duplicate. The items two of them both hold are still counted, as below.
+
+After a turn that ended a full listing (a full and complete turn, or one that finished a
+page store's workspace walk or a chat source's channel walk), a connected or central
+source counts the item addresses it and each other central registration of its tenant
+both hold, one statement per registration and at most 20 registrations, and keeps the
+counts in its sync state. A connected turn counts against the registrations its cover
+already read, so it reads the org's source registry once. Each statement reads the other registration's copies only at
+the stored addresses the source's own items would have there, on the documents table's
+key, so a person's small source counted against a large central one reads its own share
+of it. Inspect answers the counts as `overlaps`, most first, naming only the
+registrations in namespaces the caller reads. A count describes the copies of both
+registrations, so one of copies read per item, a shared source's own or the other
+registration's, goes only to a platform admin whose request is not narrowed to an
+audience, as a mirrored source's other counts do, and is read from the request's one read
+of the mirror's row. The counts hold no person data.
+
+During a rolling upgrade an N-1 replica's connected turn stores every item: wider
+storage, never wider reads, since a connected copy reads for its owner alone
+([rolling-upgrade rule 999](rolling-upgrades.md#the-rules)). An N-1 rewrite of a source's
+row drops `tenant_key` and `duplicate_reason`. The tenant is learned again after the next
+turn that ends ok, and a dropped reason is set again with an update.
+
 ### Org-wide crawl
 
 A `crawl` source's credential is a service-account key whose client id the org's workspace
@@ -3040,7 +3140,31 @@ A source's `access`:
   mode for a `shared` source of a store whose permissions the sync does not read
   (`notion`, `recording`), and the default for `shared` `gdrive` and `linear` sources.
 - `mirrored`: a document is shown only to a reader the store says may read it. Required
-  for every `crawl` and every `connected` source.
+  for every `crawl` and every `connected` source. A `shared` source takes it from the
+  options that read a private container's members, or at add from `access: "mirrored"`,
+  which only a kind whose conformance run proves it keeps each item's permission list
+  (`document_permissions`, so `gdrive`) accepts: `mirror_capable` in
+  `server/knowledge/domain/sources.py`. Another kind answers 422 `BAD_CONFIG`,
+  `reason: capability_missing`. The tracker's per-item path stays its `private_teams`
+  option. An add whose options read a private container's members, or whose recording
+  audience is `participants`, takes `access: "mirrored"` as it takes no `access`, and
+  refuses `access: "namespace"` (`reason: access`). Drive gives a file's permission list
+  only to an account that may share the file, so a `gdrive` add with
+  `access: "mirrored"` asks for the list of the newest file its probe lists and refuses
+  the add (`reason: permissions_unread`) when the store refuses it: each copy would be
+  read by nobody.
+
+The choice is made once, at add. `knowledge.source.update` takes no `access` and names
+one sent in `ignored_args`, since a switch would leave copies read under the other rule;
+a source changes it by a removal with its documents and a new add, under another name
+for a mirrored source, which keeps its name once removed. A `shared` `gdrive` source read
+per item answers `check`, `rotate`, `sync_now` and an update of its items, file kinds,
+kind options or config with 422 `SOURCE_NOT_SERVED` naming that removal: its turns keep
+their own sync state under the mirror, which those ops do not read. A `shared` add with
+`access: "mirrored"` answers 503 `OVERLOADED`, `reason: rollout_incomplete`, until every
+live process runs a build that reads a list's [origin](#the-permission-list) (its dry
+run is answered), and is refused with `mirrored_sources_off` while mirrored sources are
+off or sign-in is not required.
 
 `knowledge.source.list`, `inspect` and `add` state who reads a source's copies in
 `access_rule` ([who reads a source's copies](../features/knowledge.md#who-reads-a-sources-copies)).
@@ -4114,6 +4238,37 @@ every team the project belongs to, a member of unknown state admitting nobody; f
 connected `notion` source, the owner alone, so only the owner sees a page. The list
 lives and dies with its document: a retirement's tombstone carries no list, and no read
 op returns the column.
+
+A list may name its `origin`: the upstream object whose list the item carries when it is
+not the item's own. A `linear` issue's list is its team's members, so it names the team
+(`linear://<organization>/team/<id>`); a Drive file's list is its own and names none. The
+origin admits nobody and is never compared when a list is checked; it tells a reader of
+the list where to look upstream. A build before the field reads a list with an unknown
+key as `unread`, so a turn writes an origin only once every live process runs a build
+that reads it (`LIST_ORIGIN_MIGRATION`).
+
+### Embedded parts
+
+An item may embed a part whose readers are not the item's own, as a Drive file's comments
+are: Drive shows them to its commenters and editors, never to a viewer. A mirrored copy of
+a `shared` source that takes `include_comments` keeps a part inline only when its readers
+are the file's readers (`inline` in `server/knowledge/domain/parts.py`). Any other
+part is cut from the text and stands as one placeholder line
+(`[An embedded part with its own access is not shown here.]`), so no reader the file's
+list admits reads a comment they could not open upstream. A cut part is left out and
+counted in the sync status's `parts_left_out`; no part is stored as an item of its own.
+A section that is cut whole is read only to its first comment, which says whether there
+is one to count.
+
+A copy that keeps its comments names them in its metadata (`source_parts_inline`), and
+the list refresh reads that mark with the list of the commit it rewrites: under the
+Postgres authority the copy's newest commit, one ClickHouse has not published yet
+included. When a listing finds some reader of such a file who may not read its comments
+(a person added as a viewer, or a commenter made a viewer, which leaves the file's own
+list as it was), the copy takes only the entries both lists hold and is fetched again,
+and that write places the comments for the new lists. The fetch comes in the same turn
+unless the turn's pass bound is spent; a copy the bound leaves unfetched stays narrowed,
+and a later turn's refresh marks it again.
 
 ### Org identity evidence
 

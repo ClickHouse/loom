@@ -113,7 +113,13 @@ from server.memory.domain.review_state import (
     unconfirmed_kind,
 )
 from server.memory.domain.use_guidance import DiscussionFacts, UseGuidance, guidance_for_row
-from server.memory.store import MemoryRow, decision_proposals, decision_reviews, decision_sources
+from server.memory.store import (
+    MemoryRow,
+    decision_proposals,
+    decision_rederivations,
+    decision_reviews,
+    decision_sources,
+)
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.reads import guidance_heads
 from server.memory.store.records import DecisionRecord, active_decision_records
@@ -151,6 +157,7 @@ TRUST_WIRE: Final = (
             "check_flags",
             "quote",
             "source_gone",
+            "rederiving",
             "confirmation",
             "reviews",
             "lineage_folded",
@@ -194,6 +201,10 @@ class TrustFields:
     source_title: str = ""
     quote_source: DocAddress | None = None
     source_gone: bool = False  # an edge kept with a removal cause: its document is gone
+    # One of its versions is stated again from its remaining sources after a privacy
+    # removal stripped it (`decision_rederive`): every review action waits, and when that
+    # version is the current one it states no text and its quote is a remaining source's.
+    rederiving: bool = False
     confirmation: Confirmation = field(default_factory=Confirmation)
     reviews: list[ReviewEntry] | None = None  # only for a read with include_reviews
     # Only for a read with `with_actions`: the caller's review actions and refusals.
@@ -1006,7 +1017,7 @@ async def trust_fields(
     cited = _cited_uris(cites.values()) if actions or "quote" in wanted else {}
     people_wanted = bool(wanted & PEOPLE_WIRE)
     # A page of recorded decisions reads their review records alone.
-    (edges, docs), reviews, records, proposals = await asyncio.gather(
+    (edges, docs), reviews, records, proposals, rederiving = await asyncio.gather(
         _read_round(
             org,
             mined,
@@ -1027,6 +1038,9 @@ async def trust_fields(
         if people_wanted or actions
         else skipped(_Records({}, {}, {})),
         _proposal_round(org, decisions, timeout_s=timeout_s) if actions else skipped({}),
+        rederiving_of(org, mined.values(), timeout_s=timeout_s)
+        if mined and ("rederiving" in wanted or actions)
+        else skipped(frozenset[str]()),
     )
     edges, versions = await _versions_round(
         org, edges, {**records.active, **(active or {})}, _left(deadline)
@@ -1062,6 +1076,8 @@ async def trust_fields(
             out[mid].lineage_folded = folded_count(own_edges(mid, edges.get(_key(mined[mid]), [])))
         elif mid in fallback:
             out[mid] = TrustFields(origin=fallback[mid])
+        if mid in out:
+            out[mid].rederiving = rederiving is not None and mid in rederiving
         held = records.held.get(mid)
         if mid in out and held is not None:
             out[mid].lead = people_lead(held.people)
@@ -1082,7 +1098,13 @@ async def trust_fields(
         await _set_revisions(org, out, decisions, proposals, records.held, edges, page)
     if reviews is not None:
         await _apply_reviews(
-            org, out, decisions, reviews, with_reviews=with_reviews, row_docs=row_docs
+            org,
+            out,
+            decisions,
+            reviews,
+            with_reviews=with_reviews,
+            row_docs=row_docs,
+            rederiving=rederiving,
         )
     if actions and reviews is not None and reviews.records is not None:
         await _set_kinds(org, out, decisions, reviews)
@@ -1530,14 +1552,16 @@ async def _apply_reviews(
     *,
     with_reviews: bool,
     row_docs: Mapping[str, CitedFacts] | None,
+    rederiving: Collection[str] | None = (),
 ) -> None:
     """Each served decision's confirmation, folded from its records and its attestation,
     with `with_reviews` the records themselves, and with `row_docs` (a read with actions:
     each mined decision's cited document's facts, absent where they went unread) the
-    review actions the caller may take. An unread or over-cap read leaves the decision
-    unconfirmed and offering nothing, and names itself in `degraded`, never read as a
-    fact; a mined decision whose document's facts went unread, or a read of the caller's
-    roles or spellings that failed, offers nothing too."""
+    review actions the caller may take, every one refused for a decision of `rederiving`
+    (memory ids). An unread or over-cap read leaves the decision unconfirmed and offering
+    nothing, and names itself in `degraded`, never read as a fact; a mined decision whose
+    document's facts went unread or whose pending re-derivation rows did (`rederiving`
+    None), or a read of the caller's roles or spellings that failed, offers nothing too."""
     for r in decisions:
         mid = str(_field(r, "memory_id"))
         t = out.get(mid)
@@ -1564,16 +1588,17 @@ async def _apply_reviews(
                 ReviewEntry.of(rec, writer=writer, texts=found.texts, copied=found.copied)
                 for rec in records
             ]
+        mined = t.origin in MINED_ORIGINS
         if (
             row_docs is not None
             and reviews.roles_read
-            and (mid in row_docs or t.origin not in MINED_ORIGINS)
+            and (not mined or (mid in row_docs and rederiving is not None))
         ):
             _offer(
                 t,
                 reviews,
                 records,
-                facts,
+                replace(facts, rederiving=True) if rederiving and mid in rederiving else facts,
                 row_docs.get(mid),
                 can_write=ns in reviews.writable,
                 is_admin=ns in reviews.administered,
@@ -1663,6 +1688,22 @@ async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> ReviewTe
         if cls := copied_of(version.source_class):
             copied[sha] = cls
     return ReviewTexts(texts, copied)
+
+
+async def rederiving_of(
+    org: str, rows: Iterable[Row], *, timeout_s: float | None = None
+) -> frozenset[str] | None:
+    """The memory ids of the mined decisions among `rows` whose remaining sources are
+    stating a version again after a privacy removal; None when the read failed, and a
+    mined decision then offers no review action, on a trust read (`_apply_reviews`) as on
+    the review queue's page. `timeout_s` bounds the read: past it the read failed."""
+    keys = {_key(r): str(_field(r, "memory_id")) for r in rows if is_mined(r)}
+    try:
+        found = await _bounded(decision_rederivations.pending_of(org, keys), timeout_s)
+    except Exception as e:  # noqa: BLE001 — a failed read degrades the flag, never the read
+        degradations.partial("decision_trust", "rederiving_unread", e)
+        return None
+    return frozenset(keys[k] for k in found)
 
 
 async def _read_round(
@@ -2011,6 +2052,7 @@ __all__ = [
     "own_edge",
     "quote_out",
     "recording_files",
+    "rederiving_of",
     "review_choice",
     "review_offer",
     "review_versions",

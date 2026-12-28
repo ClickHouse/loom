@@ -403,6 +403,20 @@ refused `pattern`, the count is a lower bound on what the search would have read
 whenever the vector leg would fill its pool of 200, and otherwise for a search without
 `expand` ([audiences and code](../architecture/sharing.md#audiences-and-code)).
 
+`label` counts the rows of a namespace's derived shadow that a read under an audience
+left out for their label: one that names a namespace the caller reads and the audience
+does not, or the caller's own person entry, which the audience does not hold
+([labels](../architecture/labels.md#reading-a-shadow)). They are counted where `audience`
+is and in the same way: a `memory.search` over the caller's namespaces ranks them with the
+fact leg of its main vector search, and the documents leg's vector leg in one scan beside
+its page; each counts those at or above its page's last row. A count reads only the labels
+whose every entry the caller holds, so it counts no row the caller could not read. The leg
+reads `partial` with `audience` when no count read them (a keyword-only search, a search
+of one memory namespace, a list), when the count fails, runs past its wait or is not sent
+for want of a free pool slot, and when their label carries mirrored items or the shadow
+holds more labels than one read loads or one statement binds. A narrowed summary states
+no `label` count, as it states no `audience` count.
+
 `labelled_namespace` counts namespaces, not items: the namespaces a read over several
 left out because their caller reads every namespace of their default label and the
 request's audience does not ([labels](../architecture/labels.md#reading-a-labelled-namespace)). It is

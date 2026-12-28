@@ -59,7 +59,7 @@ rebuilds them on its target.
 | Table                                                | Engine and key                                                                                                                       | Read                                                                                                                                                     |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `heads`                                              | ReplacingMergeTree(`head_version`), `(org_id, ns_id, doc_key, content_version)`                                                      | one row per document version: state, address, access group, wrapped document key and `key_no`, sealed metadata `enc`, label head columns, person columns |
-| `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed segment and its chunk's `hidden`, `hidden_passage` and `hidden_reason`                                                                        |
+| `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed [segment](#segments), its window's span, its version's chunk count and its chunk's `hidden`, `hidden_passage` and `hidden_reason`             |
 | `vectors`                                            | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk, model)`                                                                 | rescoring and the masking pass, by key                                                                                                                   |
 | `vector_codes`                                       | ReplacingMergeTree(`ins_time`), `(…, model, list, doc_key, content_version, chunk)`                                                  | the code scan, one list's rows at a time                                                                                                                 |
 | `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
@@ -306,6 +306,46 @@ their distances in the search statement; the erasure passes remove them as they 
 postings. `discussion_turns.speaker_keys` holds HMAC-SHA-256 values under the org's speaker
 key, so a speaker erasure finds its turns with `hasAny`, and the same person in another org
 matches nothing.
+
+## Segments
+
+A shard stores a document's text once, in `segments`: one row per chunk, holding the chunk's
+segment, the text its window adds (`server/knowledge/domain/segments.py`). The chunkers cut
+the windows as they do on the cell, and the segments tile the text from offset 0 with no gap
+and no overlap: segment 0 runs from 0 to window 1's start, segment i from window i's start
+to window i + 1's start, and the last to the end of the text. So the text is the segments
+joined in chunk order, and text no window holds, such as a heading line or a preamble, is in
+the segment before it. A row keeps plain its window's `window_start` and `window_end`, in
+characters, `window_end` exclusive, its version's `chunk_count`, and its chunk's `hidden`,
+`hidden_reason` and `hidden_passage`, so a read picks the segments a window reaches into,
+knows when it holds all of a version, and leaves out hidden chunks, without opening any.
+Chunk i's window is rebuilt from segment i and the segments after it that start before its
+end, and embedded under the context its chunker gave it (`chunking.window_context`): the
+characters the write embedded, so the embedding input's digest is the same.
+
+`enc` holds raw bytes: a 12-byte nonce, then AES-256-GCM, at the segment's place, over the
+zlib-compressed JSON of the segment's text, its heading path, its speakers and the spans of
+marker lines its windows read as spaces, each left out when empty
+(`content_seal.seal_bytes`). A segment takes 28 bytes over its compressed JSON. Each segment
+carries its own heading path, so one opens without the segments before it.
+
+A document's shard is the one its writer bucket names: `content_directory.doc_bucket`, from
+the first 8 bytes of its `doc_key`, big-endian, for its writer and its readers alike.
+`shard_segments.text_at` (`server/knowledge/store/shard_segments.py`) reads the versions it
+is asked for in one statement on each shard that holds them, the shards concurrently: the
+segments of each version, each row once, joined with the version's newest head row and with
+the number of distinct chunks of the version the shard holds, all read by their keys, the
+number from the key columns alone. It then reads the source keys those heads name in one
+Postgres statement. Versions whose keys pass what one form field carries take as many
+statements as their keys need (`ch_params.chunks`). A read of the preview alone takes chunk
+0 and the segments that start within the first `PREVIEW_BYTES` characters: a character takes
+at least one byte, so they hold the preview's bytes. A version the shard does not hold,
+whose newest head holds no wrapped key, whose source key was deleted, or whose rows are not
+each of its chunks once from 0 is left out, and its caller answers it as missing, so one
+version a write left short does not fail the rest of a page. A preview read leaves such a
+version out too: the number covers the rows it does not open. A wrapped key or a segment
+that does not open is an internal error. `text_at` answers the text and its preview only; a
+content namespace's description, hidden-text columns and change note are not read here.
 
 ## Postings and term counts
 

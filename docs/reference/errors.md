@@ -257,11 +257,13 @@ JSON-RPC error frame but show a tool result to the model:
   `RESOURCE_NOT_FOUND`, `RATE_LIMITED`, `UNKNOWN_ARGUMENT`, …) the body is the
   HTTP `detail` plus `status`, and `retry_after_s` when the HTTP response would
   have carried `Retry-After`. Every refusal body, these included, carries `category` and
-  `retryable` as over HTTP. The text of a handler's refusal starts with the code, and the
-  reason in parentheses when the body names one; the refusals of the call's screen before
-  dispatch (`NAMESPACE_NOT_ACCESSIBLE`, `ORG_MISMATCH`) start with the message. `Next:` and the
-  body's next step, when it has one, follow the message
-  ([refusal reasons](#refusal-reasons)), except from `assistant.ask`, whose next
+  `retryable` as over HTTP. The text of a handler's refusal, and of the screen's
+  `UNKNOWN_BRANCH` for a branch the caller cannot read, starts with the code, and the
+  reason in parentheses when the body names one. The text of the screen's refusal of a
+  namespace, an org or a code or tracker index (`NAMESPACE_NOT_ACCESSIBLE`,
+  `ORG_MISMATCH`, `AUTH_INSUFFICIENT`), and of the role check's (`AUTH_INSUFFICIENT`),
+  starts with the message. `Next:` and the body's next step, when it has one, follow the
+  message ([refusal reasons](#refusal-reasons)), except from `assistant.ask`, whose next
   step stands on a line of its own (the assistant's bullet under
   [the error envelope](#the-error-envelope-over-http)). The last line is the class in
   words, such as `(auth: do not retry unchanged)` ([MCP errors](./mcp.md#errors)). Invalid

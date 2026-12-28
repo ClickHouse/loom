@@ -52,7 +52,7 @@ from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, parts
 from server.knowledge.domain.sources import (
     KnowledgeSource,
     home,
@@ -389,14 +389,18 @@ async def _refresh_lists(
     now = time.monotonic()
     lists_budget = PassBudget(now, now + max(0.0, run.budget.stop_after - now) / 2)
     for start in range(0, len(copies), REWRITE_BATCH):
-        batch = copies[start : start + REWRITE_BATCH]
-        held = {c["source_uri"]: c["access_json"] for c in batch}
-        revision = {c["source_uri"]: c["source_revision"] for c in batch}
-        held |= await documents.committed_lists(src.org, src.mirror, list(held))
+        by_uri = {c["source_uri"]: c for c in copies[start : start + REWRITE_BATCH]}
+        # Each copy's list and the parts its text holds, as the commit the refresh rewrites
+        # holds them: one ClickHouse has not published yet included.
+        held = {
+            uri: documents.CommittedList(c["access_json"], c.get("parts_inline", ""))
+            for uri, c in by_uri.items()
+        }
+        held |= await documents.committed_lists_with_parts(src.org, src.mirror, list(held))
         changed: dict[str, access_list.AccessList] = {}
         try:
-            for uri in held:
-                f = listed.get(uri)
+            for uri, head in held.items():
+                copy, f = by_uri[uri], listed.get(uri)
                 if f is None and not whole:
                     continue  # an incomplete search may have missed it: it keeps its list
                 if f is not None and "permissions" not in f and lists_budget.exhausted():
@@ -406,14 +410,22 @@ async def _refresh_lists(
                     # the full interval do not wait on a source's lists fitting one turn.
                     stopped_at = stopped_at or uri
                     continue
-                access = (
+                read = (
                     access_list.UNREAD if f is None else await _source_access(src, token, f, result)
                 )
-                stored = access_list.from_json(held[uri])
-                if f is not None and revision[uri] != str(f.get("modifiedTime") or ""):
+                stored = access_list.from_json(head.access_json)
+                access = read
+                if f is not None and copy["source_revision"] != str(f.get("modifiedTime") or ""):
                     # The copy is behind the file: its text was shared under the old
                     # list, so only a narrowing reaches it; the content write widens.
                     access = access_list.common(stored, access)
+                if f is not None and head.parts_inline:
+                    narrowed = _comment_readers_only(src, f, read, access)
+                    if narrowed is not None:
+                        # The file is fetched again, whose write places the comments for
+                        # the new lists.
+                        access = narrowed
+                        copy[sync.REFETCH_KEY] = "1"
                 if stored != access:
                     changed[uri] = access
         except _Refused:
@@ -428,6 +440,22 @@ async def _refresh_lists(
     return all_written, stopped_at
 
 
+def _comment_readers_only(
+    src: KnowledgeSource,
+    f: dict[str, Any],
+    read: access_list.AccessList,
+    access: access_list.AccessList,
+) -> access_list.AccessList | None:
+    """`access` kept to who also reads the file's comments, for a copy whose text holds
+    them, placed for the lists it was written with; None while a write under the file's
+    list (`read`) would keep them inline (`parts.inline`, the write's own rule), so the
+    copy keeps `access`."""
+    comments = drive_access(src, f.get("permissions"), comments=True)
+    if parts.inline(comments, read):
+        return None
+    return access_list.common(access, comments)
+
+
 async def _source_access(
     src: KnowledgeSource, token: Credential, f: dict[str, Any], result: sync.TurnResult
 ) -> access_list.AccessList:
@@ -436,12 +464,13 @@ async def _source_access(
 
 
 def drive_access(
-    src: KnowledgeSource, permissions: list[dict[str, Any]] | None
+    src: KnowledgeSource, permissions: list[dict[str, Any]] | None, *, comments: bool = False
 ) -> access_list.AccessList:
     """Who reads the source's copy of a file whose permission list is `permissions`
-    (`unread` when the store gave none): the list, which a connected source reads through
-    its owner's own account, so the owner too (`access_list.owned_by`)."""
-    access = access_list.from_drive_permissions(permissions)
+    (`unread` when the store gave none), or with `comments` the file's comments: the list,
+    which a connected source reads through its owner's own account, so the owner too
+    (`access_list.owned_by`)."""
+    access = access_list.from_drive_permissions(permissions, comments=comments)
     if src.credential_mode != "connected":
         return access
     return access_list.owned_by(access, src.owner_subject)
@@ -473,12 +502,15 @@ async def refresh_lists(
     copies: Iterable[dict[str, str]],
     list_of: Callable[[dict[str, str]], access_list.AccessList | None],
     behind: Callable[[dict[str, str]], bool] | None = None,
+    *,
+    held_origins: bool = False,
 ) -> set[_Unwritten]:
     """Bring each of `copies`, as `store.every_copy` reads them, to the list `list_of`
     gives it (None leaves it as it is), compared with the one the storage authority holds,
     read `LISTS_READ_BATCH` at a time. A copy `behind` finds behind its item takes only
     the entries both lists hold: its text was shared under the old list, and the content
-    write widens it. Each changed list is written with no embedding (`write_lists`);
+    write widens it. With `held_origins`, a list names an origin only where the held one
+    names the same. Each changed list is written with no embedding (`write_lists`);
     answers why some stay as they were for the next turn, none when every one was
     written."""
     wanted = [(c, target) for c in copies if (target := list_of(c)) is not None]
@@ -493,6 +525,8 @@ async def refresh_lists(
             previous = access_list.from_json(held.get(uri, c["access_json"]))
             if behind is not None and behind(c):
                 current = access_list.common(previous, current)
+            if held_origins and current.origin != previous.origin:
+                current = dataclasses.replace(current, origin="")
             if current != previous:
                 changed[uri] = current
         if changed:

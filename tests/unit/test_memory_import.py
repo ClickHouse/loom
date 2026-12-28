@@ -28,12 +28,14 @@ from server.memory.api.models_bulk import (
     REFUSED,
     REJECTED_BEFORE,
     MemoryBulkSetInput,
+    MemoryBulkSetOutput,
     _BulkSetEntry,
     _BulkSetResult,
 )
+from server.memory.api.models_crud import MemorySetOutput
 from server.memory.api.models_import import MAX_IMPORT_ENTRIES, MemoryImportInput
+from server.memory.app import bulk_labels, labels
 from server.memory.app import bulk_set as _bulk_set_mod
-from server.memory.app import labels
 from server.memory.app import memory_import as _import_mod
 from server.memory.app.memory_import import handle_memory_import
 from server.memory.domain import temporal_sql
@@ -41,8 +43,11 @@ from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.import_keys import import_key, is_import_key
+from server.memory.domain.labels import LabelSet
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 from tests.unit.memory_rows import projection_row
 
@@ -356,6 +361,140 @@ async def test_a_restatement_of_an_imported_key_is_embedded_as_the_import_was(ha
     assert {text for batch in rec.embedder.batches for text in batch} == {stored}
     (embedding,) = rec.embedded
     assert (embedding["content_excerpt"], embedding["memory_key_embedding_dim"]) == (stored, 0)
+
+
+# ---- a long item ------------------------------------------------------------
+
+# About 5 KB of notes whose one distinctive term sits past the excerpt.
+_LONG_ITEM = (
+    "\n\n".join(
+        f"Note {i}: the nightly export retried its upload and the queue drained by morning."
+        for i in range(60)
+    )
+    + "\n\nThe export bucket is named saffron-ledger."
+)
+_UNSTORED = "Embedder down: "
+
+
+@pytest.fixture
+def chunk_writes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, dict[str, Any]]]:
+    """Each chunk write the batch asks for: the write and the row it is over. A write
+    over a value holding `_UNSTORED` stores no chunk, as one whose embedder failed."""
+    calls: list[tuple[Any, dict[str, Any]]] = []
+
+    async def _write(input: Any, *, head: dict[str, Any], **_: Any) -> int:
+        calls.append((input, head))
+        return 0 if _UNSTORED in input.value else 1
+
+    monkeypatch.setattr("server.memory.app.set_chunks.write_set_chunks_fail_open", _write)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_long_item_is_also_cut_into_chunks_over_its_row(harness, chunk_writes) -> None:
+    """An item its excerpt does not hold whole is written as memory.set writes a long value:
+    the row, then its chunks under its key, in the caller's identity and labelled as the
+    row; a short item writes none."""
+    assert "saffron" not in build_excerpt(json.dumps(_LONG_ITEM), memory_key=import_key("x"))
+    ch = _StoreCH()
+    harness(ch)
+    out = await handle_memory_import(_input({"value": _LONG_ITEM}, {"value": "Likes tea."}))
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert (out.chunked, out.clipped) == (1, 0)
+    rows = {r["memory_key"]: r for r in ch.rows_for("loom.memory")}
+    ((write, head),) = chunk_writes
+    assert head == rows[import_key(_LONG_ITEM)]
+    assert {k: getattr(write, k) for k in (*_IDENT, "memory_key", "memory_type", "value")} == {
+        **_IDENT,
+        "memory_key": import_key(_LONG_ITEM),
+        "memory_type": "semantic",
+        "value": _LONG_ITEM,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_counts_a_long_item_and_writes_no_chunk(harness, chunk_writes) -> None:
+    ch = _StoreCH()
+    harness(ch)
+    out = await handle_memory_import(
+        _input({"value": _LONG_ITEM}, {"value": "Likes tea."}, dry_run=True)
+    )
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert (out.chunked, out.clipped) == (1, 0)
+    assert chunk_writes == [] and ch.insert_calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_item_past_the_chunk_cap_counts_as_clipped(
+    harness, chunk_writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 2)
+    ch = _StoreCH()
+    harness(ch)
+    dry = await handle_memory_import(_input({"value": _LONG_ITEM}, dry_run=True))
+    out = await handle_memory_import(_input({"value": _LONG_ITEM}))
+    assert (dry.chunked, dry.clipped) == (out.chunked, out.clipped) == (1, 1)
+    assert len(chunk_writes) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_item_whose_chunks_are_not_stored_is_not_counted(
+    harness, chunk_writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The counts are of the chunks stored: an item whose chunk write stores none (its
+    embedder failed, or the key's head changed meanwhile) is neither chunked nor clipped,
+    though its dry run counts it."""
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 2)
+    lost = _UNSTORED + _LONG_ITEM
+    ch = _StoreCH()
+    harness(ch)
+    dry = await handle_memory_import(_input({"value": lost}, {"value": _LONG_ITEM}, dry_run=True))
+    out = await handle_memory_import(_input({"value": lost}, {"value": _LONG_ITEM}))
+    assert _outcomes(out) == [("written", ""), ("written", "")]
+    assert (dry.chunked, dry.clipped) == (2, 2)
+    assert (out.chunked, out.clipped) == (1, 1)
+    assert sorted(w.memory_key for w, _ in chunk_writes) == sorted(
+        map(import_key, (lost, _LONG_ITEM))
+    )
+
+
+@pytest.mark.asyncio
+async def test_only_a_written_embedded_item_that_is_no_duplicate_is_chunked(
+    harness, chunk_writes
+) -> None:
+    """A `high` item is never embedded, a duplicate's canonical answers for it, and a
+    re-run writes no row: none of them is chunked."""
+    secret, near = "Badge 4242. " + _LONG_ITEM, "Again: " + _LONG_ITEM
+    ch = _StoreCH()
+    rec = harness(ch)
+    rec.verdicts[near] = ConflictResult(verdict="duplicate", peers=[], duplicate_of_id="m-peer")
+    out = await handle_memory_import(
+        _input({"value": secret, "sensitivity": "high"}, {"value": near}, {"value": _LONG_ITEM})
+    )
+    assert _outcomes(out) == [("written", ""), ("written", "duplicate"), ("written", "")]
+    assert out.chunked == 1
+    assert [w.memory_key for w, _ in chunk_writes] == [import_key(_LONG_ITEM)]
+    again = await handle_memory_import(_input({"value": _LONG_ITEM}))
+    assert _outcomes(again) == [("skipped", "unchanged")]
+    assert again.chunked == 0 and len(chunk_writes) == 1
+
+
+def test_an_entry_written_alone_answers_its_write_chunk_plan() -> None:
+    """A labelled entry is written alone by memory.set, which writes its chunks: the
+    entry's result carries what that write's chunk step did, or on a dry run would do, and
+    nothing for a merge, which stores no row."""
+    entry = _BulkSetEntry(memory_key=import_key(_LONG_ITEM), value=_LONG_ITEM)
+    label = LabelSet(entries=(), reach_removed=(), writer_rule="", writer_kind="")
+    out = MemoryBulkSetOutput(written=[])
+    for verdict, dry_run, chunks in [
+        ("clear", False, SetChunks(chunked=True)),
+        ("clear", True, SetChunks(chunked=True)),
+        ("merge", True, SetChunks()),
+    ]:
+        done = MemorySetOutput(version=7, conflict_verdict=verdict, dry_run=dry_run)
+        done._set_chunks = SetChunks(chunked=True)
+        result = bulk_labels._answer_alone(entry, label, done, out, skipped=())
+        assert result._set_chunks == chunks
 
 
 # ---- writes ----------------------------------------------------------------
@@ -1714,11 +1853,8 @@ def test_a_refused_entry_says_why_as_its_write_does() -> None:
     the text the bulk result carries (a quota, the namespaces a label names)."""
     said = "QUOTA_EXCEEDED: the org holds its most memories"
     result = _BulkSetResult(memory_key="k", version=0, conflict_verdict="write_refused", next=said)
-    assert _import_mod._entry_outcome("k", result, None) == (
-        "refused",
-        "write_refused",
-        "",
-        said,
+    assert _import_mod._entry_outcome("k", result, None) == _import_mod._Answer(
+        "refused", "write_refused", "", said
     )
     wide = _BulkSetResult(
         memory_key="k", version=0, conflict_verdict="label_too_wide", next="names 9: r1, r2"

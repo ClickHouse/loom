@@ -2,12 +2,17 @@
 fake store reads: `texts_of` answers each served decision's record fields and the quotes
 of its served edges, under the record of the decision's own identity; `find_decisions`
 answers the quotes that are the person's turns, which a record keeps whole, and the runs
-of the person's words a decision holds.
+of the person's words a decision holds; for a caller that lists the decisions it finds
+(`with_class`) it names the class each one's text is read by, as `served_outcomes` does
+on each outcome it lists.
 
 A defect these fail on: a tombstoned decision judged, a deleted edge's quote read as the
 decision's, another identity's record read for a key, one record read per key rather
 than per namespace, a quote of the person's turn shorter than a run left out of
-`turn_quotes`, or a run of the person's words a decision holds left out of its `runs`."""
+`turn_quotes`, a run of the person's words a decision holds left out of its `runs`, a
+listed decision named by another class than `decision.read_class` gives for its writer's
+row and that writer's active record, a record read sent for a caller that lists no
+class, or a class named after its read failed."""
 
 from __future__ import annotations
 
@@ -30,6 +35,7 @@ AGENT = "extractor"
 DOC = "zoom://acme/meetings/planning"
 K1: MemoryKey = ("eng", AGENT, "-", "-", "decision:k1")
 K2: MemoryKey = ("ops", AGENT, "-", "-", "decision:k2")
+K3: MemoryKey = ("eng", AGENT, "-", "-", "decision:k3")
 GONE: MemoryKey = ("eng", AGENT, "-", "-", "decision:gone")
 
 
@@ -230,3 +236,127 @@ async def test_a_found_decision_keeps_the_runs_of_the_persons_words_its_texts_ho
     )
     assert (found.quoting, found.turn_quotes) == (True, ())
     assert found.runs == sm.quote_runs(["We will ship the export on Friday after the"])
+
+
+def _turn_edge() -> LineageEdge:
+    """An edge of K1 whose one quote is turn 2 of DOC at revision 3."""
+    return _edge(K1, (_quote("Ship it Friday.", turn_id=2),))
+
+
+async def _found(**kw: Any) -> list[speaker_decisions.FoundDecision]:
+    """The decisions found from DOC for a person who holds turn 2 of its revision 3."""
+    return await speaker_decisions.find_decisions(
+        "acme",
+        "eng",
+        {DOC: set()},
+        person_labels={},
+        person_turn_ids={(DOC, 3): frozenset({2})},
+        needles=frozenset(),
+        **kw,
+    )
+
+
+# (the class the writer's row stores, the class its active record stores or None for a
+# writer with no active record, the class the found decision names). `contact` is a
+# class Loom does not know.
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "named"),
+    [
+        ("asserted", "imported", "imported"),
+        ("asserted", "external", "external"),
+        ("asserted", "contact", "imported"),
+        ("extracted", "imported", "imported"),
+        ("external", "imported", "imported"),
+        ("", "", "imported"),
+        ("contact", "", "imported"),
+        ("imported", "asserted", "imported"),
+        ("asserted", "", ""),
+        ("asserted", "asserted", ""),
+        ("", None, "imported"),
+        ("external", None, "external"),
+        ("asserted", None, ""),
+    ],
+)
+async def test_a_found_decision_names_the_class_its_text_is_read_by(
+    store: _Store, row_class: str, record_class: str | None, named: str
+) -> None:
+    """With `with_class` a found decision names the class `decision.read_class` gives for
+    its writer's row and that writer's active record, beside the record's outcome (the
+    row's text for a writer with no active record), from one record read a namespace."""
+    store.rows = {K1: _row(K1, source_class=row_class)}
+    store.edges = [_turn_edge()]
+    if record_class is not None:
+        record = _record(K1, "We ship on Friday")._replace(source_class=record_class)
+        store.records = {"eng": [record]}
+    [found] = await _found(with_class=True)
+    assert found.source_class == named
+    assert found.outcome == ("Decided." if record_class is None else "We ship on Friday")
+    assert store.record_reads == [("eng", ["decision:k1"])]
+
+
+async def test_a_decision_found_for_an_erasure_names_no_class_and_sends_no_class_read(
+    store: _Store,
+) -> None:
+    """Without `with_class`, as a person erasure calls it, `find_decisions` reads no
+    record's class and its found decisions name none."""
+    store.rows = {K1: _row(K1, source_class="imported")}
+    store.edges = [_turn_edge()]
+    store.records = {"eng": [_record(K1, "We ship on Friday")._replace(source_class="imported")]}
+    [found] = await _found()
+    assert found.source_class == ""
+    assert store.record_reads == []
+    assert found.quoting
+    assert found.turn_quotes == ((DOC, "Ship it Friday."),)
+    assert found.sources == (DOC,)
+
+
+async def test_a_listed_outcome_names_the_class_its_decision_is_read_by(store: _Store) -> None:
+    """`served_outcomes` names, beside each served row's text, the class
+    `decision.read_class` gives for its writer's row and that writer's active record;
+    another writer's record at the key lends none. One record read a namespace holds
+    every key of it; a tombstoned decision is in no answer."""
+    store.rows = {
+        K1: _row(K1, source_class="asserted"),
+        K2: _row(K2),
+        K3: _row(K3, source_class="external"),
+        GONE: _row(GONE, tombstoned_at=datetime(2026, 1, 1)),
+    }
+    store.records = {
+        "eng": [
+            _record(K1, "We ship on Friday")._replace(source_class="imported"),
+            _record(K3, "Another writer's", agent="w")._replace(source_class="imported"),
+        ]
+    }
+    assert await speaker_decisions.served_outcomes("acme", [K2, K3, K1, GONE]) == {
+        K1: ("m-decision:k1", "Decided.", "imported"),
+        # No class on its row and no active record: read as copied.
+        K2: ("m-decision:k2", "Decided.", "imported"),
+        # The record at its key is another writer's: its row's class alone.
+        K3: ("m-decision:k3", "Decided.", "external"),
+    }
+    assert store.record_reads == [
+        ("eng", ["decision:k1", "decision:k3"]),
+        ("ops", ["decision:k2"]),
+    ]
+
+
+async def test_a_class_read_that_fails_fails_the_read(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record read that raises fails the read that names a class by it, so no decision
+    is listed under a class its record was not read for; a call that asks for no class
+    sends no such read and still answers."""
+    store.rows = {K1: _row(K1, source_class="asserted")}
+    store.edges = [_turn_edge()]
+    store.records = {"eng": [_record(K1, "We ship on Friday")._replace(source_class="imported")]}
+
+    async def failing(org: str, ns: str, keys: list[str]) -> list[DecisionRecord]:
+        raise RuntimeError("the record read failed")
+
+    monkeypatch.setattr(records, "active_decision_records", failing)
+    with pytest.raises(RuntimeError, match="the record read failed"):
+        await _found(with_class=True)
+    with pytest.raises(RuntimeError, match="the record read failed"):
+        await speaker_decisions.served_outcomes("acme", [K1])
+    [found] = await _found()
+    assert (found.quoting, found.source_class) == (True, "")
