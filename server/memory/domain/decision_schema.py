@@ -93,6 +93,11 @@ def window_tag(ends: datetime) -> str:
     return f"{WINDOW_TAG}{as_aware_utc(ends):%Y-%m-%dT%H:%M:%SZ}"
 
 
+def windowed(tags: Collection[str]) -> bool:
+    """Whether a row's `tags` hold a `WINDOW_TAG`: its text rests on a rolling copy."""
+    return any(t.startswith(WINDOW_TAG) for t in tags)
+
+
 def is_decision(memory_type: str, tags: Collection[str]) -> bool:
     """A row typed `decision`, or tagged so."""
     return memory_type == SCHEMA_NAME or DECISION_TAG in tags

@@ -65,6 +65,13 @@ def test_decidable_statuses_are_the_served_ones() -> None:
     assert tuple(temporal_sql.SERVED_STATUSES) != DECIDABLE_STATUSES
 
 
+def test_the_window_cause_is_a_providers_terms() -> None:
+    """Fails when the cause the extractor's retire step stamps on the edges of a row resting
+    on a rolling copy is no terms cause: the cascade would keep a row a person stood behind
+    for it, and leave what was derived from it."""
+    assert lineage.WINDOW_CAUSE in TERMS_CAUSES
+
+
 @pytest.mark.parametrize(
     ("name", "h", "edges", "frozen", "want"),
     [
@@ -150,6 +157,36 @@ def test_decidable_statuses_are_the_served_ones() -> None:
             "R4",
             head(served=False, tombstoned=True, trace="memory.delete"),
             [edge(**GONE)],
+            "",
+            Verdict("drop"),
+        ),
+        # R4w: a row resting on a rolling copy keeps its edges, retired, so the rolling leg
+        # still stamps them when the copy's range comes due; R2p then deletes it.
+        (
+            "R4w",
+            head(served=False, tombstoned=True, trace="memory.delete", windowed=True),
+            [edge(**GONE)],
+            "",
+            Verdict("retire", "deleted", memory_write=False),
+        ),
+        (
+            "R4w beside a live document",
+            head(served=False, tombstoned=True, trace="memory.delete", windowed=True),
+            [edge(), edge(**GONE)],
+            "",
+            Verdict("retire", "deleted", memory_write=False),
+        ),
+        (
+            "R4w stamped",
+            head(served=False, tombstoned=True, trace="memory.delete", windowed=True),
+            [edge(state="retired", cause=TERMS, **GONE)],
+            "",
+            Verdict("delete", TERMS),
+        ),
+        (
+            "R4 windowed with no live edge",
+            head(served=False, tombstoned=True, trace="memory.delete", windowed=True),
+            [edge(state="kept", kept_by="pinned", **GONE)],
             "",
             Verdict("drop"),
         ),

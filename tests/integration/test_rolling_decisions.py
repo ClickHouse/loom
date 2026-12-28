@@ -4,18 +4,22 @@ mines, then pinned by a person, is stamped by the rolling leg once the copy revi
 cites is due, and one cascade run leaves no row of it in any table of the decision purge
 and no vector, while the copy is still inside its window; a decision mined from a fresher
 revision is left. A pinned decision stamped once before the gate, then kept and released,
-is purged at the first sweep past it. A source with a terms attestation is not rolling,
-and its pinned decision stays. A decision the extractor mines from a copy the mining
-worker recorded carries the end of the copy's window in its tag, and no expiry.
+is purged at the first sweep past it. A decision a person deleted keeps its edge, and
+the first sweep once it is due and the cascade purge it. A source with a terms
+attestation is not rolling, and its pinned decision stays. A decision the extractor mines
+from a copy the mining worker recorded carries the end of the copy's window in its tag,
+and no expiry; once the copy's next revision no longer states it, the extractor deletes
+it with its edge stamped, and the cascade purges it before the first revision is due.
 
 A defect these fail on: a stamp before or after the revision is due, a terms cause the
 cascade keeps a pinned decision for, a row or vector of the decision left in a table, a
 first sweep past the gate that reads nothing because the once-a-window step was done, an
-attested source's decision stamped, and a mined decision's window tag that decision.record
-drops as a caller's reserved tag.
+edge a delete drops, leaving the decision's versions where no stamp reaches, an attested
+source's decision stamped, and a mined decision's window tag that decision.record drops
+as a caller's reserved tag.
 
-Each case sweeps its own source in-process (`rolling_sweep.sweep`) and runs the cascade on
-its own namespace. Skips without LOOM_CH_HOST.
+Each case runs the cascade on its own namespace, after sweeping its own source in-process
+(`rolling_sweep.sweep`) where it has one. Skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -34,14 +38,15 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, 
 from server.knowledge.store import documents
 from server.knowledge.store import sources as sources_store
 from server.memory.app import decision_cascade
-from server.memory.app.decision_extract import extract_document
+from server.memory.app.decision_extract import ExtractReport, extract_document
 from server.memory.domain.decision_schema import WINDOW_TAG, window_tag
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.provenance import pipeline_actor
 from tests.integration import _lineage as lineage
+from tests.integration import _versions as v
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
-from tests.integration.test_decision_purge import _ids_left
+from tests.integration.test_decision_purge import _ids_left, _tombstone
 from tests.integration.test_rolling_sources import NAME, _copy, _latest, _now, _sweep
 
 WINDOW = rolling.Rolling(rolling.MINING_MIN_DAYS, True)  # a 72-hour expire age
@@ -80,15 +85,22 @@ async def _source(
     return await _latest(org, ns)
 
 
-async def _pinned_decision(org: str, ns: str, uri: str, outcome: str) -> tuple[str, str]:
-    """A decision the extractor mined from the copy at `uri`, revision 1, then pinned by a
-    person: its key and memory id."""
+async def _mined_decision(org: str, ns: str, uri: str, outcome: str) -> tuple[str, str]:
+    """A decision the extractor mined from the copy at `uri`, revision 1: its key and
+    memory id."""
     section = uri.rsplit("/", 2)[-2]
     key = await lineage.record_as_extractor(
         org, ns, f"knowledge:{ns}/{uri}#{section}", f"{section} plan", outcome
     )
     tags = {"_tags": [source_tag(NAME)]}
     await lineage.record_mined(org, ns, key, ns, uri, section, outcome, tags)
+    return key, str((await lineage.rows(org, ns))[key]["memory_id"])
+
+
+async def _pinned_decision(org: str, ns: str, uri: str, outcome: str) -> tuple[str, str]:
+    """A decision the extractor mined from the copy at `uri`, revision 1, then pinned by a
+    person: its key and memory id."""
+    key, _ = await _mined_decision(org, ns, uri, outcome)
     await lineage.pin(org, ns, key)
     return key, str((await lineage.rows(org, ns))[key]["memory_id"])
 
@@ -170,6 +182,30 @@ async def test_a_decision_kept_before_the_gate_is_purged_at_the_first_sweep_past
     await _purged(org, ns, key, memory_id)
 
 
+async def test_a_decision_a_person_deleted_is_purged_once_its_copy_is_due() -> None:
+    org, ns = unique_org("rolldec"), f"rd-{uuid.uuid4().hex[:6]}"
+    now = _now()
+    derived = now - (WINDOW.expire_age - rolling.DECISION_LEAD) - timedelta(minutes=5)
+    src = await _source(
+        org,
+        ns,
+        kind_options={rolling.DAYS_KEY: WINDOW.days},
+        mining_enabled_at=(now - timedelta(days=9)).isoformat(),
+        state={rolling.MINED_KEY: _mined(launch=derived)},
+    )
+    await _copy(org, ns, LAUNCH, derived=derived)
+    key, memory_id = await _mined_decision(org, ns, LAUNCH, "We launch in the second week.")
+    # Deleted by a person before the sweep: the cascade leaves its edge for the stamp.
+    await _tombstone(org, ns, key)
+    await decision_cascade.cascade_namespace(org, ns, [ns], Counter())
+    (edge,) = await lineage.edges(org, namespace=ns)
+    assert (edge["state"], edge["cause"]) == ("live", "")
+
+    tally = await _sweep(src)
+    assert tally.decisions_marked == 1
+    await _purged(org, ns, key, memory_id)
+
+
 async def test_an_attested_sources_pinned_decision_stays() -> None:
     org, ns = unique_org("rolldec"), f"rd-{uuid.uuid4().hex[:6]}"
     attested = {rolling.ATTESTATION_KEY: {"at": _now().isoformat(), "sha256": "0" * 64}}
@@ -224,3 +260,39 @@ async def test_a_decision_mined_from_a_recorded_copy_carries_the_end_of_its_wind
     for r in rows:
         assert [t for t in r["tags"] if t.startswith(WINDOW_TAG)] == [ends]
         assert r["expires_at"] is None
+
+
+async def test_a_decision_a_copys_next_revision_drops_leaves_every_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision the extractor mined from a recorded copy, which the copy's next revision
+    no longer states, is deleted with its edge stamped rather than dropped, and the
+    cascade leaves no row of it in any table well before the first revision comes due."""
+    from server.settings import Settings, settings
+
+    monkeypatch.setattr(settings, "llm_provider", "fake")
+    monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
+    v.open_gates(monkeypatch)
+    model = v.scripted(monkeypatch)
+    org, ns = unique_org("rolldec"), f"rd-{uuid.uuid4().hex[:6]}"
+    uri = "design/storage.md"
+    derived = _now() - timedelta(hours=1)
+
+    async def mined(content: str) -> ExtractReport:
+        revision = await v.add(org, ns, uri, content)
+        await lineage.projected(org, ns)
+        copy = rolling.Recorded.of(revision, derived, WINDOW)
+        with pipeline_actor(SYNC_WORKER_ACTOR):
+            report = await extract_document(org, ns, uri, dry_run=False, rolling_copy=copy)
+        assert report.error == "" and not report.refused, report
+        return report
+
+    key = v.key()
+    await mined(v.doc(v.THREE))
+    memory_id = str((await lineage.rows(org, ns))[key]["memory_id"])
+    model.gone = {key}
+    report = await mined(v.BACKUPS)
+    assert report.retired == [key], report
+    (edge,) = [e for e in await lineage.edges(org, namespace=ns) if e["memory_key"] == key]
+    assert (edge["state"], edge["cause"]) == ("retired", "rolling_expired")
+    await _purged(org, ns, key, memory_id)

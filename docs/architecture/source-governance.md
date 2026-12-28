@@ -375,7 +375,11 @@ carries in a `window-expires:<UTC time>` tag the earliest end of the windows of 
 copies it rests on: this copy's, and each other copy's at the revision its edge cites,
 from the recorded range the edge is judged by (`document_reads.copy_window_ends`). The tag is reserved:
 only the extractor writes it, and a caller's write keeps the one stored. The purge goes by
-the edges, not the tag (below).
+the edges, not the tag (below), so no step lets go of such an edge before it: the
+extractor's retire step stamps an edge it would drop, which purges the decision early
+([retiring one source](decision-lineage.md#retiring-one-source-of-a-decision)), the
+cascade keeps a person's delete's edges `retired` for the stamp (R4w), and `memory.move`
+refuses such a decision, since no edge would name its new key.
 The leg stamps the markable edges of the extractor's decisions in the source's namespace
 that cite its documents with the privacy cause `rolling_expired`, state and keeper
 unchanged ([decision lineage](decision-lineage.md)), each once the revision it cites is
@@ -452,12 +456,12 @@ only between two sweeps, has the next sweep read every edge again from the first
 
 The window rides a tag rather than the row's `expires_at`. An expiry would have the expiry
 sweep tombstone the decision when its window ends, and it reads no legal hold. A decision
-whose stamp a document hold or an older build put off past that end would then be a
-tombstone another hand made, whose edges the cascade drops (rule R4), so the stamp that
-comes once the hold is released or the older build gone would find none, and the versions
-holding the copy's text would outlive the window with nothing left to purge them. With the
-tag, such a decision stays readable until its stamp, and the cascade then purges every
-version of it.
+whose stamp a document hold or an older build put off past that end would then leave
+every read while the hold stands, and be a tombstone another hand made, whose edges an
+older build's cascade drops (rule R4), so the stamp that comes once the older build is
+gone would find none, and the versions holding the copy's text would outlive the window
+with nothing left to purge them. With the tag, such a decision stays readable until its
+stamp, and the cascade then purges every version of it.
 
 ## Recording links
 

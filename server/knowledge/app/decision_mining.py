@@ -679,13 +679,14 @@ async def _import_mined(m: Mining) -> None:
 
 async def _clear_mined(src: KnowledgeSource) -> None:
     """Remove the `mined` and `extract_waits` keys from a native source's sync state
-    (`_update_state`)."""
+    (`sources.update_sync_state`)."""
+    from server.knowledge.app import sources as source_ops  # it imports the sync
 
     def clear(detail: dict[str, Any]) -> None:
         detail.pop("mined", None)
         detail.pop("extract_waits", None)
 
-    await _update_state(src, clear)
+    await source_ops.update_sync_state(src, clear)
 
 
 async def _record_rolling(
@@ -740,12 +741,13 @@ async def _record_rolling(
         if (more := rolling.record_mined(ranges, revision, at)) != ranges:
             added[uri] = rolling.stored_ranges(more)
     if added:
+        from server.knowledge.app import sources as source_ops  # it imports the sync
 
         def record(latest: dict[str, Any]) -> None:
             kept = latest.get(rolling.MINED_KEY)
             latest[rolling.MINED_KEY] = (kept if isinstance(kept, dict) else {}) | added
 
-        await _update_state(src, record)
+        await source_ops.update_sync_state(src, record)
     return recorded
 
 
@@ -758,36 +760,6 @@ async def _stamp_wanted(src: KnowledgeSource) -> bool:
     detail = json_object((states.get(src.name) or {}).get("detail", ""))
     wanted = parse_iso_aware(detail.get(rolling.STAMP_WANTED_KEY))
     return wanted is not None and utc_now() - wanted < rolling.STAMP_WAIT
-
-
-async def _update_state(src: KnowledgeSource, update: Callable[[dict[str, Any]], None]) -> None:
-    """Apply `update`, which sets or removes keys of the detail rather than changing their
-    values in place, to a native source's sync state read again under the namespace's
-    sources lease, and write it when that changed anything; nothing once the source is
-    gone. The worker's one path for a write that takes the lease."""
-    from server.knowledge.app import sources as source_ops  # it imports the sync
-
-    async with source_ops.sources_lease(src.org, src.namespace):
-        with sequential_reads():
-            if await source_ops.current_native_source(src) is None:
-                return
-            states = await source_store.read_states(
-                src.org, src.namespace, {src.name: src.source_id}, maps=True
-            )
-        current = states.get(src.name) or {}
-        detail = json_object(current.get("detail", ""))
-        before = dict(detail)
-        update(detail)
-        if detail == before:
-            return
-        await source_store.write_state(
-            src.org,
-            src.namespace,
-            src.name,
-            source_id=src.source_id,
-            state_value=current.get("state_value", ""),
-            detail=detail,
-        )
 
 
 async def _pend(

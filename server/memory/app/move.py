@@ -26,11 +26,13 @@ A requirement, hypothesis, experiment or decision row's kind status and set-asid
 with it: the destination holds the source's, never the caller's nor those of a row its
 writer already holds at the new key. A set-aside decision's destination trace carries
 memory.set_aside's prefix (`delete_marks.SET_ASIDE_TRACE`), which marks a version where a
-decision's set-aside state changes. An experiment's live evidence edges move as its
-watched edges do, unlisted in the answer, so the hypotheses it assessed keep their
-status, now naming the new key: the source's retirement, written after the copies,
-recomputes them (`lifecycle`'s hook). The edges into a moved hypothesis stay at the old
-key.
+decision's set-aside state changes. A decision mined from a rolling source's copy (its
+window tag, `decision_schema.WINDOW_TAG`) is not moved: the copy's window purges it by the
+lineage edges at its key, which a new key would not carry. An experiment's live evidence
+edges move as its watched edges do, unlisted in the answer, so the hypotheses it assessed
+keep their status, now naming the new key: the source's retirement, written after the
+copies, recomputes them (`lifecycle`'s hook). The edges into a moved hypothesis stay at
+the old key.
 """
 
 from __future__ import annotations
@@ -66,6 +68,7 @@ from server.memory.app.kind_records import require_kinds_open
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain import review_policy
+from server.memory.domain.decision_schema import windowed
 from server.memory.domain.delete_marks import (
     carried_trace,
     move_trace,
@@ -141,8 +144,8 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
 
 
 def _carries_state(source: MemoryRow) -> bool:
-    """A kind row holding reserved tags (kind status, set-aside, decision people and a mined
-    decision's window), which its destination keeps."""
+    """A kind row holding reserved tags (kind status, set-aside and decision people), which
+    its destination keeps."""
     return source.memory_type in KIND_TYPES and holds_reserved(source.tags or ())
 
 
@@ -160,7 +163,7 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     when the source's class is one a caller may declare (external / imported
     / derived); the server stamps every other class from the token and the
     op, so an `asserted` source lands `asserted` again. The reserved tags (kind status,
-    set-aside, decision people and window) are the source's own when it is a kind row
+    set-aside and decision people) are the source's own when it is a kind row
     (`_carries_state`), else only the team of a private note and the mark of the automatic
     clean-up; never the caller's. Raises the 422 of a write where the value to carry is a
     string the source does not hold (`serves_unread_text`)."""
@@ -435,6 +438,11 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     if input.agent == "*":
         raise ValidationError("memory.move needs a concrete agent, not '*'")
     source = await _load_source(input)
+    if windowed(source.tags or ()):
+        raise ValidationError(
+            f"{input.from_key!r} is a decision mined from a rolling source's copy: the copy's "
+            "window purges it by the lineage edges at its key, so it is not moved"
+        )
     # A redirect changes the source row's lifecycle, not its value; a
     # `no_delete` lock permits it, `read_only` does not. The delete path
     # asserts its own action.

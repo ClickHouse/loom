@@ -1247,6 +1247,10 @@ export const ROLLING_REDERIVE_HELP =
   "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
 /** Why a source kept in the namespace's mirror has no mining switch. */
 export const MIRRORED_NOT_MINED = "Off: sources kept for their members or attendees are not mined";
+/** Why a source whose Who reads pick is other than collection-wide has no mining switch:
+ *  the server's refusal (`mining.NOT_SHOWN_TO_ALL`). */
+export const NOT_SHOWN_TO_ALL_NOT_MINED =
+  "Off: decisions are mined only from a source shown to every reader of its namespace";
 /** The shortest window a rolling source is mined with: the server refuses mining below it. */
 export const ROLLING_MINING_MIN_DAYS = 4;
 /** What the mining switch of a rolling source does, under it. */
@@ -4474,13 +4478,13 @@ export function linearTeams(f: SourceForm): boolean {
 }
 
 /** Why the new shared source the form adds is never mined, shown in place of its mining
- *  control, whose choice the add then leaves out: one kept in the namespace's mirror (a
- *  Who reads pick other than collection-wide, private channels or teams for their members,
- *  meetings for their attendees), rolling or not; "" when it may be mined. */
+ *  control, whose choice the add then leaves out, rolling or not: a Who reads pick other
+ *  than collection-wide, or one kept in the namespace's mirror (private channels or teams
+ *  for their members, meetings for their attendees); "" when it may be mined. */
 export function addedNotMined(f: SourceForm): string {
+  if (f.access !== "" && f.access !== "namespace") return NOT_SHOWN_TO_ALL_NOT_MINED;
   const members = f.kind === "slack" ? f.privateChannels === "members" : linearTeams(f) && f.privateTeams === "members";
-  const mirrored = f.access !== "" && f.access !== "namespace";
-  return mirrored || members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
+  return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
 }
 
 /** The `mine_decisions` an add sends: the switch for On and Off, none for the default for

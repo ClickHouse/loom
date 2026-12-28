@@ -48,6 +48,7 @@ from server.memory.domain.decision_removal import (
     decide_versions,
     marks_restore,
 )
+from server.memory.domain.decision_schema import windowed
 from server.memory.domain.decision_versions import VersionRead, tagged
 from server.memory.domain.delete_marks import (
     cascade_privacy_trace,
@@ -205,6 +206,7 @@ def verdict_of(
             version=int(head.version),
             memory_id=str(head.memory_id),
             other_writer=memory_key in others,
+            windowed=windowed(head.tags or ()),
         )
         if view.served:
             author = authors.get(memory_key)

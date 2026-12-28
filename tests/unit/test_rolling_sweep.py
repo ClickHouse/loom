@@ -23,6 +23,7 @@ import pytest
 
 from server.core import leases
 from server.core.vectors.index.domain import PURGE_DUE_BY
+from server.erasure.store.steps_lineage import version_at
 from server.knowledge.app import (
     decision_mining,
     document_removals,
@@ -365,11 +366,6 @@ def _record(uri: str, cause: str, kind: str = "privacy") -> Removal:
         pass_id="p",
         source_uri=uri,
     )
-
-
-def _version(at: datetime) -> int:
-    """The edge version a writer whose clock reads `at` draws: nanoseconds since the epoch."""
-    return int(at.timestamp()) * 1_000_000_000 + at.microsecond * 1_000
 
 
 def _edge(key: str, uri: str = "https://example.com/a", **over: Any) -> LineageEdge:
@@ -1159,7 +1155,7 @@ async def test_an_edge_the_cascade_writes_late_is_stamped_when_its_range_comes_d
     await world.sweep()
     assert _stamped(world) == [] and world.state(src)[rolling.TERMS_SWEPT_KEY] is True
     # Within its forced sweep, the cascade's backfill writes the edge the extractor left out.
-    world.edges.append(_edge("decision:late", A_URI, doc_revision=0, version=_version(world.now)))
+    world.edges.append(_edge("decision:late", A_URI, doc_revision=0, version=version_at(world.now)))
     world.now += FORCED_SWEEP_EVERY
     world.calls.clear()
     await world.sweep()
@@ -1186,13 +1182,13 @@ async def test_an_edge_the_cascade_writes_waits_for_its_own_addresss_range(world
         _edge("decision:a", A_URI, doc_revision=2),
         _edge("decision:b", B_URI),
         _edge(
-            "decision:none", "https://example.com/c", doc_revision=0, version=_version(world.now)
+            "decision:none", "https://example.com/c", doc_revision=0, version=version_at(world.now)
         ),
     ]
     await world.sweep()
     assert _stamped(world) == ["decision:none"]
     # The backfill writes the edge of a decision mined from A that the extractor left out.
-    world.edges.append(_edge("decision:late", A_URI, doc_revision=0, version=_version(world.now)))
+    world.edges.append(_edge("decision:late", A_URI, doc_revision=0, version=version_at(world.now)))
     # B's range comes due first: the read of every edge it starts leaves A's.
     world.now = rolling.decision_due(b_mined, window)
     world.calls.clear()
@@ -1225,10 +1221,10 @@ async def test_an_edge_the_cascade_wrote_before_mining_was_turned_on_is_stamped_
             "decision:released",
             A_URI,
             doc_revision=0,
-            version=_version(written) + 2,
+            version=version_at(written) + 2,
             changed_at=(NOW - timedelta(hours=2)).replace(tzinfo=None),
         ),
-        _edge("decision:late", A_URI, doc_revision=0, version=_version(late), changed_at=late),
+        _edge("decision:late", A_URI, doc_revision=0, version=version_at(late), changed_at=late),
     ]
     tally = await world.sweep()
     assert world.calls["edges_of_source"] == [("", "")]

@@ -98,6 +98,11 @@ REMOVAL_CAUSES: Final = (
 )
 # The frozen reason of a row a person restored while one of its documents is gone (R7).
 RESTORED: Final = "restored"
+# The provider's terms cause a rolling copy's window stamps (`removals.TERMS_CAUSES`). The
+# rolling leg finds a decision resting on such a copy by its edges, so the extractor's
+# retire step stamps them `retired` with it rather than drop them, and the cascade purges
+# what rests on the copy.
+WINDOW_CAUSE: Final = "rolling_expired"
 KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", RESTORED)
 # The cause an erasure step stamps on an edge holding text of an erased document; no
 # extractor write or backfill replaces it.
@@ -384,9 +389,10 @@ def deleted_by_principal(edge: _EdgeOfRow, memory_id: str, tombstoned: bool, tra
     """Whether a key's newest version (its `memory_id`, whether it is a tombstone, its
     `source_trace`) is a principal's delete of the row `edge` names. A tombstone carries
     the deleted row's own actor, so the edge and the trace tell who deleted it: the
-    extractor's own retire drops the row's edge before its tombstone, the cascade turns it
-    `retired` or stamps its tombstone `decision_cascade:`, and the decision purge blanks
-    its address. A `live` edge naming the row under any other tombstone is memory.delete,
+    extractor's own retire drops the row's edge before its tombstone (or turns it
+    `retired` with `WINDOW_CAUSE` for a row resting on a rolling copy), the cascade turns
+    it `retired` or stamps its tombstone `decision_cascade:`, and the decision purge
+    blanks its address. A `live` edge naming the row under any other tombstone is memory.delete,
     memory.apply, memory.move or a blacklist sweep."""
     return (
         tombstoned
@@ -527,7 +533,8 @@ class HeadView:
     DECIDABLE_STATUSES; `rejected`: not tombstoned and `rejected`; neither (and not
     tombstoned): a standing `superseded` or `duplicate` row. `memory_id` names the own
     edges; `other_writer` is another identity's live record of the key, read only for a
-    revive."""
+    revive; `windowed`: the row carries a mined decision's window tag
+    (`decision_schema.WINDOW_TAG`), so its text rests on a rolling copy."""
 
     served: bool
     tombstoned: bool
@@ -536,6 +543,7 @@ class HeadView:
     version: int
     memory_id: str
     other_writer: bool = False
+    windowed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -556,8 +564,9 @@ class EdgeView:
 
 @dataclass(frozen=True, slots=True)
 class Verdict:
-    """What the cascade does to one key. `memory_write` False only for a retire that
-    finishes one stopped between its tombstone and its edge write."""
+    """What the cascade does to one key. `memory_write` False only for a retire whose
+    tombstone is in: one stopped between its tombstone and its edge write (R5), or a
+    person's delete of a row resting on a rolling copy (R4w)."""
 
     action: Action
     cause: str = ""
@@ -670,7 +679,9 @@ def _tombstoned(
     cause: str,
     now: datetime,
 ) -> Verdict:
-    """R2p-R5: a tombstoned head."""
+    """R2p-R5: a tombstoned head. Under R4 a row resting on a rolling copy (`windowed`)
+    keeps its own edges, `retired` (R4w), for the rolling leg to stamp when the copy's
+    range comes due, under the legal holds it honours; R2p then purges it."""
     if m:
         return Verdict("delete", cause)  # R2p
     cascade = is_cascade(head.trace) and not is_cascade_privacy(head.trace)
@@ -689,6 +700,10 @@ def _tombstoned(
     if gone and p and any(e.state in ("retired", "kept", "live") for e in own):
         return Verdict("delete", cause)  # R3p
     if not is_cascade(head.trace):
+        if head.windowed and any(e.state == "live" for e in own):
+            # R4w: dropped, the edges would leave the versions holding the copy's text with
+            # nothing the rolling leg stamps when the copy's range comes due
+            return Verdict("retire", cause, memory_write=False)
         return Verdict("drop")  # R4
     if gone and any(e.state == "live" for e in own):
         return Verdict("retire", cause, memory_write=False)  # R5

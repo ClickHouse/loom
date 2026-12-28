@@ -878,32 +878,21 @@ async def _write_state(
     *,
     spent: Mapping[str, Sequence[rolling.Mined]] | None = None,
 ) -> None:
-    """Merge `changes` into the source's sync state, read again under its namespace's
-    sources lease as every write of it is, and drop from its mined ranges those `spent`
-    names, keeping each range recorded since; nothing once the name holds another source."""
-    org, ns, key = _state_key(src)
-    async with source_ops.sources_lease(src.org, src.namespace):
-        with sequential_reads():
-            latest = await store.latest_source(src.org, src.namespace, src.name)
-            if latest is None or latest.source_id != src.source_id:
-                return
-            states = await store.read_states(org, ns, {key: src.source_id}, maps=True)
-        state = states.get(key) or {}
-        detail = json_object(state.get("detail", "")) | dict(changes)
+    """Merge `changes` into the source's sync state, removed or not
+    (`sources.update_sync_state`), and drop from its mined ranges those `spent` names,
+    keeping each range recorded since."""
+
+    def merge(detail: dict[str, Any]) -> None:
+        detail.update(changes)
         if spent:
             detail[rolling.MINED_KEY] = {
                 uri: rolling.stored_ranges(left)
                 for uri, mined in rolling.mined_map(detail).items()
                 if (left := [m for m in mined if m not in spent.get(uri, ())])
             }
-        await store.write_state(
-            org,
-            ns,
-            key,
-            source_id=src.source_id,
-            state_value=state.get("state_value", ""),
-            detail=detail,
-        )
+
+    _org, ns, key = _state_key(src)
+    await source_ops.update_sync_state(src, merge, at=(ns, key), removed=True)
 
 
 __all__ = [

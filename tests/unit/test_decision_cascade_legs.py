@@ -32,6 +32,7 @@ from server.memory.api.models_crud import MemoryRestoreOutput
 from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_cascade_acts as acts
 from server.memory.app.decision_purge import DerivedPurge
+from server.memory.domain.decision_schema import window_tag
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT, LineageEdge, Verdict
 from server.memory.domain.provenance import pipeline_actor_var
 from server.memory.domain.search_types import SHARED_AGENT
@@ -61,6 +62,7 @@ def _head(**over: Any) -> SimpleNamespace:
         status="active",
         tombstoned_at=None,
         source_trace="",
+        tags=[],
     )
     base.update(over)
     return SimpleNamespace(**base)
@@ -334,6 +336,22 @@ async def test_a_drop_after_another_hands_delete_leaves_a_pr_edge(fake: _Store) 
     assert await acts.act(_batch(None, edges, gone={"a.md"}), KEY, Verdict("drop", ""))
     assert await acts.act(_batch(head, edges, gone={"a.md", pr}), KEY, Verdict("drop", ""))
     assert fake.named("drop_edges") == [["a.md"], ["a.md", pr], ["a.md", pr]]
+
+
+def test_another_hands_delete_of_a_decision_on_a_rolling_copy_keeps_its_edges() -> None:
+    """R4w reads the row's window tag: once its document is gone, a person's delete of a
+    decision resting on a rolling copy retires its edges with no memory write, for the
+    rolling leg to stamp, where any other row's are dropped (R4)."""
+    edges = [_edge("a.md")]
+    causes = {"a.md": ("deleted", T0)}
+
+    def verdict(**over: Any) -> Verdict | None:
+        head = _head(tombstoned_at=T0, source_trace="", **over)
+        batch = _batch(head, edges, gone={"a.md"}, causes=causes)
+        return acts.verdict_of(batch, KEY, {}, set(), NOW)[0]
+
+    assert verdict() == Verdict("drop")
+    assert verdict(tags=[window_tag(T0)]) == Verdict("retire", "deleted", memory_write=False)
 
 
 @pytest.mark.asyncio

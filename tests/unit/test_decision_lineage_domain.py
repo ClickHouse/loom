@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.erasure.store.steps_lineage import version_at
 from server.knowledge.domain.discussion import discussion_kind
 from server.memory.app.decision_lineage import frozen_by
 from server.memory.domain import lineage
@@ -323,11 +324,13 @@ def test_a_pr_address_has_the_citation_shape() -> None:
 def test_an_edges_first_write_is_the_time_its_version_was_drawn() -> None:
     """Fails when an edge's first write moves with a state change, which moves its
     `changed_at` and raises its version by one, or is not the time its first writer's
-    clock read: the governance pass judges an edge the decision cascade's backfill wrote
-    by it (`rolling.stamp_at`), so a backfill edge from before mining was turned on that
-    the cascade released since would wait for a range no copy of its decision holds."""
+    clock read (`steps_lineage.version_at`, the version a time is drawn as, which
+    `first_written_at` inverts): the governance pass judges an edge the decision cascade's
+    backfill wrote by it (`rolling.stamp_at`), so a backfill edge from before mining was
+    turned on that the cascade released since would wait for a range no copy of its
+    decision holds."""
     at = datetime(2026, 12, 1, 12, 0, 0, 123456, tzinfo=UTC)
-    drawn = int(at.timestamp()) * 1_000_000_000 + at.microsecond * 1_000
+    drawn = version_at(at)
     edge = lineage.LineageEdge(
         org="acme",
         key=("docs", "loom-decisions", "-", "-", "decision:a"),

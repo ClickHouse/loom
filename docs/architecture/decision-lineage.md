@@ -96,7 +96,9 @@ hundred long addresses never exceed a field.
   touched. Before it deletes its own row it drops the row's `live` edge, unless an
   erasure stamped it (`drop_edges` keeps the stamp): a tombstone under a `live` edge
   naming the row reads as a person's delete
-  ([pull request descriptions](#pull-request-descriptions)). A drop that
+  ([pull request descriptions](#pull-request-descriptions)). A row resting on a rolling
+  copy has its edge stamped instead
+  ([retiring one source](#retiring-one-source-of-a-decision)). A drop that
   fails leaves the row, reported as refused. A tombstone that does not land, because the
   row was deleted or rewritten since the read, puts the dropped edge back at the version
   read only when the key's newest version is a principal's delete of the row
@@ -514,6 +516,7 @@ and the cause of a gone one, and answers one verdict: `retire`, `delete`, `keep`
 | R2p      | The row is tombstoned and the mark reaches it.                                                                                | `delete`                                                                    |
 | R3       | The cascade tombstoned it, every own document is live again, an own edge was retired within 14 days.                          | `revive`; `none` while another writer holds the key (R3r)                   |
 | R3p      | The row is tombstoned and every own document was removed, one for privacy.                                                    | `delete`                                                                    |
+| R4w      | Another hand tombstoned a row resting on a rolling copy (its window tag), an own edge `live`.                                 | `retire` with no memory write                                               |
 | R4       | Another hand tombstoned it.                                                                                                   | `drop` (own `live` edges only; a PR edge stays)                             |
 | R5       | The cascade's tombstone is in, every own document is gone and an own edge is still `live`.                                    | `retire` with no memory write                                               |
 | R6p, R6  | A standing row that is not served (superseded, duplicate).                                                                    | `delete` under privacy; `release` once its documents are back; else `judge` |
@@ -1595,6 +1598,22 @@ proposals turn `superseded`. The step settles the versions even when none is to 
 retired, and a settle moves the memory row whenever it states another version than the
 active record, so a row write that failed after its restamp is made by the next run; a
 row a person or process stands behind keeps its text.
+
+The rolling leg finds the decisions resting on a rolling copy by their edges alone
+([rolling sources](source-governance.md#rolling-sources)), so the step never drops such
+an edge: dropped, it would leave the versions holding the copy's text with nothing that
+purges them when the copy's range comes due. When the run mines a copy the decision mining
+worker recorded, or the row carries a window tag, each `live` edge the step would drop is
+written `retired` with `rolling_expired` instead (`decision_extract._let_go`), unless it
+carries a privacy cause already or a legal hold covers its document (a namespace whose
+holds cannot be read holds every document); the rolling leg stamps those once the hold
+is released. The cascade then purges at its next pass what rested on the copy, early
+rather than when its range comes due: a deleted decision whole (R2p), a standing one
+version by version. A run on such a copy retires no version itself when another document
+supports one: a retired version's record is no longer one the version-by-version purge
+reads. `retired` rather than `live`, so the tombstone does not read as a person's delete.
+A person's delete of such a row keeps its edges for the same reason: where R4 would drop
+them, R4w turns them `retired`, for the rolling leg to stamp when the range comes due.
 
 A document that is one of several sources (its edge names the versions it supports) never
 revises the decision in place. One that still states it keeps its edge, refreshed with the

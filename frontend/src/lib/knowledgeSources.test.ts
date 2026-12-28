@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addedNotMined,
   MIRRORED_NOT_MINED,
+  NOT_SHOWN_TO_ALL_NOT_MINED,
   takesUnfurl,
   unfurlCountsLine,
   unfurlLine,
@@ -1382,12 +1383,13 @@ describe("the comments choice", () => {
 describe("a new source never mined", () => {
   const on = { ...emptySourceForm(), name: "src", credential: "{}", mineDecisions: "on" as const };
 
-  it("is kept for its channels' or teams' members, its meetings' attendees or per item", () => {
+  it("is kept for its channels' or teams' members or its meetings' attendees, or not read collection-wide", () => {
     expect(addedNotMined({ ...on, kind: "gdrive" })).toBe("");
     expect(addedNotMined({ ...on, kind: "gdrive", access: "namespace" })).toBe("");
-    expect(addedNotMined({ ...on, kind: "gdrive", access: "mirrored" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "gdrive", access: "mirrored" })).toBe(NOT_SHOWN_TO_ALL_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "gdrive", access: "observed" })).toBe(NOT_SHOWN_TO_ALL_NOT_MINED);
     expect(addedNotMined({ ...on, kind: "notion" })).toBe("");
-    expect(addedNotMined({ ...on, kind: "notion", access: "mirrored" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "notion", access: "mirrored" })).toBe(NOT_SHOWN_TO_ALL_NOT_MINED);
     expect(addedNotMined({ ...on, kind: "slack", privateChannels: "members" })).toBe(MIRRORED_NOT_MINED);
     expect(addedNotMined({ ...on, kind: "slack", privateChannels: "namespace" })).toBe("");
     const teams = { ...on, kind: "linear" as const, linearScope: "teams" as const };

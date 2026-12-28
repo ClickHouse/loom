@@ -128,6 +128,7 @@ from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import Turn, TurnMap
+from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.knowledge.domain.rolling import Recorded, may_be_rolling
 from server.knowledge.domain.slack import MiningHold
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
@@ -152,6 +153,7 @@ from server.memory.domain.decision_schema import (
     SOURCE_CHANGED_TAG,
     WINDOW_TAG,
     window_tag,
+    windowed,
 )
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_statement import alternatives, collapse_ws
@@ -162,6 +164,7 @@ from server.memory.domain.lineage import (
     DISCUSSION_ORIGINS,
     EXTRACTOR_AGENT,
     SUPPORTING_STATES,
+    WINDOW_CAUSE,
     CheckFlag,
     LineageEdge,
     Quote,
@@ -1042,7 +1045,7 @@ async def extract_source(
         # Before any write: a decision would carry a window it does not have.
         report.error = f"could not read the windows its decisions rest on: {_refusal(e)}"
         return report
-    state.located = source.located
+    state.located, state.rolling = source.located, t.window_end is not None
     if not dry_run:
         await _link_state(org, t, state, report, source.compare_again)
     # An empty TaskSet is falsy: the caller's is told apart from none by `is None`.
@@ -1073,9 +1076,7 @@ async def _window_tags(
     edge by its own copy's range and the cascade purges a decision at its first stamped
     edge; '' for one that rests on none. None, leaving each row's tag as it is, for a run
     of a document under no window none of whose rows carries a window tag."""
-    if t.window_end is None and not any(
-        tag.startswith(WINDOW_TAG) for row, _record in own for tag in row.tags
-    ):
+    if t.window_end is None and not any(windowed(row.tags) for row, _record in own):
         return None
     from server.knowledge.app.document_reads import CitedCopy, copy_window_ends
 
@@ -2393,6 +2394,10 @@ class _Kept:
     reviews: _ReviewGuards = field(default_factory=lambda: _ReviewGuards())
     # The mined document as the run read it, set before the writes.
     located: Located | None = None
+    # Whether the run mines a rolling copy the decision mining worker recorded
+    # (`Target.window_end`), set before the writes: the retire step stamps this document's
+    # edges it lets go of (`_let_go`).
+    rolling: bool = False
     # key -> the located quotes of the candidate written under it, outcome first
     quotes: dict[str, tuple[Quote, ...]] = field(default_factory=dict)
     # key -> the people a conversation's quotes state of the candidate kept under it
@@ -4171,10 +4176,18 @@ async def _retire_gone(
     stays. With none, the row goes as it always did:
     deleted when not frozen and with no outcome, under its heir's key when this run wrote
     one (replaced), else tagged `source-changed`. A delete drops every live edge read
-    here first (`_delete_row`), another document's naming a proposal included."""
+    here first (`_delete_row`), another document's naming a proposal included.
+
+    A row resting on a rolling copy keeps a mark the cascade purges it by, early rather
+    than when the copy's range comes due (`_let_go`): a delete stamps its live edges in
+    place of dropping them (`_on_window`), and a run on such a copy retires no version of
+    a decision another document supports, since a retired version's record would keep the
+    copy's text where no edge leads, but stamps its edge here, so the cascade purges,
+    version by version, what rested on the copy."""
     from server.memory.app.decision_review import review_lease
 
     key = row.memory_key
+    window = _on_window(row, state)
     edge = state.edges.get(key)
     lease = (
         contextlib.nullcontext() if report.dry_run else review_lease(row.org, str(row.memory_id))
@@ -4199,7 +4212,9 @@ async def _retire_gone(
             for e in others
             for r in held
         ):
-            if not report.dry_run:
+            if state.rolling and not report.dry_run:
+                await _let_go(row, [here] if here is not None else [], window=True)
+            elif not report.dry_run:
                 if not await _retire_versions(
                     report, row, record, held, others, edges, repo_tag, state=state
                 ):
@@ -4216,10 +4231,16 @@ async def _retire_gone(
         # outcome, and so is one a person stands behind.
         keep = _frozen(row, record, state) or svc.has_outcome(record)
         if heir in state.recorded and not keep:
-            if await _delete_row(report, row, edges):
+            if await _delete_row(report, row, edges, window=window):
                 report.replaced.append(f"{key} -> {heir}")
             return
-        await _retire_row(report, row, edges, keep=keep, repo_tag=repo_tag)
+        await _retire_row(report, row, edges, keep=keep, repo_tag=repo_tag, window=window)
+
+
+def _on_window(row: MemoryRow, state: _Kept) -> bool:
+    """Whether the retire step stamps the edges of `row` it lets go of (`_let_go`): the run
+    mines a recorded rolling copy, or the row's window tag says its text rests on one."""
+    return state.rolling or windowed(row.tags)
 
 
 async def _retire_versions(
@@ -4238,9 +4259,10 @@ async def _retire_versions(
     makes the version said latest current and re-tiles the rest), and tag the row
     `source-changed` when such a version stays because one did. With no version left the
     row is deleted, every live edge of `edges` (the decision's own, read under its lease)
-    dropped first. The versions are settled even with none to retire, so a row an earlier
-    settle's row write left stating a retired version states the current one again; a row
-    a person or a process stands behind keeps its text. Whether the row stays."""
+    let go of first (`_on_window`). The versions are settled even with none to retire, so
+    a row an earlier settle's row write left stating a retired version states the current
+    one again; a row a person or a process stands behind keeps its text. Whether the row
+    stays."""
     active = next((r.record_id for r in held if r.status == "active"), None)
     frozen = _frozen(row, record, state)
     unsupported = [
@@ -4263,7 +4285,8 @@ async def _retire_versions(
         row.org, row.namespace, row.memory_key, retire, move_row=not frozen
     )
     if current is None:
-        await _retire_row(report, row, edges, keep=False, repo_tag=repo_tag)
+        window = _on_window(row, state)
+        await _retire_row(report, row, edges, keep=False, repo_tag=repo_tag, window=window)
         return False
     return True
 
@@ -4275,12 +4298,13 @@ async def _retire_row(
     *,
     keep: bool,
     repo_tag: str,
+    window: bool = False,
 ) -> None:
-    """Delete the extractor's row by its writer, its live `edges` dropped first, or tag it
-    `source-changed` (and `repo_tag`) when it is to be kept. Reported only once written: a
-    refused write is reported as refused instead."""
+    """Delete the extractor's row by its writer, its live `edges` let go of first
+    (`_delete_row`, `window`), or tag it `source-changed` (and `repo_tag`) when it is to be
+    kept. Reported only once written: a refused write is reported as refused instead."""
     if not keep:
-        if await _delete_row(report, row, edges):
+        if await _delete_row(report, row, edges, window=window):
             report.retired.append(row.memory_key)
         return
     await _retire_tags(report, row, True, repo_tag)
@@ -4304,26 +4328,33 @@ async def _retire_tags(
         report.linked.append(row.memory_key)
 
 
-async def _delete_row(report: ExtractReport, row: MemoryRow, edges: Sequence[LineageEdge]) -> bool:
+async def _delete_row(
+    report: ExtractReport,
+    row: MemoryRow,
+    edges: Sequence[LineageEdge],
+    *,
+    window: bool = False,
+) -> bool:
     """Delete the extractor's row at the version read (nothing in a dry run), its live
-    `edges` first (the decision's own, read under its lease: this source's, and another
-    source's that names a proposal or no held version): a tombstone under a live edge
-    naming the row reads as a person's delete (`lineage.deleted_by_principal`), which
+    `edges` let go of first (the decision's own, read under its lease: this source's, and
+    another source's that names a proposal or no held version): a tombstone under a live
+    edge naming the row reads as a person's delete (`lineage.deleted_by_principal`), which
     would hold the decision back once a source states it again. The store drops only a
     live edge, and keeps an erasure-stamped one, the mark that purges the key's versions.
-    Once the tombstone lands, the key's pending proposals turn `superseded`. A drop that
-    fails leaves the row, reported as refused. A tombstone that does not land (the row
-    deleted or rewritten since the read) is reported as a race, and may put the dropped
-    edges back (`_put_back`); a tombstone write that fails leaves the row without its
-    edges, and the next run's backfill gives back this source's. False when the row was
-    not deleted."""
+    With `window`, for a row resting on a rolling copy, they are stamped instead
+    (`_let_go`), so the cascade purges the tombstoned key (R2p). Once the tombstone lands,
+    the key's pending proposals turn `superseded`. A drop or stamp that fails leaves the
+    row, reported as refused. A tombstone that does not land (the row deleted or
+    rewritten since the read) is reported as a race, and may put the dropped edges back
+    (`_put_back`); a tombstone write that fails leaves the row without its edges, and the
+    next run's backfill gives back this source's. False when the row was not deleted."""
     from server.memory.api.models_crud import MemoryDeleteVersionInput
     from server.memory.app.handlers import handle_memory_delete_version
 
     if report.dry_run:
         return True
     try:
-        dropped = await decision_sources.drop_edges(row.org, edges)
+        dropped = await _let_go(row, edges, window=window)
     except Exception as e:  # noqa: BLE001 — the row stays, with its edges, for the next run
         log.warning("decisions extract: edges of %s not dropped: %s", row.memory_key, e)
         report.refused.append(f"{row.memory_key}: {_refusal(e)}")
@@ -4346,6 +4377,44 @@ async def _delete_row(report: ExtractReport, row: MemoryRow, edges: Sequence[Lin
     if dropped:
         await _put_back(report, row, dropped)
     return False
+
+
+async def _let_go(
+    row: MemoryRow, edges: Sequence[LineageEdge], *, window: bool
+) -> list[LineageEdge]:
+    """Let go of the live `edges` of a row the retire step deletes, or of the edge of a
+    document it no longer rests on: dropped (`decision_sources.drop_edges`), or with
+    `window`, for a row resting on a rolling copy, each that carries no privacy cause and
+    whose document no legal hold covers written `retired` with the copy's window
+    (`lineage.WINDOW_CAUSE`). The rolling leg finds the copy's decisions by their edges, so
+    dropped they would leave the versions holding its text with nothing to purge them;
+    stamped, the cascade purges what rests on them at its next pass, early rather than when
+    the copy's range comes due: the tombstoned key whole (R2p), else version by version.
+    `retired`, so the row's tombstone does not read as a person's delete
+    (`lineage.deleted_by_principal`). Any other live edge is left as it is: one another
+    removal marked, which the cascade purges by already, and a held one, which the rolling
+    leg stamps once the hold is released, as it does every edge of the source (a namespace
+    whose holds cannot be read holds every document). The edges dropped."""
+    if not window:
+        return await decision_sources.drop_edges(row.org, edges)
+    from server.knowledge.app import legal_holds
+    from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
+
+    live = [e for e in edges if e.state == "live" and e.cause not in PRIVACY_CAUSES]
+    holds: dict[str, HeldSet | None] = {}
+    for ns in sorted({e.doc_namespace for e in live}):
+        try:
+            holds[ns] = await legal_holds.held_set(row.org, ns)
+        except HoldsUnreadable:
+            holds[ns] = None
+    stamped = [
+        e
+        for e in live
+        if (held := holds[e.doc_namespace]) is not None
+        and not held.covers(e.source_name, e.source_uri)
+    ]
+    await decision_sources.set_edge_state(stamped, state="retired", cause=WINDOW_CAUSE)
+    return []
 
 
 async def _supersede_proposals(report: ExtractReport, row: MemoryRow) -> None:

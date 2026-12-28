@@ -26,6 +26,7 @@ import { useStore } from "../lib/state";
 import {
   ATTENDEES_ONLY_TEXT,
   MIRRORED_NOT_MINED,
+  NOT_SHOWN_TO_ALL_NOT_MINED,
   notRemovedForGoodMessage,
   PRIVACY_WORDS,
   REMOVAL_WORDS,
@@ -2109,7 +2110,7 @@ describe("AddSourceDialog's Who reads", () => {
     await check();
     fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
     expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
-    expect(screen.getByText(`${MINING}: ${MIRRORED_NOT_MINED}`)).toBeInTheDocument();
+    expect(screen.getByText(`${MINING}: ${NOT_SHOWN_TO_ALL_NOT_MINED}`)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
     await waitFor(() => expect(onAdded).toHaveBeenCalled());
     expect(sentBody(1)).toMatchObject({ access: "mirrored", dry_run: false });
