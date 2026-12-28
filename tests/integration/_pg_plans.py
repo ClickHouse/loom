@@ -6,6 +6,7 @@ move to."""
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
 from typing import Any
@@ -75,12 +76,30 @@ async def plan_nodes(conn: Any, statement: Statement, plan: str) -> list[dict[st
     )
     await conn.execute("DEALLOCATE q")
     assert tuple(counts) == ((1, 0) if plan == "force_generic_plan" else (0, 1)), plan
-    nodes, stack = [], [plan_json["Plan"]]
+    return explained_nodes([plan_json])
+
+
+def explained_nodes(plan: str | list[Any]) -> list[dict[str, Any]]:
+    """Every node of `plan`, the answer of an `EXPLAIN (FORMAT JSON)` as text or decoded,
+    the root first."""
+    nodes, stack = [], [(json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"]]
     while stack:
         node = stack.pop()
         nodes.append(node)
         stack.extend(node.get("Plans", []))
     return nodes
+
+
+@contextlib.asynccontextmanager
+async def rolled_back(conn: Any) -> AsyncIterator[Any]:
+    """A transaction on `conn` that the end of the block rolls back, for a statement run
+    under EXPLAIN ANALYZE whose writes the test must not keep."""
+    tr = conn.transaction()
+    await tr.start()
+    try:
+        yield conn
+    finally:
+        await tr.rollback()
 
 
 class _Planning:
