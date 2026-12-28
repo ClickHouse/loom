@@ -447,7 +447,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # rewrite of the memory heads and journal rows naming the user (`_MEMORY_HEADS`,
     # loom.memory_current; `_MEMORY_JOURNAL`, loom.memory_journal); and a namespace's, a
     # user's or a session's run-read records or their item entries a page at a time
-    # (`_RUN_READS`, loom.run_reads; `_RUN_READ_ITEMS`, loom.run_read_items).
+    # (`_RUN_READS`, loom.run_reads; `_RUN_READ_ITEMS`, loom.run_read_items), and a person
+    # erasure's page of the rows of those two tables that name the person
+    # (`_DELETE_SPEAKER_ROWS`), by `ctid`.
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
@@ -468,6 +470,7 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_head_page", "UPDATE", "{heads}"): 1,
         ("_rewrite_commits", "UPDATE", "{journal}"): 1,
         ("_delete_run_rows", "DELETE FROM", "{table}"): 1,
+        ("", "DELETE FROM", "{table}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -498,6 +501,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # The link target checks whose link an erasure removed while their page was written
     # (`TABLE`, loom.link_target_checks), by key.
     "server/knowledge/store/link_checks.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # The decision mining worker's own rows of removed documents (`TABLE`,
+    # loom.decision_mining), by namespace and address.
+    "server/knowledge/store/decision_mining.py": {("forget", "DELETE FROM", "{TABLE}"): 1},
     # A namespace's or an org's erasure of the link target check worker's cursor and fence
     # rows (`_CURSORS`, loom.code_index_state).
     "server/erasure/store/steps_item_links.py": {("", "DELETE FROM", "{_CURSORS}"): 1},
