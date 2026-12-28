@@ -28576,14 +28576,16 @@ def test_answer_set_audience_reads_no_private_collection_and_marks_a_mirror(
     if _assistant_off(marked):
         pytest.skip("the assistant is off on this server")
     assert marked.status_code == 200 and marked.json()["mirrored"] is True, marked.text[:400]
-    narrowed = probe.read(READER, "assistant.ask", {**question, "audience": audience})
-    assert narrowed.status_code == 200, narrowed.text[:400]
-    out = narrowed.json()
+    for_other = probe.read(READER, "assistant.ask", {**question, "audience": audience})
+    assert for_other.status_code == 200, for_other.text[:400]
+    out = for_other.json()
     assert (out["mirrored"], out["audience"], out["namespaces_read"]) == (
         True,
         audience,
         [probe.namespace],
     ), out
+    leaked = [h for h in (probe.word, probe.title, probe.copy_uri) if h in for_other.text]
+    assert not leaked, f"the answer for {audience} names {leaked}"
 
 
 @pytest.mark.slow
@@ -28591,13 +28593,15 @@ async def test_answer_audience_admission(monkeypatch: pytest.MonkeyPatch) -> Non
     """A bot an administrator enrolled on a mirrored source and bound to group G, of twelve
     members, answers under G on the chat route, its model scripted: each tool call reads
     at the answer's own gate under the answer's token. Declaring session protection, the
-    answer fetches the copy whose list admits every member and the accountable person and
-    cites it verified, and is sent nothing of the copies whose lists leave out a member or
-    that person. The same request declaring nothing, the bot under another group, and a bot
-    the source does not bind are each sent no copy's text and no count of one, and cite
-    nothing. Every one of these answers is marked mirrored: the mirror admission runs under
-    an audience as for the asker alone, and the read plan decides what the audience
-    reads."""
+    answer the bot asks as itself, and the one it asks acting for member M, each fetch the
+    copy whose list admits every member, the accountable person and M, and cite it
+    verified, and are sent nothing of the copies whose lists leave out a member or that
+    person. Acting for M, the same request declaring nothing, the bot under another group,
+    and a bot the source does not bind are each sent no copy's text and no count of one,
+    and cite nothing. Every one of these answers is marked mirrored: the mirror admission
+    runs under an audience as for the asker alone, and the read plan decides what the
+    audience reads."""
+    from server.settings import settings
     from tests.integration import _scripted_answer_asgi as scripted
     from tests.integration._document_search import post_op
     from tests.integration._per_item_entry import withheld_count
@@ -28614,6 +28618,9 @@ async def test_answer_audience_admission(monkeypatch: pytest.MonkeyPatch) -> Non
         instances._fleet.clear()  # this process's fleet stand-in, not a cached read
         try:
             w = await _world(client)
+            # Both bots answer people through `X-Loom-On-Behalf-Of`.
+            monkeypatch.setattr(settings, "trusted_callers", f"sa:{w.bot},sa:{w.other}")
+            asker = w.members[0]
             # A second group of two members, which reads the collection but which no
             # binding names.
             other = f"group:ops{uuid.uuid4().hex[:6]}"
@@ -28621,7 +28628,7 @@ async def test_answer_audience_admission(monkeypatch: pytest.MonkeyPatch) -> Non
             grant = {"org": w.org, "namespace": w.docs, "subject": other, "role": "viewer"}
             await post_op(client, "grants.create", grant, w.admin)
             # The binding holds and admits the copy `all` alone: its list names every
-            # member and the accountable person.
+            # member, the asker among them, and the accountable person.
             assert await w.explain(w.bot, "all") == {"reads": True, "codes": ["namespace_grant"]}
             for kind in ("member_left_out", "lead_left_out"):
                 assert (await w.explain(w.bot, kind))["reads"] is False
@@ -28645,19 +28652,22 @@ async def test_answer_audience_admission(monkeypatch: pytest.MonkeyPatch) -> Non
                     headers={"X-Loom-Audience": audience, **(headers or {HEADER: "v1"})},
                 )
 
-            admitted = await ask(w.bot, w.group, f"They are in the plan [doc:{uri}].")
-            assert admitted.events[0] == {"mirrored": True}, admitted.events[:2]
-            (fetched,) = admitted.results("loom_fetch")
-            assert fetched["found"] is True and w.words["all"] in json.dumps(fetched), fetched
-            (cited,) = admitted.checked["citations"]
-            assert (cited["kind"], cited["verified"]) == ("doc", True), cited
-            assert copies_named(admitted, w) == {"all"}
+            acting = {"X-Loom-On-Behalf-Of": asker}
+            for headers in (None, {**acting, HEADER: "v1"}):
+                admitted = await ask(w.bot, w.group, f"They are in the plan [doc:{uri}].", headers)
+                assert admitted.events[0] == {"mirrored": True}, (headers, admitted.events[:2])
+                (fetched,) = admitted.results("loom_fetch")
+                assert fetched["found"] is True, (headers, fetched)
+                assert f"{w.words['all']} plan" in json.dumps(fetched), (headers, fetched)
+                (cited,) = admitted.checked["citations"]
+                assert (cited["kind"], cited["verified"]) == ("doc", True), (headers, cited)
+                assert copies_named(admitted, w) == {"all"}, headers
 
             for bot, audience, headers in (
                 # Without the declaration the answer's token reads no mirror at all.
-                (w.bot, w.group, UNDECLARED),
-                (w.bot, other, None),
-                (w.other, w.group, None),
+                (w.bot, w.group, {**acting, **UNDECLARED}),
+                (w.bot, other, {**acting, HEADER: "v1"}),
+                (w.other, w.group, {**acting, HEADER: "v1"}),
             ):
                 unread = await ask(bot, audience, "Nothing I read says.", headers)
                 assert unread.events[0] == {"mirrored": True}, (bot, audience)

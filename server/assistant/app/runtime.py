@@ -73,7 +73,7 @@ from server.assistant.domain.live_cites import LIVE_OP
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of, unnamed
 from server.assistant.domain.support import NONE, UNCHECKED, is_abstention
-from server.auth import reach, sharing
+from server.auth import agents, reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
 from server.auth.context import principal_of
@@ -585,7 +585,9 @@ async def answer_token(
     lists as its caller does: as the person the caller's token reads as
     (`reads_as_creator`), or, for a bot's own token, through the labels the bot's row
     declares (`reads_as_bot`). It reads its creator's live accounts (`live_accounts`) only
-    where the caller's token does and the answer reads as that token's person."""
+    where the caller's token does and the answer reads as that token's person. A trusted
+    bot's call for a person (`agents.bot_is_bearer`) keeps the bot as `impersonated_by`,
+    so each tool call reads for that bot and that person as the call did."""
     audience = answer_reach.audience.wire() if _narrowed(answer_reach) else ""
     jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
     claimed = current_traffic_class() or None
@@ -647,6 +649,7 @@ async def answer_token(
         session_protection=protected_for(auth),
         answer_mirrors=mirrored and protected_for(auth),
         traffic_class=claimed,
+        impersonated_by=auth.impersonated_by if agents.bot_is_bearer(auth) else "",
     )
     return token, answer_set
 

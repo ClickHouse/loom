@@ -96,14 +96,17 @@ does not return it.
 `sender_constrained` is true for a token bound to a proof key (its `cnf.jkt` claim), which
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
-With `?delegation=true` a bot's own token (an `sa:` subject, not minted from another token
-and not acting for anyone) also gets `delegation`, whether the bot can ask people for
-consent to read as them: `registered`, true when the deployment turns delegation on and
-the bot is registered with `delegation: consented`; `deployment_enabled`, whether
+With `?delegation=true` a bot's own token (an `sa:` subject, not minted from another token,
+not acting for anyone and not an agent of a workload trust) also gets `delegation`,
+whether the bot can ask people for consent to read as them: `registered`, true when the
+deployment turns delegation on, names a public address for the consent page
+(`LOOM_OAUTH_ISSUER` or `LOOM_PUBLIC_BASE_URL`, or the org's own host) and the bot is
+registered with `delegation: consented`; `deployment_enabled`, whether
 `LOOM_AUTH_DELEGATION_ENABLED` is on; `redirect_uris`, the registration's redirect URIs
 when it is registered and otherwise empty; and `unread`, true when the registration could
-not be read, which answers `registered: false`. With delegation off the registration is not
-read. Any other bearer gets no such key, and a server that predates it returns none
+not be read, which answers `registered: false`. With delegation off, or with no public
+address, the registration is not read. Any other bearer gets no such key, and a server
+that predates it returns none
 ([bots that read as a person](../architecture/delegation.md#the-consent)).
 
 The whoami answer is a [stable route](./operations.md#stable-contracts) at contract 1: a

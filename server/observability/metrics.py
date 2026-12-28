@@ -3457,10 +3457,11 @@ def record_security_canary_check(check: str, result: str) -> None:
         pass
 
 
+@public_only
 def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
     """One outbound screen's verdict: one tick of `loom.outbound_screen.verdicts` per
     span kind it found, `kinds` each named once (`none` for a pass). No org, never a term.
-    Never raises."""
+    A screen of a mirrored answer's text is not counted (`public_only`). Never raises."""
     try:
         if _outbound_screen_verdicts is not None:
             for kind in kinds:
@@ -3469,9 +3470,11 @@ def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
         pass
 
 
+@public_only
 def record_outbound_screen_unavailable(reason: str) -> None:
     """One outbound screen that could not run: `loom.outbound_screen.unavailable`, by its
-    reason. Never raises."""
+    reason, which can follow the text's length. A screen of a mirrored answer's text is not
+    counted (`public_only`). Never raises."""
     try:
         if _outbound_screen_unavailable is not None:
             _outbound_screen_unavailable.add(1, attributes={"reason": reason})

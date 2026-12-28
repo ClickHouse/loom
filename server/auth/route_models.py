@@ -64,7 +64,7 @@ class DelegationRegistration(_Answer):
     registered: bool
     # The deployment's `auth_delegation_enabled`.
     deployment_enabled: bool
-    # Set only when `registered`.
+    # Empty unless `registered`.
     redirect_uris: list[str]
     # The bot's row could not be read; `registered` is then false.
     unread: bool

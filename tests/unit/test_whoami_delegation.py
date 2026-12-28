@@ -1,6 +1,6 @@
 """`/v1/whoami?delegation=true`: a bot's own token learns whether the bot may ask for consent
-links (`delegation.consent_link`), from the deployment's setting and the bot's active row,
-with the row's redirect URIs when it is registered. Any other caller, and a call without
+links (`delegation.consent_link`), from the deployment's setting, its public address and the
+bot's active row, with the row's redirect URIs when it is registered. Any other caller, and a call without
 the flag, gets no `delegation` key. Characterized on a bare app with the auth routes, the
 bot row stubbed (`bot_flags.for_subject`) and whoami's fleet reads answered here."""
 
@@ -31,10 +31,14 @@ CONSENTED = BotFlags(delegation="consented", redirect_uris=(RETURN,))
 @pytest.fixture
 def row(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """The bot's row as `bot_flags.for_subject` reads it, registered for consented
-    delegation, on a deployment that turns delegation on; whoami's other reads answered."""
+    delegation, on a deployment that turns delegation on and names its public address;
+    whoami's other reads answered."""
     read = AsyncMock(return_value=CONSENTED)
     monkeypatch.setattr(bot_flags, "for_subject", read)
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
+    monkeypatch.setattr(settings, "oauth_issuer", "")
+    monkeypatch.setattr(settings, "org_host_suffix", "")
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
     monkeypatch.setattr(rev, "_loaded", True)
     monkeypatch.setattr(bot_flags, "state", AsyncMock(return_value="enforced"))
     monkeypatch.setattr(namespace_labels, "capability", AsyncMock(return_value="enforced"))
@@ -72,21 +76,25 @@ def test_a_registered_bot_learns_it_with_its_redirect_uris(row: AsyncMock) -> No
 
 
 @pytest.mark.parametrize(
-    ("enabled", "flags"),
+    ("enabled", "address", "flags"),
     [
-        (False, CONSENTED),
-        (True, NO_FLAGS),
-        (True, BotFlags(redirect_uris=(RETURN,))),
+        (False, "https://loom.example.com", CONSENTED),
+        (True, "", CONSENTED),
+        (True, "https://loom.example.com", NO_FLAGS),
+        (True, "https://loom.example.com", BotFlags(redirect_uris=(RETURN,))),
     ],
-    ids=["deployment_off", "no_active_row", "not_consented"],
+    ids=["deployment_off", "no_public_address", "no_active_row", "not_consented"],
 )
 def test_a_bot_that_may_not_ask_for_consent_links_is_told_it_is_not_registered(
-    row: AsyncMock, monkeypatch: pytest.MonkeyPatch, enabled: bool, flags: BotFlags
+    row: AsyncMock, monkeypatch: pytest.MonkeyPatch, enabled: bool, address: str, flags: BotFlags
 ) -> None:
     """Fails when a bot is answered registered, or told a redirect URI, while the
-    deployment turns delegation off, no active bot holds its name, or its row does not
-    say `delegation: consented`; or when the row is read with delegation off."""
+    deployment turns delegation off or names no address a consent link could open
+    (`delegation.consent_link` then refuses `no_public_address`), no active bot holds its
+    name, or its row does not say `delegation: consented`; or when the row is read while
+    the deployment allows no link."""
     monkeypatch.setattr(settings, "auth_delegation_enabled", enabled)
+    monkeypatch.setattr(settings, "public_base_url", address)
     row.return_value = flags
     assert _whoami(_bot_token())["delegation"] == {
         "registered": False,
@@ -94,7 +102,7 @@ def test_a_bot_that_may_not_ask_for_consent_links_is_told_it_is_not_registered(
         "redirect_uris": [],
         "unread": False,
     }
-    assert row.await_count == int(enabled)
+    assert row.await_count == int(enabled and bool(address))
 
 
 def test_no_caller_but_a_bots_own_token_gets_the_registration(
