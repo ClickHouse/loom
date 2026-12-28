@@ -70,14 +70,15 @@ Field lists: [operations reference](../../reference/operations.md#procedure).
   nodes, self-loops, cycles with no exit, and a node's run count or an edge's weight
   that is no finite number from -9223372036854775807 to 9223372036854775807.
 - They reject a node or an edge in another shape too: a node with no `id`, a kind
-  outside the lists above, a field of another type, a string longer than its cap.
-  Each refusal is 422 `VALIDATION_FAILED`; for another shape its message names where
-  the first fault stands (`nodes.3.id`) and quotes no value of the graph.
+  outside the lists above, a value its field's type cannot read, a string longer than
+  its cap. Each refusal is 422 `VALIDATION_FAILED`; for another shape its message
+  names where the first fault stands, with positions counted from 0 (`nodes.3.id` is
+  the fourth node's id), and quotes no value of the graph.
 - Caps: 256 nodes, 1,024 edges, 64 characters per node id, 128 per tool name, 2,048
   per node text, 512 per edge attribute.
 - A procedure registered with `steps` only gets a linear graph with ids `n1`, `n2`, ….
   Each step is its node's text, so `procedure.add` rejects a step longer than a node's
-  text the same way, naming the step's node (`nodes.1.text`).
+  text the same way, naming the step's node (`nodes.1.text` for the second step).
 
 ```json
 {

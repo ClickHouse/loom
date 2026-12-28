@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import traceback
+import typing
 
 import pydantic
 import pytest
@@ -16,6 +17,7 @@ from server.memory.domain.procedure_graph import (
     GraphEdge,
     GraphNode,
     GraphValidationError,
+    NodeStats,
     ProcedureGraph,
     RunStats,
     RunTrace,
@@ -167,6 +169,68 @@ def test_a_refusal_s_place_holds_no_key_of_the_graph_that_is_no_field_of_its_mod
     with pytest.raises(GraphValidationError) as refused:
         normalize_graph({"nodes": [{"id": "check-cash"}], "account 4417": "wire"})
     assert str(refused.value) == "graph: Extra inputs are not permitted"
+
+
+_GRAPH_MODELS = (ProcedureGraph, GraphNode, GraphEdge, NodeStats)
+# Values no field of the graph's models reads: each holds text of its caller.
+_UNREADABLE: tuple[object, ...] = (
+    {"account 4417": "wire 40,000"},
+    ["account 4417", {"wire": "40,000"}],
+)
+
+
+def _holding(model: type[pydantic.BaseModel], field: str, value: object) -> dict[str, object]:
+    """A graph whose `field` of `model` holds `value` and whose other fields the model takes."""
+    if model is ProcedureGraph:
+        return {field: value}
+    if model is GraphNode:
+        return {"nodes": [{"id": "n1", field: value}]}
+    if model is NodeStats:
+        return {"nodes": [{"id": "n1", "stats": {field: value}}]}
+    edge = {"src": "n1", "dst": "n2", field: value}
+    return {"nodes": [{"id": "n1"}, {"id": "n2"}], "edges": [edge]}
+
+
+@pytest.mark.parametrize(
+    ("model", "field"),
+    [(model, field) for model in _GRAPH_MODELS for field in model.model_fields],
+    ids=lambda held: held if isinstance(held, str) else held.__name__,
+)
+def test_no_field_of_the_graph_s_models_puts_a_value_it_refuses_in_the_refusal(
+    model: type[pydantic.BaseModel], field: str
+):
+    """Each field of the graph's models, given values its type cannot read. The refusal is
+    the place and the model's message, which states the constraint. Fails when a field's
+    refusal or its traceback holds a part of the value, as the message of a field of
+    another kind would (a tagged union, a validator that raises with the value), or when
+    a field reads both values."""
+    printed = []
+    for value in _UNREADABLE:
+        graph = _holding(model, field, value)
+        try:
+            normalize_graph(graph)
+        except GraphValidationError as refused:
+            printed.append("".join(traceback.format_exception(refused)))
+    assert printed
+    assert [text for text in printed if "4417" in text or "40,000" in text] == []
+
+
+def _models_in(annotation: object) -> list[type[pydantic.BaseModel]]:
+    if isinstance(annotation, type) and issubclass(annotation, pydantic.BaseModel):
+        return [annotation]
+    return [model for held in typing.get_args(annotation) for model in _models_in(held)]
+
+
+def test_the_names_a_place_may_hold_are_the_fields_of_every_model_a_graph_is_read_through():
+    """`_FIELD_NAMES` holds the fields of each model nested in the graph's. Fails when a
+    model a graph's value is read through is left out of it, whose fields a refusal's
+    place would then drop."""
+    read: list[type[pydantic.BaseModel]] = [ProcedureGraph]
+    for model in read:
+        for held in model.model_fields.values():
+            read.extend(m for m in _models_in(held.annotation) if m not in read)
+    assert set(read) == set(_GRAPH_MODELS)
+    assert procedure_graph._FIELD_NAMES == {name for model in read for name in model.model_fields}
 
 
 @pytest.mark.parametrize(

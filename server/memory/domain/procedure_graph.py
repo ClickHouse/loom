@@ -183,8 +183,10 @@ class LocalContext(BaseModel):
     exits: list[str] = Field(default_factory=list)
 
 
-# The names a refusal's place may hold: the fields of the graph's models. Any other name
-# in an error's location is a key of the caller's graph.
+# The names a refusal's place may hold: the fields of the graph's models. As the models
+# stand, an error's location holds no other name. The filter keeps the place free of the
+# caller's text for a later model that refuses the keys it does not declare, or holds a
+# keyed field, whose errors name a key of the caller's graph.
 _FIELD_NAMES = frozenset(
     name
     for model in (ProcedureGraph, GraphNode, GraphEdge, NodeStats)
@@ -194,12 +196,15 @@ _FIELD_NAMES = frozenset(
 
 def _modelled(raw: dict[str, object]) -> ProcedureGraph:
     """A graph of a caller's values read through the graph's model. One the model refuses
-    (a node with no `id`, a `kind` outside the enum, a field of another type, a string
-    longer than its field holds) raises GraphValidationError with where its first error
-    stands and the model's message for it: `nodes.3.id: Field required`. The place holds
-    the positions in the model's lists and the names of its fields (`_FIELD_NAMES`) and
-    no other part of the error's location; a graph refused as a whole is named `graph`.
-    The model's own error quotes the values it refused, so only its first error's
+    (a node with no `id`, a `kind` outside the enum, a value its field's type cannot
+    read, a string longer than its field holds) raises GraphValidationError with where
+    its first error stands and the model's message for it: `nodes.3.id: Field required`.
+    The place holds the positions in the model's lists, counted from 0, and the names of
+    its fields (`_FIELD_NAMES`) and no other part of the error's location; a graph
+    refused as a whole is named `graph`. The message is the model's for a field of the
+    types these models hold (strings, numbers, flags, enumerations, lists and nested
+    models, with no validator of their own), which states the constraint and never the
+    value. The model's own error quotes the values it refused, so only its first error's
     location and message are read, without the input, and its own text is not kept. The
     refusal is raised after the handler of the model's error ends, so that error is
     neither the refusal's cause nor its context and a traceback of the refusal prints no
