@@ -1747,13 +1747,13 @@ async def _kind_turn(
     """The turn's own work in its draw scope, the connected credential checked around it:
     how it ended, with the source's media items whose job is open counted
     (`media_sources.count_pending`), and the gate it opened. Its last phase that reads the
-    upstream is the kind's revalidation pass (`revalidation`), in the same gate and on the
-    same budget; the links catch-up, which fetches nothing, follows on what the pass bound
-    leaves, a turn's waves at most: its unchanged copies whose links are behind, then the
-    items whose record the source wrote that read `pending`; then its upstream's tenant is
-    learned and its overlap with the other registrations of that tenant counted
-    (`overlap.after_turn`). Raises SourceGone, and `mirror_readiness.NotServing` once
-    readiness is not green (`_sync_turn`)."""
+    source's items upstream is the kind's revalidation pass (`revalidation`), in the same
+    gate and on the same budget; the links catch-up, which fetches nothing, follows on what
+    the pass bound leaves, a turn's waves at most: its unchanged copies whose links are
+    behind, then the items whose record the source wrote that read `pending`; then its
+    upstream's tenant is learned and its overlap with the other registrations of that tenant
+    counted (`overlap.after_turn`). Raises SourceGone, and `mirror_readiness.NotServing`
+    once readiness is not green (`_sync_turn`)."""
     # Imported here: it builds on this module's turn types.
     from server.knowledge.app import revalidation
 
@@ -1786,7 +1786,7 @@ async def _kind_turn(
             await item_links_write.catch_up(src, turn.links_behind, run.budget.exhausted)
             # Its upstream's tenant, and what it holds in common with the other
             # registrations of that tenant.
-            await overlap.after_turn(src, state, turn, deadline=run.budget.stop_after)
+            await overlap.after_turn(src, state, turn, deadline=_pass_end(run))
         turn.secrets_masked, turn.secrets_held = screened.masked, screened.held
         turn.documents_refused = screened.refused
         if src.credential_mode == "connected":
@@ -1934,6 +1934,13 @@ def _stored_hold(detail: dict[str, Any]) -> dependency_holds.Hold | None:
     if since is None or until is None or not isinstance(backoff, int | float):
         return None
     return dependency_holds.Hold("upstream", since, until, float(backoff))
+
+
+def ends_ok(turn: TurnResult) -> bool:
+    """Whether the turn ends ok: its status says so, and its draw scope met no budget
+    store outage, which ends it `upstream_budget_unavailable` (`_budget_ending`)."""
+    draws = upstream_draw.current()
+    return turn.status == "ok" and not (draws is not None and draws.unavailable)
 
 
 def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.DrawScope) -> None:
@@ -5621,6 +5628,7 @@ __all__ = [
     "client_error",
     "counted",
     "ended_full_listing",
+    "ends_ok",
     "fetch_refused",
     "file_gone",
     "forget_files",

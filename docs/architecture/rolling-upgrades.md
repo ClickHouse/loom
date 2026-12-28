@@ -25109,27 +25109,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1008. **A `memory.pin` that restates the live value keeps the row's source trace, class
       and resource id** (no migration; no stored shape changes; no wire field added or
-      removed). For each of `source_trace`, `source_class` and `source_resource_id` that
-      a `memory.pin` of the value its key already serves does not name, N stores what the
-      version the request is served holds: the trace as a new version of the row carries
-      it, one only the server writes included (`copy_rule:`, `correction:`,
-      `live.proven:`), and the class as it is stored. N-1 stores what the request says:
-      no trace, the class the request's trace implies or else `asserted`, and no resource
-      id. Both are rows each build writes for other requests and reads, so nothing waits
-      for the fleet. While both builds serve, the same pin keeps the three on the replica
-      that runs N and resets them on the one that runs N-1. A version N-1 reset stays
-      reset: a later pin on N keeps what that version stores. A reader of a kept trace on
-      N-1 (a copy rule's evaluation, the offer of proven queries, a user erasure's
-      proven-query step, the resume read of a correction's accept) reads a pinned version
-      as it reads a `memory.update` that keeps the text, which keeps the trace on both
-      builds. A client sends the same request to both: it leaves out a trace only the
-      server writes, which either build refuses with 422, and may send back the resource
-      id and a class a request may declare, which either build stores as sent.
-      `memory.set`, a pin of another value and `memory.unpin` are the same on both
-      builds, and under the Postgres authority the commit stores the row N builds.
-      **Rollback**: N-1 resets the three on its next pin of a row and reads the versions
-      N wrote; no step is needed. `tests/unit/test_pin_keeps_source.py` checks N's side;
-      the mixed-version gate does not check this rule.
+      removed). For a `memory.pin` of the value its key already serves, sent as it was
+      written or as a read serves it, N stores each of `source_trace`, `source_class` and
+      `source_resource_id` the request does not change, as the version the request is
+      served holds them: the trace as a new version of the row carries it, one only the
+      server writes included (`copy_rule:`, `correction:`, `live.proven:`), and the class
+      as it is stored. A trace or a resource id sent back as that version holds it is
+      kept, not named. A class the request names, or another trace, decides the class on
+      both builds, as on any write. N keeps the version's `grounding` and `evidence` when
+      the request names no other trace and no other resource id, and sets neither when it
+      names one. For the rest of the write a value sent as a read serves it is a changed
+      value on both builds: a `read_only` lock refuses it, the reinforcement count
+      restarts, and the tags and `evidence_class` are the request's. N-1 stores what the
+      request says: the trace and the resource id it sends or none, the class it declares
+      or its trace implies or else `asserted`, and no grade or evidence. Both are rows
+      each build writes for other requests and reads, so nothing waits for the fleet.
+      While both builds serve, the same pin keeps them on the replica that runs N and
+      resets them on the one that runs N-1. A version N-1 reset stays reset: a later pin
+      on N keeps what that version stores. A reader of a kept trace on N-1 (a copy rule's
+      evaluation, the offer of proven queries, a user erasure's proven-query step, the
+      resume read of a correction's accept) reads a pinned version as it reads a
+      `memory.update` that keeps the text, which keeps the trace on both builds. A client
+      sends the same request to both: it leaves out a trace only the server writes, which
+      either build refuses with 422, and may send back any other trace, the resource id
+      and a class a request may declare, which either build stores as sent. `memory.set`,
+      a pin of another value and `memory.unpin` are the same on both builds, and under
+      the Postgres authority the commit stores the row N builds. **Rollback**: N-1 resets
+      them on its next pin of a row and reads the versions N wrote; no step is needed.
+      `tests/unit/test_pin_keeps_source.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 1009. **A tracker binding on Loom's store reads link tables**
       (`500_tracker_link_tables_gate.sql`, no statement;

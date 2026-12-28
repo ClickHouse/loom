@@ -27,7 +27,7 @@ from server.auth import authz
 from server.core.ch import sequential_reads
 from server.core.logging_config import log_value
 from server.knowledge.api.models_sources import KnowledgeSourceOverlap
-from server.knowledge.app import source_covering
+from server.knowledge.app import source_covering, source_draw
 from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -59,19 +59,19 @@ async def after_turn(
     `registrations` those of its tenant its cover read. Never raises."""
     if src.kind not in source_covering.TENANT_KINDS:
         return
+    from server.knowledge.app import source_sync  # it imports this module
+
     if src.credential_mode == "connected":
         # Its turn kept it in its state, learned with the token the turn held.
         tenant = str(turn.kind_state.get(source_covering.TENANT_STATE) or "")
     elif not source_covering.central(src):
         return
-    elif src.tenant_key or turn.status != "ok":
+    elif src.tenant_key or not source_sync.ends_ok(turn):
         tenant = src.tenant_key
     else:
         tenant = await _learned(src, deadline)
     if not tenant:
         return
-    from server.knowledge.app import source_sync  # it imports this module
-
     try:
         if not await source_sync.ended_full_listing(src, state, turn):
             return
@@ -87,9 +87,12 @@ async def after_turn(
 
 async def _learned(src: KnowledgeSource, deadline: float) -> str:
     """The tenant key of `src`, a central source whose options hold none, asked of its
-    upstream by `deadline` and written into its row; '' when it does not answer."""
+    upstream by `deadline` and written into its row; '' when it does not answer. It is
+    asked in a draw scope of its own on the turn's budget: a budget store outage met there
+    sticks to that scope, so it leaves the tenant unlearned and the turn as it ended."""
     try:
-        tenant = await source_covering.shared_tenant(src, deadline=deadline)
+        with source_draw.sync_scope(src, deadline=deadline):
+            tenant = await source_covering.shared_tenant(src, deadline=deadline)
         if tenant:
             await _keep_tenant(src, tenant)
     except Exception as e:  # noqa: BLE001 — an unlearned tenant is asked again after the next turn

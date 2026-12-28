@@ -537,12 +537,24 @@ its `value` (the keys of an object too), `tags`, `redaction_reason`, `rejection_
 and `lock_reason` as well. The dashboard's comparison of two versions names the source
 of such a version `imported`.
 
-A `memory.pin` that restates the live value keeps the row's `source_trace`,
-`source_class` and `source_resource_id` where its request names none: a pin of the same
-text says nothing about where the text came from. The trace kept may be one only the
-server writes, and the class kept is the stored one, so a row that stores none still
-stores none and reads `imported`. A field the request names is the caller's, decided as
-on any write. A pin of another value and a `memory.set` store what their request says.
+A `memory.pin` that restates the live value keeps each of the row's `source_trace`,
+`source_class` and `source_resource_id` its request does not change: a pin of the same
+text says nothing about where the text came from. A trace or a resource id sent back as
+the row holds it is kept, not named, so a caller that reads a row and pins it with both
+keeps what one that sends neither keeps. The trace kept may be one only the server
+writes, and the class kept is the stored one, so a row that stores none keeps none and
+reads `imported`. Another trace, another resource id and a class the request names are
+the caller's, decided as on any write. A request that names another trace and no class
+stores the class that trace gives any write, not the stored one, so no version holds a
+trace beside the class of another version. The pin keeps the row's grade and evidence,
+such as a `cited` row's references, when it names no other trace and no other resource
+id; a pin that names one sets them as any write does. The pin restates the live value
+when it sends the value as it was written or as a read serves it: a read can serve an
+object without its null members and empty objects, and a whole float as an integer. For
+the rest of the write a value sent as a read serves it is a changed value: a
+`read_only` lock refuses it, the reinforcement count restarts, and the tags and
+`evidence_class` are the request's. A pin of another value and a `memory.set` store
+what their request says.
 
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
@@ -614,13 +626,15 @@ A row that an accepted [correction plan](../../architecture/corrections.md#the-p
 published carries the trace `correction:<correction_id>:<item>`, the reviewer as
 `actor`, the class `derived`, the first cited document as `source_resource_id`, and the
 grade `cited` with the references to the cited revisions. A `memory.update` that keeps
-the text and a `memory.pin` that restates it keep the trace; a `memory.set` of the row,
-a revision that holds another text, a copy of the row and a restored row drop it. The
-server alone writes a `source_trace` that starts with `memory.delete_version:`,
-`memory.withdraw_version:`, `copy_rule:`, `correction:`, `amend:`, `decision_cascade:`,
-`memory.set_aside:` or `live.proven:` (a [proven
-query](../live-queries.md#proven-queries)'s): a caller's write that carries one is
-refused with 422.
+the text and a `memory.pin` that restates it and names no trace and no other class keep
+the trace and the class. Such a pin keeps the document, the grade and the references too,
+unless it names another document; an update that sends the text drops those three. A
+`memory.set` of the row, a pin that names a trace, a revision that holds another text, a
+copy of the row and a restored row drop the trace. The server alone writes a
+`source_trace` that starts with `memory.delete_version:`, `memory.withdraw_version:`,
+`copy_rule:`, `correction:`, `amend:`, `decision_cascade:`, `memory.set_aside:` or
+`live.proven:` (a [proven query](../live-queries.md#proven-queries)'s): a caller's write
+that carries one is refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
