@@ -97,7 +97,7 @@ async def test_inserts_in_the_scope_are_quorum_inserts(monkeypatch):
 
 
 async def test_only_dropping_the_other_replica_makes_a_quorum_of_one(monkeypatch):
-    """A stopped replica still counts. A replacement counts from its first write."""
+    """A stopped replica still counts. A replacement counts once it registers."""
     driver = _Driver()
     c = _client(driver, monkeypatch)
     with ch_mod.quorum_writes():
@@ -115,8 +115,8 @@ async def test_only_dropping_the_other_replica_makes_a_quorum_of_one(monkeypatch
     ]
 
 
-async def test_a_failed_replica_count_sends_no_removal(monkeypatch):
-    """Fails when a removal goes out under a quorum chosen without the table's count."""
+async def test_a_failed_replica_count_keeps_the_automatic_quorum(monkeypatch):
+    """Fails when a refused count stops a removal, or lets one replica acknowledge it."""
     driver = _Driver()
     c = _client(driver, monkeypatch)
 
@@ -124,9 +124,10 @@ async def test_a_failed_replica_count_sends_no_removal(monkeypatch):
         raise RuntimeError("system.replicas refused")
 
     monkeypatch.setattr(c, "query_one", refused)
-    with ch_mod.quorum_writes(), pytest.raises(RuntimeError, match="refused"):
+    with ch_mod.quorum_writes():
         await c.insert("loom.t", [{"a": 1}])
-    assert driver.inserts == []
+    [sent] = driver.inserts
+    assert sent["settings"]["insert_quorum"] == "auto"
 
 
 async def test_a_callers_quorum_wins(monkeypatch):

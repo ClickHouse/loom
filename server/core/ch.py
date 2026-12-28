@@ -69,6 +69,7 @@ from server.core.ch_statement_text import capture_statement, statement_digest, s
 from server.core.ch_target import ch_secure, connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.datetimes import as_utc_instant
+from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -581,9 +582,20 @@ async def removal_quorum(ch: _CHClient, table: str) -> dict[str, Any]:
     """The quorum settings of a removal's insert into `table`, by the replicas
     `system.replicas` counts of it: a stopped one included, none for a table that is not
     replicated. On one replica, as after a lost one is dropped, `'auto'` can wait for a second
-    acknowledgement until its timeout, so the quorum is 1."""
+    acknowledgement until its timeout, so the quorum is 1. A count that fails keeps
+    `'auto'`, the stricter of the two. Unlike `ch_writes.quorum_insert_settings`, this is
+    for parallel quorum inserts: it promises nothing to a sequentially consistent read, and
+    does not look in Keeper for an earlier quorum's state."""
     db, name = split_table(table)
-    row = await ch.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
+    try:
+        row = await ch.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
+    except Exception as e:  # noqa: BLE001 — a removal must not fail for the count alone
+        log.warning(
+            "%s: replicas not counted, removal sent with an automatic quorum: %s",
+            table,
+            error_summary(e),
+        )
+        return QUORUM_SETTINGS
     alone = row is not None and row["n"] == 1
     return {**QUORUM_SETTINGS, "insert_quorum": 1} if alone else QUORUM_SETTINGS
 

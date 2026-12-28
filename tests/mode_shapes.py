@@ -648,7 +648,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "learnings_supporters",
             ),
             *_seq("erasure.store.ledger.open_user_erasures", "erasure_requests"),
-            # the erasures of the same user that wait for a replay, which this one ends
+            # the same user's erasures that wait for a replay: this one takes their pinned
+            # hashes and ends those it covers
             *_seq("erasure.store.ledger.waiting", "erasure_requests"),
             *_seq(
                 "erasure.store.refusals._record_sources",
