@@ -196,6 +196,13 @@ class FakeLoom:
         self.catalog_error: tuple[int, dict[str, Any]] | None = None
         # The body and the headers of each knowledge.catalog.
         self.catalog_asked: list[tuple[dict[str, Any], dict[str, str]]] = []
+        # `knowledge.source.list {presentable: true}`: the observed sources listed, each
+        # with the state a person's own token reads; acting for them each state reads ''.
+        # None answers as a Loom that does not know the field, naming it in ignored_args.
+        self.presentable: list[dict[str, Any]] | None = []
+        self.presentable_error: tuple[int, dict[str, Any]] | None = None
+        self.presentable_mirrored = False  # the listing carries `"mirrored": true`
+        self.presentable_asked: list[dict[str, Any]] = []  # each listing's body
         self.ops: list[str] = []  # every op called, in order
         self.health_status = 200
         self.charts: list[dict[str, Any]] = []  # each a `loom.chart` event's chart
@@ -422,6 +429,28 @@ class FakeLoom:
         sources = [c for c in answer.get("sources", ()) if c.get("namespace") in named]
         return JSONResponse({**answer, "sources": sources})
 
+    async def _source_list(self, request: Request) -> Response:
+        body = await request.json()
+        as_person = request.headers.get("Authorization", "").startswith(DELEGATED)
+        with self._lock:
+            self.ops.append("knowledge.source.list")
+            self.presentable_asked.append(body)
+        if self.presentable_error is not None:
+            status, detail = self.presentable_error
+            return JSONResponse({"detail": detail}, status)
+        if self.presentable is None:
+            return JSONResponse({"sources": [], "ignored_args": ["presentable"]})
+        rows = [r if as_person else r | {"presenter_state": ""} for r in self.presentable]
+        answer: dict[str, Any] = {
+            "sources": [],
+            "presentable": rows,
+            "presenter_notice": "Loom reads what your account opens.",
+            "applied": [],
+        }
+        if self.presentable_mirrored:
+            answer["mirrored"] = True
+        return JSONResponse(answer)
+
     async def _feedback(self, request: Request) -> Response:
         body = await request.json()
         sent = {n: request.headers.get(n, "") for n in _SENT}
@@ -629,6 +658,7 @@ class FakeLoom:
                 Route("/v1/identity.members_in", self._members_in, methods=["POST"]),
                 Route("/v1/stewardship.get", self._stewardship, methods=["POST"]),
                 Route("/v1/knowledge.catalog", self._catalog, methods=["POST"]),
+                Route("/v1/knowledge.source.list", self._source_list, methods=["POST"]),
                 Route("/v1/assistant.feedback.submit", self._feedback, methods=["POST"]),
                 Route("/v1/delegation.consent_link", self._consent_link, methods=["POST"]),
                 Route("/v1/health/ready", self._health, methods=["GET"]),

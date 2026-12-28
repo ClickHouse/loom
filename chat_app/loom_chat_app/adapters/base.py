@@ -18,7 +18,9 @@ POST_TYPE: Final = "loom_answer"
 
 # What a post is to its turn, in the metadata every post carries: `consent` and `renewal`
 # are the lines sent to the asker alone after a direct-message answer (`private_lines`).
-Part = Literal["answer", "progress", "stopped", "note", "chart", "pointer", "consent", "renewal"]
+Part = Literal[
+    "answer", "progress", "stopped", "note", "chart", "pointer", "consent", "renewal", "connect"
+]
 
 # A one-to-one conversation with the app, one with several people and the app, a channel
 # anyone in the workspace may join, or one only its members see.

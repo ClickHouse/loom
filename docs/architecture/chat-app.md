@@ -94,8 +94,10 @@ in [chat app operations](../operations/chat-app.md).
   direct-message answer reads under, and whether readiness lets the app ask for one.
   `chat_app/loom_chat_app/callback.py` (`app`, `CallbackServer`): the consent callback,
   the one route the app serves. `chat_app/loom_chat_app/private_lines.py` (`offer`,
-  `safe_link`): the consent and renewal lines, each sent to its asker alone at most once
-  per interval.
+  `safe_link`): the consent, renewal and connect lines, each sent to its asker alone at
+  most once per interval. `chat_app/loom_chat_app/observed.py` (`Listings`,
+  `connect_targets`, `connect_link`): the observed sources an asker could present to,
+  listed under their token or acting for them and kept per member for 10 minutes.
 - `chat_app/loom_chat_app/adapters/` (`base.Adapter`, `load`, `register`, `names`,
   `renderer`): the platform protocol and the adapter registry. `testing.MemoryPlatform`
   is the in-memory platform the tests run on; `slack/` is the adapter for the first chat
@@ -684,6 +686,21 @@ of that claim's time alone): the replica that takes the turn over finds the answ
 posted and sends no line, so the asker's next answer sends it. A post the platform
 refused as retryable, such as at a rate limit, gives its claim back too. A link that is
 not https with a host and no user name is neither claimed nor sent.
+
+After an answer that read under the asker's token, the runner lists the observed sources
+they could present to under that token (`observed.Listings.delegated`, on a declaring
+agent) and offers a connect line, kind `connect` with the source's id as its target, for
+each source on a collection the answer read that they do not present to, in name order.
+Only lines `offer` posted count toward `observed.CONNECT_LINES_PER_ANSWER` (2), and the
+loop stops at the cap without claiming the rest, so a later answer reaches them. Loom
+answers a person's presenter state only to a call that reads observed copies as them (a
+token under their consent among them), and every state reads '' to an acting-for call,
+so no connect line goes without consent. A listing that failed, or a Loom that names
+`presentable` in `ignored_args`, sends none. The sources command's second message reads
+the same listing, under the token while the asker's consent is live and acting for them
+otherwise (`commands.observed_section`), with the consent state: the token's
+`consent_expires_at`, a fresh consent link (`token_for_turn(..., fresh_link=True)`, asked
+even while the consent line's claim stands), or why there is none.
 
 Every answer request declares session protection. `LoomClient.declared` gives each the
 app's declaring agent, on the app's credential as it is then (a token file read again
@@ -1656,7 +1673,7 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.answer_feedback{value}`                | counter   | votes recorded or kept as fallback rows: `correct`, `unsure`, `wrong` or `partly_correct`         |
 | `loom.chat_app.deletions{result}`                     | counter   | clicks on an answer's Delete: `deleted`, `refused` or `failed`                                    |
 | `loom.chat_app.delegation{outcome}`                   | counter   | direct messages with delegation on: `delegated`, `consent_needed`, `unavailable` or `not_ready`   |
-| `loom.chat_app.private_lines{kind}`                   | counter   | consent and renewal lines sent to their askers: `consent` or `renewal`                            |
+| `loom.chat_app.private_lines{kind}`                   | counter   | lines sent to their askers alone: `consent`, `renewal` or `connect`                               |
 
 Each settle also logs `turn_settled` with the turn's state, outcome, reason, run id,
 request id and `latency_ms`, the time from the question's post to the settle.

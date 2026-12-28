@@ -171,6 +171,6 @@ CHART_FALLBACKS = counter("loom.chat_app.chart_fallbacks", ("reason",))
 # acting for them as the exchange or the store failed; not_ready, acting for them while
 # readiness finds delegation not ready.
 DELEGATION = counter("loom.chat_app.delegation", ("outcome",))
-# Lines sent to an asker alone after an answer, by kind: consent or renewal. A line the
-# interval held back is not counted.
+# Lines sent to an asker alone after an answer, by kind: consent, renewal or connect. A
+# line the interval held back is not counted.
 PRIVATE_LINES = counter("loom.chat_app.private_lines", ("kind",))

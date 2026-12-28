@@ -1,5 +1,5 @@
 """Lines sent to an asker alone after an answer: the link that lets the app read as them,
-and the one that renews that consent.
+the one that renews that consent, and one for each observed source they could connect.
 
 Each line is a normal message in the asker's direct conversation with the app, which
 only they see and which a reload keeps; an ephemeral message would be gone long before
@@ -26,7 +26,7 @@ from loom_chat_app.store.base import LeaseLost, Turn
 if TYPE_CHECKING:
     from loom_chat_app.lifecycle import Runner
 
-Kind = Literal["consent", "renewal"]
+Kind = Literal["consent", "renewal", "connect"]
 
 
 def safe_link(url: str) -> bool:

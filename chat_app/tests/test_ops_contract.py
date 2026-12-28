@@ -1,6 +1,7 @@
-"""The commands, the Home and the welcome call Loom only through stable ops that read:
-none asks a model, and none writes. A direct message under consented delegation calls
-stable ops besides its answer, and writes only through the ops `WRITES_ALLOWED` names."""
+"""The commands, the Home and the welcome call Loom only through ops that read, stable
+ones but for those `EXPERIMENTAL_ALLOWED` names: none asks a model, and none writes. A
+direct message under consented delegation calls the same ops besides its answer, and
+writes only through the ops `WRITES_ALLOWED` names."""
 
 from __future__ import annotations
 
@@ -17,6 +18,19 @@ from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.config import CommandWords
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store
+
+# The experimental ops the app may call, each read-only, and why. Each goes once Loom marks
+# it stable.
+EXPERIMENTAL_ALLOWED = {
+    # The sources command and the connect lines list the observed sources a person may
+    # present to; experimental until Loom marks it stable.
+    "knowledge.source.list": "the observed sources a person may present to",
+}
+
+
+def allowed(op: str) -> bool:
+    """Whether the app may call `op`: stable, or named in `EXPERIMENTAL_ALLOWED`."""
+    return spec(op).maturity == "stable" or op in EXPERIMENTAL_ALLOWED
 
 
 @pytest.mark.parametrize("backend", ["embedded"], indirect=True)
@@ -36,14 +50,17 @@ async def test_every_op_the_commands_home_and_welcome_call_is_stable_and_reads(
     assert [p.payload.entry for p in platform.posts] == [
         "command_help",
         "command_sources",
+        "sources_observed_heading",
         "command_status",
         "welcome",
     ]
     assert [view.entry for _, view in platform.homes] == ["home"]
-    assert fake_loom.ops == ["knowledge.catalog"]
+    assert fake_loom.ops == ["knowledge.catalog", "knowledge.source.list"]
     assert "assistant.ask" not in fake_loom.ops and fake_loom.requests == []
     for op in set(fake_loom.ops):
-        assert (spec(op).maturity, spec(op).read_only) == ("stable", True), op
+        assert allowed(op) and spec(op).read_only, op
+    for op in EXPERIMENTAL_ALLOWED:
+        assert (spec(op).maturity, spec(op).read_only) == ("experimental", True), op
 
 
 # The ops a direct-message turn under consented delegation may call that write, and why.
@@ -70,9 +87,15 @@ async def test_a_delegated_direct_message_calls_stable_ops_and_writes_only_where
     await put(store, platform, "m2", thread_key="m2")
     await both_passes(store, make_delegating())
     assert [p.payload.entry for p in platform.posts] == ["answer", "consent_line", "answer"]
-    assert fake_loom.ops == ["delegation.consent_link", "assistant.ask", "assistant.ask"]
+    # The answer under the asker's token lists the observed sources they could connect.
+    assert fake_loom.ops == [
+        "delegation.consent_link",
+        "assistant.ask",
+        "assistant.ask",
+        "knowledge.source.list",
+    ]
     for op in set(fake_loom.ops) - {"assistant.ask"}:
-        assert spec(op).maturity == "stable", op
+        assert allowed(op), op
         assert spec(op).read_only or op in WRITES_ALLOWED, op
 
 

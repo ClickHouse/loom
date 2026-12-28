@@ -274,11 +274,13 @@ def delegation_state(cfg: DelegationConfig, own: Mapping[str, Any] | None) -> De
 
 @dataclass(frozen=True)
 class Token:
-    """A token that reads as the person, and the link that extends their consent while it
-    ends soon ('' otherwise). Its repr shows neither."""
+    """A token that reads as the person, the link that extends their consent while it
+    ends soon ('' otherwise), and when the consent ends, ISO 8601 as Loom answered it.
+    Its repr shows neither the token nor the link."""
 
     access_token: str = field(repr=False)
     renewal_link: str = field(default="", repr=False)
+    consent_expires_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -340,7 +342,7 @@ class Delegation:
             and kept.expires_at - time.time() >= TOKEN_REUSE_MIN_S
         ):
             self._tokens[key] = kept
-            return Token(kept.access_token, kept.renewal_link)
+            return Token(kept.access_token, kept.renewal_link, kept.consent_expires_at)
         try:
             async with asyncio.timeout(TOKEN_TIMEOUT_S):
                 issued = await self._exchange(turn, person, fresh_link=fresh_link, refused=refused)
@@ -352,7 +354,7 @@ class Delegation:
         self._tokens[key] = issued
         while len(self._tokens) > TOKENS_KEPT:
             self._tokens.popitem(last=False)
-        return Token(issued.access_token, issued.renewal_link)
+        return Token(issued.access_token, issued.renewal_link, issued.consent_expires_at)
 
     async def _exchange(
         self, turn: Turn, person: str, *, fresh_link: bool, refused: str
