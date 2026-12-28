@@ -126,7 +126,7 @@ test("an empty personal namespace lands on Memories with the getting-started che
   await region.getByRole("button", { name: "Check tools and create token" }).click();
   const receipt = page.getByRole("dialog", { name: "Connect your agent" });
   await expect(receipt.getByText("3. Verify a handoff")).toBeVisible();
-  await expect(receipt.getByText(/^read -rs/)).not.toContainText("sample-only");
+  await expect(receipt.getByText(/^\(read -rs/)).not.toContainText("sample-only");
   expect(order).toEqual(["tools", "mint"]);
   await receipt.getByRole("button", { name: "Done" }).click();
   await expect(receipt).toHaveCount(0);

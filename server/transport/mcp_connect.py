@@ -39,7 +39,9 @@ def routing(selection: str, request: dict[str, Any]) -> str:
 
 async def additions(selection: str) -> list[dict[str, Any]]:
     names = EXTRA[selection]
-    tools = await _tools_descriptor(toolset="coding", schema_profile="compact")
+    if not names:
+        return []
+    tools = await _tools_descriptor(toolset="coding", schema_profile="compact", selected=names)
     return [
         {**tool, "description": _DESCRIPTIONS[tool["name"]]}
         for tool in tools
@@ -47,7 +49,7 @@ async def additions(selection: str) -> list[dict[str, Any]]:
     ]
 
 
-def instructions(selection: str) -> str:
+def instructions(selection: str, auth: Any) -> str:
     tools = EXTRA.get(selection, frozenset())
     code = (
         " Use the index for code locations and team memory for past decisions. "
@@ -55,6 +57,9 @@ def instructions(selection: str) -> str:
         if "loom_code_read" in tools
         else ""
     )
+    spaces: tuple[str, ...] = getattr(auth, "namespaces", ())
+    if code and len(spaces) == 2 and "*" not in spaces:
+        code += f" Use namespace `{spaces[1]}` on code tools and `{spaces[0]}` on memory tools."
     save = (
         " Save or correct confirmed findings only on explicit request. Include the "
         "symptom, scope, decisive evidence, action, outcome and source."

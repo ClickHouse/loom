@@ -16,7 +16,7 @@ CODE = frozenset(
         "loom_code_callers",
     }
 )
-EXTRA = {"notes-save": SAVE, "project": CODE, "project-save": CODE | SAVE}
+EXTRA = {"notes": frozenset(), "notes-save": SAVE, "project": CODE, "project-save": CODE | SAVE}
 
 
 def connection_tools(url: str) -> frozenset[str] | None:
@@ -24,7 +24,7 @@ def connection_tools(url: str) -> frozenset[str] | None:
     parts = urlsplit(url)
     params = parse_qs(parts.query, keep_blank_values=True)
     if "connect" not in params:
-        return LOOKUP if params.get("toolset") == ["recall"] else None
+        return None
     selection = params["connect"][0]
     if (
         params != {"toolset": ["recall"], "schema_profile": ["compact"], "connect": [selection]}

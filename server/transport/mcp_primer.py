@@ -935,7 +935,7 @@ async def _initialize_instructions(
                 "match. Check required sources. On a miss or conflict, investigate "
                 "normally. A failed lookup is not a miss. Do not repeat a supplied lookup."
             )
-            + mcp_connect.instructions(connection)
+            + mcp_connect.instructions(connection, auth)
             + _recall_workspace(defaults)
         )
     coding = "coding" in toolset_parts(toolset)

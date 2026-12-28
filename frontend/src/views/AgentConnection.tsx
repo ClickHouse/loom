@@ -17,6 +17,7 @@ import {
 import {
   CLIENTS,
   claudeMcpAddCommand,
+  codexToolTables,
   configPreviewText,
   formatMcpConfig,
   isClientId,
@@ -33,6 +34,7 @@ type SetupProps = {
   repository?: string;
   personal: boolean;
   onAdvanced: () => void;
+  onMinting?: (v: boolean) => void;
   onClose: () => void;
   onMinted: (r: TokenCreated) => void;
   focusTitle: boolean;
@@ -71,7 +73,7 @@ export function AgentConnection(props: SetupProps) {
   );
   const active = rows ?? [];
   const spaces = memoryChoices(active);
-  const repos = active.filter((r) => r.kind === "code" && r.status === "active" && r.role !== "jwt");
+  const repos = active.filter((r) => r.kind === "code" && r.status === "active" && r.role !== "jwt" && !r.inherited);
   const memory =
     choice ??
     spaces.find((r) => r.namespace === namespace)?.namespace ??
@@ -93,8 +95,10 @@ export function AgentConnection(props: SetupProps) {
       await checkConnection(scope, attempt.signal);
       if (attempt.signal.aborted) return;
       window.clearTimeout(timer);
+      props.onMinting?.(true);
       const token = await createToken({
         namespaces: connectionClaims(scope),
+        ...(scope.repository ? { include_bound_trackers: false } : {}),
         ttl_days: 90,
         ...(scope.save ? { saves_to: memory } : {}),
         ...(props.personal ? { personal: true, live_accounts: false } : {}),
@@ -107,6 +111,7 @@ export function AgentConnection(props: SetupProps) {
     } finally {
       window.clearTimeout(timer);
       pending.current = undefined;
+      props.onMinting?.(false);
       setBusy(false);
     }
   };
@@ -220,8 +225,9 @@ export function AgentConnection(props: SetupProps) {
             </>
           )}
           <p className="text-xs text-text-muted">
-            A 90-day token {props.personal ? "acts as you without live account search" : "acts as a separate agent"}.
-            Revoke it in Settings › Tokens.
+            The token lasts up to 90 days and{" "}
+            {props.personal ? "acts as you without live account search" : "acts as a separate agent"}. Revoke it in
+            Settings › Tokens.
           </p>
         </>
       )}
@@ -282,21 +288,25 @@ function SetupResult({
   onClose: () => void;
 }) {
   const plan = agentConnection(scope);
-  const valid = matchesScope(scope, token, org) && token.mcp_url.split("?")[0] === window.location.origin + "/mcp";
+  const valid = matchesScope(scope, token, org);
   const config = formatMcpConfig({
     client: scope.client,
     token: token.token,
     mcpUrl: window.location.origin + plan.path,
     tokenEnv: "LOOM_TEAM_MCP_TOKEN",
+    tools: plan.tools,
   });
   // Keep the bearer out of shell history and out of any plugin's LOOM_API_KEY.
   const command =
     scope.client === "claude-code"
-      ? claudeMcpAddCommand({ mcpUrl: window.location.origin + plan.path, token: "$LOOM_TEAM_MCP_TOKEN" })
+      ? claudeMcpAddCommand({ mcpUrl: window.location.origin + plan.path, token: "$LOOM_CLAUDE_SETUP_TOKEN" })
       : config.command;
-  const setup = command
-    ? "read -rs LOOM_TEAM_MCP_TOKEN && " + (scope.client === "codex" ? "export LOOM_TEAM_MCP_TOKEN && " : "") + command
-    : configPreviewText(config);
+  const setup = !command
+    ? configPreviewText(config)
+    : scope.client === "codex"
+      ? "read -rs LOOM_TEAM_MCP_TOKEN && export LOOM_TEAM_MCP_TOKEN && " + command
+      : "(read -rs LOOM_CLAUDE_SETUP_TOKEN && " + command + ")";
+  const limits = scope.client === "codex" ? codexToolTables("loom", plan.tools).trim() : "";
   return (
     <Modal
       open
@@ -311,7 +321,7 @@ function SetupResult({
           role="alert"
           state="warning"
           text={
-            "The server returned different access or an unexpected address. Revoke " +
+            "The server returned different access. Revoke " +
             token.name +
             " in Settings › Tokens and check your server."
           }
@@ -320,6 +330,14 @@ function SetupResult({
         <div className="space-y-3 text-sm">
           <Receipt scope={scope} />
           <p>Server tools and token scope checked. Client connection pending.</p>
+          {token.mcp_url.split("?")[0] !== window.location.origin + "/mcp" && (
+            <p>This setup uses the dashboard address checked here. Make sure the client can reach it.</p>
+          )}
+          {token.saves_to == null && (
+            <p>
+              The server could not confirm the default space. Name <strong>{scope.memory}</strong> on memory calls.
+            </p>
+          )}
           <Alert
             state="warning"
             size="small"
@@ -333,6 +351,14 @@ function SetupResult({
             <>
               <p>When the command waits for input, paste this token and press Enter. The input stays hidden.</p>
               <Snippet text={token.token} label="Copy agent token" />
+            </>
+          )}
+          {limits && (
+            <>
+              <p>
+                For long code reads, add this table to <code>~/.codex/config.toml</code> if missing.
+              </p>
+              <Snippet text={limits} label="Copy code output limit" />
             </>
           )}
           {scope.client === "codex" && (

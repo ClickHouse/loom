@@ -713,7 +713,9 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   are read too, each with a
   [grant of the token's own](#restricted-namespaces-classificationrestricted) capped at the
   person's own grant there (a namespace they hold none on is refused). A restricted
-  repository brings its bound restricted tracker record, read-only. A list without `*`
+  repository includes its bound restricted tracker record for reading by default.
+  Set `include_bound_trackers` to `false` on either mint route to omit that extra
+  grant. **Connect an agent** does this for a repository. A list without `*`
   reads exactly those, in that order (the read priority), each at the role given there,
   never above the person's grant.
 - **Where it saves.** A call that names no namespace lands, for a `*` token (or

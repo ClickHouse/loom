@@ -39,6 +39,8 @@ request `toolset=coding` and enable memory and code hooks by default.
    For Claude Code and Codex, run the command in Bash or Zsh, paste the token
    when it waits, then press Enter. Codex reads `LOOM_TEAM_MCP_TOKEN` from
    the shell that starts it. Supply that variable to future sessions too.
+   When connecting a repository, add the displayed output limit to the
+   client configuration if it is missing.
    For other clients, merge the configuration into the client's own file.
 5. Restart the client. Compare its tools to **Connection details**. For
    Claude Code and Codex, run `loom doctor --client --server-url <server>`
@@ -53,7 +55,7 @@ request `toolset=coding` and enable memory and code hooks by default.
 
 The guided setup adds no hooks, never turns on recording and requests no
 live account search. Existing installations keep their settings. The token
-lasts 90 days. It acts as you when your sign-in allows that, or as its own
+lasts up to 90 days. A parent token can shorten its lifetime. It acts as you when your sign-in allows that, or as its own
 agent otherwise. **Advanced setup** opens the token editor for a script,
 custom expiry, multiple namespaces or a recording plugin. Only enable
 [conversation recording](claude-code.md#data-handling) when intended.

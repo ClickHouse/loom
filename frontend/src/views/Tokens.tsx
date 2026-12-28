@@ -542,9 +542,11 @@ export function QuickConnect({
   onMinted,
   onClose,
   focusTitle = true,
+  onMinting,
   repository,
 }: {
   repository?: string;
+  onMinting?: (v: boolean) => void;
   onMinted: (r: TokenCreated) => void;
   /** Cancelled, or the token's setup dialog closed: the form is done here. */
   onClose: () => void;
@@ -568,6 +570,7 @@ export function QuickConnect({
       <AgentConnection
         key={JSON.stringify([identity.org, identity.namespace, whoami?.subject, repository])}
         repository={repository}
+        onMinting={onMinting}
         focusTitle={focusTitle}
         repoNames={repos}
         personal={makesPersonal(whoami)}

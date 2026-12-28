@@ -11,8 +11,8 @@ from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
 
-_READER = "/mcp?toolset=recall&schema_profile=compact"
-_GUIDED = _READER + "&connect="
+_GUIDED = "/mcp?toolset=recall&schema_profile=compact&connect="
+_READER = _GUIDED + "notes"
 _READS = {"loom_memory_get", "loom_search"}
 _WRITES = {"loom_memory_set", "loom_memory_update"}
 _CODE = {
@@ -43,10 +43,12 @@ async def _rpc(client: httpx.AsyncClient, url: str, method: str, **params: Any) 
     ],
 )
 async def test_connection_tools(control_plane_url: str, mint_test_token: Any, route, additions):
-    token = mint_test_token(org=unique_org("guided"), namespaces=["support"], roles=["writer"])
+    org = unique_org("guided")
+    token = mint_test_token(org=org, namespaces=["support", "code-demo"], roles=["writer"])
     async with httpx.AsyncClient(
         base_url=control_plane_url, headers={"Authorization": "Bearer " + token}
     ) as client:
+        client.headers["X-Loom-Code-Scope"] = f"{org}/code-demo"
         result = await _rpc(client, route, "tools/list")
         assert {t["name"] for t in result["tools"]} == _READS | additions
         start = await _rpc(
@@ -57,6 +59,13 @@ async def test_connection_tools(control_plane_url: str, mint_test_token: Any, ro
         assert ("read-only" in text) == ("loom_memory_set" not in additions)
         assert ("index" in text) == ("loom_code_read" in additions)
         assert "loom_op" not in text
+        if "loom_code_read" in additions:
+            assert "code-demo" in text
+        if "loom_memory_set" in additions:
+            fields = next(t for t in result["tools"] if t["name"] == "loom_memory_set")
+            assert {"agent", "user_id", "session_id", "labels"} <= fields["inputSchema"][
+                "properties"
+            ].keys()
         for name in {
             "loom_op",
             "loom_memory_delete",
@@ -89,19 +98,16 @@ async def test_agent_handoff(control_plane_url: str, mint_test_token: Any) -> No
     async with httpx.AsyncClient(
         base_url=control_plane_url, headers=credentials("writer", "writer"), timeout=15
     ) as writer:
+        sample = {**args, "value": note, "labels": [], "if_match_sha256": "absent"}
+        listed = await _rpc(writer, _GUIDED + "notes-save", "tools/list")
+        tool = next(t for t in listed["tools"] if t["name"] == "loom_memory_set")
+        assert sample.keys() <= tool["inputSchema"]["properties"].keys()
         save = await _rpc(
             writer,
             _GUIDED + "notes-save",
             "tools/call",
             name="loom_memory_set",
-            arguments={
-                **args,
-                "org": org,
-                "value": note,
-                "labels": [],
-                "memory_type": "episodic",
-                "if_match_sha256": "absent",
-            },
+            arguments=sample,
         )
         assert not save["isError"], save
         saved = save["structuredContent"]

@@ -718,6 +718,7 @@ def claude_code_checks(
         for n, s in servers.items()
         if isinstance(s, dict) and _same_server(str(s.get("url") or ""), base_url)
     ]
+    hit.sort(key=lambda name: not _guided(servers[name]))
     plugin = claude_plugin_installed(home, project, env)
     recorded = _claude_plugin_ids(home, env)
     if hit:
@@ -745,7 +746,9 @@ def claude_code_checks(
                     if entry.get("headersHelper") or not entry.get("headers")
                     else "no Authorization header in the entry"
                 ),
-                fix=f"`claude mcp remove {shlex.quote(hit[0])} -s user` then "
+                fix="replace the entry with the setup from Settings → Tokens → Connect an agent"
+                if _guided(entry)
+                else f"`claude mcp remove {shlex.quote(hit[0])} -s user` then "
                 f"`{carried.install('claude-code', hit[0], new_token=True)}`, "
                 "or Settings → Claude Code in the dashboard",
             )
@@ -761,7 +764,7 @@ def claude_code_checks(
                 len(hit),
             )
         )
-        if plugin:
+        if plugin and not _guided(entry):
             out.append(duplicate_registration_check(hit[0], servers[hit[0]]))
     elif plugin:
         # The plugin mounts the server from its own `.mcp.json`
@@ -801,7 +804,7 @@ def claude_code_checks(
             )
         )
     name = "client:claude-code:plugin"
-    if hit and connection_tools(str(servers[hit[0]].get("url"))) is not None:
+    if hit and _guided(servers[hit[0]]):
         return out
     enabled = _claude_enabled(home, project, env)
     if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
@@ -1046,6 +1049,7 @@ def codex_checks(
         if isinstance(e, dict) and _same_server(str(e.get("url") or ""), base_url)
     ]
     started = [(n, e) for n, e in here if e.get("enabled") is not False]
+    started.sort(key=lambda item: not _guided(item[1]))
     name, entry = next(iter(started), ("", None))
     # A disabled `loom` first: it is the one that replaces the plugin's entry.
     offs = [n for n, e in here if e.get("enabled") is False]
@@ -1070,8 +1074,12 @@ def codex_checks(
                         FAIL,
                         f"~/.codex/config.toml reads the bearer from ${var}, which is not set in "
                         f"this shell — a Codex started here connects without a token. Fix: "
-                        f"`export {var}=…` in the shell profile "
-                        f"(`{carried.install('codex', name)}` prints the line).",
+                        f"`export {var}=…` in the shell profile."
+                        + (
+                            ""
+                            if _guided(entry)
+                            else f" (`{carried.install('codex', name)}` prints the line)."
+                        ),
                     )
                 )
             else:
@@ -1084,7 +1092,9 @@ def codex_checks(
                         post_json,
                         now,
                         absent_note="",
-                        fix=f"re-export {var} with a fresh token "
+                        fix=f"set {var} with a token from Settings → Tokens → Connect an agent"
+                        if _guided(entry)
+                        else f"re-export {var} with a fresh token "
                         "(`loom mint-token --save` prints one)",
                     )
                 )
@@ -1100,7 +1110,7 @@ def codex_checks(
             )
         )
         out.extend(codex_limits_check(started, carried))
-        if connection_tools(str(entry.get("url"))) is not None:
+        if _guided(entry):
             return out
     elif plugin_url and _same_server(plugin_url, base_url):
         out.append(
@@ -1173,15 +1183,21 @@ def codex_limits_check(
             if (subset is None or t in subset) and t not in _object(server, "tools")
         ]
         if missing:
-            cmd = carried.install("codex", name)
+            if subset is not None:
+                tables = ", ".join(f"[mcp_servers.{name}.tools.{tool}]" for tool in missing)
+                fix = f"Add {tables} with output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT}."
+            else:
+                cmd = carried.install("codex", name)
+                fix = (
+                    f"`{cmd}` again, or add a [mcp_servers.{name}.tools.<tool>] table with "
+                    f"output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT} for each."
+                )
             out.append(
                 (
                     "client:codex:mcp-limits",
                     WARN,
                     f"[mcp_servers.{name}] in ~/.codex/config.toml sets no output_token_limit "
-                    f"for {', '.join(missing)}, so Codex cuts their long replies. Fix: "
-                    f"`{cmd}` again, or add a [mcp_servers.{name}.tools.<tool>] table with "
-                    f"output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT} for each.",
+                    f"for {', '.join(missing)}, so Codex cuts their long replies. Fix: {fix}",
                 )
             )
     return out
@@ -1229,6 +1245,10 @@ def codex_plugin_mcp_url(home: Path, config: dict[str, Any]) -> str:
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return ""
+
+
+def _guided(entry: dict[str, Any]) -> bool:
+    return connection_tools(str(entry.get("url") or "")) is not None
 
 
 def _setup_checks(

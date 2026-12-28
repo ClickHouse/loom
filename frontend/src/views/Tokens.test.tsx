@@ -1723,7 +1723,7 @@ describe("the token form", () => {
     await userEvent.click(button);
     const dialog = await screen.findByRole("dialog", { name: "Connect your agent" }, WAIT);
     expect(post).toHaveBeenCalledWith(
-      "/mcp?toolset=recall&schema_profile=compact",
+      "/mcp?toolset=recall&schema_profile=compact&connect=notes",
       expect.objectContaining({ method: "tools/list" }),
       expect.anything(),
     );
@@ -1733,9 +1733,25 @@ describe("the token form", () => {
       ttl_days: 90,
       namespaces: [{ namespace: "ns-a", role: "viewer" }],
     });
-    expect(within(dialog).getByText(/^read -rs .*claude mcp add/)).toHaveTextContent("toolset=recall");
+    const command = within(dialog).getByText(/^\(read -rs LOOM_CLAUDE_SETUP_TOKEN .*claude mcp add/);
+    expect(command).toHaveTextContent("toolset=recall");
+    expect(command).not.toHaveTextContent("LOOM_TEAM_MCP_TOKEN");
     expect(dialog.textContent).not.toContain("plugin install");
     expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("uses the checked origin even when the public address differs and the server cannot confirm the home", async () => {
+    vi.mocked(post).mockResolvedValueOnce(listing(readTools));
+    vi.mocked(createToken).mockResolvedValueOnce({
+      ...setupToken(),
+      mcp_url: "https://public.example/mcp",
+      saves_to: null,
+    });
+    await userEvent.click(await openGuide());
+    const dialog = await screen.findByRole("dialog", { name: "Connect your agent" }, WAIT);
+    expect(dialog).toHaveTextContent("could not confirm the default space");
+    expect(dialog).toHaveTextContent(window.location.origin + "/mcp");
+    expect(dialog.textContent).not.toContain("public.example");
   });
 
   it("a change of team resets saving and a viewer cannot request it", async () => {
@@ -1794,9 +1810,12 @@ describe("the token form", () => {
           { namespace: "ns-a", role: "writer" },
           { namespace: "code-x", role: "viewer" },
         ],
+        include_bound_trackers: false,
       }),
     );
     expect(dialog).toHaveTextContent("codex mcp add");
+    expect(dialog).toHaveTextContent("[mcp_servers.loom.tools.loom_code_read]");
+    expect(dialog).not.toHaveTextContent("loom_code_rename_plan");
     expect(dialog).toHaveTextContent("toolset=recall&schema_profile=compact&connect=project-save");
     const command = within(dialog).getByText(/^read -rs .*codex mcp add/);
     expect(command).not.toHaveTextContent("tok-1");

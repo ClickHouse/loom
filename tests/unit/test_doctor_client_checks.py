@@ -2250,7 +2250,7 @@ def test_doctor_checks_the_tools_with_the_registered_reader_only(
     client: str,
 ) -> None:
     reader = _jwt(sub="reader", org="acme", namespaces=["support"], ns_roles={"support": "viewer"})
-    url = "https://loom.test/mcp?toolset=recall&schema_profile=compact"
+    url = "https://loom.test/mcp?toolset=recall&schema_profile=compact&connect=notes"
     served = ["loom_memory_get", "loom_search"]
 
     def probe(address, body, token, timeout):
@@ -2273,17 +2273,21 @@ def test_doctor_checks_the_tools_with_the_registered_reader_only(
     if client == "codex":
         (tmp_path / ".codex").mkdir()
         (tmp_path / ".codex" / "config.toml").write_text(
+            '[mcp_servers.old]\nurl = "https://loom.test/mcp?toolset=coding"\n'
             f'[mcp_servers.loom]\nurl = "{url}"\nbearer_token_env_var = "READER"\n'
         )
     else:
         (tmp_path / ".claude").mkdir()
         entry = {"url": url, "headers": {"Authorization": "Bearer " + reader}}
-        (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"loom": entry}}))
+        old = {"url": "https://loom.test/mcp?toolset=coding"}
+        (tmp_path / ".claude.json").write_text(
+            json.dumps({"mcpServers": {"old": old, "loom": entry}})
+        )
     checks = run()
     name = f"client:{client}:tools"
     assert _grades(checks)[name] == "PASS" and "read only" in _detail(checks, name)
     assert _grades(checks)[f"client:{client}:plugin"] == "PASS"
-    assert "client:codex:mcp-limits" not in _grades(checks)
+    assert _grades(checks)[f"client:{client}:registrations"] == "WARN"
     served.append("loom_op")
     assert _grades(run())[name] == "FAIL"
 
@@ -2305,3 +2309,14 @@ def test_guided_reader_rejects_a_broader_credential(monkeypatch, claims):
     monkeypatch.setattr(dc, "mcp_post", probe)
     check = dc._check_listing("n", "https://loom.test", "toolset=recall", _jwt(**claims), LOOKUP)
     assert check[1] == "FAIL"
+
+
+def test_guided_code_limit_fix_preserves_the_registration() -> None:
+    url = "https://loom.test/mcp?toolset=recall&schema_profile=compact"
+    assert dc.connection_tools(url) is None
+    assert dc.codex_limits_check([("team", {"url": url + "&connect=notes"})]) == []
+    checks = dc.codex_limits_check([("team", {"url": url + "&connect=project"})])
+    fix = _detail(checks, "client:codex:mcp-limits")
+    assert "loom install" not in fix
+    assert "[mcp_servers.team.tools.loom_code_read]" in fix
+    assert "loom_op" not in fix

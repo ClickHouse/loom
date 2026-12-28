@@ -125,23 +125,25 @@ export function codexMcpAddCommand(args: { mcpUrl: string; name?: string; tokenE
 
 /** The output limit of each tool that sends long replies, as config.toml tables, each
  *  after a blank line. `codex mcp add` sets none, so they follow that command too. */
-export function codexToolTables(name = "loom"): string {
-  return CODEX_LARGE_REPLY_TOOLS.map(
-    (tool) => `\n[mcp_servers.${name}.tools.${tool}]\noutput_token_limit = ${CODEX_OUTPUT_TOKEN_LIMIT}\n`,
-  ).join("");
+function longReplies(tools?: string[]) {
+  return CODEX_LARGE_REPLY_TOOLS.filter((tool) => !tools || tools.includes(tool));
+}
+
+export function codexToolTables(name = "loom", tools?: string[]): string {
+  return longReplies(tools)
+    .map((tool) => `\n[mcp_servers.${name}.tools.${tool}]\noutput_token_limit = ${CODEX_OUTPUT_TOKEN_LIMIT}\n`)
+    .join("");
 }
 
 /** The same Codex entry as TOML, for a hand edit of ~/.codex/config.toml, with the
  *  output limit of each tool that sends long replies. */
-function codexConfigToml(args: { mcpUrl: string; name?: string; tokenEnv?: string }): string {
+function codexConfigToml(args: { mcpUrl: string; name?: string; tokenEnv?: string; tools?: string[] }): string {
   const name = args.name ?? "loom";
-  return `[mcp_servers.${name}]\nurl = "${args.mcpUrl}"\nbearer_token_env_var = "${args.tokenEnv ?? CODEX_TOKEN_ENV}"\n${codexToolTables(name)}`;
+  return `[mcp_servers.${name}]\nurl = "${args.mcpUrl}"\nbearer_token_env_var = "${args.tokenEnv ?? CODEX_TOKEN_ENV}"\n${codexToolTables(name, args.tools)}`;
 }
 
-function codexToolLimits(): Record<string, { output_token_limit: number }> {
-  return Object.fromEntries(
-    CODEX_LARGE_REPLY_TOOLS.map((tool) => [tool, { output_token_limit: CODEX_OUTPUT_TOKEN_LIMIT }]),
-  );
+function codexToolLimits(tools?: string[]): Record<string, { output_token_limit: number }> {
+  return Object.fromEntries(longReplies(tools).map((tool) => [tool, { output_token_limit: CODEX_OUTPUT_TOKEN_LIMIT }]));
 }
 
 interface FormattedMcpConfig {
@@ -169,6 +171,7 @@ export function formatMcpConfig(args: {
   token: string;
   mcpUrl: string;
   tokenEnv?: string;
+  tools?: string[];
 }): FormattedMcpConfig {
   const configKey =
     args.client === "vscode"
@@ -193,10 +196,10 @@ export function formatMcpConfig(args: {
     return {
       configKey,
       block: {
-        mcp_servers: { loom: { url: mcpUrl, bearer_token_env_var: tokenEnv, tools: codexToolLimits() } },
+        mcp_servers: { loom: { url: mcpUrl, bearer_token_env_var: tokenEnv, tools: codexToolLimits(args.tools) } },
       },
       command: codexMcpAddCommand({ mcpUrl, tokenEnv }),
-      fileText: codexConfigToml({ mcpUrl, tokenEnv }),
+      fileText: codexConfigToml({ mcpUrl, tokenEnv, tools: args.tools }),
       envLines: `export ${tokenEnv}="${args.token}"`,
     };
   }

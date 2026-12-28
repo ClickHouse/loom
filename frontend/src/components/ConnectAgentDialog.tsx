@@ -36,9 +36,11 @@ export function ConnectAgentDialog({
   onMinted?: () => void;
 }) {
   const authOff = isAuthDisabled();
+  const [minting, setMinting] = useState(false);
   return (
     <Modal
       open={open}
+      closeDisabled={minting}
       onOpenChange={onOpenChange}
       title="Connect an agent"
       className="w-full max-w-[720px]"
@@ -63,6 +65,7 @@ export function ConnectAgentDialog({
             {/* Cancel, or the token's setup dialog closing, is done with: the dialog closes. */}
             <QuickConnect
               focusTitle={false}
+              onMinting={setMinting}
               repository={repository}
               onMinted={onMinted ?? (() => {})}
               onClose={() => onOpenChange(false)}
