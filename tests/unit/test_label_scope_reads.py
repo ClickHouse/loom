@@ -138,6 +138,15 @@ _LABEL_HEADS = (
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
     "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
 )
+_PER_ITEM_KEYS = (
+    "the keys of the rules an instructions plan, which reads under a `none` per-item "
+    "ceiling, leaves out, under the shadows' label sets that carry items "
+    "(`namespace_labels.sets_with_items`), with their label set and removals, judged after "
+    "the read by the sets whose every list admits the caller "
+    "(`namespace_labels.scope_with_items`) and by the caller's removal entries "
+    "(`label_scope.removals_admit`): the plan names them for that caller alone, keys, ids "
+    "and label columns only, never a value"
+)
 _FACET_TERM = (
     "a term that keeps the items holding a facet value, AND-ed into a statement that takes "
     "the reader's condition on the items' own rows: each facet row copies its owner head's "
@@ -638,6 +647,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:linkable_ids",
             "server.memory.store.pg_memory:sweep_erasure_evidence",
             "server.memory.store.pg_publish:held_document_keys",
+            "server.memory.store.records_copy:active_of_keys",
             "server.memory.store.records_copy:copy_fields_page",
             "server.memory.store.records_copy:copy_heads_page",
             "server.memory.store.records_copy:projection_keys_since",
@@ -1153,6 +1163,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _PAIR,
     ),
+    "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
 }
 
 # The exempt functions that call the label condition only to order the rows they read, never

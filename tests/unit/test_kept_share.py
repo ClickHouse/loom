@@ -390,6 +390,34 @@ async def test_a_person_not_served_their_kept_row_is_answered_as_for_a_missing_r
     await share.refuse_unwritten(ORG, "m-kept")
 
 
+async def test_a_share_its_person_cannot_write_and_is_not_served_notes_no_namespace(
+    world: World, unwritten: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a share by id that looked the row's namespace up as a viewer, to refuse
+    the call there, and refused nothing leaves that namespace noted: the call answers as
+    for an id no namespace holds, and its stored answer records no namespace as the
+    row's."""
+    from server.core import request_work
+    from server.memory.app import id_namespace, update
+    from server.operations.base import Role
+
+    async def namespace_for_id(
+        org: str, memory_id: str, role: Role = Role.VIEWER, **kw: Any
+    ) -> str | None:
+        if role is not Role.VIEWER:
+            return None  # the caller writes no namespace that holds the id
+        request_work.note_row_namespace(org, T)
+        return T
+
+    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    world.reads = False
+    request_work.begin()
+    out = await update.handle_memory_update_by_id(_input())
+    assert out.updated is False
+    assert request_work.row_namespace() is None
+
+
 async def test_a_row_kept_in_a_personal_collection_is_refused_without_write_access_too(
     world: World, unwritten: dict[str, Any]
 ) -> None:

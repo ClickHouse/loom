@@ -762,6 +762,9 @@ async def test_a_user_erasure_scrubs_a_person_audience_under_each_of_their_spell
     async def spellings(org: str, user_id: str) -> list[str]:
         return [user_id, user_id.lower(), "ana"]
 
+    async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+        return {name: {"ana"} for name in names}  # one account holds each spelling
+
     async def naming(org: str, user_id: str, spellings: list[str]) -> list[str]:
         return [user_id.lower()]
 
@@ -769,6 +772,7 @@ async def test_a_user_erasure_scrubs_a_person_audience_under_each_of_their_spell
         return 0
 
     monkeypatch.setattr(aliases, "spellings", spellings)
+    monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
     # The audience is matched by the user's spellings, whatever the entry list holds.
     monkeypatch.setattr(saga_steps, "naming_spellings", naming)
     monkeypatch.setattr(memory_steps, "_default_client", lambda: kept)

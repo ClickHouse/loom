@@ -11,8 +11,9 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import ReaderIdentity
-from server.core import per_item_scope, request_work
-from server.knowledge.app import coverage_tally
+from server.core import label_scope, per_item_scope, request_work
+from server.core.label_scope import ItemRef, ItemsChecked
+from server.knowledge.app import coverage_tally, item_check
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.group_cap import CAP_GROUP
@@ -823,6 +824,54 @@ async def test_a_counting_scope_binds_what_it_would_serve_and_serves_none_of_it(
     assert not world["bag"].mirror_marked
 
 
+async def test_an_item_check_for_a_count_admits_by_the_list_and_marks_no_mirror_read(
+    world, monkeypatch
+):
+    """`item_check.check` for a count (`label_scope.counting_items`, a rendered plan's)
+    admits an item its list admits through a plan that serves no copy, and leaves the
+    request unmarked; the same check for a read that serves items marks it. Fails when a
+    count flags the answer and the session of a caller who read no mirror."""
+    item = ItemRef(MIRROR, URI)
+    owners = AsyncMock(return_value={("acme", MIRROR): "docs"})
+    monkeypatch.setattr(item_check.mirrors_repo, "owners_of", owners)
+    monkeypatch.setattr(item_check.authz, "row_reach", AsyncMock(return_value=True))
+    with label_scope.counting_items():
+        assert await item_check.check("acme", [item]) == ItemsChecked(frozenset({item}))
+    assert not world["bag"].mirror_marked
+    serves = per_item_scope.PerItemScope(
+        per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED
+    )
+    with per_item_scope.bound(serves):
+        assert await item_check.check("acme", [item]) == ItemsChecked(frozenset({item}))
+    assert world["bag"].mirror_marked
+
+
+@pytest.mark.parametrize(("recheck_after_s", "counted"), [(60, False), (600, True)])
+async def test_an_item_check_for_a_count_admits_no_copy_past_its_recheck_age(
+    world, monkeypatch, recheck_after_s, counted
+):
+    """A count asks no source live, so a copy whose source's listing is older than the
+    source's recheck age, which only a live recheck serves, is not admitted, after the
+    plan's scope refresh as before it. Fails when a count admits an item every serving
+    read of it would refuse."""
+    item = ItemRef(MIRROR, URI)
+    world["sources"].return_value = [
+        {"namespace": "docs", "source_id": SID, "recheck_after_s": recheck_after_s}
+    ]
+    world["listings"].return_value = [
+        {"namespace": MIRROR, "source_id": SID, "started_at": NOW - timedelta(seconds=120)}
+    ]
+    asked = AsyncMock(side_effect=AssertionError("a count asks no source"))
+    monkeypatch.setattr(app.documents, "page_documents", asked)
+    owners = AsyncMock(return_value={("acme", MIRROR): "docs"})
+    monkeypatch.setattr(item_check.mirrors_repo, "owners_of", owners)
+    monkeypatch.setattr(item_check.authz, "row_reach", AsyncMock(return_value=True))
+    with label_scope.counting_items():
+        found = await item_check.check("acme", [item])
+    assert found == ItemsChecked(frozenset({item}) if counted else frozenset())
+    asked.assert_not_awaited()
+
+
 async def test_a_left_out_copy_the_reader_cannot_read_is_not_counted(world):
     world["doc"]["access_json"] = to_json(AccessList(emails=("other@example.com",)))
     with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
@@ -895,6 +944,55 @@ async def test_a_plan_marks_the_count_when_its_read_starts(world):
         entry = per_item_scope.applied_entry()
     assert before is not None and before.left_out == 0
     assert entry is not None and entry.left_out is None
+
+
+@pytest.mark.parametrize("state", ["failed", "unread"])
+async def test_a_plan_that_follows_a_failed_or_unread_one_serves_no_copy_and_names_0_or_no_count(
+    world, state
+):
+    """A read that continues an earlier read of its request whose plan failed or could
+    not be read: its plan is failed and its check admits nothing. The count of what the
+    per-item scope leaves out names no number where the scope leaves a source out, and
+    0 where it leaves none out."""
+    earlier = app.ReadPlan("acme", **{state: True})
+    with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert plan.marked and len(await plan.check([candidate()], chunks=True)) == 1
+        plan.left_out_sources = {(MIRROR, "left-out"): "docs"}
+        plan.follow([app.ReadPlan("acme"), earlier])
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+        assert await plan.check([candidate()], chunks=True) == []
+    assert plan.failed and not plan.unread
+    assert entry is not None and entry.left_out is None
+    with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        assert plan.marked and not plan.left_out_sources
+        plan.follow([earlier])
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+    assert plan.failed and not plan.unread
+    assert entry is not None and entry.left_out == 0
+
+
+async def test_a_plan_that_follows_read_plans_or_reads_no_mirror_stays_as_prepared(world):
+    """A plan that follows plans that were read serves and counts as prepared, and a
+    plan that reads no mirror stays as prepared whatever the earlier plans' state."""
+    with per_item_scope.bound(_scope(per_item_scope.Items.ADMITTED, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        plan.left_out_sources = {(MIRROR, "left-out"): "docs"}
+        plan.follow([app.ReadPlan("acme"), app.ReadPlan("acme")])
+        with plan.counting():
+            pass
+        entry = per_item_scope.applied_entry()
+        assert len(await plan.check([candidate()], chunks=True)) == 1
+    assert not (plan.failed or plan.unread)
+    assert entry is not None and entry.left_out == 0
+    unmarked = app.ReadPlan("acme")
+    unmarked.follow([app.ReadPlan("acme", failed=True), app.ReadPlan("acme", unread=True)])
+    assert not (unmarked.failed or unmarked.unread)
 
 
 async def test_a_scope_that_admits_items_serves_the_copy(world):

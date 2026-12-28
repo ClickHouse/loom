@@ -432,7 +432,8 @@ class DecisionReviewOutput(AudienceEcho):
     namespace: str
     # `imported` or `external` for a decision copied from outside Loom, `imported` too for
     # one whose row stores no class Loom knows, so the prompt fence reads its people as it
-    # reads them on the decision; '' otherwise.
+    # reads them on the decision; '' otherwise. Beside `stored_people`, the class of the
+    # record that stores them counts as the row's does.
     source_class: str = ""
     # The row's version and content hash after the action.
     version: int

@@ -11,7 +11,7 @@ from concurrent.futures import Future
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from hashlib import sha256
-from itertools import pairwise
+from itertools import chain, pairwise
 from math import log
 from threading import Lock
 from types import MappingProxyType
@@ -44,13 +44,14 @@ from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallba
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
-from loom.file_intent import _COMMAND, Sentence, sentences, source_command
+from loom.file_intent import _COMMAND, Sentence, sentences
 from loom.file_intervals import interval_request, interval_sites, names_boundary
 from loom.file_limits import limit_checks
 from loom.file_links import Link
 from loom.file_lookups import Lookup, lookup_request, lookup_sites
 from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_operations import Operation, can_pair_operations, operation_paths, operation_sites
+from loom.file_operators import OperatorSite, can_trace_operator, operator_paths, operator_sites
 from loom.file_options import OptionProof, can_follow, go_loader, option_paths, option_routes
 from loom.file_ordering import OrderSite, observed_tie, order_operands, order_request, reports_tie
 from loom.file_overloads import overload_request
@@ -69,6 +70,7 @@ from loom.file_selection import (
     _ordered_anchors,
     _root,
     repository_path,
+    source_command,
 )
 from loom.file_sequences import sequence_paths, sequence_sites
 from loom.file_slices import SliceSite, conflicting_slice, slice_request, slice_sites
@@ -799,6 +801,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or can_stage(catalog, query, paths)
         or can_trace_error(catalog, query, _terms)
         or can_diagnose(catalog, query)
+        or can_trace_operator(catalog, query)
         or can_check_integer(catalog, query)
         or can_omit(catalog, query)
         or (
@@ -1119,6 +1122,7 @@ def source_catalog(
         _headers=MappingProxyType(header_sites(catalog, scripts, go, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
         _diagnostics=MappingProxyType(diagnostic_sites(catalog, rust, _digest)),
+        _operators=MappingProxyType(operator_sites(catalog, rust, _digest)),
         _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
         _predicates=MappingProxyType(predicate_sites(catalog, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
@@ -1181,6 +1185,59 @@ class _Pair(NamedTuple):
     anchors: set[str]
 
 
+_FILENAME = re.compile(
+    r"(?<!\S)file ?name (?:ending (?:in|with)|like|such as) "
+    r"(?P<value>[a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z][a-z0-9]*)(?= |,|[.?]?$)"
+)
+
+
+def _filename_context(
+    catalog: FileCatalog, query: str, paths: tuple[str, ...]
+) -> tuple[str, tuple[set[bytes], set[bytes]]] | None:
+    """Set aside a data example only when a call independently identifies the pair."""
+    sample = _FILENAME.search(query)
+    if not sample or "-" not in sample["value"] or _FILENAME.search(query, sample.end()):
+        return None
+    # The input describes the caller. A filename mentioned only in the
+    # target operation cannot corroborate the first declaration.
+    if not (stages := _stages(query)) or sample[0] not in stages[0]:
+        return None
+    value = sample["value"]
+    names = _ordered_anchors(value)
+    if (
+        not names
+        or catalog._locals is None
+        or any(m.path.endswith(value) for m in catalog._modules)
+    ):
+        return None
+    # Include the whole name. A file stem can itself contain a hyphen.
+    suffixes = tuple("." + name for name in (value, *names))
+    declarations = (d.qualified for group in catalog._owners.values() for d in group)
+    scoped = (d.qualified for d in catalog._locals)
+    if any(
+        ("." + name.replace("::", ".")).endswith(suffixes) for name in chain(declarations, scoped)
+    ):
+        return None
+    # Keep the subject of "trace ... from" even when it is just the
+    # example. The pronoun carries no terms. Other mentions stay intact.
+    prose = query[: sample.start()] + "it" + query[sample.end() :]
+    if not (parts := _stage_terms(prose)):
+        return None
+    left, right = parts
+    callers, targets = left - right, right - left
+    # A single matching word needs a caller that explicitly handles the named input.
+    subject = set(_terms("filename")) - right
+    pairs = {
+        frozenset((link.caller.path, link.target.path))
+        for link in catalog._links
+        if link.kind == "calls"
+        and not callers.isdisjoint(caller := set(_terms(link.caller.name)))
+        and len((callers | subject) & caller) >= 2
+        and not targets.isdisjoint(_terms(link.target.name))
+    }
+    return (prose, parts) if pairs == {frozenset(paths)} else None
+
+
 def _pair_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
 ) -> _Pair | None:
@@ -1197,6 +1254,8 @@ def _pair_request(
         return None
     if files.keys() - {module.path for module in catalog._modules}:
         return None
+    if context := _filename_context(catalog, query, paths):
+        query, stages = context
     anchors = set(_ordered_anchors(query))
     # "Trace how" is a command even in a project with a function named Trace.
     # Keep any later occurrence and every explicit identifier in the request.
@@ -1347,6 +1406,7 @@ class SourceCatalog:
     _slices: Mapping[bytes, SliceSite | None] = field(repr=False)
     _stages: Mapping[tuple[str, str], Stage | None] = field(repr=False)
     _diagnostics: Mapping[bytes, tuple[str, str] | None] = field(repr=False)
+    _operators: Mapping[bytes, OperatorSite | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
     _operations: tuple[Operation, ...] = field(repr=False)
@@ -1670,6 +1730,8 @@ class SourceCatalog:
             and (selection := overflow_paths(query, self._overflows, _digest)) is not None
         ):
             return selection
+        if self._operators and (pair := operator_paths(query, self._operators, _digest)):
+            return pair
         if self._predicates and (guard := predicate_paths(query, self._predicates, _digest)):
             return guard
         if self._omitted and (omitted := omission_paths(query, self._omitted, _digest)):

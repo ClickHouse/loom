@@ -981,9 +981,9 @@ before every live server keeps the people fields names none. The same person's c
 confirm would be offered to them, restamps the fields its record names that are still `field` or `asserted` and answers
 `changed: true`. An accept writes the proposed version's `field` and `asserted` people fields as `reviewed`. The
 answer's `stored_people` holds the fields as stored, each linked person's address for the caller, and `unlinked` names
-those stored as a name alone, linked to no person; its `source_class` names the decision's class when it was copied.
-Wherever the prompt fence runs on the answer, a person a source gave or stored with no basis is fenced as on every read
-of the decision; MCP does not serve `decision.review`.
+those stored as a name alone, linked to no person; its `source_class` names the copied class of the decision's row or of
+the record that stores those fields. Wherever the prompt fence runs on the answer, a person a source gave or stored with
+no basis is fenced as on every read of the decision; MCP does not serve `decision.review`.
 Until every live server runs a build that keeps the people fields, a correction that sends one is refused with 503
 `OVERLOADED`, reason `rollout_incomplete`.
 

@@ -10,9 +10,15 @@ from types import MappingProxyType
 from typing import Any
 
 from loom.file_annotations import names_annotation
+from loom.file_conflicts import diagnostic_names
 from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
-from loom.file_intent import _COMMAND, Sentence, inline_names, sentences, source_command
+from loom.file_intent import (
+    _COMMAND,
+    Sentence,
+    inline_names,
+    sentences,
+)
 from loom.file_intervals import names_boundary
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
@@ -26,8 +32,10 @@ from loom.file_selection import (
     _locations,
     _ordered_anchors,
     definition_reference,
+    join_locations,
     looks_named,
     repository_path,
+    source_command,
 )
 from loom.file_slices import split_matcher
 from loom.file_sources import (
@@ -136,10 +144,10 @@ class FileCatalog:
         return source_paths(self._modules) if len(self._modules) <= _FILES else ()
 
     def source_paths_for(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Return the full source list only if a local-first lookup can use it.
+        """Return source paths for a possible local lookup or live preview check.
 
-        An empty tuple skips loading source for this question. Use the declaration
-        shortlist first and keep live search available for an unresolved question.
+        An empty tuple skips the local source lookup. A live preview can
+        supply more evidence and let a deferred reader check the source.
         """
         if type(query) is not str or expected_commit != self.commit:
             return ()
@@ -283,6 +291,8 @@ class FileCatalog:
                 if len(set(owners)) != len(parts):
                     return ()
                 return _locations(query, tuple(owners))
+        original = query
+        query = join_locations(query)
         if (
             response_header(query, self)
             or reports_tie(query, self._owners)
@@ -293,11 +303,11 @@ class FileCatalog:
         if self._unresolved_definitions(parts, anchors):
             return ()
         if anchors:
-            if contextual_names(query, anchors):
+            if contextual_names(query, anchors) or diagnostic_names(query):
                 return ()
             named = self._linked(anchors)
             choices = named or connected(query, anchors, self._owners, self._links)
-            return () if names_annotation(query, choices) else _locations(query, choices)
+            return () if names_annotation(query, choices) else _locations(original, choices)
         if query.isidentifier():
             matches = self._matches(query)
             if matches:
@@ -312,8 +322,8 @@ class FileCatalog:
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
         if needs_copy(query, self) or string_request(self, query) is not None:
             return ()
-        answer = _locations(query, match(self._modules, query)) or _locations(
-            query, connected(query, (), self._owners, self._links)
+        answer = _locations(original, match(self._modules, query)) or _locations(
+            original, connected(query, (), self._owners, self._links)
         )
         # A lowercase request can match the filename of the contract itself.
         if implementation and any(self._contract_at(path, name) for path in answer):

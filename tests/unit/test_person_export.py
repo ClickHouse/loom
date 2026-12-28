@@ -129,13 +129,13 @@ def record(monkeypatch: pytest.MonkeyPatch) -> Record:
         return "ana"  # the login handle a verified email ties the address to
 
     async def _spellings(org, user):
-        return [user, "Ana@example.com", "U-ANA"]
+        return [user, "ana@example.com", "u-ana"]  # lower-cased, as the list is
 
     monkeypatch.setattr(pe.speaker_preview, "authorized_namespaces", _authorized)
     monkeypatch.setattr(pe.speaker_added, "person_record", rec.person_record)
     monkeypatch.setattr(pe.aliases, "held_by_loom_principal", _loom)
     monkeypatch.setattr(pe.aliases, "canonical_subject", _canonical)
-    monkeypatch.setattr(pe.aliases, "spellings", _spellings)
+    monkeypatch.setattr(pe, "folded_spellings", _spellings)
     return rec
 
 
