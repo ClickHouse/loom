@@ -759,9 +759,10 @@ async def _shadow_scan(
 ) -> list[ChunkHit]:
     """`scan` of the readable shadows of `q.namespaces` and of those its audience cut
     alone, none of whose chunks an index, cluster or copy holds, each by its own method
-    (`_shadow_parts`), all at once; no statement when the request reads none."""
+    (`_shadow_parts`), all at once, none outliving another's failure; no statement when
+    the request reads none."""
     parts = await _shadow_parts(q)
-    pages = await asyncio.gather(
+    pages = await gather_or_cancel(
         *(scan(part, ch, exact=exact, shadows_only=True) for part, exact in parts)
     )
     return [hit for page in pages for hit in page]
@@ -984,7 +985,7 @@ async def _shadows_scanned(
 ) -> tuple[list[ChunkHit], list[dict[str, Any]]]:
     """`_scanned` of the readable shadows alone, as `_shadow_scan` scans them."""
     parts = await _shadow_parts(q)
-    found = await asyncio.gather(
+    found = await gather_or_cancel(
         *(_scanned(part, ch, exact=exact, shadows_only=True) for part, exact in parts)
     )
     return [h for hits, _ in found for h in hits], [r for _, held in found for r in held]

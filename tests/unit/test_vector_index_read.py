@@ -3168,6 +3168,37 @@ async def test_a_brute_force_request_scans_every_shadow_at_full_precision(
     assert "vector_search_use_quantized_codes" not in _shadow_statements(ch)[shadow]
 
 
+@pytest.mark.parametrize("scanned", [True, False], ids=["scanned", "shadow_scan"])
+async def test_a_failing_shadow_statement_stops_the_other_precisions(
+    monkeypatch: pytest.MonkeyPatch, scanned: bool
+) -> None:
+    """Fails when the shadows' statements of one scan, one per precision, are gathered so
+    that one that fails leaves the other running past the search: it is cancelled before
+    the error escapes."""
+    q = _q(namespaces=("kb",))
+    cancelled = asyncio.Event()
+
+    async def parts(asked: HybridSearchQuery) -> list[tuple[HybridSearchQuery, bool]]:
+        return [(q, False), (q, True)]
+
+    async def scan(part: HybridSearchQuery, ch: Any, *, exact: bool, shadows_only: bool) -> Any:
+        if not exact:
+            await asyncio.sleep(0)
+            raise ConnectionError("shadow scan failed")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(search, "_shadow_parts", parts)
+    monkeypatch.setattr(search, "_scanned", scan)
+    ch: Any = _CH()
+    with pytest.raises(ConnectionError, match="shadow scan failed"):
+        await (search._shadows_scanned(q, ch) if scanned else search._shadow_scan(q, ch, scan))
+    assert cancelled.is_set()
+
+
 async def test_a_namespace_with_a_withheld_source_is_scanned_not_read_in_its_copy(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:

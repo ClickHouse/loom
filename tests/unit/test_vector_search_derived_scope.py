@@ -9,9 +9,9 @@ taken for a class no shadow holds rows of; a memory set accepted that no memory
 statement reads, or a memory scope that reports another scan than the fact statement's;
 a slot written under the shadow's reserved name, or a build queued for a scan; a
 fallback set or shown for a shadow, which takes no graph; a shadow that reads the
-namespace-wide row or the class default, either of which can name a graph; a status that leaves out the scope of a class the shadow holds rows of, reads
-the shadow's tables in a statement of their own beside the namespace's, or shows a
-viewer its rows or refusals.
+namespace-wide row or the class default, either of which can name a graph; a status that
+leaves out the scope of a class the shadow holds rows of, reads the shadow's tables in a
+statement of their own beside the namespace's, or shows a viewer its rows or refusals.
 """
 
 from __future__ import annotations
