@@ -3,7 +3,8 @@ the rows it keeps (LangGraph's store, the OpenAI Agents session, Strands' memory
 database, Haystack's document store and `loom.Session`) is a read the client makes on its own
 (`Agent.automatic_read`), but for Haystack's get of a document by its URI. It sends the client's `automatic_per_item` as `include_per_item` and
 `X-Loom-Read: automatic`, and a save the answer kept where the store does not read it back
-warns with `LoomKeptWriteWarning`.
+warns with `LoomKeptWriteWarning`. The OpenAI Agents session saves with
+`memory.append_batch`, which keeps no entry, so it warns of none.
 
 The scan reads every function of every integration module and of `loom.session`, the
 module-level helpers a store calls included: a read of its own scope through a typed client
@@ -63,6 +64,8 @@ STORES: list[tuple[str, str, frozenset[str]]] = [
     ),
     ("sdk/python/loom/session.py", "Session", frozenset({"context.pack", "conversation.get"})),
 ]
+# The stores that save with `memory.append_batch`, which keeps no entry: nothing to warn of.
+APPENDS = frozenset({"LoomSession"})
 
 # The functions that read their own scope unmarked, and why: the reads a model or a person
 # chooses, which read as deliberate reads do, and Haystack's get of a document by its URI.
@@ -144,7 +147,10 @@ def test_every_store_warns_of_a_save_it_does_not_read_back(
         for node in ast.walk(fn)
         if isinstance(node, ast.Call)
     }
-    assert "warn_kept" in calls, f"{cls} does not warn of a save it does not read back"
+    if cls in APPENDS:
+        assert "warn_kept" not in calls, f"{cls} warns of a save Loom never keeps"
+    else:
+        assert "warn_kept" in calls, f"{cls} does not warn of a save it does not read back"
 
 
 def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(

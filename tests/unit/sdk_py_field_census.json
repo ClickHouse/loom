@@ -768,6 +768,7 @@
   "memory.set_from_messages::include_per_item": 1,
   "memory.set_from_messages::last_messages": 1,
   "memory.set_from_messages::llm_cache": 1,
+  "memory.set_from_messages::per_item_outcome": 1,
   "memory.set_from_messages::pipeline_steps": 1,
   "memory.set_from_messages::proposed": 1,
   "memory.set_from_messages::served_keys": 1,

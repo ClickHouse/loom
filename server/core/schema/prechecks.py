@@ -353,8 +353,10 @@ def copy_backfill_complete(ch: Client, dry: bool, new_width: int | None) -> None
 
     No chunk is written without its copy row while the fill runs: the first release after
     1.4 is a full stop (docs/operations/upgrades.md), and every later build writes a
-    chunk's copy row with the chunk. The daily count writes each namespace's `ready` row
-    on the first pass of the index worker (`vector_copy_state`)."""
+    chunk's copy row with the chunk. The daily count (`vector_copy_state`) writes each
+    namespace's `ready` row: it begins in the first pass of the index worker whose budget
+    the earlier turns leave unspent, and a count it does not write whole, as a large first
+    count may be, is taken again after `COUNT_RETRY_SECONDS`."""
     present = _present(ch, ["chunks", "chunk_ivf"])
     if "chunks" not in present:
         return  # a dry run against a new server

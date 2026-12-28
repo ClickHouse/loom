@@ -263,6 +263,7 @@ def bulk_write(monkeypatch: pytest.MonkeyPatch) -> Any:
     return run
 
 
+@pytest.mark.usefixtures("no_key_versions")
 async def test_scoped_keys_two_windows(held: Any, bulk_write: Any) -> None:
     """Window 1 stored "always run the tests" as `test_policy`, everywhere, under the
     capture identity. Window 2's override is written as `test_policy_this_session`, never
@@ -283,6 +284,7 @@ async def test_scoped_keys_two_windows(held: Any, bulk_write: Any) -> None:
     assert [e.memory_key for e in await bulk_write([again])] == ["test_policy_this_session"]
 
 
+@pytest.mark.usefixtures("no_key_versions")
 async def test_scoped_keys_one_batch_newest_wins(
     held: Any, bulk_write: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -302,6 +304,7 @@ async def test_scoped_keys_one_batch_newest_wins(
     assert not [a for a in seen if "superseded_in_batch" in a]
 
 
+@pytest.mark.usefixtures("no_key_versions")
 async def test_scoped_keys_one_batch_keeps_both(held: Any, bulk_write: Any) -> None:
     """Two notes of one branch on one key in one batch, under a policy that keeps both:
     the second takes the next key free of other scopes' rows, never the write's own

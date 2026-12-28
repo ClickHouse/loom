@@ -72,6 +72,7 @@ class _Extractor:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_declared_downgrade_reaches_every_extracted_fact(
     monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:

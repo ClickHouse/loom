@@ -23,7 +23,9 @@ copies it reads whole (`vector_index_read`).
   the count begins only while the pass's budget (`build.PASS_BUDGET_SECONDS`) is
   unspent, and then runs to its end, its read for at most a fill statement's time: the
   budget bounds when work begins, and the pass may run on to the worker's deadline
-  (`build.MAX_PASS_SECONDS`). Every other key of the row is kept: a generation an earlier
+  (`build.MAX_PASS_SECONDS`). Once spent budgets have kept a due count from beginning
+  for longer than `COUNT_SECONDS`, each pass that keeps it waiting reports
+  `copy.overdue`. Every other key of the row is kept: a generation an earlier
   build's back-fill trained stays for the erasure (`trained_namespaces`). An org that
   takes no work is skipped. A count not written whole, one whose read failed or was cut
   at its limit, one with a failed write and one the pass's deadline or a stop cut, is
@@ -109,14 +111,16 @@ _CLUSTERS: Final = (
     vector_ivf_build.RECALL_REFERENCE,
 )
 
-# When this process's next count is due (`time.monotonic()`).
+# When this process's next count is due (`time.monotonic()`), and since when passes
+# whose budget was spent have kept a due count from beginning (None while none has).
 _due = -math.inf
+_deferred_since: float | None = None
 
 
 def reset() -> None:
     """Tests only."""
-    global _due
-    _due = -math.inf
+    global _due, _deferred_since
+    _due, _deferred_since = -math.inf, None
 
 
 async def write_ready(
@@ -158,15 +162,21 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     work (`build.AfterPass`). Like every turn of the pass it begins only while the pass's
     budget is unspent (`build.PASS_BUDGET_SECONDS`), and then runs to its end.
     Its outcomes are named `copy.<outcome>`: a read that failed or was cut at its limit
-    (`copy.read_failed`), the rows written (`copy.counted`) and those whose write failed
-    (`copy.failed`)."""
-    global _due
+    (`copy.read_failed`), the rows written (`copy.counted`), those whose write failed
+    (`copy.failed`), and a count spent budgets have kept waiting for longer than
+    `COUNT_SECONDS` (`copy.overdue`)."""
+    global _due, _deferred_since
     refused = after.refused
     if refused is None or time.monotonic() < _due:
         return {}
     pass_context.check_stop()
-    if time.monotonic() - after.started > build.PASS_BUDGET_SECONDS:
-        return {}  # still due: a later pass begins it inside its budget
+    now = time.monotonic()
+    if now - after.started > build.PASS_BUDGET_SECONDS:
+        # Still due: a later pass begins it inside its budget.
+        if _deferred_since is None:
+            _deferred_since = now
+        return {"copy.overdue": 1} if now - _deferred_since > COUNT_SECONDS else {}
+    _deferred_since = None
     set_query_tag(QUERY_TAG)
     model = get_embedder().model_name
     whole = False

@@ -11,7 +11,7 @@ import { durablePath } from "../lib/durable-state.mjs";
 import { reportFor, runFlushJob, runReport } from "../lib/flush-job.mjs";
 import { REPORT_REQUEST_MS, noticesPath, readNotices, reportExitMs } from "../lib/save-report.mjs";
 import { offView } from "../lib/session-switches.mjs";
-import { derivationRefusedIn, noteConnectionRun, runCitation } from "../lib/run-citation.mjs";
+import { derivationRefusedIn, noteConnectionRun, readRunId, runCitation } from "../lib/run-citation.mjs";
 import { writeRunBegun } from "../lib/run-hook.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
 
@@ -128,7 +128,7 @@ test("two hand-offs racing one window send each turn once", async () => {
   // The first job's flusher has not answered: the compaction finds its lease.
   const [job] = f.jobs;
   assert.deepEqual(job.lease, { path: memoryLease(s.sid), id: job.lease.id });
-  assert.equal(job.timeoutMs, 15_000);
+  assert.equal(job.timeoutMs, 120_000);
   const b = await memoryHandOff("PreCompact", s.payload, { view, dispatch: f.dispatch });
   assert.equal(b.status, "busy");
   assert.equal(f.jobs.length, 1);
@@ -166,7 +166,7 @@ test("a save sends a window the Stop rules hold, with the caller's tags, defer, 
   assert.deepEqual(texts(f.jobs[0]), window);
   assert.ok(post.body.extra_tags.includes("save:abc"));
   assert.equal(post.body.defer, false);
-  assert.deepEqual(post.headers, headers);
+  assert.deepEqual(post.headers, { ...headers, "x-loom-run-id": post.body.run_id });
 });
 
 const WORK = { name: "ledger-move", org: "o", namespace: "coding", at_ms: 1 };
@@ -662,12 +662,17 @@ test("a memory window cites the session's run, and one refused for want of a run
   await memoryHandOff("Stop", s.payload, { view, dispatch: f.dispatch });
   assert.equal(f.jobs[0].posts[0].body.derived_from_run, `cc-${s.sid}`);
   assert.deepEqual(f.jobs[0].derivation, { session_id: s.sid, cause: "" });
+  // memory.set_from_messages reads no derived_from_run: the server takes the per-item
+  // reads that attribute the window from the run its X-Loom-Run-Id names.
+  assert.equal(f.jobs[0].posts[0].headers["x-loom-run-id"], `cc-${s.sid}`);
   // A session whose connection the helper noted no run for sends none, and says why.
   const t = session();
   say(t, 4);
   await memoryHandOff("Stop", t.payload, { view: offView(t.payload), dispatch: f.dispatch });
   assert.equal("derived_from_run" in f.jobs[1].posts[0].body, false);
   assert.deepEqual(f.jobs[1].derivation, { session_id: t.sid, cause: "connection_run" });
+  // It still names the run the hooks' reads go under, the session's own.
+  assert.equal(f.jobs[1].posts[0].headers["x-loom-run-id"], readRunId(t.sid));
   await deliver(f.jobs[1], PERSON_RULE);
   const moved = readCursor(memoryCursorPath(t.sid));
   assert.equal(moved, fs.statSync(t.transcript).size, "the refused window is not sent again");

@@ -303,7 +303,11 @@ class FileCatalog:
         if self._unresolved_definitions(parts, anchors):
             return ()
         if anchors:
-            if contextual_names(query, anchors) or diagnostic_names(query):
+            if (
+                contextual_names(query, anchors)
+                or diagnostic_names(query)
+                or string_request(self, query, named=True) is not None
+            ):
                 return ()
             named = self._linked(anchors)
             choices = named or connected(query, anchors, self._owners, self._links)

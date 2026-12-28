@@ -711,6 +711,7 @@ server/memory/app/expiry.py::_after_expiry::1                                   
 server/memory/app/expiry.py::emit_sweep_event::1                                       telemetry
 server/memory/app/expiry.py::record_mirror_failures::1                                 write
 server/memory/app/extract/client.py::extractor_llm_cache_on::1                         settings
+server/memory/app/extract/evidence.py::_link_apart::1                                  write
 server/memory/app/extract/handler.py::_account_build::1                                telemetry
 server/memory/app/extract/handler.py::_account_build::2                                telemetry
 server/memory/app/extract/handler.py::_project_extraction._project_chunks::1           write
@@ -836,7 +837,7 @@ server/memory/app/proposals.py::policy_for::1                                   
 server/memory/app/publish_requests.py::_close_moved_on::2                              write  # the close a requests list writes for the requests whose row moved on, after the read that confirmed it: the list answers what that read found, and a later list closes them
 server/memory/app/publish_requests.py::close_on_disclosure::1                          write  # closes a published row's requests once its disclosure is recorded: the publication stands and answers, and a request left open names a published version
 server/memory/app/publish_requests.py::close_on_removal::1                             write  # closes a removed row's requests once its tombstone landed: the removal stands, and a request left open admits no one to a removed row
-server/memory/app/publish_requests.py::still_holds::1                                  fail_closed  # a holder's check on an open request: a fact that cannot be read admits no read of the requested row, as for a holder who no longer passes
+server/memory/app/publish_requests.py::still_holds::1                                  fail_closed  # a holder's check on an open request: a check that cannot run refuses as for a holder who no longer passes, so the request admits no read of its row and neither the Requests view nor the worklist lists it
 server/memory/app/publish_requests.py::withdraw_on_revision::1                         write  # withdraws a revised row's requests once the new version is stored: the revision stands, and a request left open names a version that is no longer the row's
 server/memory/app/query.py::_record_read_exposure::1                                   telemetry
 server/memory/app/read_batch.py::Table.send::1                                         telemetry

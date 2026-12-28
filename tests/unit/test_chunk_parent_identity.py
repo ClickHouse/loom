@@ -40,8 +40,8 @@ async def test_chunk_projection_keeps_explicit_sessions(monkeypatch, user, sessi
 async def test_blank_sessions_keep_distinct_readable_chunk_identities(monkeypatch, second_user):
     from uuid import UUID
 
-    from server.memory.app.handlers import split_chunk_key
     from server.memory.app.retrieval.chunks import _chunk_anchor_keys
+    from server.memory.domain.search_types import split_chunk_key
 
     first = (await _project(monkeypatch, "first", ""))[0]
     second = (await _project(monkeypatch, second_user, ""))[0]

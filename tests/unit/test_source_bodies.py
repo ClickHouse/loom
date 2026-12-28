@@ -338,6 +338,41 @@ async def test_probation_holds_a_hit_served_the_passage_of_an_external_row_nobod
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("memory_held", "evidence", "held"),
+    [
+        (True, "", True),
+        (True, "mirrored", True),
+        (True, "external", True),
+        # A passage whose row stores a class Loom knows is read by that class.
+        (True, "extracted", False),
+        (False, "", False),
+    ],
+)
+async def test_probation_holds_a_records_unclassed_passage_of_an_external_memory_nobody_attested(
+    monkeypatch, memory_held, evidence, held
+):
+    """A typed record is served the passage of the memory it cites and names its own
+    class, not that memory's. `memory.ask` holds the record when the passage's row stores
+    no class Loom knows and the cited memory is an `external` row no attestation covers
+    (`memory_held`, which the link read answers), as the deep pass holds that turn. Fails
+    when the record's own class alone decides, and such a passage stays in the pool."""
+    cited = "00000000-0000-0000-0000-00000000000c"
+    link = {"name": ["ns", cited], "evidence_id": "e1", "memory_held": int(memory_held)}
+    ch = _FakeCH([link], [{"eid": "e1", "body": "Call the desk.", "source_class": evidence}])
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    record = _hit("cites")
+    record.source, record._row_identity = "record", None
+    record._record_parent = (cited, "a", "bob", "-")
+    record.source_class, record.verified = "asserted", False
+    assert await h._expand_source_bodies([record], _inp(agent="*")) == (1, 0)
+    assert record.content_excerpt == "Call the desk."
+    assert is_probationary(record) is held
+    links_sql, _ = ch.sql[0]
+    assert "named.held AS memory_held" in links_sql
+
+
+@pytest.mark.asyncio
 async def test_a_shared_copy_and_a_hit_that_names_no_row_keep_their_text(monkeypatch):
     """A promoted copy has no links: those under its key are other rows'."""
     ch = _FakeCH([_link("k", "e1")], [{"eid": "e1", "body": "a private turn"}])
