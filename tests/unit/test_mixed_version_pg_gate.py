@@ -4,7 +4,10 @@ ClickHouse holds."""
 
 from __future__ import annotations
 
+import contextlib
+import os
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -45,7 +48,45 @@ def test_a_servers_environment_puts_it_in_the_shared_deployment_with_one_lane(
     assert "LOOM_CONFLICT_THRESHOLD" not in env
 
 
-def test_the_stores_keep_their_data_in_memory_and_go_by_their_names(
+def test_the_gate_starts_each_store_in_memory_under_its_own_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    started: dict[str, object] = {}
+
+    @contextlib.contextmanager
+    def clickhouse(
+        keep: bool, *, run_options: tuple[str, ...] = (), name: str = ""
+    ) -> Iterator[int]:
+        started["clickhouse"] = (keep, name, run_options)
+        yield 18123
+
+    @contextlib.contextmanager
+    def postgres(keep: bool, name: str) -> Iterator[str]:
+        started["postgres"] = (keep, name)
+        yield "postgres://loom@127.0.0.1:15432/loom"
+
+    def no_builds(*_args: object) -> Path:
+        raise RuntimeError("no builds in a unit test")
+
+    monkeypatch.setattr(gate.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        gate.subprocess, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, 0)
+    )
+    monkeypatch.setattr(gate.tempfile, "mkdtemp", lambda prefix: str(tmp_path / "work"))
+    monkeypatch.setattr(gate, "clickhouse", clickhouse)
+    monkeypatch.setattr(gate, "postgres", postgres)
+    monkeypatch.setattr(gate, "base_tree", no_builds)
+    with pytest.raises(RuntimeError, match="no builds"):
+        gate.main(["--base", "0123abcd"])
+    name = f"loom-mixed-pg-{os.getpid()}"
+    assert started == {
+        "clickhouse": (False, f"{name}-ch", gate.CH_OPTIONS),
+        "postgres": (False, f"{name}-pg"),
+    }
+    assert "/var/lib/clickhouse:rw,size=2g,uid=101,gid=101" in gate.CH_OPTIONS
+
+
+def test_postgres_keeps_its_data_in_memory_and_goes_by_its_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[list[str]] = []
@@ -56,13 +97,38 @@ def test_the_stores_keep_their_data_in_memory_and_go_by_their_names(
 
     monkeypatch.setattr(gate.subprocess, "run", run)
     monkeypatch.setattr(gate, "_free_port", lambda: 15432)
-    assert "/var/lib/clickhouse:rw,size=2g,uid=101,gid=101" in gate.CH_OPTIONS
     with gate.postgres(False, "gate-pg") as dsn:
         assert dsn.endswith("@127.0.0.1:15432/loom")
-    pg_run = calls[0]
-    assert pg_run[:2] == ["docker", "run"] and "gate-pg" in pg_run
-    assert "/var/lib/postgresql/data:rw,size=1g" in pg_run and "fsync=off" in pg_run
+    create = calls[0]
+    assert create[:2] == ["docker", "create"] and "gate-pg" in create
+    assert "/var/lib/postgresql/data:rw,size=1g" in create and "fsync=off" in create
+    assert calls[1] == ["docker", "start", "gate-pg"]
     assert calls[-1] == ["docker", "rm", "-f", "-v", "gate-pg"]
+
+
+@pytest.mark.parametrize("failing", ["create", "start"])
+def test_postgres_is_removed_only_once_this_run_created_it(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", failing]:
+            raise subprocess.CalledProcessError(125, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(gate.subprocess, "run", run)
+    monkeypatch.setattr(gate, "_free_port", lambda: 15432)
+    with pytest.raises(subprocess.CalledProcessError), gate.postgres(False, "pg"):
+        pytest.fail("a failed container start must not yield a store")
+    if failing == "create":
+        # The name is another container's: it is left alone.
+        assert [cmd[:2] for cmd in calls] == [["docker", "create"]]
+    else:
+        # A start that fails, such as on a port taken since `_free_port`, leaves this run's
+        # container, removed with it.
+        assert calls[1:] == [["docker", "start", "pg"], ["docker", "rm", "-f", "-v", "pg"]]
 
 
 def test_a_postgres_that_never_answers_stops_the_run_and_is_removed(

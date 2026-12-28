@@ -843,9 +843,10 @@ def _skip(why: str, *, required: bool) -> int:
     return 0
 
 
-def clickhouse_run_args(name: str, port: int) -> list[str]:
-    """`docker run` for a throwaway ClickHouse named `name` on host port `port`, up to
-    the image: the caller appends its own options, then the image."""
+def clickhouse_run_args(name: str, port: int, *, create: bool = False) -> list[str]:
+    """`docker run` (`docker create` when `create`) for a throwaway ClickHouse named
+    `name` on host port `port`, up to the image: the caller appends its own options, then
+    the image."""
     cfg = ROOT / "deploy" / "clickhouse-config"
     mounts = [
         (ROOT / "deploy" / "lemmagen3", "/var/lib/clickhouse/lemmagen3"),
@@ -853,7 +854,8 @@ def clickhouse_run_args(name: str, port: int) -> list[str]:
         (cfg / "nlp_user_settings.xml", "/etc/clickhouse-server/users.d/nlp_user_settings.xml"),
         (cfg / "keeper.xml", "/etc/clickhouse-server/config.d/keeper.xml"),
     ]
-    cmd = ["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:8123"]
+    cmd = ["docker", "create"] if create else ["docker", "run", "-d"]
+    cmd += ["--name", name, "-p", f"127.0.0.1:{port}:8123"]
     cmd += ["-e", "CLICKHOUSE_DB=loom", "-e", "CLICKHOUSE_USER=loom"]
     cmd += [
         "-e",
@@ -881,9 +883,13 @@ def wait_clickhouse(port: int) -> None:
 def clickhouse(keep: bool, *, run_options: tuple[str, ...] = (), name: str = "") -> Iterator[int]:
     port = _free_port()
     name = name or os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
-    cmd = clickhouse_run_args(name, port)
+    cmd = clickhouse_run_args(name, port, create=True)
+    # Created, then started: a name another container holds fails the create and leaves that
+    # container alone, and a failed start (a port taken since `_free_port`) leaves this one
+    # for the `finally` to remove.
     subprocess.run([*cmd, *run_options, CH_IMAGE], check=True, capture_output=True)
     try:
+        subprocess.run(["docker", "start", name], check=True, capture_output=True)
         wait_clickhouse(port)
         yield port
     finally:

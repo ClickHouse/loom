@@ -153,14 +153,18 @@ def twice(counts: dict[str, int]) -> list[str]:
 def postgres(keep: bool, name: str) -> Iterator[str]:
     """A throwaway Postgres named `name`, as its DSN; removed by its name unless `keep`."""
     port = _free_port()
+    # Created, then started: a name another container holds fails the create and leaves that
+    # container alone, and a failed start (a port taken since `_free_port`) leaves this one
+    # for the `finally` to remove.
     subprocess.run(
-        ["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:5432", *PG_OPTIONS]
+        ["docker", "create", "--name", name, "-p", f"127.0.0.1:{port}:5432", *PG_OPTIONS]
         + ["-e", "POSTGRES_USER=loom", "-e", f"POSTGRES_PASSWORD={CH_PASSWORD}"]
         + ["-e", "POSTGRES_DB=loom", PG_IMAGE, *PG_SETTINGS],
         check=True,
         capture_output=True,
     )
     try:
+        subprocess.run(["docker", "start", name], check=True, capture_output=True)
         # The image's init serves the socket alone first; TCP answers once it is done.
         ready = ["docker", "exec", name, "pg_isready", "-U", "loom", "-h", "127.0.0.1"]
         if _wait(lambda: subprocess.run(ready, capture_output=True).returncode == 0, 120) is None:
@@ -305,14 +309,14 @@ class Scenario:
         each key's head is its last write; ClickHouse holds every revision the journal
         holds, each head at its version, and each commit's audit row once."""
         self.check(self.settled(), f"{what}: every delivery settles")
-        journal = pg_rows(
+        journal_rows = pg_rows(
             self.pg_dsn,
             "SELECT memory_id::text, version, payload->'audit'->>'row_hash' "
             "FROM loom.memory_journal WHERE org = $1 AND namespace = $2",
             self.org,
             ns,
         )
-        heads = pg_rows(
+        head_rows = pg_rows(
             self.pg_dsn,
             "SELECT memory_key, memory_id::text, version FROM loom.memory_current "
             "WHERE org = $1 AND namespace = $2",
@@ -337,10 +341,11 @@ class Scenario:
             f"WHERE {where} AND row_hash != '' GROUP BY row_hash"
         )
         counts = {h: int(n) for h, n in audits}
-        committed = {(mid, str(v)) for mid, v, _ in journal}
-        gone = lost(written, committed, {(k, mid, str(v)) for k, mid, v in heads}, versions, rows)
-        owed = {h for *_, h in journal if h} - set(counts)
-        published = f"{what}: {len(written)} writes, {len(committed)} revisions published {gone}"
+        journal = {(mid, str(v)) for mid, v, _ in journal_rows}
+        heads = {(k, mid, str(v)) for k, mid, v in head_rows}
+        gone = lost(written, journal, heads, versions, rows)
+        owed = {h for *_, h in journal_rows if h} - set(counts)
+        published = f"{what}: {len(written)} writes, {len(journal)} revisions published {gone}"
         self.check(bool(written) and not gone, published)
         self.check(not owed, f"{what}: each commit's audit row landed {sorted(owed)}")
         self.check(not twice(counts), f"{what}: each audit row landed once {twice(counts)}")
@@ -413,10 +418,8 @@ class Scenario:
             victim.kill()
             # Read after the kill: nothing settles a dead lane's claims until a takeover.
             unsent = self.unsent()
-            self.check(
-                bool(sending) and unsent > 0,
-                f"{victim.name} is killed mid-send, {unsent} deliveries unsettled",
-            )
+            self.check(bool(sending), f"{victim.name} is killed while a lane audit insert runs")
+            self.check(unsent > 0, f"{victim.name}'s kill leaves deliveries unsettled ({unsent})")
             self.published_once(ns, written, f"after {victim.name}'s lane was killed")
         took_over = _wait(lambda: self.lane_holder() is survivor, 60)
         self.check(took_over is not None, f"{survivor.name} holds the lane")
