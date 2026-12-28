@@ -133,7 +133,7 @@ from typing import Any, Final
 import numpy as np
 
 from server.core import leases, naming, org_registry
-from server.core.ch import decision_reads, own_write_reads, query_step_tag, set_query_tag
+from server.core.ch import decision_reads, query_step_tag, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.hashing import sha256_text
 from server.core.logging_config import log_value
@@ -170,6 +170,9 @@ ERASURE_WAIT_SECONDS: Final = 60.0
 # not a setting: a third of the lease's work window (720 s, `leases.work_left`), which the
 # last means statement, the generation's write and an erasure's deletes after it must fit
 HOLD_SECONDS: Final = 240.0
+# The fill starts a derived shadow's clusters build stamps on its target's row, which an
+# erasure waits out before it drops the shadow's clusters (`drop_shadow_clusters`).
+SHADOW_BUILD_FILL: Final = index_state.slot_fill_wait(DOCUMENT_INDEX, methods.SHADOW_BUILD_SLOT)
 # How long a build's serve waits for the clusters lease.
 # not a setting: a serve that does not win it waits for a later pass, which checks its
 # recall again; the wait only spares that check for a short hold
@@ -662,18 +665,14 @@ async def drop_shadow_clusters(
     scope is deleted, of any model and generation, on every replica before it returns,
     so the build's next hold of the lease finds its generation gone and trains again
     (`shadow_clusters`). The rows stay under their cluster ids, which a whole read of
-    a set reads. The row is read with sequential consistency: a replica that lags the
-    build's write of it would leave it naming a generation whose centroids are gone."""
+    a set reads."""
     target, scope = methods.state_address(shadow)
-    wait_s = await index_state.slot_fill_wait_seconds(
-        DOCUMENT_INDEX, org, target, methods.SHADOW_BUILD_SLOT
-    )
+    wait_s = await index_state.slot_fill_wait_seconds(SHADOW_BUILD_FILL, org, [target])
     if wait_s > 0:
         await sleep(wait_s)
-    with own_write_reads():
-        rows = await index_state.read_slots(
-            DOCUMENT_INDEX, [methods.SHADOW_GENERATION_SLOT], org=org, namespace=target
-        )
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.SHADOW_GENERATION_SLOT], org=org, namespace=target
+    )
     if rows and (rows[0]["value"] or rows[0]["detail"]):
         await index_state.write_slot(
             DOCUMENT_INDEX,

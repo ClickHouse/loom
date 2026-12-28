@@ -505,7 +505,9 @@ async def clustered_pages(s: Served, bot: str, label: str, *, mark: str = "") ->
 
 async def build_shadow_clusters(org: str, target: str) -> list[str]:
     """Turns of the shadow's `ivf` build, each as a pass of the index worker runs it over
-    the state it reads, until the build is `ready`; the outcomes."""
+    the state it reads, until the build is `ready`; the outcomes. The process's cached
+    state and clusters are dropped after, as they were read while the build ran, so a
+    search that follows routes by the generation the build serves."""
     embedder = get_embedder()
     outcomes: list[str] = []
 
@@ -522,6 +524,8 @@ async def build_shadow_clusters(org: str, target: str) -> list[str]:
         return outcomes[-1] == vi.READY
 
     await eventually(ready, max_wait=120.0, interval=1.0, description="the shadow's clusters")
+    index_state.forget(DOCUMENT_INDEX, org)
+    shadow_clusters.reset_cache()
     return outcomes
 
 
@@ -625,8 +629,6 @@ async def test_clusters_on_a_shadow_serve_its_label_sets_once_their_recall_is_ch
     sets = {str(r["source_uri"]): int(r["set_id"]) for r in stored}
     set_1, set_2 = sets[first[0]], sets[second[0]]
 
-    index_state.forget(DOCUMENT_INDEX, s.org)
-    shadow_clusters.reset_cache()
     routes = routes_read(monkeypatch)
     ranked = ranked_reads(monkeypatch)
     every = s.token(s.c, s.r1, r2, role="viewer")

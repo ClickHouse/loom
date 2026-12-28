@@ -36,7 +36,6 @@ import numpy as np
 import pytest
 
 from server.core import naming
-from server.core.ch import sequential_reads_active
 from server.core.vectors.index import (
     budget,
     build,
@@ -187,8 +186,7 @@ def test_more_clustered_sets_than_the_sample_give_one_each_of_the_largest() -> N
 
 class _Served:
     """The org's cached state and the target's `generation` row and centroids that
-    `shadow_clusters.serving` reads, with each load it made and whether each read of the
-    target's rows was sequentially consistent."""
+    `shadow_clusters.serving` reads, with each load it made."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, method: str, named: str) -> None:
         self.values = {
@@ -200,7 +198,6 @@ class _Served:
         # The `generation` row's value read now, and the build row's detail.
         self.now = named
         self.built: dict[str, Any] = {}
-        self.sequential: list[bool] = []
         app.reset_cache()
         patch = monkeypatch.setattr
         patch(app.index_state, "slot_values", self.slot_values)
@@ -213,7 +210,6 @@ class _Served:
         return app.index_state.SlotValues(self.values)
 
     async def read_slots(self, spec: Any, slots: Sequence[str], **_: Any) -> list[dict[str, Any]]:
-        self.sequential.append(sequential_reads_active())
         held = {
             methods.SHADOW_GENERATION_SLOT: {
                 "value": self.now,
@@ -242,10 +238,9 @@ async def test_a_search_routes_each_clustered_set_by_the_generation_its_row_name
 
     assert whole == [(SHADOW, 0), (SHADOW, 2)]
     assert {(ns, s) for ns, s, _c in probed} == {(SHADOW, 1)} and (SHADOW, 1, 0) in probed
-    # Loaded once for the row's value, read where the serve that wrote it is seen: the
-    # org's cached state may name a value a lagging replica does not hold yet.
+    # Loaded once for the row's value.
     await app.routed(ORG, PAIRS, [1.0, 0.0], model=MODEL)
-    assert served.loads == 1 and served.sequential == [True]
+    assert served.loads == 1
 
 
 @pytest.mark.parametrize("case", ["exact", "no_generation", "unread", "switched_off", "moved"])
@@ -487,13 +482,11 @@ async def test_a_recall_check_the_budget_cut_goes_on_from_its_kept_reference(
 
 
 class _State:
-    """The state rows `read_slots` answers and `write_slot` records, and whether each
-    read was sequentially consistent."""
+    """The state rows `read_slots` answers and `write_slot` records."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
         self.read: list[tuple[list[str], str | None]] = []
-        self.sequential: list[bool] = []
         self.written: list[tuple[str, str, str, str]] = []
 
     async def read_slots(
@@ -506,7 +499,6 @@ class _State:
         **_: Any,
     ) -> list[dict[str, Any]]:
         self.read.append((list(slots), namespace))
-        self.sequential.append(sequential_reads_active())
         return [r for r in self.rows if r["slot"] in slots and namespace in (None, r["namespace"])]
 
     async def write_slot(
@@ -556,9 +548,8 @@ async def test_an_erasure_drops_a_shadows_clusters_under_its_target(
     """Under the lease, the erasure first waits out the fill limit since the newest start
     the build stamped on its target's build row, so a batch or centroid write a stopped
     pass left in flight has ended before anything is dropped; then the target's
-    `generation/documents/derived` row, read with sequential consistency, names none and
-    every centroid of the scope goes, of any generation; nothing is written under the
-    shadow's name."""
+    `generation/documents/derived` row names none and every centroid of the scope goes,
+    of any generation; nothing is written under the shadow's name."""
     state = _State(
         [
             {
@@ -572,8 +563,8 @@ async def test_an_erasure_drops_a_shadows_clusters_under_its_target(
     deleted: list[tuple[str, str, str, int]] = []
     order: list[tuple[Any, ...]] = []
 
-    async def fill_wait(spec: Any, org: str, namespace: str, slot: str) -> float:
-        order.append(("stamps", namespace, slot))
+    async def fill_wait(wait: Any, org: str, namespaces: Sequence[str]) -> float:
+        order.append(("stamps", *namespaces, wait.slot))
         return wait_s
 
     async def sleep(seconds: float) -> None:
@@ -600,7 +591,6 @@ async def test_an_erasure_drops_a_shadows_clusters_under_its_target(
     slept = [("slept", wait_s, 0, 0)] if wait_s else []
     assert order == [("stamps", TARGET, methods.SHADOW_BUILD_SLOT), *slept]
     assert state.written == [(TARGET, methods.SHADOW_GENERATION_SLOT, "", "{}")]
-    assert state.sequential == [True]
     assert deleted == [(TARGET, "documents", DERIVED_SCOPE, 0)]
 
 

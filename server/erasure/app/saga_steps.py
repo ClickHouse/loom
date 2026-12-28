@@ -2004,8 +2004,8 @@ async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: 
     the erasure waits out under the shadow's clusters lease
     (`vector_ivf_maintenance.drop_shadow_clusters`)."""
     targets = None if namespaces is None else sorted(shadow_targets(namespaces).values())
-    copy_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
-    shadow_s = await memory_steps.fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
+    copy_s = await index_state.slot_fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
+    shadow_s = await index_state.slot_fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
     if (wait_s := max(copy_s, shadow_s)) > 0:
         await sleep(wait_s)
 
@@ -2083,7 +2083,7 @@ async def _wait_out_terms_fill(org: str, namespaces: Sequence[str] | None, sleep
     The worker records each fill statement's start before it sends it, and a statement
     that starts later reads no erased chunk. Nothing, unless a namespace filled inside
     the fence."""
-    wait_s = await memory_steps.fill_wait_seconds(memory_steps.TERMS_FILL, org, namespaces)
+    wait_s = await index_state.slot_fill_wait_seconds(memory_steps.TERMS_FILL, org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
 

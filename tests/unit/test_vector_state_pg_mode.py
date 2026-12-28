@@ -267,7 +267,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
     await terms_store.postings(ORG, None, model="m")
     await terms_store.write_terms(ORG, "a", terms.FILLING, detail="{}", actor="t")
     await terms_store.request_terms_reset(ORG, "a", actor="t")
-    await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, ORG, None)
+    await index_state.slot_fill_wait_seconds(steps_memory.TERMS_FILL, ORG, None)
     await repo.indexed()
     await boot.carry_moved_queues(ch)
     assert await terms_store.whole(state) is state
@@ -482,9 +482,9 @@ async def test_the_postings_fill_wait_reads_postgres_on_the_fence(
     db.put(ORG, "a", terms.TERMS, terms.FILLING, {vi.FILL_STARTED_AT: started})
     db.put(ORG, "b", vi.BUILD, vi.BUILDING, {vi.FILL_STARTED_AT: started})
     wait = terms.FENCE_SECONDS - 10
-    assert await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, ORG, ["a"]) == wait
-    assert await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, ORG, None) == wait
-    assert await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, ORG, ["b"]) == 0.0
+    assert await index_state.slot_fill_wait_seconds(steps_memory.TERMS_FILL, ORG, ["a"]) == wait
+    assert await index_state.slot_fill_wait_seconds(steps_memory.TERMS_FILL, ORG, None) == wait
+    assert await index_state.slot_fill_wait_seconds(steps_memory.TERMS_FILL, ORG, ["b"]) == 0.0
     assert await index_state.fill_wait_seconds(DOCUMENT_INDEX, ORG, ["b"]) == (
         vi.FILL_TIME_LIMIT_SECONDS - 10
     )
@@ -499,13 +499,9 @@ async def test_a_slots_own_fill_wait_reads_that_slot_in_postgres(
     started = stamp(NOW_MS - 10_000)
     db.put(ORG, "a", methods.SHADOW_BUILD_SLOT, vi.CLUSTERING, {vi.FILL_STARTED_AT: started})
     db.put(ORG, "b", vi.BUILD, vi.BUILDING, {vi.FILL_STARTED_AT: started})
+    build = index_state.slot_fill_wait(DOCUMENT_INDEX, methods.SHADOW_BUILD_SLOT)
     for namespace, wait in (("a", vi.FILL_TIME_LIMIT_SECONDS - 10), ("b", 0.0)):
-        assert (
-            await index_state.slot_fill_wait_seconds(
-                DOCUMENT_INDEX, ORG, namespace, methods.SHADOW_BUILD_SLOT
-            )
-            == wait
-        )
+        assert await index_state.slot_fill_wait_seconds(build, ORG, [namespace]) == wait
     assert ch.calls == []
 
 

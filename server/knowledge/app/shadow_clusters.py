@@ -94,7 +94,7 @@ import numpy as np
 
 from server.core import governance_journal, instances, naming, org_registry
 from server.core.background import gather_or_cancel
-from server.core.ch import get_client, own_write_reads, set_query_tag
+from server.core.ch import get_client, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
@@ -271,12 +271,11 @@ class _Turn:
         )
 
     async def still_asked(self) -> bool:
-        """Whether the target's method row says `ivf` now, read with sequential
-        consistency: a set may have moved it since the pass read it."""
-        with own_write_reads():
-            rows = await index_state.read_slots(
-                DOCUMENT_INDEX, [methods.SHADOW_METHOD_SLOT], org=self.org, namespace=self.target
-            )
+        """Whether the target's method row says `ivf` now: a set may have moved it since
+        the pass read it."""
+        rows = await index_state.read_slots(
+            DOCUMENT_INDEX, [methods.SHADOW_METHOD_SLOT], org=self.org, namespace=self.target
+        )
         return bool(rows) and rows[0]["value"] == vi.IVF
 
     async def still_stored(self) -> None:
@@ -726,12 +725,12 @@ async def _generation(
     *,
     fresh: Mapping[int, int] | None = None,
 ) -> dict[int, ivf.Centroids]:
-    """Each clustered set's centroids of `generation`, read with sequential consistency:
-    the build may have written it in this same turn. GenerationGone with none."""
-    with own_write_reads():
-        held = await vector_centroids.read_generation(
-            t.org, t.target, _CLASS, DERIVED_SCOPE, model=t.env.model, generation=generation
-        )
+    """Each clustered set's centroids of `generation`, which the build may have written
+    in this same turn (`vector_centroids.read_generation` reads them with sequential
+    consistency). GenerationGone with none."""
+    held = await vector_centroids.read_generation(
+        t.org, t.target, _CLASS, DERIVED_SCOPE, model=t.env.model, generation=generation
+    )
     if held is None:
         raise GenerationGone(f"generation {generation} of the shadow's build is gone")
     return domain.by_set(generation, held.ids, held.matrix, held.rows, runs, fresh=fresh)
@@ -1097,10 +1096,9 @@ async def _recentre(t: _Turn) -> str:
         if not mine:
             return vi.READY
         due = await vector_recentre.due_in(t.org, t.shadow)
-        with own_write_reads():
-            rows = await index_state.read_slots(
-                DOCUMENT_INDEX, [methods.SHADOW_GENERATION_SLOT], org=t.org, namespace=t.target
-            )
+        rows = await index_state.read_slots(
+            DOCUMENT_INDEX, [methods.SHADOW_GENERATION_SLOT], org=t.org, namespace=t.target
+        )
         row = rows[0] if rows else {}
         serving = methods.generation_of(str(row.get("value") or ""))
         record = dict(row.get("detail") or {})
@@ -1256,20 +1254,16 @@ async def load_generation(
     names while it holds `value`, with the runs and probes it records and each set's
     fresh tier (`fresh_rows`); None once the row holds another value, or when the store
     holds none of `model`. A shadow's rows move only while its row names none, so the
-    clusters a value names are where the rows are as long as the row holds it. The row
-    is read with sequential consistency: the org's cached state may name a value a
-    lagging replica does not hold yet, and the None of a stale read would be kept under
-    that value for as long as a loaded generation."""
+    clusters a value names are where the rows are as long as the row holds it."""
     generation = methods.generation_of(value)
     if not generation:
         return None
-    with own_write_reads():
-        held_rows = await index_state.read_slots(
-            DOCUMENT_INDEX,
-            [methods.SHADOW_GENERATION_SLOT, methods.SHADOW_BUILD_SLOT],
-            org=org,
-            namespace=target,
-        )
+    held_rows = await index_state.read_slots(
+        DOCUMENT_INDEX,
+        [methods.SHADOW_GENERATION_SLOT, methods.SHADOW_BUILD_SLOT],
+        org=org,
+        namespace=target,
+    )
     rows = {str(r["slot"]): r for r in held_rows}
     row = rows.get(methods.SHADOW_GENERATION_SLOT) or {}
     if row.get("value") != value:

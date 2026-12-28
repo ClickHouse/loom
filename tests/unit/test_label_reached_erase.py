@@ -899,7 +899,7 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
     monkeypatch.setattr(steps_labels, "_default_client", lambda: local)
     monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
     monkeypatch.setattr(steps_memory, "delete_scoped", delete_scoped)
-    monkeypatch.setattr(steps_memory, "fill_wait_seconds", no_wait)
+    monkeypatch.setattr(label_reach.index_state, "slot_fill_wait_seconds", no_wait)
     monkeypatch.setattr(label_reach.index_state, "fill_wait_seconds", no_wait)
     monkeypatch.setattr(
         label_reach.vector_ivf_maintenance, "recentre_and_delete", recentre_and_delete
@@ -1383,7 +1383,7 @@ def versions_taken(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(steps_labels, "taken_revisions", taken_revisions)
     monkeypatch.setattr(steps_labels, "delete_version_documents", delete_version_documents)
     monkeypatch.setattr(hold_waits, "_document_steps", document_steps)
-    monkeypatch.setattr(label_reach.steps_memory, "fill_wait_seconds", copy_fill)
+    monkeypatch.setattr(label_reach.index_state, "slot_fill_wait_seconds", copy_fill)
     monkeypatch.setattr(label_reach.index_state, "fill_wait_seconds", index_fill)
     monkeypatch.setattr(
         label_reach.vector_ivf_maintenance, "recentre_and_delete", recentre_and_delete
