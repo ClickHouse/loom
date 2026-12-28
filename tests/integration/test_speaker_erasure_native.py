@@ -458,9 +458,9 @@ def test_a_persons_native_items_are_found_by_user_id_erased_and_kept_out_of_the_
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status
     assert status["unattributed"] == UNATTRIBUTED_CLAUSE, status
-    assert status["mirror_lines"] == [{"code": world.mirror, "choice": "include", "count": None}], (
-        status
-    )
+    assert status["mirror_lines"] == [
+        {"code": world.mirror, "choice": "include", "count": None, "derived": None}
+    ], status
 
     def rows(where: str, uri: str, query: str = _ROWS) -> list[str]:
         params = {"org": org, "ns": where, "uri": uri}
