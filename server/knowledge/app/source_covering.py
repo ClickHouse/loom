@@ -26,7 +26,9 @@ collection-wide copy then admits the owner while a read of its namespace serves 
 native source set to withhold serves nothing while its deletion clock is past its bound
 or unknown (`copy_freshness.withheld`). A per-item copy admits an owner whom its list
 names by a spelling the directory ties to them (`aliases.aliases_of`) while its source's
-listing is within the permission bound. A group, a domain or a link share admits no owner
+listing is within the permission bound. An observed copy admits an owner its presenter
+set names while the owner's own presenter row on its source is presenting with a complete
+listing within that bound. A group, a domain or a link share admits no owner
 here, so such an item stays the owner's own. A read that fails covers nothing that pass:
 the owner keeps their copy. A covered item is not fetched, the turn counts it, and its
 stored copy is retired after the listing, a page at a time within the pass bound
@@ -35,6 +37,11 @@ stops admitting the owner to is stored at the next one. A turn decides the addre
 each listing page it holds before handling them (`prefetch`), in as few statements as a
 parameter carries for every central copy together; an address it did not name is decided
 alone.
+
+An observed source's pass binds a cover too (`cover_for`): a collection-wide source of its
+tenant in its own collection covers its items for every presenter, since each of them
+reads that collection, so the pass stores no copy of an item that source holds and
+retires one stored before.
 """
 
 from __future__ import annotations
@@ -60,7 +67,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWarning,
 )
 from server.knowledge.app import copy_freshness, mirror_readiness, source_access
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, observed
 from server.knowledge.domain.connected_accounts import source_matches
 from server.knowledge.domain.document_access import fresh
 from server.knowledge.domain.sources import (
@@ -70,12 +77,14 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     copy_tag,
     hidden_words,
+    is_observed,
     is_worker_source,
     mirror_synced,
     mirror_uri_suffix,
     stored_uri,
 )
 from server.knowledge.store import connected_accounts as account_store
+from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
 from server.operations.base import Role
@@ -212,11 +221,13 @@ async def warning_for(org: str, tenant: str) -> KnowledgeSourceWarning | None:
 @dataclass(frozen=True, slots=True)
 class _Central:
     """A central source whose copies the cover reads: where they live and, for a per-item
-    one, that its list decides each item."""
+    one, that its list decides each item; for an observed one, the spellings its presenter
+    sets name the owner by."""
 
     src: KnowledgeSource
     home: str
     per_item: bool
+    presenter_spellings: tuple[str, ...] = ()
 
 
 class Cover:
@@ -237,6 +248,9 @@ class Cover:
         self._held = copy_freshness.Withheld()
         self._suffix = mirror_uri_suffix(src.source_id)
         self._decided: dict[str, bool] = {}
+        # The (home, set id) of the observed central sets the page being decided names
+        # that name the owner (`_named_sets`).
+        self._named: set[tuple[str, str]] = set()
         self.covered = 0
         self.left: list[str] = []
 
@@ -305,15 +319,22 @@ class Cover:
         """Keep the central copies of `found` that may cover for the owner: each in a
         namespace the owner's own grants read (`_owner_reads`), a per-item one while its
         list is current (`_current_lists`), with the owner's spellings its list is matched
-        against, and what a read of the collection-wide ones' namespaces withholds now
-        (`copy_freshness.withheld`, which never raises). A standing check that fails drops
-        the copies it decides this pass."""
+        against, an observed one while the owner presents to it with a current listing
+        (`_presented`), and what a read of the collection-wide ones' namespaces withholds
+        now (`copy_freshness.withheld`, which never raises). For an observed source, only
+        a collection-wide one in its own collection, which each of its presenters reads. A
+        standing check that fails drops the copies it decides this pass."""
         org, owner = self.src.org, self.src.owner_subject
-        # One role read per namespace: two central sources of one namespace share it.
-        reads = {
-            ns for ns in sorted({r.namespace for r in found}) if await _owner_reads(self.src, ns)
-        }
-        readable = [r for r in found if r.namespace in reads]
+        if is_observed(self.src):
+            readable = [r for r in found if r.namespace == self.src.namespace]
+        else:
+            # One role read per namespace: two central sources of one namespace share it.
+            reads = {
+                ns
+                for ns in sorted({r.namespace for r in found})
+                if await _owner_reads(self.src, ns)
+            }
+            readable = [r for r in found if r.namespace in reads]
         wide = [r for r in readable if r.access == NAMESPACE_ACCESS]
         self._centrals = [_Central(r, r.namespace, per_item=False) for r in wide]
         if wide:
@@ -321,19 +342,24 @@ class Cover:
             # unknown, is served to nobody: its copies cover nothing.
             namespaces = sorted({r.namespace for r in wide})
             self._held = await copy_freshness.withheld(org, namespaces, copy_namespaces=())
-        per_item = [r for r in readable if r.access == MIRRORED_ACCESS]
-        if not per_item:
+        if is_observed(self.src):
             return
+        per_item = [r for r in readable if r.access == MIRRORED_ACCESS]
+        watched = [r for r in readable if is_observed(r)]
         try:
-            spelled = frozenset(aliases.lowered(await aliases.aliases_of(org, owner)))
-            self._centrals += await _current_lists(org, per_item)
-            self._spellings = spelled
+            if per_item:
+                spelled = frozenset(aliases.lowered(await aliases.aliases_of(org, owner)))
+                self._centrals += await _current_lists(org, per_item)
+                self._spellings = spelled
+            if watched:
+                self._centrals += await _presented(self.src, watched)
         except Exception as e:  # noqa: BLE001 — unread spellings or listings cover nothing this pass
             log.warning(
                 "source %s: per-item standing unread, none covered: %s",
                 log_value(self.src.source_id),
                 type(e).__name__,
             )
+            self._centrals = [c for c in self._centrals if not c.per_item]
 
     async def _decide(self, uris: tuple[str, ...]) -> None:
         """Decide `uris` against every central copy `_load` kept, in as few statements as a
@@ -353,6 +379,7 @@ class Cover:
                     got, got_heads = await source_access.evidence_rows(self.src.org, part)
                     rows += got
                     heads |= got_heads
+                self._named = await self._named_sets(rows, wanted)
         except Exception as e:  # noqa: BLE001 — an unread central copy covers nothing this pass
             log.warning(
                 "source %s: central copies unread, nothing covered: %s",
@@ -370,26 +397,62 @@ class Cover:
             admitted.update(a for c, a in wanted.get(pair, ()) if self._admits(c, row))
         self._decided.update({uri: address in admitted for uri, address in addresses.items()})
 
+    async def _named_sets(
+        self,
+        rows: list[dict[str, Any]],
+        wanted: dict[tuple[str, str], list[tuple[_Central, str]]],
+    ) -> set[tuple[str, str]]:
+        """The (home, set id) of the presenter sets the observed central copies among
+        `rows` name that name the owner: one statement for the page, none when no observed
+        central copy is among them."""
+        sets: set[tuple[str, str]] = set()
+        spellings: set[str] = set()
+        for row in rows:
+            pair = (str(row.get("namespace") or ""), str(row.get("source_uri") or ""))
+            named = [c.presenter_spellings for c, _ in wanted.get(pair, ()) if c.presenter_spellings]
+            if not named:
+                continue
+            access = access_list.from_json(str(row.get("access_json") or ""))
+            if access.presenters:
+                sets.add((pair[0], access.presenters))
+                spellings.update(*named)
+        if not sets:
+            return set()
+        return await presenter_store.sets_naming(
+            self.src.org,
+            {home for home, _ in sets},
+            {set_id for _, set_id in sets},
+            spellings,
+        )
+
     def _admits(self, c: _Central, row: dict[str, Any]) -> bool:
         """Whether `row`, a live copy at `c`'s home, is `c`'s and admits the owner, whose
         own grants read `c`'s namespace (`_standing`): a collection-wide one while a read
         of its namespace serves it, a per-item one when its list names a spelling of the
-        owner's."""
+        owner's, an observed one when its presenter set names the owner (`_named_sets`)."""
         tags = row.get("tags") or ()
         if copy_tag(c.src) not in tags:
             return False
         if not c.per_item:
             uri = str(row.get("source_uri") or "")
             return not self._held.hides_address(c.home, uri, tags=tags)
-        access = access_list.named_only(access_list.from_json(str(row.get("access_json") or "")))
-        return access_list.allows(access, subject=self.src.owner_subject, emails=self._spellings)
+        access = access_list.from_json(str(row.get("access_json") or ""))
+        if c.presenter_spellings:
+            return bool(access.presenters) and (c.home, access.presenters) in self._named
+        named = access_list.named_only(access)
+        return access_list.allows(named, subject=self.src.owner_subject, emails=self._spellings)
 
 
 async def cover_for(src: KnowledgeSource, detail: dict[str, Any]) -> Cover | None:
     """The cover of a connected source's turn, from its sync-state `detail`
-    (`connected_tenant`); None for any other source and a kind that reports no tenant. A
-    tenant that does not read is unknown this turn."""
-    if src.credential_mode != "connected" or src.kind not in TENANT_KINDS:
+    (`connected_tenant`), or of an observed source's pass, from the tenant its options
+    keep; None for any other source and a kind that reports no tenant. A tenant that does
+    not read is unknown this turn."""
+    if src.kind not in TENANT_KINDS:
+        return None
+    if is_observed(src):
+        return Cover(src, src.tenant_key)
+    if src.credential_mode != "connected":
         return None
     try:
         tenant = await connected_tenant(src, detail)
@@ -439,6 +502,36 @@ async def _current_lists(org: str, per_item: list[KnowledgeSource]) -> list[_Cen
     return [_Central(r, pair[0], per_item=True) for pair, r in pairs.items() if pair in current]
 
 
+async def _presented(src: KnowledgeSource, watched: list[KnowledgeSource]) -> list[_Central]:
+    """The observed sources of `watched` that may cover for `src`'s owner: each in its
+    namespace's one live mirror (`mirrors.single_live_mirrors`) to which the owner's own
+    presenter row is presenting with a complete listing that ended within the permission
+    bound (`observed.fresh`), matched by the owner's login handle as the directory gives
+    it. Called inside the cover's decision reads."""
+    from server.knowledge.app import mirrors  # it imports this module through sources
+
+    handle = await aliases.canonical_subject(src.org, src.owner_subject)
+    spellings = tuple(
+        sorted(
+            {
+                *source_access.person_spellings(src.owner_subject),
+                *source_access.person_spellings(handle),
+            }
+        )
+    )
+    homes = await mirrors.single_live_mirrors(src.org, (r.namespace for r in watched))
+    rows = await presenter_store.own_rows(src.org, {r.source_id for r in watched}, spellings)
+    bound_s = int(settings.knowledge_source_acl_stale_seconds)
+    at = source_access.now()
+    return [
+        _Central(r, homes[r.namespace], per_item=True, presenter_spellings=spellings)
+        for r in watched
+        if r.namespace in homes
+        and (row := rows.get(r.source_id)) is not None
+        and observed.fresh(row, bound_s, at)
+    ]
+
+
 @contextmanager
 def bound(cover: Cover | None) -> Iterator[None]:
     """Bind `cover` for the turn that runs in the block."""
@@ -450,7 +543,8 @@ def bound(cover: Cover | None) -> Iterator[None]:
 
 
 def current() -> Cover | None:
-    """The cover bound for the running turn, None outside a connected turn."""
+    """The cover bound for the running turn, None outside a connected turn or an observed
+    pass."""
     return _CURRENT.get()
 
 

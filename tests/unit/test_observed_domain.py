@@ -5,8 +5,9 @@ presenters, and who reads an observed source's copies.
 A defect these fail on: a stopped row or a state this build does not know counted toward
 the cap, a renumbered migration the add's fleet gate would wait on, an access word the
 contract does not name, an observed source read by the whole namespace or served with
-mirrored sources off, and its rows in the mirror keyed by its name, which a source added
-again under it would share.
+mirrored sources off, its rule silent on the items held until one presenter opts in or
+on a listing its kind's live verdict does not prove complete, and its rows in the mirror
+keyed by its name, which a source added again under it would share.
 """
 
 from __future__ import annotations
@@ -16,10 +17,14 @@ import hashlib
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
+
+import pytest
 
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.native_proof import NativePersonListing
 from server.knowledge.domain.source_contract import ACCESS_WORDS
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -87,6 +92,30 @@ def test_an_observed_source_is_read_by_its_listing_presenters() -> None:
     assert not domain.has_home(src)
     homed = dataclasses.replace(src, mirror="support.mirror")
     assert domain.has_home(homed) and domain.home(homed)[0] == "support.mirror"
+
+
+@pytest.mark.parametrize(
+    ("verdict", "limits"),
+    [
+        (None, (domain.LIMIT_ENUMERATION_INCOMPLETE, domain.LIMIT_SINGLE_PRESENTER_ITEMS_HELD)),
+        (
+            NativePersonListing(proven=True, reason="", enumeration_complete=False),
+            (domain.LIMIT_ENUMERATION_INCOMPLETE, domain.LIMIT_SINGLE_PRESENTER_ITEMS_HELD),
+        ),
+        (
+            NativePersonListing(proven=True, reason="", enumeration_complete=True),
+            (domain.LIMIT_SINGLE_PRESENTER_ITEMS_HELD,),
+        ),
+    ],
+    ids=["no_verdict", "incomplete", "complete"],
+)
+def test_an_observed_rule_states_its_limits(
+    monkeypatch: pytest.MonkeyPatch, verdict: NativePersonListing | None, limits: tuple[str, ...]
+) -> None:
+    kinds = {} if verdict is None else {"notion": verdict}
+    monkeypatch.setattr(domain, "NATIVE_PERSON_LISTING", MappingProxyType(kinds))
+    assert _rule().limits == limits
+    assert _rule(mirrors_on=False).limits == ()
 
 
 def test_an_observed_source_is_read_by_nobody_with_mirrored_sources_off_or_no_sign_in() -> None:

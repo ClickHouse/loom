@@ -4690,6 +4690,8 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
         discovery_reader=None,
         check=admits_none,
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         failed=False,
         unread=False,
     )

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import {
   CONNECTION_KINDS,
   disconnectConnection,
@@ -30,6 +31,7 @@ import { PROVIDER_LABELS } from "../lib/connections";
 import { canCallOwnConnections, isOwnPerson } from "../lib/ownConnections";
 import { utcDate, utcTime } from "../lib/format";
 import { coveredWords } from "../lib/sourceCovering";
+import { dropPresent, keepPresent, takePresent, type PendingPresent } from "../lib/presentAfterConnect";
 import { isAuthDisabled } from "../api";
 
 export function ConnectedAccounts() {
@@ -313,11 +315,21 @@ const PRESENTER_WORDS: Record<PresenterState, string> = {
   "": "Not presenting",
 };
 
+/** The provider of `kind` among those a person connects, else undefined. */
+function connectionKind(kind: string): ConnectionKind | undefined {
+  return CONNECTION_KINDS.find((known) => known === kind);
+}
+
 /** The observed sources on the collections the person reads, and Present or Stop: an observed
  *  source stores one copy of each item, read only by the people whose own account lists it,
  *  so it lists an item for the person only once they present their own connected account to
- *  it. A present confirms the notice the list answered; a stop needs no notice. The section
- *  shows only once the list names a source: a server a release behind serves none. */
+ *  it. A present confirms the notice the list answered and sends the person's opt-in to
+ *  storing the items only they can see; a stop needs no notice. A person whose account of the
+ *  source's kind is not connected connects and presents in one flow: the present they
+ *  confirmed is sent when the provider's consent brings them back (`presentAfterConnect`). A
+ *  person who connected the kind and keeps their own copies of it is told presenting stops
+ *  that. The section shows only once the list names a source: a server a release behind
+ *  serves none. */
 function PresentToSources({ org, namespace, subject }: { org: string; namespace: string; subject: string }) {
   const mounted = useMounted();
   const actions = useRef<AbortController | null>(null);
@@ -327,19 +339,36 @@ function PresentToSources({ org, namespace, subject }: { org: string; namespace:
     return () => controller.abort();
   }, []);
   const [rows, setRows] = useState<PresentableSource[] | null>(null);
+  const [connections, setConnections] = useState<ConnectionEntry[]>([]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
+  const [optIns, setOptIns] = useState<Record<string, boolean>>({});
+  // Taken once, at the first answer after the consent brought the person back.
+  const returned = useRef<PendingPresent | null | undefined>(undefined);
 
   useAbortableEffect(
     async (signal, live) => {
       setError(null);
       try {
         const answer = await listPresentable(org, namespace, { signal });
+        // The person's connections say whether a present needs a connect first; a failed
+        // read offers Present alone, which the server refuses with the step to connect.
+        const entries = answer.presentable.length
+          ? await listConnections(org, { signal }).then(
+              (found) => found.connections,
+              () => [] as ConnectionEntry[],
+            )
+          : [];
         if (!live()) return;
         setRows(answer.presentable);
         setNotice(answer.notice);
+        setConnections(entries);
+        if (returned.current === undefined) {
+          returned.current = takePresent(org, subject);
+          if (returned.current) void resume(returned.current, answer.presentable, entries);
+        }
       } catch (e) {
         if (!live()) return;
         // A server a release behind lists no observed source, and registers none.
@@ -350,24 +379,88 @@ function PresentToSources({ org, namespace, subject }: { org: string; namespace:
     [org, namespace, subject, reload],
   );
 
+  const send = async (row: PresentableSource, noticeVersion: number, optIn: boolean) => {
+    await setPresenting(org, row.id, true, noticeVersion, {
+      signal: actions.current?.signal,
+      singlePresenterOptIn: optIn,
+    });
+    if (!mounted.current) return;
+    toast(`You present to ${row.name}`, "ok");
+    setReload((n) => n + 1);
+  };
+
+  /** The present the person confirmed before the consent, sent once they are back with the
+   *  kind connected and the source still listed under the notice they were shown. */
+  const resume = async (kept: PendingPresent, listed: PresentableSource[], entries: ConnectionEntry[]) => {
+    const row = listed.find((r) => r.id === kept.sourceId);
+    if (!row || row.presenter_state === "presenting" || row.presenter_state === "waiting") return;
+    if (row.notice_version !== kept.noticeVersion) {
+      toast(`The notice for ${row.name} changed: read it and present again`, "error");
+      return;
+    }
+    if (!entries.find((entry) => entry.kind === row.kind)?.connected) {
+      toast(`Your account is not connected, so you do not present to ${row.name}`, "error");
+      return;
+    }
+    setBusy(row.id);
+    try {
+      await send(row, kept.noticeVersion, kept.optIn);
+    } catch (e) {
+      if (!mounted.current) return;
+      toastError("Couldn't present", e);
+      setReload((n) => n + 1);
+    } finally {
+      if (mounted.current) setBusy(null);
+    }
+  };
+
+  const connectFirst = (row: PresentableSource): ConnectionKind | undefined => {
+    const kind = connectionKind(row.kind);
+    const entry = connections.find((c) => c.kind === row.kind);
+    return kind && entry && !entry.connected && entry.connect_available !== false ? kind : undefined;
+  };
+
   const act = async (row: PresentableSource, present: boolean) => {
     if (busy !== null) return;
     setBusy(row.id);
+    const optIn = optIns[row.id] ?? !!row.single_presenter_opt_in;
+    const connect = present ? connectFirst(row) : undefined;
     try {
       const confirmed = await confirmAction(
-        present
-          ? { title: `Present your account to ${row.name}?`, message: notice, confirmLabel: "Present" }
-          : {
-              title: `Stop presenting to ${row.name}?`,
-              message: "Its items stop being read for you now, and its next listing no longer uses your account.",
-              confirmLabel: "Stop presenting",
-              danger: true,
-            },
+        connect
+          ? {
+              title: `Connect ${PROVIDER_LABELS[connect]} and present to ${row.name}?`,
+              message: notice,
+              confirmLabel: "Connect and present",
+            }
+          : present
+            ? { title: `Present your account to ${row.name}?`, message: notice, confirmLabel: "Present" }
+            : {
+                title: `Stop presenting to ${row.name}?`,
+                message: "Its items stop being read for you now, and its next listing no longer uses your account.",
+                confirmLabel: "Stop presenting",
+                danger: true,
+              },
       );
       if (!confirmed || !mounted.current) return;
-      await setPresenting(org, row.id, present, row.notice_version, { signal: actions.current?.signal });
+      if (connect) {
+        keepPresent({ org, subject, sourceId: row.id, noticeVersion: row.notice_version, optIn });
+        try {
+          const started = await startConnection(connect, { signal: actions.current?.signal });
+          if (mounted.current) goToConnectionConsent(started.authorization_url);
+        } catch (e) {
+          dropPresent();
+          if (mounted.current) toastError("Couldn't connect account", e);
+        }
+        return;
+      }
+      if (present) {
+        await send(row, row.notice_version, optIn);
+        return;
+      }
+      await setPresenting(org, row.id, false, row.notice_version, { signal: actions.current?.signal });
       if (!mounted.current) return;
-      toast(present ? `You present to ${row.name}` : `You stopped presenting to ${row.name}`, "ok");
+      toast(`You stopped presenting to ${row.name}`, "ok");
       setReload((n) => n + 1);
     } catch (e) {
       if (!mounted.current) return;
@@ -395,6 +488,11 @@ function PresentToSources({ org, namespace, subject }: { org: string; namespace:
           {rows.map((row) => {
             const joined = row.presenter_state === "presenting" || row.presenter_state === "waiting";
             const progress = presenterProgress(row);
+            const entry = connections.find((c) => c.kind === row.kind);
+            // The person's own connected sources of the kind keep copies of their items.
+            const keepsCopy = !joined && !!entry?.connected && typeof entry.covered === "number";
+            const connect = joined ? undefined : connectFirst(row);
+            const action = joined ? "Stop presenting to" : connect ? "Connect and present to" : "Present to";
             return (
               <li key={row.id} className="flex flex-wrap items-center gap-3 py-3">
                 <div className="min-w-0 flex-1 basis-40">
@@ -408,16 +506,31 @@ function PresentToSources({ org, namespace, subject }: { org: string; namespace:
                     size="sm"
                   />
                   {progress && <p className="m-0 mt-1 text-sm text-text-muted">{progress}</p>}
+                  {keepsCopy && (
+                    <p className="m-0 mt-1 text-sm text-text-muted">
+                      Present to {row.name} to stop keeping your own copy
+                    </p>
+                  )}
+                  {!joined && (
+                    <div className="mt-2">
+                      <Checkbox
+                        label={`Store the items of ${row.name} that no other presenter lists`}
+                        checked={optIns[row.id] ?? !!row.single_presenter_opt_in}
+                        disabled={busy !== null}
+                        onCheckedChange={(checked) => setOptIns((held) => ({ ...held, [row.id]: checked === true }))}
+                      />
+                    </div>
+                  )}
                 </div>
                 <BusyButton
                   type={joined ? "danger" : "secondary"}
                   htmlType="button"
                   busy={busy === row.id}
                   disabled={busy !== null}
-                  aria-label={`${joined ? "Stop presenting to" : "Present to"} ${row.name}`}
+                  aria-label={`${action} ${row.name}`}
                   onClick={() => void act(row, !joined)}
                 >
-                  {joined ? "Stop" : "Present"}
+                  {joined ? "Stop" : connect ? "Connect and present" : "Present"}
                 </BusyButton>
               </li>
             );

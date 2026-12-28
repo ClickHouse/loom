@@ -468,3 +468,51 @@ def test_superseded_listings_are_deleted_by_pass_id_in_bounded_statements(
         assert d.sql.startswith(f"DELETE FROM {store.LISTING_TABLE} WHERE")
         assert "SELECT" not in d.sql and "lightweight_deletes_sync = 0" in d.sql
         assert (d.params["org"], d.params["id"]) == (ORG, SID)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_read_names_the_sets_of_its_mirrors_that_hold_the_reader() -> None:
+    """Fails when a set that leaves the reader out, or one another mirror holds under the
+    same id, is read as naming them."""
+    one, two, three = "a" * 32, "b" * 32, "c" * 32
+    ch = LocalCH(
+        ddl("knowledge_presenter_sets"),
+        "INSERT INTO loom.knowledge_presenter_sets (org, mirror, set_id, presenters, created_at)"
+        f" VALUES ('{ORG}', 'acl-one', '{one}', ['a@example.com', 'b@example.com'], now64(3)),"
+        f" ('{ORG}', 'acl-one', '{two}', ['b@example.com'], now64(3)),"
+        f" ('{ORG}', 'acl-two', '{three}', ['a@example.com'], now64(3)),"
+        f" ('other', 'acl-one', '{two}', ['a@example.com'], now64(3))",
+    )
+    found = await store.sets_naming(  # type: ignore[arg-type]
+        ORG, ["acl-one"], [one, two, three], ["a@example.com"], ch=ch
+    )
+    assert found == {("acl-one", one)}
+    both = await store.sets_naming(  # type: ignore[arg-type]
+        ORG, ["acl-one", "acl-two"], [one, three], ["a@example.com"], ch=ch
+    )
+    assert both == {("acl-one", one), ("acl-two", three)}
+
+
+def test_the_set_read_tests_each_set_for_the_reader_and_reads_no_member() -> None:
+    """Fails when the read loads a set's members back, reads a set of another org or
+    mirror, or reads anything for no mirror, set or spelling."""
+    client = _Client([{"mirror": "acl-one", "set_id": "a" * 32}])
+    found = asyncio.run(
+        store.sets_naming(  # type: ignore[arg-type]
+            ORG, ["acl-one", "acl-one"], ["a" * 32, "b" * 32], ["Ann", "ann"], ch=client
+        )
+    )
+    assert found == {("acl-one", "a" * 32)}
+    [(_kind, sql, params)] = client.calls
+    assert "presenters" not in sql.split("FROM")[0]
+    assert "FINAL" in sql and "hasAny(presenters, {spellings:Array(String)})" in sql
+    assert params == {
+        "org": ORG,
+        "mirrors": ["acl-one"],
+        "ids": ["a" * 32, "b" * 32],
+        "spellings": ["Ann", "ann"],
+    }
+    for empty in (([], ["a" * 32], ["ann"]), (["acl-one"], [], ["ann"]), (["acl-one"], ["a"], [])):
+        assert asyncio.run(store.sets_naming(ORG, *empty, ch=client)) == set()  # type: ignore[arg-type]
+    assert len(client.calls) == 1

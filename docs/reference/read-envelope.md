@@ -450,6 +450,11 @@ caller nothing:
 | `namespace` | The collection that holds it, which the caller reads.                                                    |
 | `link`      | `connect_to_read` only: the dashboard's Connected accounts page for the source's kind. Absent otherwise. |
 
+`connect_to_read` names each observed source in a collection the search reads that the
+caller's person does not present to, and only for a person's own sign-in session or a
+token that reads as the person who minted it: a bot, a service token, a delegated call
+and one acting for someone else get no such note.
+
 A note carries no item of the source, no title and no count, and a source is listed once
 per reason. Either list makes the answer incomplete. `recheck_unavailable` names only hits
 the answer serves: each was admitted by its stored access list and is served as last

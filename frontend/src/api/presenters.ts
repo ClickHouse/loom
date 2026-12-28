@@ -70,16 +70,28 @@ export interface PresenterSetResult {
   changed: boolean;
 }
 
+export interface PresentOpts extends RequestOpts {
+  /** Store the items no other presenter lists, or that the provider reports private to
+   *  one person: each is read through your presence alone. A stop sends none. */
+  singlePresenterOptIn?: boolean;
+}
+
 /** Present to a source under the notice version you were shown, or stop presenting. */
 export function setPresenting(
   org: string,
   sourceId: string,
   present: boolean,
   noticeVersion: number,
-  opts: RequestOpts = {},
+  opts: PresentOpts = {},
 ): Promise<PresenterSetResult> {
   const body = present
-    ? { org, source_id: sourceId, present, notice_version: noticeVersion }
+    ? {
+        org,
+        source_id: sourceId,
+        present,
+        notice_version: noticeVersion,
+        single_presenter_opt_in: !!opts.singlePresenterOptIn,
+      }
     : { org, source_id: sourceId, present };
   return post("/v1/knowledge.source.presenter_set", body, opts.signal);
 }

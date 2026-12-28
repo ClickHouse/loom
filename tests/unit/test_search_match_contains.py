@@ -393,6 +393,8 @@ async def test_both_are_hard_filters_on_every_leg(monkeypatch: pytest.MonkeyPatc
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         failed=False,
         unread=False,
         check=AsyncMock(return_value=[]),
