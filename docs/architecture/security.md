@@ -2926,8 +2926,11 @@ A subject revocation, a user erasure and each other change keyed by exact spelli
 the spellings from one read of every account that names the subject
 (`aliases.spellings`): each pair of handle and address once, its email verified or not,
 the subject first, then its lower case, then the tied spellings sorted. The read takes
-1000 pairs. A subject that more pairs name raises (`aliases.TooManySpellings`) and the
-call changes nothing, as for a directory that cannot be read.
+1000 pairs, and a subject that more pairs name raises (`aliases.TooManySpellings`). A
+subject revocation then records the subject as written, an email under its lower case
+too, and fails: `/v1/admin/revoke_subject` answers 409 `PRECONDITION_FAILED`, and a
+session-revoked security event fails its delivery. Every other caller of
+`aliases.spellings` changes nothing, as for a directory that cannot be read.
 
 The mirrored-reader identity resolver reads verified contact rows without an alias
 cache. A canonical owner remains identifiable without a verified email; neither a raw
