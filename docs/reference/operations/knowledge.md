@@ -1344,7 +1344,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 
 ## `knowledge.query`
 
-Calculate over the live snapshots of ingested datasets with a typed plan: filters, inner joins, groups and aggregates, or the rows themselves.
+Use a typed plan to count indexed documents, group items by facet or calculate over ingested datasets.
 
 `POST /v1/knowledge.query` · MCP `loom_knowledge_query` · role `viewer` · read · contract 1 (stable)
 
@@ -1387,7 +1387,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `columns` | `list[QueryResultColumn]` | The result's columns, in order. |
 | `rows` | `list[list[Any]]` | The result's rows; a decimal or an integer JSON cannot hold exactly is its text, and a facets dataset groups a field whose class your access does not include as `masked`, with null for every aggregate of it but `count`. |
 | `row_ids` | `list[list[int]]` | With no aggregates, each returned row's row id in each dataset, in the plan's dataset order. |
-| `complete` | `bool` | False when a dataset read is incomplete or rejected rows, or a facets dataset's count set left readable items out: the result may not cover the source. |
+| `complete` | `bool` | False when an ingested dataset is incomplete or rejected rows, or when a document or facet count left readable indexed items out. |
 | `incomplete` | `list[str]` | Why the result is not complete, one reason per dataset. |
 | `receipt` | `QueryReceipt` | What was read and how. |
 
@@ -3494,7 +3494,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | Named user whose synthesis spend is checked; a token's user pin takes precedence. |
 | `source_uris` | `list[str]` | *(computed)* | The documents to read in full (up to 50; this, `datasets` or both); unknown URIs contribute nothing. |
-| `datasets` | `list[QueryDataset]` | *(computed)* | Source datasets to calculate over (up to 4, as knowledge.query takes them, a facets dataset refused); one plan is proposed for the task, checked against their schemas and run over every row. |
+| `datasets` | `list[QueryDataset]` | *(computed)* | Up to four ingested datasets. |
 | `task` | `str` | required | What to do with the documents and datasets: a question to answer or a summary to write. |
 | `window_chars` | `int` | `24000` | Characters of document text per map call; the reduce folds notes into batches of the same size, and a calculation's note is at most half of it. |
 | `max_answer_chars` | `int` | `8000` | Cap on the answer's length in characters; a longer answer is cut and ends with `…`. |

@@ -585,11 +585,16 @@ verdict and 2 when it refuses: rows of two judges, rows whose judge is not the o
 `--record-confidence` run, or a `--from-run` folder whose `trials.jsonl` cannot be read
 or names an item `--items` lacks.
 
-`gate --by cohort` then gates each cohort the judgments lines name, under the same judge,
-trust snapshot and few-cluster rule. A cohort of 30 items or more (`min_units` in
-`bench/goal_report.py`) prints its own verdict block. A smaller one is reported: it prints
-the block's run health and intervals, the judge-calibrated one included, and no verdict.
-Only the pooled verdict sets the exit code, and a judgments line without a cohort refuses.
+`gate --by cohort` then gates each cohort, under the same judge, trust snapshot and
+few-cluster rule: the cohort a judgments line names, and with `--from-run` the `--items`
+cohort of each trial that broke before an answer, so an item whose every trial broke in
+both arms counts in its cohort as in the pooled gate. A cohort of 30 items or more
+(`min_units` in `bench/goal_report.py`) prints its own verdict block. A smaller one is
+reported: it prints the block's run health and intervals, the judge-calibrated one and the
+one over stable items included, and no verdict. Only the pooled verdict sets the exit
+code. A judgments line without a cohort refuses, and so does one whose cohort is not its
+item's in `--items`, as an items file other than the judged one can hold: that item would
+count in two cohorts.
 
 `answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
 folder as an `--answers` file, and calls no model. Its `--items` is the items file the run
@@ -1948,6 +1953,49 @@ row alone: run each hosted rung against a server whose build applied it. `H2` an
 fits they test. The rows, fits and verdicts are written to
 `bench/out/documents_ladder/<rung>.json` unless `--out` names another file, and a failed
 verdict exits 1.
+
+### Documents class run
+
+`bench/documents_scale_class.py` measures each vector search method's settings at a
+capacity class and can store them ([results](./results.md#class-run)). It spends: the
+server embeds every probe query with the corpus's model, and the legs beside the load mix
+replay its `assistant.ask` answers, so the run takes a spend cap. A run that will store
+settings needs a listed corpus at its own width:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --admission
+```
+
+Point it at a ClickHouse the run may load, and at a server from source that reads that
+ClickHouse, with auth on, the corpus's embedding model and background workers on
+(`LOOM_BACKGROUND_WORKERS=on`), or with a worker process beside it: a leg that sets a
+scope's method waits until the scope serves it and its graph or clusters are built, and
+the scoped leg reads the threshold report. The run first searches a documents scope it
+loaded through the server, and refuses a server that returns no hit (exit 2). A leg is
+withheld at once when the worker that builds the class's graphs and clusters is off or
+stalled. `--tokens` is the load mix's tokens file
+([documents load mix](#documents-load-mix)); its `admin` token is a platform admin's,
+which the settings ops need. `--leg` runs one leg, and may be repeated; the legs
+`thresholds`, `metadata-filter`, `concurrency`, `scoped` and `stored-bytes` run beside
+the load mix, so the corpus that `--shape` names (`full` by default) is loaded first. A
+scope's namespace stays for the next run, so a second run of the same class loads
+nothing. The report is written as each row is judged, to
+`bench/out/documents_scale/class-<class>.json` unless `--out` names another file.
+
+The run prints its plan, each setting with the value in force, the measured one and
+whether it is live or taken at a restart, and changes nothing. To store the plan, run
+again with `--apply-settings`: the run writes each live setting through
+`/v1/admin/settings.set`, and `settings.history` shows every write. A setting an
+administrator changed during the run is kept, and its row says so. The restart settings,
+each class's graph quantization, go to a settings file of the run's own that
+`--settings-file` names (`<report>-settings.yaml` by default), which a later run
+replaces; the run leaves a file it did not write as it is and withholds those rows.
+Merge them into the file `LOOM_SETTINGS_FILE` names and restart the server. A class's
+graph tables take a new quantization only at the next embedding rebuild, and until then
+the memory budget prices each at the quantization it declares. A column's codec is held
+in its table's definition, so the run reports it and sets nothing for it.
 
 ### Web CPU a call
 

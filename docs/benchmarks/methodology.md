@@ -319,8 +319,8 @@ reason, the verifier's refusals and the cascade's coverage beside the verdict. N
 is scored.
 
 The gate clusters by item, so over fewer than 50 items its verdict reads the
-[few-cluster rule](#few-clusters). `gate --by cohort` also gates each cohort of the
-judgments, the measured-goal report's rule for its cohorts: a cohort of at least 30 items
+[few-cluster rule](#few-clusters). `gate --by cohort` also gates each cohort of the items
+it compares, the measured-goal report's rule for its cohorts: a cohort of at least 30 items
 (`min_units`) gets its own verdict, and a smaller one prints its intervals as reported,
 never a verdict, since an interval over so few items is too wide to decide on.
 The pooled comparison is the one the run was planned for, so its verdict alone sets the

@@ -1195,6 +1195,9 @@ async def _run_saga(monkeypatch: pytest.MonkeyPatch, *, scope_type: str, value: 
     async def noop(*a: Any, **k: Any) -> None:
         return None
 
+    async def none_waiting(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return []
+
     async def erased(org: str, namespaces: Any, erasure_id: str) -> None:
         calls.append((org, namespaces))
 
@@ -1209,6 +1212,8 @@ async def _run_saga(monkeypatch: pytest.MonkeyPatch, *, scope_type: str, value: 
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     monkeypatch.setattr(saga, "_census_tail", noop)
     monkeypatch.setattr(saga.audit, "emit", noop)
+    # No erasure of the scope waits for a reconcile.
+    monkeypatch.setattr(saga.erasure_ledger, "waiting", none_waiting)
     monkeypatch.setattr(app, "announce_erasure", erased)
     await saga.run_saga(
         input=ErasureRequestInput(

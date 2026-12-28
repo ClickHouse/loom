@@ -1218,6 +1218,7 @@ export interface CodeBisectCandidatesInput {
 }
 
 export interface CodeBisectCandidatesOutput {
+  applied?: Applied[];
   audience?: string | null;
   verdict?: string;
   candidates_from?: string;
@@ -1608,6 +1609,7 @@ export interface CrossRepoRow {
 }
 
 export interface CodeCallersOutput {
+  applied?: Applied[];
   audience?: string | null;
   overlay_unused?: OverlayUnused[];
   overlay_changes?: OverlayChangeWire[];
@@ -2449,6 +2451,7 @@ export interface CodeEditReadSite {
 }
 
 export interface CodeSymbolOutput {
+  applied?: Applied[];
   audience?: string | null;
   overlay_unused?: OverlayUnused[];
   overlay_changes?: OverlayChangeWire[];
@@ -2515,6 +2518,7 @@ export interface CodeEnclosingInput {
 }
 
 export interface CodeEnclosingOutput {
+  applied?: Applied[];
   audience?: string | null;
   lessons?: CodeLesson[];
   lessons_left_out?: number;
@@ -2710,6 +2714,7 @@ export interface GrepDependency {
 }
 
 export interface CodeGrepOutput {
+  applied?: Applied[];
   audience?: string | null;
   lessons?: CodeLesson[];
   lessons_left_out?: number;
@@ -2842,6 +2847,7 @@ export interface CodeImpactInput {
 }
 
 export interface CodeImpactOutput {
+  applied?: Applied[];
   audience?: string | null;
   overlay_unused?: OverlayUnused[];
   overlay_changes?: OverlayChangeWire[];
@@ -2980,6 +2986,33 @@ export interface EventCoverage {
   line?: string;
 }
 
+export interface CodeRepoSettings {
+  source: "config" | "registry";
+  remote?: string;
+  branch?: string;
+  forge?: string;
+  depends_on?: string[];
+  org_readable?: boolean;
+  trunk?: boolean;
+  scip_producer?: string;
+  scip_extra_producers?: string[];
+  scip_ts_projects?: string[];
+  path_prefixes?: string[];
+  exclude?: string[];
+  exclude_generated?: boolean;
+  embed_exclude?: string[];
+  include_contrib?: boolean;
+  include_contrib_paths?: string[];
+  ignore_file?: string;
+  embed_reuse_from?: string;
+  git_extra_branches?: string;
+  git_fetch_pr_heads?: boolean;
+  indexer?: string;
+  access_token_stored?: boolean;
+  applies?: Record<string, "at_once" | "next_pass" | "remove_add" | "configuration" | "never">;
+  at_default?: string[];
+}
+
 export interface CodeIndexStatusOutput {
   audience?: string | null;
   repo: string;
@@ -3027,6 +3060,7 @@ export interface CodeIndexStatusOutput {
   embedding_coverage?: number;
   event_coverage?: EventCoverage | null;
   groups?: string[];
+  settings?: CodeRepoSettings | null;
 }
 
 export interface CodeMapInput {
@@ -3097,6 +3131,7 @@ export interface CodeOutlineInput {
 }
 
 export interface CodeOutlineOutput {
+  applied?: Applied[];
   audience?: string | null;
   overlay_unused?: OverlayUnused[];
   overlay_changes?: OverlayChangeWire[];
@@ -3347,6 +3382,7 @@ export interface CountChild {
 }
 
 export interface CodeReadOutput {
+  applied?: Applied[];
   audience?: string | null;
   lessons?: CodeLesson[];
   lessons_left_out?: number;
@@ -4231,6 +4267,7 @@ export interface CodeSearchInput {
 }
 
 export interface CodeSearchOutput {
+  applied?: Applied[];
   audience?: string | null;
   lessons?: CodeLesson[];
   lessons_left_out?: number;
@@ -9661,7 +9698,7 @@ export interface InsightsQueryInput {
   reply_chars?: number | null;
   org: string;
   namespace: string;
-  /** One SELECT or WITH statement over the tables insights.catalog lists; it reads only this namespace's rows. A trailing FORMAT is a syntax error, and SETTINGS cann */
+  /** Report SELECT over one insights.catalog table or docs_<name>. Select fields and aggregates such as count(), sum, avg, min, max or uniqExact. Filter with WHERE c */
   sql: string;
   /** Rows to return at most (default 100); the deployment's cap (LOOM_CH_ANALYSIS_MAX_RESULT_ROWS) wins when lower. */
   limit?: number;
@@ -10221,6 +10258,7 @@ export interface WordView {
   proven: boolean;
   proven_at?: string | null;
   reason?: string;
+  enumeration_complete?: boolean | null;
 }
 
 export interface ClocksView {
@@ -13205,7 +13243,7 @@ export interface KnowledgeOutlineOutput {
 
 export interface QueryDataset {
   alias?: string;
-  kind?: "dataset" | "facets";
+  kind?: "dataset" | "facets" | "documents";
   source_uri?: string | null;
   dataset_id?: string | null;
   sources?: string[] | null;
@@ -15236,6 +15274,12 @@ export interface KnowledgeSourceSync {
   extract_error?: string;
   /** Only for a source assigned to a worker subject with identity_stream on: its identity turns, which read its users and groups; null for every other source. */
   identities?: KnowledgeSourceIdentities | null;
+  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories, each with its own health, failing and behind first, at most 50; none fo */
+  containers?: KnowledgeSourceContainer[];
+  /** How many containers the source has, those not listed included. */
+  containers_total?: number;
+  /** The channel, project or repository past the source's freshness bound longest, a Linear project by its id; empty when none is. */
+  lagging_container?: string;
 }
 
 export interface KnowledgeSourceApiVersionHeld {
@@ -15387,6 +15431,29 @@ export interface KnowledgeSourceIdentities {
   depth_cut?: number | null;
   /** The org's identity source only: edges back into a cycle of groups held by groups that the last complete turn cut, one for each cycle it broke; null for any othe */
   cycle_cut?: number | null;
+}
+
+export interface KnowledgeSourceContainer {
+  /** The channel's or project's id; a repository's owner/name. */
+  id: string;
+  /** The channel's name or the repository's owner/name; a Linear project's id, since its turn reads no name. */
+  name?: string;
+  /** ok, failing, rate_limited, no_access, or stopped: no longer read (private, shared externally, archived, deleted, left or withdrawn from the installation), which */
+  health: "ok" | "failing" | "rate_limited" | "no_access" | "stopped";
+  /** A fixed code of why it is not ok, never the upstream's text; empty when ok. */
+  error?: string;
+  /** Every change in it before this time is in Loom, ISO UTC; empty before its first complete read. */
+  synced_through?: string;
+  /** Since when it has its health, ISO UTC; when first seen otherwise. */
+  health_since?: string;
+  /** When Loom first recorded it, ISO UTC; one never read whole is behind from this time. */
+  first_seen?: string;
+  /** Sync turns in a row it failed; 0 when ok. */
+  failures?: number;
+  /** Its documents given up on, after three failed passes or at once when refused or too large, which hold it back no more. */
+  failing_items?: number;
+  /** The ids of the first 5 of those documents, in order. */
+  failing_item_ids?: string[];
 }
 
 export interface KnowledgeSourceDocument {
@@ -16224,6 +16291,8 @@ export interface OrgSourceRow {
   progress?: KnowledgeSourceProgress | null;
   /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
   last_good_pass?: KnowledgeSourcePass[];
+  /** The channel, project or repository past the row's bound longest, as knowledge.source.list's `sync.lagging_container` names it, a Linear project by its id; empty */
+  lagging_container?: string;
 }
 
 export interface OrgLiveRow {
@@ -17121,7 +17190,7 @@ export interface KnowledgeSourceWorkerTurn {
   access?: "namespace" | "mirrored";
   permission_lag_bound_s?: number;
   qualify?: KnowledgeSourceWorkerQualify | null;
-  proven?: Array<"listing" | "search" | "revisions" | "removal_evidence" | "subscriptions" | "list_changes" | "complete_enumeration" | "document_permissions" | "identities" | "service_auth" | "live_ops" | "relations" | "facets">;
+  proven?: Array<"listing" | "search" | "revisions" | "removal_evidence" | "subscriptions" | "list_changes" | "complete_enumeration" | "document_permissions" | "identities" | "service_auth" | "live_ops" | "relations" | "facets" | "person_listing">;
   cursor_hold_left?: number;
   item_floor?: string;
   mailboxes?: KnowledgeSourceWorkerMailbox[] | null;
@@ -17262,7 +17331,7 @@ export interface KnowledgeSourceWorkerQualification {
   stage: "offline" | "live";
   /** The upstream API version the report ran against; '' when unknown. */
   api_version?: string;
-  /** Each capability word once, 13 at most. */
+  /** Each capability word once, 14 at most. */
   results: KnowledgeSourceWorkerWordResult[];
   /** Checks beside the words, at most 4. */
   checks?: KnowledgeSourceWorkerCheck[];
@@ -17272,13 +17341,15 @@ export interface KnowledgeSourceWorkerQualification {
 
 export interface KnowledgeSourceWorkerWordResult {
   /** The capability word. */
-  word: "listing" | "search" | "revisions" | "removal_evidence" | "subscriptions" | "list_changes" | "complete_enumeration" | "document_permissions" | "identities" | "service_auth" | "live_ops" | "relations" | "facets";
+  word: "listing" | "search" | "revisions" | "removal_evidence" | "subscriptions" | "list_changes" | "complete_enumeration" | "document_permissions" | "identities" | "service_auth" | "live_ops" | "relations" | "facets" | "person_listing";
   /** `proven`: its criterion held; `failed`: it did not; `not_claimed`: the spec does not claim the word. */
   outcome: "proven" | "failed" | "not_claimed";
   /** With `failed`: the rule the word broke, a code; '' otherwise. */
   reason?: string;
   /** The name of the fixtures directory the word was judged on; '' for none. */
   fixture?: string;
+  /** On a proven person_listing result only: whether each person's listing holds every item that person can open. */
+  enumeration_complete?: boolean | null;
 }
 
 export interface KnowledgeSourceWorkerCheck {
@@ -27090,6 +27161,7 @@ export interface NamespaceValidateFinding {
 }
 
 export interface NamespaceValidateOutput {
+  applied?: Applied[];
   audience?: string | null;
   org: string;
   namespace: string;
@@ -31680,6 +31752,7 @@ export interface TrackerLegStatus {
 }
 
 export interface TrackerDuplicateCheckOutput {
+  applied?: Applied[];
   audience?: string | null;
   verdict?: string;
   items?: Array<Record<string, unknown>>;

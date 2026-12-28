@@ -71,6 +71,7 @@ _PLAIN_FIELDS: dict[str, str] = {
     ),
     **_plain("NamespaceInventoryInput", "the user and session a narrowed read scope counts for"),
     **_plain("_SnapshotMemoryRow", "a snapshot's memory row, restored as it was stored"),
+    **_plain("_SnapshotLabelledRow", "a labelled snapshot row keeps its stored user and session"),
     **_plain("PolicyCheckInput", "a dry run of the policy rules: no row is written or looked up"),
     **_plain("BudgetStatusInput", _NOT_GIVEN, "user_id"),
     **_plain("CostSummaryInput", _NOT_GIVEN, "user_id"),

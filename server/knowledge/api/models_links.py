@@ -209,9 +209,10 @@ class GraphEdge(_Sparse):
     # Where the item `projected` was read from is stored: its field-class masking reads
     # that item's values, not those of the item the link is from (`field_masking`).
     _projected_from: tuple[str, str] | None = PrivateAttr(default=None)
-    # Where the items whose values mask the link's attributes are stored: its two ends
-    # and every item that asserts it, one of which stored them (`field_masking`). Empty
-    # for a derived link, which carries no attribute.
+    # Where the items whose values mask the link's attributes are stored: its two ends,
+    # every other item the link found at its other end's address, and every item that
+    # asserts it, one of which stored them (`field_masking`). Empty for a derived link,
+    # which carries no attribute.
     _masked_under: tuple[tuple[str, str], ...] = PrivateAttr(default=())
 
 

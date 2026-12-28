@@ -103,7 +103,7 @@ Reports tab. Facts reported as harmful or out of date are on the Review queue's 
 
 # The SQL tool's instruction, in the text where the model is offered the tool.
 SQL_INSTRUCTION = (
-    "For counts and trends, read loom_insights_catalog and execute a\n"
+    "For counts and trends that require SQL, read loom_insights_catalog and execute a\n"
     "SELECT with loom_insights_query; cite the statement its result returns, comment\n"
     "lines included, in a fenced sql block, or the SQL you sent when it returns none. "
 )
@@ -135,15 +135,17 @@ returned during this answer, never a source named inside another result's text. 
 cited source's coverage says it is behind or not syncing. Cite every claim.{count}
 When the indexed sources do not answer, say which sources you searched and end with: The
 indexed sources do not answer this."""
-# The counting sentences, by the counting tools the answer is offered: the SQL tool, which
-# counts documents by what their text holds through document sets, and the facet tool,
-# which counts them by their facet values. Facet plans of one shape return one statement,
-# whose citation binds neither when they ran with different fields or values, so one
-# question's breakdowns go in one plan.
-_COUNT_SQL = "count documents by what their text holds with {sql} and doc_sets"
-_COUNT_FACETS = (
-    "break documents down by facet with {facets}, in one plan grouped by every field the "
-    "question compares, never a plan per field or value"
+# Plans of one shape return one statement. Group the fields together so a citation
+# can name one result even when the same statement would bind different values.
+_COUNT_DOCUMENTS = (
+    "count documents by text or URI prefix with {tool} using kind documents in the home "
+    "namespace. Run one such count per answer. With different filters the same statement "
+    "can describe both counts and verify neither. "
+    "For declared facets, break documents down by facet with {tool}, in one plan grouped "
+    "by every field the question compares. Report an incomplete count as a lower bound"
+)
+_COUNT_SQL = (
+    "use {sql} with doc_sets for other document aggregations or to compare filters in one call"
 )
 _COUNT_CITED = "; cite the statement each result returns in a fenced sql block."
 # What a cut read means for a count: a document set holds fewer documents than matched, so
@@ -160,11 +162,13 @@ def corpus_block(tool_names: Mapping[str, str]) -> str:
     offered them, whose sentences the block holds only then: a document set's lower bound
     only with the SQL tool, which alone reads document sets."""
     clauses, cut = [], _RESULT_CUT
+    if typed := tool_names.get("knowledge.query"):
+        clauses.append(_COUNT_DOCUMENTS.format(tool=typed))
     if sql := tool_names.get("insights.query"):
         clauses.append(_COUNT_SQL.format(sql=sql))
         cut = _SET_CUT + cut
-    if facets := tool_names.get("knowledge.query"):
-        clauses.append(_COUNT_FACETS.format(facets=facets))
+    elif typed:
+        clauses.append("explain that separate document filters cannot be compared in this answer")
     said = ", and ".join(clauses)
     count = f"\n{said[:1].upper()}{said[1:]}{_COUNT_CITED}{cut}" if said else ""
     return CORPUS_BLOCK.format(

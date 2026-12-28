@@ -42,6 +42,7 @@ import {
   unreadLines,
 } from "../../lib/sourceUnread";
 import { SlackNotice } from "../SlackNotice";
+import { Containers } from "./Containers";
 import { coverageControlsShown } from "./sections";
 import { UnresolvedReport } from "./UnresolvedReport";
 import { WaitingChannels, WaitingCount } from "./WaitingChannels";
@@ -331,13 +332,14 @@ function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
 
 /**
  * How much of a source Loom has read: its progress line and the re-derivation of its
- * items for every reader, and for the place's administrator what its last full listing
- * did not read, **Check a link**, which says where Loom stands on pasted links across the
- * place's sources, the controls over what it reads (a Slack source's channels, and those
- * its follow item found that wait for their notice), what its last turn did to its items'
- * links, its unresolved references (read when that panel opens), the blocks it left out
- * of a page store's copies and the embedded parts a mirrored source's copies left out.
- * Another reader is told how many channels wait, never which.
+ * items for every reader, the health of each of its channels, projects or repositories
+ * for a reader shown its details, and for the place's administrator what its last full
+ * listing did not read, **Check a link**, which says where Loom stands on pasted links
+ * across the place's sources, the controls over what it reads (a Slack source's channels,
+ * and those its follow item found that wait for their notice), what its last turn did to
+ * its items' links, its unresolved references (read when that panel opens), the blocks it
+ * left out of a page store's copies and the embedded parts a mirrored source's copies left
+ * out. Another reader is told how many channels wait, never which.
  */
 export function Coverage({
   org,
@@ -382,6 +384,7 @@ export function Coverage({
         )}
         {!!detail.covered && <MetaRow label={COVERED_LABEL}>{coveredWords(detail.covered)}</MetaRow>}
       </MetaList>
+      {!hidden && <Containers detail={detail} />}
       <Derivation detail={detail} />
       {!hidden && <Overlaps detail={detail} />}
       {notRead && <NotReadSection detail={detail} />}

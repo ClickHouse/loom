@@ -3124,7 +3124,10 @@ class ProviderUnavailableError(LoomServerError):
     `provider` and `model` name the call; the message names the last failure's status and
     any error code the body adds to it, never the provider's answer body. A request the
     provider refused (another 4xx) keeps its own error, and a leg that can do without the
-    call drops and is named in `degraded` instead."""
+    call drops and is named in `degraded` instead. Content embedding under the Postgres
+    authority also raises it, and caches nothing, when the content endpoint answers as
+    another model than the one sent. It raises it without sending anything for a content
+    model this process cannot embed with, which a namespace serves until its switch flips."""
 
     code = "PROVIDER_UNAVAILABLE"
     status_code = 503
@@ -3297,8 +3300,8 @@ class AnalysisUnavailableError(LoomServerError):
     replica whose probe has no answer from ClickHouse, or a ClickHouse short
     of memory, answers OVERLOADED instead. A call with `doc_sets` answers it
     too where the analyst user reads neither form a document set takes
-    (health finding `analysis_doc_sets_unavailable`). By default the operation
-    is disabled and names `LOOM_CH_ANALYSIS_ENABLED` in its refusal. A disabled
+    (health finding `analysis_doc_sets_unavailable`). When disabled the operation
+    names `LOOM_CH_ANALYSIS_ENABLED` in its refusal. A disabled
     operation runs no probe and produces no health finding."""
 
     code = "ANALYSIS_UNAVAILABLE"

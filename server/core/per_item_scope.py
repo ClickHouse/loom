@@ -74,7 +74,8 @@ No I/O.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Hashable, Iterable, Iterator, Mapping
+import functools
+from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -537,6 +538,22 @@ def counting() -> Iterator[None]:
     except BaseException:
         note_uncounted()
         raise
+
+
+def counted[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
+    """`handler` as an op whose answer counts what the request's scope leaves out from its
+    start (`counting`): the documents of the per-item rows each label scope it loads leaves
+    out (`note_rows_left_out`), so its answer carries the entry whether or not it read a
+    labelled row. For an op that reads labelled rows beside its own answer (a code read's
+    lessons, a check's samples, a tracker's records) and keeps no count of its own."""
+
+    # Name and doc only: a `WithLessons` handler's __dict__ (handler, paths_of) is not copied.
+    @functools.wraps(handler, updated=())
+    async def handle(input: I) -> O:
+        with counting():
+            return await handler(input)
+
+    return handle
 
 
 def note_clamped(limit: str) -> None:

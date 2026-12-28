@@ -206,7 +206,10 @@ async def _labelled(nested: SearchContext, namespaces: list[str]) -> list[tuple[
     """The main vector search of the rows of each of `namespaces` the audience withheld for
     their label (`_withheld_scopes`), at once (`_gathered`), once their label scopes are
     loaded: none, which marks the tally, when the pool then has no free slot for each
-    statement they send. The scope loads run in the count's step and block too."""
+    statement they send. The scope loads' own statements (an incarnation read, for one)
+    run in the count's step and block too, so a cancel stops them; the gate checks and
+    cache fills a load starts are shared work, which a cancel does not stop
+    (`ch.shared_context()`)."""
     with query_step_tag("audience_count"), stops_when_cut():
         labelled = await _withheld_scopes(nested, namespaces)
         statements = _statements(nested.search_plan.planes, nested.input.search_mode)

@@ -1,0 +1,13 @@
+{
+  "op": "knowledge.source.add",
+  "refusal": {
+    "status": 422,
+    "detail": {
+      "code": "BAD_CONFIG",
+      "message": "include customer_requests: only on a restricted namespace",
+      "reason": "namespace_not_restricted",
+      "category": "input",
+      "retryable": false
+    }
+  }
+}

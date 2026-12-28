@@ -982,6 +982,95 @@ address, the job count and every `LOOM_EXTRACTOR_STT_*` name, which the chart se
 the values above. The startup check transcribes a bundled clip before the pod is ready,
 which takes a minute or more; the startup probe waits up to 10 minutes.
 
+## Content embedder
+
+`contentEmbedder.enabled: true` runs a regional embedder for content namespaces under the
+Postgres authority ([the content
+embedder](../architecture/content-shards.md#the-content-embedder)): an open-source inference
+server on a GPU, serving one open-weights embedding model over the OpenAI-compatible
+embeddings wire format, as a Deployment, a Service and a NetworkPolicy named
+`<release>-content-embedder`. It is off by default, and content then embeds with the
+embedding provider's 1,024-dimension prefix; it becomes the default at scale only once the
+answer-quality gate and the cost gate pass. It needs `postgres.host`: content embeds only
+under the Postgres authority, so the render refuses the embedder without it.
+
+```yaml
+contentEmbedder:
+  enabled: true
+  model: <hub id of the model>
+  revision: <the 40-character hub commit id to read it at>
+  maxInputTokens: <the model's context in tokens>
+  download:
+    to:
+      - podSelector: { matchLabels: { app: egress-proxy } }
+        namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: proxy } }
+    port: 3128
+  env:
+    HTTPS_PROXY: http://egress-proxy.proxy:3128
+secrets:
+  contentEmbedderKey: <openssl rand -hex 24>
+```
+
+- The model answers at 1,024 dimensions. A hub id is read at start into the pod's cache (an
+  emptyDir of `cache.sizeLimit`, 8 GiB) at `revision`, a 40-character commit id, which is
+  required, through `download.to`, the hub's or a proxy's NetworkPolicy peers on
+  `download.port` (443), plus DNS unless `download.allowDns` is false. A branch or tag fails
+  the render: it can move, and a pod started later would serve other weights under the same
+  name. A model named `/models/<dir>` is read from `models.volume`, a volume of your own
+  mounted read-only at `/models`, and the pods reach nothing. The directory is the model's
+  name, so new files go in a new directory, such as `/models/<model>-<commit>`. A `/0`, an
+  empty selector and a hub id without peers fail the render.
+- `maxInputTokens`, the model's context in tokens, is required and at most
+  `maxBatchTokens`. The server cuts a longer input to its head, so the Loom pods get it as
+  `LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS` and fit each input within 80% of it by their own
+  cl100k count: they cut each query, bound each window and refuse a longer chunk before
+  sending it. A text the model's tokenizer splits into more than 1.25 times as many tokens
+  still passes, and the server embeds only its head; for a model whose tokenizer splits
+  your text that much finer, state less than its context.
+- The Loom web and workers pods get `LOOM_CONTENT_EMBEDDING_PROVIDER=compatible`,
+  `LOOM_CONTENT_EMBEDDING_BASE_URL` at the Service on 8080 and
+  `LOOM_CONTENT_EMBEDDING_MODEL`, `<model>@<revision>` or the directory, which the server
+  answers as; the render refuses those names in `env`, `extraEnv`, `secrets.extra` and the
+  settings file. An answer that names another model fails as the endpoint being down.
+  Content namespaces switch from the prefix to that model one at a time
+  ([a change of model](../architecture/content-shards.md#a-change-of-model)).
+- A new model or revision, or turning the embedder off, is a new embedding space that each
+  namespace switches to in turn, a few at a time, each re-embedding its chunks. In the same
+  upgrade, set `previous` to the old `model` and `revision`: a server of it,
+  `<release>-content-embedder-previous`, with its own Service and NetworkPolicy, embeds the
+  queries of the namespaces still serving it, and the Loom pods get
+  `LOOM_CONTENT_EMBEDDING_PREVIOUS_MODEL` and `_PREVIOUS_BASE_URL`. `previous.replicaCount`
+  sets its replicas, 1 by default and at least 1. It runs with `enabled` off as well, so a
+  rollback to the prefix keeps it. Without it, a namespace still serving the old model
+  searches without its vector leg, from its lexical leg alone, until its switch ends. Clear
+  `previous` once no namespace serves the old model ([a change of
+  model](../architecture/content-shards.md#a-change-of-model) has the query), and change the
+  model again only then, since only one previous model is kept.
+- The key is the release Secret's `LOOM_CONTENT_EMBEDDING_API_KEY`:
+  `secrets.contentEmbedderKey` (16 characters or more), or that key in
+  `secrets.existingSecret`. The server takes it as its API key and the Loom pods send it, so
+  a new key restarts both. The embedder's pods read that one key, mount no service-account
+  token, run as uid 10001 on a read-only root filesystem with every capability dropped, and
+  carry labels no other policy or Service selects. Their NetworkPolicy admits the release's
+  web and workers pods on 8080, and either form of the Loom pods' policy allows egress to
+  them.
+- The server batches the inputs of every Loom pod's calls, whatever their org, and keeps no
+  state. Its log level is `warn`, which drops its per-request info line, and its spans are
+  off, so its log holds no input; it exports no trace, and `contentEmbedder.env` refuses
+  `LOG_LEVEL`, `API_KEY` and `OTLP_ENDPOINT`. Loom's own query cache is keyed by org.
+- The Service is plain HTTP inside the cluster. A call carrying a restricted namespace's
+  content goes to it only once `model_endpoint_insecure_allowed` lists its host,
+  `<release>-content-embedder`, or `<release>-content-embedder-previous`, with a reason
+  ([model endpoint posture](../architecture/security.md#model-endpoint-posture)); without
+  that, such a call answers `MODEL_ENDPOINT_INSECURE`.
+- The image is pinned by digest (`image.digest`, required): the default is the release built
+  for H100-class GPUs; another architecture takes the same release's image for it, by its
+  digest. `resources` asks for one GPU, `nodeSelector` and `tolerations` place the pods on
+  GPU nodes, and `maxBatchTokens` (16,384) bounds one batch.
+- With the endpoint down, a content embed answers `PROVIDER_UNAVAILABLE` after its retries
+  (`embedding_retry_total_s`), or `RETRY_BUDGET_EXHAUSTED` once the process's retries pass
+  their share, and nothing is cached.
+
 ## Vertex AI on GKE
 
 Use the Loom pods' Kubernetes service account as the workload identity. Configure

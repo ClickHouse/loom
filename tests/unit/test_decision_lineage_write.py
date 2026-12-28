@@ -1160,6 +1160,12 @@ async def test_a_change_from_a_source_onto_a_row_short_of_its_removals_defers(
     assert planes.writes == [] and planes.inserted == [] and planes.mined == []
 
 
+async def _matched(ctx: placing.PlaceContext, *args: Any, **kw: Any) -> Any:
+    """What `scope_match` answers for the candidate, the decisions it could not be shown
+    aside."""
+    return (await placing.scope_match(ctx, *args, **kw)).match
+
+
 async def test_a_source_whose_decisions_carry_removals_is_linked_to_no_other_scope(
     planes: _Planes,
 ) -> None:
@@ -1168,7 +1174,7 @@ async def test_a_source_whose_decisions_carry_removals_is_linked_to_no_other_sco
     planes.add("decision:other", said=1)
     ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
     reads = _reads(ctx)
-    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads) is None
+    assert await _matched(ctx, _key(), _inp(), _quotes(5), ["payments"], reads) is None
     assert planes.searches == 0 and planes.calls == []
 
 
@@ -1335,7 +1341,7 @@ async def test_another_scope_naming_a_namespace_or_carrying_a_removal_is_not_com
         planes.add("decision:other", said=1, reach_removed=["h#2:ops"])
     ctx = planes.ctx()
     reads = _reads(ctx)
-    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads) is None
+    assert await _matched(ctx, _key(), _inp(), _quotes(5), ["payments"], reads) is None
     assert planes.searches == 1 and planes.calls == [] and reads.label is None
 
 
@@ -1351,7 +1357,7 @@ async def test_a_decision_of_another_scope_every_reader_reaches_passes_its_remov
     planes.replies = [_verdict("d1", "same")]
     ctx = planes.ctx()
     reads = _reads(ctx)
-    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads)
+    match = await _matched(ctx, _key(), _inp(), _quotes(5), ["payments"], reads)
     to = decision_address("payments", "decision:other")
     assert match == placing.ScopeMatch("ns", _key(), ScopeLink("restates", to))
     assert reads.removals == {"payments#0:default_label"}
@@ -1377,7 +1383,7 @@ async def test_a_scope_comparison_whose_label_cannot_be_derived_yet_is_a_label_w
     wait = placing.LabelWait(
         "derivation_pending" if case == "label state unread" else "rollout_incomplete"
     )
-    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads) == wait
+    assert await _matched(ctx, _key(), _inp(), _quotes(5), ["payments"], reads) == wait
     assert planes.calls == [] and reads.label is None and reads.rows == []
 
 
@@ -1401,7 +1407,7 @@ async def test_a_scope_some_reader_does_not_read_keeps_the_candidate_off_no_othe
     planes.replies = [_verdict("d1", "same")]
     ctx = planes.ctx()
     reads = _reads(ctx)
-    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["hr", "payments"], reads)
+    match = await _matched(ctx, _key(), _inp(), _quotes(5), ["hr", "payments"], reads)
     to = decision_address("payments", "decision:wide")
     assert match == placing.ScopeMatch("ns", _key(), ScopeLink("restates", to))
     assert [f["id"] for f in json.loads(planes.calls[0])["recorded"]] == ["d1"]
@@ -1424,13 +1430,13 @@ async def test_a_candidate_holding_a_link_scopes_removal_is_compared_with_it_aga
     planes.passes = {"payments": PAYMENTS_REMOVED}
     ctx = planes.ctx()
     reads = placing.CandidateReads(LabelSet((), (PAYMENTS_REMOVED,), "bot", ""))
-    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads)
+    match = await _matched(ctx, _key(), _inp(), _quotes(5), ["payments"], reads)
     to = decision_address("payments", "decision:other")
     assert match == placing.ScopeMatch("ns", _key(), ScopeLink("restates", to))
     assert reads.removals == {PAYMENTS_REMOVED} and len(planes.calls) == 1
 
     held = placing.CandidateReads(LabelSet((), (PAYMENTS_REMOVED, "h#2:ops"), "bot", ""))
-    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], held) is None
+    assert await _matched(ctx, _key(), _inp(), _quotes(5), ["payments"], held) is None
     assert planes.searches == 1 and len(planes.calls) == 1
 
 
@@ -1445,7 +1451,7 @@ async def test_a_scope_decision_holding_the_candidates_namespace_removal_is_comp
     planes.passes = {"payments": PAYMENTS_REMOVED}
     ctx = planes.ctx()
     reads = _reads(ctx)
-    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads)
+    match = await _matched(ctx, _key(), _inp(), _quotes(5), ["payments"], reads)
     to = decision_address("payments", "decision:other")
     assert match == placing.ScopeMatch("ns", _key(), ScopeLink("restates", to))
     assert reads.removals == {PAYMENTS_REMOVED}
@@ -1467,7 +1473,7 @@ async def test_a_decision_left_as_it_is_is_compared_only_when_it_carries_the_joi
     fixed = [PAYMENTS_REMOVED] if case == "carries it" else []
     ctx = planes.ctx()
     reads = _reads(ctx)
-    match = await placing.scope_match(
+    match = await _matched(
         ctx, _key(), _inp(), _quotes(5), ["payments"], reads, fixed_removals=fixed
     )
     if case == "carries it":
@@ -1498,7 +1504,7 @@ async def test_a_decision_left_as_it_is_is_shown_the_scopes_whose_removal_it_car
     planes.replies = [_verdict("d1", "same")]
     ctx = planes.ctx()
     reads = _reads(ctx)
-    match = await placing.scope_match(
+    match = await _matched(
         ctx,
         _key(),
         _inp(),
@@ -1523,7 +1529,7 @@ async def test_scope_decisions_that_cannot_be_linked_take_no_place_among_the_clo
     planes.add("decision:other", said=1, namespace="payments")
     planes.passes = {"payments": PAYMENTS_REMOVED}
     ctx = planes.ctx()
-    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], _reads(ctx))
+    match = await _matched(ctx, _key(), _inp(), _quotes(5), ["payments"], _reads(ctx))
     to = decision_address("payments", "decision:other")
     assert match == placing.ScopeMatch("ns", _key(), ScopeLink("restates", to))
     assert _shown(planes) == [["d1"]]
@@ -1547,7 +1553,7 @@ async def test_no_label_is_derived_for_a_scope_decision_past_the_ones_shown(
     planes.unread = {scopes[-1]}
     planes.replies = [_verdict("d1", "same")]
     ctx = planes.ctx()
-    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx))
+    match = await _matched(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx))
     assert match is not None
     assert _shown(planes) == [[f"d{n}" for n in range(1, placing.LINEAGE_CANDIDATES + 1)]]
     assert scopes[-1] not in {n for derived in planes.derived for n in derived}
@@ -1655,7 +1661,7 @@ async def test_a_decision_said_before_in_another_scope_is_linked_from_the_candid
     planes.replies = [_verdict("d1", verdict)]
 
     ctx = planes.ctx()
-    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], _reads(ctx))
+    match = await _matched(ctx, _key(), _inp(), _quotes(5), ["payments"], _reads(ctx))
 
     to = decision_address("payments", "decision:other")
     assert match == placing.ScopeMatch("ns", _key(), ScopeLink(relation, to))
@@ -1668,9 +1674,7 @@ async def test_a_decision_said_later_in_another_scope_owns_the_link(planes: _Pla
     """Fails when the link names another key than the one the candidate is written under."""
     planes.add("decision:other", said=9)
     ctx = planes.ctx()
-    match = await placing.scope_match(
-        ctx, "decision:written", _inp(), _quotes(5), ["payments"], _reads(ctx)
-    )
+    match = await _matched(ctx, "decision:written", _inp(), _quotes(5), ["payments"], _reads(ctx))
     assert match == placing.ScopeMatch(
         "payments",
         "decision:other",
@@ -1687,7 +1691,7 @@ async def test_no_scope_link_without_a_decision_of_another_scope_it_states(
         planes.replies = [_verdict("d1", "different")]
     scopes = [] if case == "no link scope" else ["payments"]
     ctx = planes.ctx(widened=case != "gate off")
-    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx)) is None
+    assert await _matched(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx)) is None
     assert planes.mined == [] and planes.writes == []
     if case != "different":
         assert planes.calls == []
@@ -1703,12 +1707,10 @@ async def test_a_decision_compared_again_owns_the_link_by_its_active_versions_sa
     ctx, scopes = planes.ctx(), ["payments"]
     to = ScopeLink("restates", decision_address("payments", "decision:other"))
 
-    match = await placing.scope_match(
-        ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx), said_at=_at(12)
-    )
+    match = await _matched(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx), said_at=_at(12))
 
     assert match == placing.ScopeMatch("ns", _key(), to)
-    by_quotes = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx))
+    by_quotes = await _matched(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx))
     assert isinstance(by_quotes, placing.ScopeMatch) and by_quotes.owner_key == "decision:other"
 
 
@@ -1725,7 +1727,7 @@ async def test_a_scope_comparison_whose_call_was_lost_or_unread_is_deferred(
     planes.add("decision:other", said=1)
     planes.replies = [reply]
     ctx = planes.ctx()
-    got = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], _reads(ctx))
+    got = await _matched(ctx, _key(), _inp(), _quotes(5), ["payments"], _reads(ctx))
     assert got == why and len(planes.calls) == 1
     assert planes.mined == [] and planes.writes == []
 
@@ -1747,7 +1749,143 @@ async def test_a_scope_comparison_with_a_scope_that_could_not_be_searched_is_def
 
     monkeypatch.setattr(search, "handle_memory_search", memory_search)
     ctx = planes.ctx()
-    got = await placing.scope_match(
-        ctx, _key(), _inp(), _quotes(5), ["payments", "billing"], _reads(ctx)
-    )
+    got = await _matched(ctx, _key(), _inp(), _quotes(5), ["payments", "billing"], _reads(ctx))
     assert got == placing._UNSEARCHED and planes.calls == []
+
+
+async def test_the_decisions_of_a_scope_the_candidate_cannot_be_shown_are_handed_back(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the decisions found in a link scope the candidate cannot be shown (not
+    every reader of its namespace reads that one) are not handed back, most similar first,
+    to ask their own mining to compare them again, so a decision there mined first stays
+    unlinked; or when a decision of a scope it was shown, or of one left out only for a
+    removal a decision left as it is lacks, is."""
+
+    async def decision_hits(org: str, namespace: str, inp: Any, **kw: Any) -> list[Any]:
+        found = {
+            "hr": [("decision:h1", 0.9), ("decision:h2", 0.8), ("decision:h3", 0.7)],
+            "payments": [("decision:wide", 0.5)],
+        }
+        return [SimpleNamespace(memory_key=k, similarity=s) for k, s in found[namespace]]
+
+    monkeypatch.setattr(placing, "_decision_hits", decision_hits)
+    for key in ("decision:h1", "decision:h2", "decision:h3"):
+        planes.add(key, said=1, namespace="hr")
+    planes.add("decision:wide", said=1, namespace="payments")
+    planes.apart = {"hr"}
+    planes.passes = {"payments": PAYMENTS_REMOVED}
+    planes.replies = [_verdict("d1", "different")]
+    ctx = planes.ctx()
+    scopes = ["hr", "payments"]
+    got = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx))
+    assert got.match is None and _shown(planes) == [["d1"]]
+    hr = [("hr", f"decision:h{n}") for n in (1, 2, 3)]
+    assert [(r.namespace, r.memory_key) for r in got.unseen] == hr
+    # A decision left as it is that lacks the removal of payments is shown neither scope.
+    kept = await placing.scope_match(
+        ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx), fixed_removals=()
+    )
+    assert kept.match is None and len(planes.calls) == 1
+    assert [(r.namespace, r.memory_key) for r in kept.unseen] == hr
+
+
+def _scope_edge(namespace: str, key: str, uri: str, **over: Any) -> LineageEdge:
+    """A live edge from the document `uri` on the decision `key` of `namespace`."""
+    edge = replace(_author_edge(uri), key=(namespace, *ME, key), memory_id=f"id-{key}")
+    return replace(edge, **over)
+
+
+async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_the_written_one(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the written decision's asks miss the document that is the one source of
+    a decision of another scope whose mining may be shown it, so the two stay unlinked;
+    reach the document of a decision that mining leaves as it is (one with several
+    sources, a frozen one, one whose author was not read: a comparison made again takes
+    no removal there), of an earlier incarnation of it or no longer live, or the documents
+    of a scope that may not be shown the written decision or refuses its label, or whose
+    search leaves it out, as it carries a removal another namespace holds (no label is
+    derived there); name more than `COMPARE_ASKS` decisions for one written decision,
+    those that may be asked counted first; or when an ask is sent before every live
+    process keeps it, for a written decision that cannot be read, or past a label that
+    cannot be derived yet, which must go up for the run to wait and ask again."""
+    from server.core import instances
+    from server.core.errors import DerivationPendingError, ValidationError
+    from server.knowledge.app import decision_mining
+    from server.memory.store import decision_sources
+
+    asked: list[tuple[str, list[tuple[str, str, str]]]] = []
+    derived: list[tuple[str, tuple[str, ...]]] = []
+    fleet = {"ready": True}
+
+    async def ask(org: str, namespace: str, asks: Any) -> None:
+        asked.append((namespace, list(asks)))
+
+    async def fleet_at(migration: int) -> bool:
+        return fleet["ready"]
+
+    async def label(org: str, target: str, sources: Any) -> LabelSet | None:
+        derived.append((target, tuple(s.namespace for s in sources)))
+        if target == "ops":
+            raise ValidationError("refused")
+        if target == "audit":
+            raise DerivationPendingError("unread")
+        return LabelSet(("ns",), (), "bot", "") if target == "legal" else None
+
+    async def authors(org: str, ns: str, pairs: list[tuple[str, str]], **kw: Any) -> Any:
+        # A person wrote the edited decision's content; the unknown one's author is unread.
+        by = {"decision:edited": "user:ana"}
+        return {k: by.get(k, "") for k, _sha in pairs if k != "decision:unknown"}
+
+    monkeypatch.setattr(decision_mining, "ask_compare", ask)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(placing, "decision_label", label)
+    monkeypatch.setattr(decision_sources, "content_authors", authors)
+    planes.add(_key())
+    hr = ("one", "pinned", "third", "several", "gone", "edited", "unknown")
+    for name in hr:
+        planes.add(f"decision:{name}", namespace="hr", pinned=name == "pinned")
+    planes.add("decision:far", namespace="legal")
+    planes.add("decision:unread", namespace="ops")
+    planes.add("decision:waits", namespace="audit")
+    planes.edges = {
+        f"decision:{name}": [_scope_edge("hr", f"decision:{name}", f"{name}.md")] for name in hr
+    }
+    planes.edges["decision:one"].append(
+        _scope_edge("hr", "decision:one", "old.md", memory_id="id-earlier")
+    )
+    planes.edges["decision:several"] = [
+        _scope_edge("hr", "decision:several", u, record_ids=("rid-1",)) for u in "ab"
+    ]
+    planes.edges["decision:gone"] = [_scope_edge("hr", "decision:gone", "gone.md", state="deleted")]
+    planes.edges["decision:far"] = [_scope_edge("legal", "decision:far", "far.md")]
+    planes.edges["decision:unread"] = [_scope_edge("ops", "decision:unread", "ops.md")]
+
+    def rows(*keys: str) -> list[Any]:
+        return [planes.decisions[f"decision:{k}"]["row"] for k in keys]
+
+    await placing.ask_compare("o", "ns", {_key(): rows("far", "unread", "one", "pinned", "third")})
+    assert asked == [("hr", [("docs", "one.md", "decision:one")])]
+    # One label for each namespace asked of, derived from the written decision's row.
+    assert derived == [("hr", ("ns",)), ("legal", ("ns",)), ("ops", ("ns",))]
+
+    asked.clear()
+    monkeypatch.setattr(placing, "COMPARE_ASKS", 4)
+    await placing.ask_compare("o", "ns", {_key(): rows("several", "gone", "edited", "unknown")})
+    with pytest.raises(DerivationPendingError):
+        await placing.ask_compare("o", "ns", {_key(): rows("waits", "third")})
+    await placing.ask_compare("o", "ns", {"decision:unwritten": rows("one")})
+    fleet["ready"] = False
+    await placing.ask_compare("o", "ns", {_key(): rows("one")})
+    assert asked == []
+
+    fleet["ready"] = True
+    derived.clear()
+    written = planes.decisions[_key()]["row"]
+    written.reach_removed = ["legal#0:everyone"]
+    await placing.ask_compare("o", "ns", {_key(): rows("one")})
+    assert (asked, derived) == ([], [])
+    written.reach_removed = ["hr#0:everyone"]
+    await placing.ask_compare("o", "ns", {_key(): rows("one")})
+    assert asked == [("hr", [("docs", "one.md", "decision:one")])]

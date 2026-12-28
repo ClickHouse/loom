@@ -492,8 +492,10 @@ describe("Add a tracker", () => {
     expect(advanced()).toHaveTextContent("name kj-2,");
     fireEvent.click(screen.getByRole("button", { name: "Remove Acme/kj" }));
     expect(advanced()).toHaveTextContent("name …,");
+    expect(advanced()).toHaveAccessibleName("Advanced — name …, public, joins at once needs attention");
     fireEvent.change(screen.getByLabelText("Repositories it holds"), { target: { value: "Acme/helpdesk " } });
     expect(advanced()).toHaveTextContent("name helpdesk,");
+    expect(advanced()).toHaveAccessibleName("Advanced — name helpdesk, public, joins at once");
   });
 
   it("map: loom reads the tables and proposes; the person sees each field, and nothing is SQL", async () => {

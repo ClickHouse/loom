@@ -297,6 +297,14 @@ for question in questions:
     print(paths)
 ```
 
+For a Python function that caches a collection before filtering it,
+name the collection and filter. For example, “Our playlist groups tags
+of music entries during playback. Where is the complete list saved
+for reuse before a tag filter limits the result?” The client checks
+that the function stores the unfiltered list on a cache miss and then
+filters the local value. If the report alone names a file, its name cannot
+establish the order of those operations.
+
 The catalog checks declarations first. In TypeScript, local `shortlist`
 can follow an exported interface's default type argument through a
 named import and suggest both the interface file and the sibling file
@@ -468,6 +476,16 @@ value. Both characters must occur in one branch chain. A mode in the
 question must select the lookup table in that chain. Without the Java
 parser this check supplies no suggestion.
 
+With the same parser, a Java-only source catalog can locate a fallback
+such as “No route is marked active. Where is the default route picked?”
+The client checks that a loop over the filtered results sets a flag.
+When the flag stays clear, the code must take the first unfiltered
+match from the same receiver and add the same property to the same
+collection. For a question about how far up a tree a check looks, the
+client looks for a counter that bounds a loop over parent links.
+Both checks require one matching method and its indexed line range.
+They parse at most 128 KiB of candidate files in total.
+
 For Python classes with the same name, `include_links=True` lets the
 source index check a constructor call across files. For example, “Where
 does `GroupCode` insert its default check before custom rules, and why
@@ -529,6 +547,15 @@ module. It uses the optional Rust parser and parses at most
 the other sources. A rival function or a close ranking can leave the
 choice to search. Check the function to verify its behavior.
 
+For a question about a lazy error callback, the Rust check looks for
+an `Option` method that returns the value on `Some` and calls the
+supplied `FnOnce` while constructing the error on `None`. For conditional
+numbering, it checks that a formatter tests for a second item and passes
+the index from `enumerate` to the writer only when that item exists.
+The SDK checks the library root and candidate modules declared directly
+in it, up to 128 KiB in total. The method must match its indexed name
+and line range. Competing matches leave the choice to search.
+
 To check a search preview locally, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
 The live call sends the usual query. The client can check an undecided
@@ -563,6 +590,17 @@ such as “TicketLog and AccountData disagree”. The check skips a lead with �
 or “we” because it may ask for another location. An exact action
 and a complete implementation in the live preview can identify a single
 file without a source read.
+
+When a report names two Python classes, a conditional question can
+point to one of them. For example, “OrderPage wraps my TaxService
+during billing and the charge changes. How does TaxService compute
+the full amount when I supply a discount coupon?” asks about
+TaxService. With local sources the SDK checks the indexed class
+and method, the method name and identifiers in the condition and body.
+It also checks for a returned field when the question asks about a
+repeated request, or a size check for a one-item dictionary.
+These clues identify a file to inspect. They cannot establish what
+the method returned for a particular input.
 
 “Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.

@@ -1992,7 +1992,8 @@ async def _write_batch(
       rows that would land; no row is inserted.
     - `conflict_check_cap`: overrides `bulk_conflict_check_max_entries`.
     - `reinforce=False`: no `evidence` event for a restatement, merge or identity duplicate.
-    - `chunk_long_values`: a stored value its excerpt does not hold whole is also cut into
+    - `chunk_long_values`: a stored value whose stored JSON, where a non-ASCII character
+      takes six, runs past the excerpt's room (`set_chunks.planned`) is also cut into
       verbatim chunks, as memory.set cuts its own, and each result says what its row's
       chunk step did, or on a dry run would do (`_answer_chunks`).
 

@@ -94,7 +94,14 @@ from server.knowledge.app.catalog_page import Line
 from server.knowledge.app.catalog_sets import SetsRead
 from server.knowledge.app.catalog_stats import GenerationOf
 from server.knowledge.app.source_access import AccessSet
-from server.knowledge.domain import card_tags, catalog_fill, contract_choice, kinds, modes
+from server.knowledge.domain import (
+    card_tags,
+    catalog_fill,
+    contract_choice,
+    kinds,
+    modes,
+    source_containers,
+)
 from server.knowledge.domain.catalog_card import (
     CHANNEL_ITEM,
     PENDING_NOTICE,
@@ -579,7 +586,7 @@ def _tier(src: KnowledgeSource, mode: ModeView) -> modes.QualityTier | None:
     documents can always be fetched by address."""
     return modes.quality_tier(
         contract_view.rung_of(mode.computed),
-        mirrored=src.access != NAMESPACE_ACCESS,
+        access=src.access,
         fetchable=True,
     )
 
@@ -609,8 +616,10 @@ def _clocks(
     namespace-wide source's to every reader, a mirrored source's (its row in the mirror) to
     a platform admin. Of a mirrored source, a namespace admin (`_item_viewer`) sees the
     state and bound of the clocks a listing sets, as codes, with no time; and everyone but
-    a platform admin sees its content clock computed from the last sync its namespace row
-    holds, which the source's entry shows them already."""
+    a platform admin sees its content clock computed from its namespace row: the last sync,
+    which the source's entry shows them already, or its containers' earliest time when
+    earlier (`source_containers.source_synced_through`), a time with no name or id, so
+    the clock reads a lagging container as the card's state and a read's coverage do."""
     if src.access == NAMESPACE_ACCESS or viewer.platform_admin:
         if found is None:
             return None
@@ -620,7 +629,9 @@ def _clocks(
             discoverability=_clock(found.discoverability),
             deletion=_clock(found.deletion),
         )
-    at = parsed_time(sync_of_state(dict(detail)).get("last_synced_at"))
+    at = source_containers.source_synced_through(
+        parsed_time(sync_of_state(dict(detail)).get("last_synced_at")), detail
+    )
     content = catalog_stats.content_clock(at, catalog_stats.bounds_for(src).content_s, now)
     shown = ClocksView(content=_clock(content))
     if viewer.namespace_admin and found is not None:
@@ -882,6 +893,8 @@ def _card(
     `stored`, its card's contract columns, None when they were not read. With
     `include_items` false the items the reader sees are counted in the summary line; a
     follow-mode source's followed channels are counted there too."""
+    # Copies read per reader: a mirrored or an observed source's, and one of an `access`
+    # this build does not know, the closed side.
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
     read = contract_choice.UNREAD if stored is None else stored

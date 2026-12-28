@@ -51,8 +51,38 @@ async def test_a_competing_filename_must_support_the_question_itself(
     files = _files(language)
     guard = "src/guards." + language
     files[guard] = files[guard].replace("reject", competitor)
+    await _check_competing_action(files, _REPORT + question)
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+async def test_a_report_can_start_with_the_noun_list(language: str) -> None:
+    await _check_competing_action(_files(language), "List rendering for invoices fails. " + _ASK)
+
+
+@pytest.mark.parametrize(
+    "request_text", ["List the functions.", "List code that fails.", "List all crashes."]
+)
+async def test_a_cache_question_cannot_hide_a_list_request(request_text: str) -> None:
+    query = request_text + " Where is the invoice saved before a tag filter limits the output?"
+    await _check_competing_action(_files("py"), query)
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+def test_a_list_report_keeps_the_file_named_by_the_cache_question(language: str) -> None:
+    files = _files(language)
+    query = (
+        "List rendering for invoices fails. "
+        "Where is the invoice saved before a tag filter limits the output?"
+    )
+    expected = ("src/invoice." + language,)
+    assert _catalog(files).shortlist(query, expected_commit=_COMMIT) == expected
+    page = _preview(tuple(files), sources=files)
+    assert shortlist(query, "code-a", page) == expected
+    assert tool_files(query, "code-a", page)[1] == expected
+
+
+async def _check_competing_action(files: dict[str, str], query: str) -> None:
     catalog = _catalog(files)
-    query = _REPORT + question
     eager = catalog.with_sources(files, expected_commit=_COMMIT)
     deferred = catalog.defer_sources(lambda *_: files, expected_commit=_COMMIT)
     assert eager and deferred
@@ -251,3 +281,50 @@ def test_a_preposition_does_not_establish_the_requested_object(language: str) ->
     question = _REPORT + "Where does the service reject duplicate orders for customers?"
     assert not _catalog(files).shortlist(question, expected_commit=_COMMIT)
     assert not shortlist(question, "code-a", _preview(tuple(files), sources=files))
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+@pytest.mark.parametrize(
+    ("ask", "direct"),
+    [
+        ("Where is the full list saved before a tag filter limits the output?", False),
+        ("Where does the server rotate keys after a session expires?", False),
+        ("Find the function that rotates keys after a session expires.", False),
+        ("Find code that rotates keys after a session expires.", False),
+        ("List the function that rotates keys after a session expires.", False),
+        ("Find the function that rotates its keys after a session expires.", True),
+        ("Where is the invoice saved before a tag filter limits the output?", True),
+        ("Where are its keys rotated after a session expires?", True),
+    ],
+)
+@pytest.mark.parametrize("rival", [True, False])
+def test_a_report_filename_alone_cannot_locate_ordered_actions(language, ask, direct, rival):
+    files = _files(language)
+    if not rival:
+        files.pop("src/guards." + language)
+    query = _REPORT + ask
+    expected = (next(iter(files)),) if direct else ()
+    assert _catalog(files).shortlist(query, expected_commit=_COMMIT) == expected
+    page = _preview(tuple(files), sources=files)
+    assert shortlist(query, "code-a", page) == expected
+    assert tool_files(query, "code-a", page)[1] == expected
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+def test_the_reported_actor_cannot_stand_in_for_an_operation(language):
+    files = _files(language)
+    files["src/invoice." + language] = (
+        "def invoice_server_session(): return None"
+        if language == "py"
+        else "function invoiceServerSession(){ return null; }"
+    )
+    files["src/guards." + language] = (
+        "def rotate(keys): return run(keys)"
+        if language == "py"
+        else "function rotate(keys){return run(keys);}"
+    )
+    query = _REPORT + "Where does the server rotate keys after a session expires?"
+    assert not _catalog(files).shortlist(query, expected_commit=_COMMIT)
+    page = _preview(tuple(files), sources=files)
+    assert not shortlist(query, "code-a", page)
+    assert not tool_files(query, "code-a", page)[1]

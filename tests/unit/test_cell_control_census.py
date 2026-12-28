@@ -509,10 +509,12 @@ GENERIC_SQL_EXCLUSIONS = {
     # (`TABLE`, loom.link_target_checks), by key.
     "server/knowledge/store/link_checks.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # The decision mining worker's own rows (`TABLE`, loom.decision_mining): those of
-    # removed documents deleted by namespace and address, and a source's rows written again
+    # removed documents deleted by namespace and address, a source's rows written again
     # whole, queued for a spent or paused budget or pending again once its options change,
-    # by org and source.
+    # by org and source, and the rows of documents another link scope asks to compare a
+    # decision again, written again whole with the key, by org and address.
     "server/knowledge/store/decision_mining.py": {
+        ("ask_compare", "INSERT INTO", "{TABLE}"): 1,
         ("forget", "DELETE FROM", "{TABLE}"): 1,
         ("queue_ripe", "INSERT INTO", "{TABLE}"): 1,
         ("reopen", "INSERT INTO", "{TABLE}"): 1,

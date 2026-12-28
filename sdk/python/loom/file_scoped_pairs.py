@@ -191,6 +191,15 @@ class Rejection(NamedTuple):
     modifiers: _Words
 
 
+class Result(NamedTuple):
+    cached: _Words = frozenset()
+    registry: _Words = frozenset()
+    transform: _Words = frozenset()
+    condition: _Words = frozenset()
+    inputs: _Words = frozenset()
+    operation: str = ""
+
+
 class Method(NamedTuple):
     declaration: _Declaration
     operation: _Words
@@ -200,6 +209,7 @@ class Method(NamedTuple):
     rejections: tuple[Rejection, ...]
     conditions: tuple[_Words, ...]
     inputs: frozenset[bytes] = frozenset()
+    returned: Result = Result()
 
     @property
     def identifiers(self) -> _Words:

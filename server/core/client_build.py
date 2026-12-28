@@ -63,9 +63,9 @@ PER_ITEM_RELEASE: Final[Mapping[str, str]] = {
 # a keyed read, a code answer's lessons, a namespace check's samples, a tracker record or
 # match. Over HTTP, from no build at or above its client's entry and with no
 # `include_per_item`, they serve the caller's own per-item rows alone and count what they
-# left out. The code reads, `namespace.validate` and `tracker.duplicate_check` read those
-# rows on no table that names its writer and count nothing, so they serve none of them,
-# the caller's own included, and no count.
+# left out. A tracker record has no writer of its own, so the reads of tracker records
+# (`tracker.duplicate_check`, `code.bisect_candidates`) serve no per-item record that way
+# and count them.
 EARLIER_AUTOMATIC_READS: Final = frozenset({
     "code.bisect_candidates", "code.callees", "code.callers", "code.edit_context",
     "code.enclosing", "code.grep", "code.impact", "code.outline", "code.read", "code.search",

@@ -33,7 +33,12 @@ from server.core import github_values
 from server.core.errors import BadConfigError, NotFoundError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
-from server.knowledge.domain import failures, recording_scope, source_probe_state
+from server.knowledge.domain import (
+    failures,
+    recording_scope,
+    source_containers,
+    source_probe_state,
+)
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.native_proof import NATIVE_PROVEN
 from server.knowledge.domain.refusal_text import shown, unknown_keys
@@ -1831,9 +1836,13 @@ def stale_walk_keys(src: KnowledgeSource, *, was: KnowledgeSource | None = None)
     without a workspace item traverses nothing (`kinds.notion.WALK_KEYS`). When `was`, the
     source as it stood before, read its workspace, its `child_pages` go too: the
     traversal's map holds every page it knew, which a page turn would read as children of
-    its own pages. () for every other source."""
+    its own pages. A tracker source of team or workspace items records no containers, so
+    the project entries a project source recorded go, with their earliest time a mirrored
+    source's namespace row keeps: no turn moves them again. () for every other source."""
     if src.kind == "recording" and src.config.get("scope", "ids") == "ids":
         return (*recording_scope.WALK_KEYS, *recording_scope.WINDOW_KEYS)
+    if reads_issues(src):
+        return (source_containers.CONTAINERS, source_containers.SYNCED_THROUGH)
     if src.kind == "notion":
         # It imports this module.
         from server.knowledge.domain.kinds.notion import CHILD_PAGES, WALK_KEYS, reads_workspace
@@ -2204,7 +2213,8 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 # (`REMOVAL_MARK`), and an assigned source's `rate_budget` its admin's declared rate, which
 # inspect answers to an admin. `checks_held` and `checks_held_total` are derived from the
 # stored record of held files, and a page store's `traversal` from its traversal's state
-# (`sync_of`).
+# (`sync_of`), and `containers` and `containers_total` from the stored container entries
+# (`sync_shown`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -2638,13 +2648,16 @@ def revoked_clock_cleared(detail: Mapping[str, Any]) -> dict[str, str]:
 def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     """The sync state the namespace's readers are shown for `src` (`sync_of`), with when a
     revoked token's copies are deleted for good (`revoked_purge_at`), derived from the
-    setting as it is now and never stored."""
+    setting as it is now and never stored, and the source's containers, failing and behind
+    first, at most `source_containers.CONTAINERS_SHOWN_MAX`, with `containers_total`
+    counting every one: none for a mirrored source."""
     return sync_shown_state(src, json_object(detail))
 
 
 def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, Any]:
     """`sync_shown` of a stored sync state already decoded."""
     shown = sync_of_state(state)
+    shown.update(source_containers.shown(state.get(source_containers.CONTAINERS)))
     if not served(src):
         return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
     days = settings.knowledge_source_revoked_purge_days

@@ -1,0 +1,14 @@
+{
+  "op": "knowledge.source.inspect",
+  "answer": {
+    "name": "acme-issues",
+    "kind": "github",
+    "documents": [],
+    "exclusions": [],
+    "card": {
+      "description": null,
+      "tags": [],
+      "authority": "unrated"
+    }
+  }
+}
