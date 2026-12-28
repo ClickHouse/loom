@@ -209,6 +209,11 @@ async def test_an_alert_run_reaches_first_evidence_in_two_calls(
     from server.core.read_envelope import LIVE_LEG_WORDS, REASON_WORDS, STATE_WORDS
     from server.live.api.models import LiveQueryOutput
     from server.memory.api.models_loom_search import SearchOutput
+    from server.settings import settings
+
+    # The fake embedder ranks by shared trigrams, on which the default floor, set for a
+    # model that embeds meaning, admits no card of this alert.
+    monkeypatch.setattr(settings, "mcp_loom_search_catalog_min_similarity", 0.0)
 
     worker, org, admin = scene.worker, scene.org, scene.admin
     worker.http.update(UPSTREAM)

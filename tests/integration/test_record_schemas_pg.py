@@ -55,6 +55,9 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with own_database() as target:
         monkeypatch.setattr(settings, "pg_dsn", target)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
+        # Work an earlier test left running can open a pool on that test's database while
+        # this one is made: the store would then write there.
+        await pg.close_pool()
         try:
             yield target
         finally:

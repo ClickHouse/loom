@@ -638,7 +638,13 @@ async def test_an_engine_without_an_adapter_reads_registration_refused(
         return [before]
 
     monkeypatch.setattr(sources, "due_for_check", due_now)
-    assert await check_pass.run_pass() == {"checked": 0, "refused": 0}
+    assert await check_pass.run_pass() == {
+        "checked": 0,
+        "refused": 0,
+        "probed": 0,
+        "probe_failing": 0,
+        "probes_left": 0,
+    }
     after = await head(scene.org, NS, NAME)
     assert read and after is not None
     assert [after[k] for k in ("version", "check_items", "checked_at")] == [
