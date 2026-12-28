@@ -90,6 +90,12 @@ def fence_label(label: str) -> str:
     return re.sub(rf"[^{_LABEL_CHARS}]", "_", str(label or "memory"))[:200]
 
 
+def printed_key(key: str) -> str:
+    """A memory key as a prompt prints it outside a fence: by the label rule
+    (`fence_label`), and nothing for a row that has no key."""
+    return fence_label(key) if key else ""
+
+
 def fence_block(kind: str, label: str, text: str, nonce: str) -> str:
     """`<<KIND LABEL NONCE>>\\nTEXT\\n<</KIND NONCE>>`, `kind` reduced to at most 16 lower
     case letters (`data` when none is left). A body that holds the closing marker has it

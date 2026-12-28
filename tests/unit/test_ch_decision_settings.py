@@ -84,6 +84,7 @@ from server.core import (
     governance_replay,
     grant_cache,
     idempotency,
+    label_scope,
     lease_writes,
     org_admins,
     per_item_scope,
@@ -92,7 +93,7 @@ from server.core import (
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError
-from server.core.label_scope import LABEL_READER_MIGRATION
+from server.core.label_scope import LABEL_READER_MIGRATION, LabelScope
 from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
@@ -290,6 +291,7 @@ from server.memory.store import (
     label_heads_by_keys,
     label_item_sets,
     label_sets,
+    record_query,
     review_gate,
     withheld_writer_keys,
 )
@@ -2539,6 +2541,23 @@ async def _label_sets_holding_own_rows(client: _SettingsRecorder) -> None:
         await namespace_labels._holding_own_rows("acme", {"team~derived": carried})
 
 
+async def _record_writers(client: _SettingsRecorder) -> None:
+    """The writers of the active records memory.record.query and memory.record.history
+    judge by their memory rows, read for a request whose label scope leaves rows out."""
+
+    async def narrowing(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"team": ("ops#0:default_label",)})
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(label_scope, "_loader", narrowing)
+        await record_query.hidden_records(
+            "acme",
+            "team",
+            ["00000000-0000-4000-8000-00000000000b"],
+            ch=client,  # type: ignore[arg-type]
+        )
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -3797,6 +3816,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which active records a record read leaves out by their writer's memory row.
+    "writers of the records a record read judges": _record_writers,
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],

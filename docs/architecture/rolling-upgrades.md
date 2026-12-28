@@ -2567,17 +2567,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `loom.entity_edge_rows`; no migration): N runs the `graph_relink` worker, which
      N-1 does not have. A pass visits the namespaces that hold key links
      (`loom.entity_triple_memories`, `loom.entity_edge_memories`) or row links in
-     order. It first gives each row link written without its row's sort key that key
-     (rule 199). It then writes,
-     by inserts only, a row link for each fact a row's memory key names and no link of
-     the row does: at the row's current value when the row holds the fact now, by the
-     judgement both builds apply to a row with no link of its own, and at the empty
-     hash otherwise. For a live row that links a triple only at a value it no longer
-     holds, it writes the link at the current value when the row still holds the
-     triple. For a row retired behind another, it writes the link the follow of a
-     retirement gives the live end of the chain for each triple that row keeps,
-     which N-1's follow does not write. For a live row that links a pair only at a
-     value it no longer holds, it writes the link at the current value when the row
+     order. A pass that reads a namespace whole, as the first sweep a build begins does
+     and a later sweep does for an org whose registry row changed since the sweep before
+     began, first gives each row link written without its row's sort key that key (rules
+     199 and 970). Every pass writes, by inserts only, a row link for each fact a row's
+     memory key names and no link of the row does: at the row's current value when the
+     row holds the fact now, by the judgement both builds apply to a row with no link of
+     its own, and at the empty hash otherwise. For a live row that links a triple only at
+     a value it no longer holds, it writes the link at the current value when the row
+     still holds the triple. For a row retired behind another, it writes the link the
+     follow of a retirement gives the live end of the chain for each triple that row
+     keeps, which N-1's follow does not write. For a live row that links a pair only at
+     a value it no longer holds, it writes the link at the current value when the row
      stores both entities and its value still names them, as N's revision keeps
      them and N-1's does not. It writes no link to a facet edge (rule 116): a triple
      stored only as facet edges is left out of every read of the pass. N-1 reads a
@@ -23902,7 +23903,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      build that began it. A later sweep of that build reads the key links seen since
      the sweep before began and the `loom.memory` rows written since then, less five
      minutes of clock skew and the insert bound, in `loom.memory`'s order, and runs
-     neither key leg: both builds write a row's key on every link. A full sweep pages
+     neither key leg: both builds write a row's key on every link. In an org whose
+     registry row changed since the sweep before began, it reads every key link and row
+     link and runs both key legs, as the first sweep does (rule 126). A full sweep pages
      the carried and declared legs by the link table's row ids, as N-1 does. A later
      sweep's place in those legs is a row's sort key, which N stores in the twelfth
      element, leaving the seventh empty: N-1 reads a place there as a row id, so it
@@ -24388,7 +24391,64 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      and `tests/unit/test_decision_mining_pass.py` the worker, both on N's side; the
      mixed-version gate does not check this rule.
 
-986. **`memory.ask` neither serves nor stores an answer for an ask that shows source
+986. **The `Server-Timing` header of a marked request has no `ch` and no `pg` part** (no
+     migration, no stored form, no wire field): N leaves the two parts out for a request
+     marked as one that touched a mirror, on `POST /v1/{op}`, where its answer carries
+     `mirrored: true` and the header carries `app`, `handler` and `provider`, and on the
+     `/v1/me/*` routes, whatever its read scope. Rule 552 holds for every other request.
+     No client reads the two parts: the SDKs read `app`. The ledger row carries every
+     store figure. A rollback needs no step. `tests/unit/test_server_timing.py` and
+     `tests/unit/test_me_routes_measured.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+987. **`memory.ask` prints a key and a type in its prompts by the fence's label rule, and a
+     turn hit's key holds its session id by it** (no migration; no wire field added or
+     removed). The rule is the one for the label inside a fence marker: it keeps the letters
+     and digits of any script and `_ . : / # @ + -`, writes any other character as `_` and
+     stops at 200 characters. In the synthesis prompt N prints by it each memory key, a
+     row's type and the key of the row that replaced it; N-1 prints them as stored. A key
+     and a type of those characters, no longer than 200, print alike on both builds, so the
+     prompt over them is the same. The note for the rows left out of the window names every
+     key as stored on N-1, and on N only a key the rule leaves as it is, with no list of
+     keys when none is left. The prompts of the consistency check and the premise check
+     print each key by the rule on N and as stored on N-1; N reads the key a check names
+     back as printed or as stored, and `consistency_note`, `premise_conflict` and
+     `premise_note` name the stored key on both. Where the key the consistency check names
+     back means two cited memories whose keys print alike, N names neither and marks no row;
+     N-1, which prints them apart, names the one the check wrote. N reads a citation of a
+     key as printed or as stored and names the row by its stored key in `memory_keys`, as
+     N-1 does, so over a key the rule rewrites the answer's text differs: N's cites the
+     printed form. Where two keys of one window print alike, N names both rows for a
+     citation of that form, and N-1 the row whose stored key is cited. A bare `#key`
+     citation is read on N over the rule's characters, a `#` only before a closing number,
+     and on N-1 over ASCII letters, digits and `_ : . / -`, so N alone names the row of a
+     key that holds `@`, `+`, a closing `#2` or a letter of another script when the answer
+     cites it that way; both read an ASCII key that text of another script follows with no
+     space. The key of a turn that states the value a count question asks about
+     (`turn:<session id>:<minute>`), which the answer returns in `memory_keys` and
+     `results`, holds the first 180 characters of the session id by the rule on N, so the
+     prompt prints the key whole, and the session id as stored on N-1. So while both builds
+     serve, the same ask names such a turn by either key, by the replica that serves it,
+     where its session id holds another character or is longer than 180; the key names no
+     stored row, and no build stores an answer that read such a turn. The prompt that
+     selects the memories the deep pass opens prints each candidate's key by the rule on N
+     and fences the excerpt of a candidate copied from outside Loom, with the sentence that
+     says what the markers mean; N-1 prints that excerpt as it is. The response cache
+     (`loom.llm_response_cache`) is keyed by the whole prompt, so a prompt that differs
+     between the builds is cached once by each. A row of it lists the keys of its window
+     (`window_keys`), a turn's in the form of the build that wrote the row; erasure and
+     `memory.redact` match that list against memory keys, and a turn's key names none. Where
+     stored answers are on, N-1 serves an answer N stored with the `memory_keys` N stored,
+     and credits no use to a key the answer cites only as printed. Nothing else is stored,
+     so a rollback needs no step. `tests/unit/test_memory_ask.py`,
+     `tests/unit/test_memory_ask_deep_evidence.py`,
+     `tests/unit/test_ask_literal_evidence.py`, `tests/unit/test_ask_premise_check.py`,
+     `tests/unit/test_answer_consistency.py`, `tests/unit/test_superseded_served.py`,
+     `tests/unit/test_ask_dispute.py`, `tests/unit/test_ask_timeline.py`,
+     `tests/unit/test_superlative_candidates.py` and `tests/unit/test_untrusted_fence.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+988. **`memory.ask` neither serves nor stores an answer for an ask that shows source
      passages, whatever the probation hold is set to** (no migration; no wire field
      added or removed; a stored answer's key is unchanged). Where stored answers are on,
      by `LOOM_MEMORY_ASK_PRECEDENTS` or by a request's `precedents: true`, N looks up no
