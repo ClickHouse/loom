@@ -24619,7 +24619,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_proposals_listing.py` check N's side; the mixed-version gate does not
      check this rule.
 
-1. **`procedure.add` and `procedure.revise` answer 422 for a graph the graph's model
+991. **`procedure.add` and `procedure.revise` answer 422 for a graph the graph's model
      refuses** (no migration; no field added). For a caller's `graph` that holds a node
      or an edge in another shape than the model reads (a node with no `id`, an edge
      whose `src` or `dst` is no string, a `kind` outside the enum, a field of another
