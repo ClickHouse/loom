@@ -722,9 +722,17 @@ async def test_a_round_of_the_preload_does_not_pass_its_chunks(
     assert placed == {(o, ns) for o in small.orgs for ns in schedule.NAMESPACES}
 
 
-@_REFUSALS
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        Answer(503, None, "OVERLOADED"),
+        Answer(403, None, "AUTH_INSUFFICIENT", retryable=True),
+        Answer(500, None, "INTERNAL_ERROR"),
+    ],
+    ids=("busy", "reach unread", "failed"),
+)
 @pytest.mark.parametrize("refusals", [2, 1_000])
-async def test_the_preload_sends_a_call_a_busy_server_refused_again(
+async def test_the_preload_sends_a_call_the_servers_did_not_take_again(
     refusal: Answer, refusals: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A preload that stored nothing would leave nothing to lose, so it ends in a bound."""

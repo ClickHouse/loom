@@ -1064,7 +1064,8 @@ class Workload:
         while True:
             a = await send()
             assert a is not None, "the preload runs before any erasure"
-            if a.committed or not a.refused_for_now:
+            # A 500 too: `_check_preload` passes one, and its rows would be missing.
+            if a.committed or not (a.refused_for_now or a.status >= 500):
                 return a
             if time.monotonic() > end:
                 raise RuntimeError(f"the preload was refused for {RESEND_S:.0f} s: {a}")
