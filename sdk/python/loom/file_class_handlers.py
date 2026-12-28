@@ -9,7 +9,9 @@ from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_class_operands import _barriers, _constant_guard
+from loom.file_conflicts import only_implementation
 from loom.file_intent import sentences, simple_report
+from loom.file_keyed_records import replacements
 from loom.file_scoped_pairs import (
     directories_agree,
     indexed_class,
@@ -169,7 +171,6 @@ def request(catalog: FileCatalog, query: str) -> Request | None:
     return None
 
 
-_COPY = re.compile(r"\b(\w+)\.([a-z]+)\s*=\s*\1\.\w+\.\2\b")
 _ERROR = re.compile(r"invalid_([a-zA-Z0-9_-]+)")
 
 
@@ -237,7 +238,7 @@ def _actions(fn: ast.FunctionDef) -> Iterator[bytes]:
     ):
         return
     args = {a.arg for a in (*fn.args.args[1:], *fn.args.kwonlyargs) if bindings[a.arg] == 1}
-    exits = _barriers(fn.body)
+    exits = _barriers(fn.body, straight_line=True)
     pending = [fn.body]
     while pending:
         for step in pending.pop():
@@ -277,8 +278,11 @@ def sites(
         for m in methods
     }
     found: Counter[tuple[str, bytes]] = Counter()
-    for path, text in sources.items():
-        if "UnicodeDecodeError" not in text and ".match" not in text and not _COPY.search(text):
+    for path in {m.declaration.path for m in methods}:
+        text = sources.get(path)
+        if not text or (
+            "UnicodeDecodeError" not in text and "match" not in text and "=" not in text
+        ):
             continue
         try:
             if path not in trees:
@@ -290,6 +294,7 @@ def sites(
         redirected = _scope(tree).redirected
         if names["*"] or names["UnicodeDecodeError"] or "UnicodeDecodeError" in redirected:
             continue
+        changed = replacements(tree)
         for cls in tree.body:
             if (
                 not isinstance(cls, ast.ClassDef)
@@ -300,15 +305,19 @@ def sites(
             ):
                 continue
             name = path[:-3].replace("/", ".") + "::" + cls.name
+            members = _bindings(cls, namespace_only=True)
             for fn in cls.body:
                 if (
                     not isinstance(fn, ast.FunctionDef)
+                    or fn.name in redirected
+                    or (cls.name, fn.name) in changed
                     or fn.decorator_list
                     or bool(getattr(fn, "type_params", ()))
                     or not fn.args.args
                     or fn.args.args[0].arg != "self"
                     or fn.args.posonlyargs
                     or (path, name + "::" + fn.name, fn.lineno, fn.end_lineno) not in spans
+                    or not only_implementation(cls, fn, members[fn.name])
                 ):
                     continue
                 found.update((name, key) for key in _actions(fn))

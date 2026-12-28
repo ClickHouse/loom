@@ -372,3 +372,55 @@ def test_the_condition_precedes_both_exits() -> None:
 def test_a_longer_codec_name_cannot_confirm_the_first_decoder(codec: str) -> None:
     question = f"Our title uses {codec}. " + _READING.replace("UTF-8", "UTF-16")
     _check(question, _COPY, _RETRY.replace("utf-8", "utf-16"), ())
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "    def load_default(self, item): return item\n    load = load_default\n",
+        "    del load\n",
+        "Reader.load = other\n",
+        "class Other:\n    global load\n    load = None\n",
+    ],
+)
+def test_a_replaced_handler_cannot_supply_the_location(replacement: str) -> None:
+    _check(_CHECKS, _CATCH + replacement, _PATTERN, ())
+
+
+def test_a_nested_try_can_exit_on_every_path_before_the_match() -> None:
+    source = _PATTERN.replace(
+        "        if self.pattern",
+        """        if value:
+            try:
+                return int(value)
+            except ValueError:
+                return False
+        else:
+            return None
+        if self.pattern""",
+    )
+    _check(_CHECKS, _CATCH, source, ())
+
+
+def test_parenthesized_field_reads_do_not_depend_on_comments() -> None:
+    source = _COPY.replace("record.raw.title", "(record.raw.title)")
+    for comment in ("", "# .match\n"):
+        _check(_READING, source + comment, _RETRY, _PAIR)
+
+
+def test_type_overloads_before_the_implementation_are_not_replacements() -> None:
+    second = _PATTERN.replace(
+        "    def validate",
+        """    @typing.overload
+    def validate(self, value: str) -> str: ...
+    @typing.overload
+    def validate(self, value: bytes) -> bytes: ...
+    def validate""",
+    )
+    sources = dict(zip(_PAIR, (_CATCH, "import typing\n" + second), strict=True))
+    files = _listing(sources)
+    # The index retains the concrete declaration.
+    del files[1]["declarations"][1:3]
+    catalog = _catalog(files)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local and local.shortlist(_CHECKS, expected_commit=_COMMIT) == _PAIR

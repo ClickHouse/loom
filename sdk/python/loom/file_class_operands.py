@@ -232,14 +232,18 @@ def _constant_guard(step: ast.If) -> bool:
     return not any(isinstance(n, ast.Name) for n in ast.walk(step.test))
 
 
-def _barriers(body: list[ast.stmt]) -> set[ast.stmt]:
+def _barriers(body: list[ast.stmt], *, straight_line: bool = False) -> set[ast.stmt]:
     """Stop at a literal guard or an exit on every arm, including nested elif."""
     exits: set[ast.stmt] = set()
     branches = []
     pending = body.copy()
     while pending:
         step = pending.pop()
-        if isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+        if straight_line and not isinstance(
+            step, (ast.If, ast.Assign, ast.AnnAssign, ast.Expr, ast.Pass)
+        ):
+            exits.add(step)
+        elif isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
             exits.add(step)
         elif isinstance(step, (ast.If, ast.For)):
             if isinstance(step, ast.If):
