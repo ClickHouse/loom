@@ -92,24 +92,37 @@ def probes(
                     yield Link(caller, target, "calls")
 
 
+def _visible_items(tree: ast.Module) -> Iterator[ast.stmt]:
+    """Check guarded imports and nested classes, excluding function bodies."""
+    pending: list[ast.AST] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.stmt):
+            yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            pending.extend(
+                child
+                for child in ast.iter_child_nodes(node)
+                if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case))
+            )
+
+
 def _instances(tree: ast.Module) -> dict[ast.Name, str]:
     """Keep attributes on instances of different classes separate."""
     owners = {}
-    for cls in tree.body:
+    for cls in _visible_items(tree):
         if not isinstance(cls, ast.ClassDef):
             continue
         for fn in cls.body:
-            if (
-                isinstance(fn, ast.FunctionDef)
-                and fn.args.args
-                and fn.args.args[0].arg == "self"
-                and not fn.decorator_list
-                and _bindings(fn)["self"] == 1
-            ):
-                for step in fn.body:
-                    for node in ast.walk(step):
-                        if isinstance(node, ast.Name) and node.id == "self":
-                            owners[node] = cls.name
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.decorator_list:
+                continue
+            args = fn.args.posonlyargs or fn.args.args
+            if not args or _bindings(fn)[args[0].arg] != 1:
+                continue
+            for step in fn.body:
+                for node in ast.walk(step):
+                    if isinstance(node, ast.Name) and node.id == args[0].arg:
+                        owners[node] = cls.name
     return owners
 
 
@@ -166,7 +179,7 @@ def _writes(tree: ast.Module) -> set[str]:
     # A base class can choose a metaclass for its subclasses or be replaced outright.
     fields = {
         cls.name + "::*"
-        for cls in tree.body
+        for cls in _visible_items(tree)
         if isinstance(cls, ast.ClassDef) and (cls.keywords or cls.decorator_list)
     }
     instances = _instances(tree)
@@ -252,8 +265,11 @@ def _bases(tree: ast.Module, parents: dict[str, set[str]]) -> None:
         if isinstance(value, (ast.Name, ast.Attribute)):
             target = value.id if isinstance(value, ast.Name) else value.attr
             parents.setdefault(name, set()).add(target)
+        else:
+            # Do not guess which class a factory or a conditional expression returns.
+            parents.setdefault(name, set()).add("*")
 
-    for node in tree.body:
+    for node in _visible_items(tree):
         match node:
             case ast.ClassDef(name, bases):
                 for base in bases:
@@ -279,7 +295,7 @@ def _hidden(caller: _Declaration, parents: Mapping[str, set[str]], writes: set[s
         name = pending.pop()
         if name in seen:
             continue
-        if name + "::*" in writes or name + "::" + caller.name in writes:
+        if name == "*" or name + "::*" in writes or name + "::" + caller.name in writes:
             return True
         seen.add(name)
         pending.extend(parents.get(name, ()))

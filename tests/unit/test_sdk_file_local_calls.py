@@ -400,6 +400,9 @@ class Thumbnail(Intermediate):"""
         "from .base import Base\nParent = Base",
         "from .base import Base as Original\nParent: type = Original",
         "from . import base\nParent = base.Base",
+        "try:\n    from .base import Base as Parent\nexcept ImportError:\n    Parent = object",
+        "if enabled:\n    from .base import Base as Parent\nelse:\n    Parent = fallback",
+        "from .base import Base\nParent = Base if enabled else object",
     ],
 )
 def test_an_alias_cannot_hide_an_inherited_write(binding: str) -> None:
@@ -423,5 +426,26 @@ def test_an_indirect_base_can_change_the_method_during_class_creation(declaratio
     files["shared/base.py"] = declaration + "\n    pass\n"
     files[results._RENDER] = files[results._RENDER].replace(
         "class Thumbnail:", "from shared.base import Parent as Alias\nclass Thumbnail(Alias):"
+    )
+    _declines(files, results._QUERY)
+
+
+@pytest.mark.parametrize("first", ["self, /", "instance, /", "instance"])
+def test_a_base_may_use_a_different_name_for_the_instance(first: str) -> None:
+    files = _package(results._FILES)
+    files["shared/base.py"] = (
+        f"class Base:\n    def __init__({first}, **fields):\n        {first.split(',')[0]}.__dict__.update(fields)\n"
+    )
+    files[results._RENDER] = files[results._RENDER].replace(
+        "class Thumbnail:", "from shared.base import Base\nclass Thumbnail(Base):"
+    )
+    _declines(files, results._QUERY)
+
+
+def test_a_nested_base_can_select_a_metaclass() -> None:
+    files = _package(results._FILES)
+    files[results._RENDER] = files[results._RENDER].replace(
+        "class Thumbnail:",
+        "class Traits:\n    class Parent(metaclass=Meta): pass\nclass Thumbnail(Traits.Parent):",
     )
     _declines(files, results._QUERY)
