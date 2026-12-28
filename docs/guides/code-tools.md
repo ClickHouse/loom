@@ -314,7 +314,7 @@ that the function stores the unfiltered list on a cache miss and then
 filters the local value. If the report alone names a file, its name cannot
 establish the order of those operations.
 
-The catalog checks declarations first. In TypeScript, local `shortlist`
+The catalog checks named declarations first. In TypeScript, local `shortlist`
 can follow an exported interface's default type argument through a
 named import and suggest both the interface file and the sibling file
 that declares the type. It can also suggest the file where a named
@@ -343,9 +343,12 @@ applies only to that question. To load the checkout before the first
 question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
-above. The original catalog gets the first choice. If it abstains, the
-source index can suggest files for a question of up to 256 ASCII
-characters. It compares whole files, 48-term passages and declarations.
+above. Named declarations take precedence. In a Python-only catalog,
+a question about a default path built from a root and a field still
+requires checking the operands when a filename matches. Otherwise, if
+the catalog abstains, the source index can suggest files for a question
+of up to 256 ASCII characters. It compares whole files, 48-term passages
+and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
@@ -357,6 +360,16 @@ The Python parser checks the indexed class and method spans. Each method
 must contain a condition, a matching operation and identifiers from its
 part of the question. A pair of file suggestions does not establish a
 call or verify an example input.
+
+A constructor can also answer one part of a pair. For example, “Which
+fields does Label uppercase during initialization, and where does Resolver
+fall back to the local copy when no mirror matches?” The SDK checks that
+the constructor stores multiple converted arguments and that the second
+class returns or yields the fallback after a failed search. For a prefix
+and a routing question, it checks the characters removed from the input
+and the value returned for a matching key. These two constructor checks
+require the two classes in separate files and a Python-only catalog
+with at most 1 MiB of source in total.
 
 A question can also name the class that creates an object and ask
 about the resulting class. For example, “Where does Shipment create
@@ -403,6 +416,14 @@ property that passes the jobs to `Bundle`, then the file that defines
 job and that the exception handler adds failures to the same list
 passed to the exception raised after the loop.
 
+A literal in a report can identify a default and its use. For example,
+“I set `ORDER_TRACE=1`. Where is the environment setting read, and how
+does the caller use the result when the audit flag is omitted?” With
+call links and Python sources, the SDK checks the setting name, the
+imported call and the assignment under a missing option. It can also
+match a default for a media type to an assignment on a new object.
+Check the suggested files to confirm the runtime behavior.
+
 A question can also describe the two branches of a check. For example,
 “Where does the Courier worker keep a list of receipts intact when
 collecting exceptions and where does Ledger decide whether to wrap
@@ -446,6 +467,14 @@ the named operation's error and return it directly. Inspect both files to
 confirm the behavior. A missing link or competing call leaves the choice
 to live search.
 
+In a Python-only catalog with `include_links=True`, “Where does the queue
+build its default cache directory using the root and its label?” can
+identify the caller alone. The client checks that the helper returns an
+optional root and a fallback directory. The caller must join the root
+with the queue label when the root is present and use the fallback
+when it is `None`. The check skips helpers with more than 128 statements,
+direct aliases or repeated tests on the same expression.
+
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks
 small. Where does the thumbnail calculate the scale and where does it
@@ -472,6 +501,14 @@ the parameter returned by the helper. The constructor must pass that
 result directly to the matching keyword. The encoder name and arguments
 identify its role. Check the encoder to verify what it writes.
 
+For Python forms, try “Where are booleans and nulls converted to strings,
+and how does the form encoder repeat the key for each item?” The catalog
+checks the helper’s return values and follows each item into the list
+passed to `urlencode`. For multipart uploads, ask “How is the filename
+inferred from the file object, and where does it become the multipart
+part’s filename?” The catalog follows the basename into the field’s
+`filename` argument.
+
 For a length calculation, describe both the saved position and the sum.
 For example, “I attach a binary stream as an image. Which helper measures
 its total length and restores the position, and where is that length
@@ -481,11 +518,29 @@ restores it. A fast path can read the same stream’s size from a file
 descriptor. The caller must add that result to the length of the rendered
 value. Read both files to check the stream behavior at runtime.
 
+Two spellings of a version can identify a Python generator. For example,
+“Our release includes blue9 alongside blue_4_7. Where is the legacy
+alias emitted and where are the resulting names included in the local
+bundle sequence?” The client checks the version key, the two yields and
+a linked `yield from` call on the imported module. This can distinguish
+generators with the same name. Inspect the caller to verify the inputs.
+
 For a byte order question, include the encoding and endianness.
 A report with no encoding set and no byte order mark can match a
 detector that checks a byte prefix and returns an explicit UTF-16 or
 UTF-32 codec. The caller must pass that result to the same buffer’s
 decode method. Check the runtime bytes before assuming which branch ran.
+
+For a Python validation question, name the check and what the caller
+does with its result. With `include_links=True`, the catalog lists the helper
+first in both examples.
+
+- “Which check decides whether the value is a sequence and where does the
+  reader use that result to report a batch type error?” The catalog follows
+  the sequence check to the branch that records the error.
+- “Which helper checks whether an attribute is callable and where does the
+  column save that checked callback for decoding?” The helper must reject a
+  non-callable attribute and return the value the column saves and invokes.
 
 For Go output formats, name the format and the field. For example,
 “In XML output, where are custom fields nested under a separate key

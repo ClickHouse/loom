@@ -413,6 +413,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.document_parses:_links_of_live",
             "server.knowledge.store.facet_query:compile_facet_plan",
             "server.knowledge.store.facet_query:document_count",
+            "server.knowledge.store.lexical:copy_sql",
             "server.knowledge.store.lexical:keys_ranked",
             "server.knowledge.store.lexical:keys_tie_group",
             "server.knowledge.store.lexical:nearest",

@@ -975,7 +975,7 @@ class _Resent:
     before it, which got no answer. With `built` False the answer came before the thread
     that builds the body of that send asked for its blocks."""
 
-    def __init__(self, answer: BaseException, built: bool = True) -> None:
+    def __init__(self, answer: BaseException | None, built: bool = True) -> None:
         self.answer = answer
         self.built = built
 
@@ -1139,6 +1139,10 @@ def _sign_in_refused() -> BaseException:
     )
 
 
+def _read_only() -> BaseException:
+    return server_error("Table is in readonly mode. (TABLE_IS_READ_ONLY)", 242)
+
+
 def _timed_out() -> BaseException:
     return server_error("Timeout exceeded: elapsed 30.5 seconds. (TIMEOUT_EXCEEDED)", 159)
 
@@ -1266,6 +1270,51 @@ async def test_a_failed_memory_write_keeps_its_fences_only_while_a_send_may_land
         with pytest.raises(writes.FenceUnavailableError):
             async with write():
                 pytest.fail("a key whose send may still land was admitted")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answers", "keep_resent", "unanswered"),
+    [
+        pytest.param([None], True, 0, id="written at the first send"),
+        pytest.param([_Resent(None)], True, 1, id="written at the driver's resend"),
+        pytest.param([_Resent(None)], False, 0, id="a claim that takes the resend's answer"),
+        pytest.param([_no_answer(), None], True, 1, id="written at the client's resend"),
+        pytest.param(
+            [_Resent(_read_only()), None], True, 1, id="written after the driver's resend failed"
+        ),
+        pytest.param(
+            [_Resent(_read_only()), None], False, 0, id="a claim that takes the resend's error"
+        ),
+        pytest.param([_read_only(), None], True, 0, id="written after a refused send"),
+    ],
+)
+async def test_a_claim_holds_a_send_the_server_never_answered_though_a_resend_landed(
+    monkeypatch, no_cached_column_types, answers, keep_resent, unanswered
+) -> None:
+    """Fails when the answer to a batch sent again clears the send before it, which may
+    still run on another replica, from a claim that keeps it: a held job would then be
+    deleted as if nothing of it could land. Fails too when a claim that did not ask keeps a
+    send whose rows are written: its op would answer an unknown outcome."""
+    client = _client(monkeypatch, _Answers(*answers))
+    rmt_carry = writes.rmt_carry
+    with rmt_carry.claim_writes(time.monotonic() + 60, keep_resent=keep_resent) as pending:
+        await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert len(pending) == unanswered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("keep_resent", "unanswered"), [(True, 1), (False, 0)])
+async def test_an_uncovered_driver_release_leaves_a_claim_that_keeps_resends_each_send(
+    monkeypatch, no_cached_column_types, keep_resent, unanswered
+) -> None:
+    """Fails when a release whose resend could go unseen reads as one send to a claim that
+    must know, or holds the writes of a claim that did not ask."""
+    monkeypatch.setattr(ch_mod, "_RESEND_COVERED_DRIVERS", ())
+    client = _client(monkeypatch, _Answers(None))
+    with writes.rmt_carry.claim_writes(time.monotonic() + 60, keep_resent=keep_resent) as pending:
+        await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert len(pending) == unanswered
 
 
 _ACKS = [writes.rmt_carry.ACK_TABLE] * 2  # a renewal publishes before and after it reads the lists

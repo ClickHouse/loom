@@ -2435,15 +2435,16 @@ class CodeSettings(BaseModel):
     # Name of the repo-local ignore file whose patterns are never indexed.
     code_ingest_ignore_file: str = ".loomignore"
     # --- reconciliation and re-chunking ---------------------------------------
-    # Content-based reconciliation (code/app/index/reconcile.py): each
-    # interval, compare every path's chunk commit with the branch head and
-    # re-ingest up to `code_reconcile_heal_per_pass` stale paths.
+    # Content-based reconciliation (code/app/index/reconcile.py): each interval, list the
+    # paths at the branch head with no row or an older one, and ingest up to
+    # `code_reconcile_heal_per_pass` of them, the paths with no row first.
     code_reconcile_enabled: bool = True
     # Seconds between reconciliation runs per namespace, and between the retirement scans
     # of the paths an entry's rules refuse, which run with reconciliation on or off.
     code_reconcile_interval_seconds: int = 3600
-    # Stale paths re-ingested per run; also the rows a retirement scan reads a page and the
-    # refused paths a pass retires, with reconciliation on or off.
+    # Missing and stale paths ingested per run, the missing ones first; also the rows a
+    # retirement scan reads a page and the refused paths a pass retires, with reconciliation
+    # on or off.
     code_reconcile_heal_per_pass: int = 200
     # Max distinct chunk commits a run compares; past it the stale set is a floor
     # (`truncated`).
@@ -4090,25 +4091,53 @@ class KnowledgeSettings(BaseModel):
     knowledge_bm25_capped_blocks_max: Annotated[int, LIVE] = Field(
         default=10_000, ge=1, le=1_000_000
     )
-    # Postings the lexical leg on a content shard reads of a query term in a namespace,
-    # heaviest first: about this many, up to twice as many
+    # Postings the lexical leg over content shards reads of a query term across the whole
+    # search scope, before the read margin: the planner sets one level and key cut-off a
+    # term from the scope's term statistics, and every shard reads its part of them
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_postings_per_term: Annotated[int, LIVE] = Field(
-        default=1024, ge=1, le=1_000_000
+        default=16_384, ge=1, le=1_000_000
     )
+    # The times LOOM_KNOWLEDGE_CONTENT_LEXICAL_POSTINGS_PER_TERM the lexical leg's planner
+    # aims a term's read at, so the read covers the scope's best postings of the term
+    # though the counts between two kept levels are estimated
+    # (docs/architecture/content-shards.md#the-lexical-leg).
+    knowledge_content_lexical_read_margin: Annotated[float, LIVE] = Field(default=2.0, ge=1, le=16)
+    # The share of a search scope's chunks above which a query term draws no lexical
+    # candidates on content shards: the leg reads none of its postings, and its IDF stays
+    # in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg).
+    knowledge_content_lexical_df_share_cap: Annotated[float, LIVE] = Field(default=0.1, gt=0, le=1)
     # Chunk versions the lexical leg on a content shard keeps, its best by BM25
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_candidates: Annotated[int, LIVE] = Field(default=200, ge=1, le=10_000)
-    # The share of a content namespace a caller can read below which its lexical leg reads
-    # more postings a term: this share over the caller's times as many, at most
+    # The share of a search scope a caller can read below which the lexical leg reads more
+    # postings a term: this share over the caller's times as many, at most
     # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_widen_below_share: Annotated[float, LIVE] = Field(
         default=0.3, gt=0, le=1
     )
-    # The most times a narrow caller's lexical leg on a content shard widens its read
+    # The largest factor by which the lexical leg widens its read of a term for a caller who
+    # can read little of the search scope
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_widen_max: Annotated[float, LIVE] = Field(default=8.0, ge=1, le=64)
+    # Seconds between passes of the refresh that copies the term counts content shards
+    # changed into the cell's term statistics, which the lexical leg plans from
+    # (docs/architecture/content-shards.md#term-statistics).
+    knowledge_content_term_stats_interval_seconds: int = Field(default=3600, ge=60)
+    # Seconds after an hour ends before the term statistics refresh reads the counts
+    # changed in it: longer than a content writer's count insert takes, so none still adds
+    # to the hour (docs/architecture/content-shards.md#term-statistics).
+    knowledge_content_term_stats_settle_s: Annotated[float, LIVE] = Field(
+        default=300.0, gt=0, le=3600
+    )
+    # Seconds one term statistics refresh pass may run. Each shard's turn takes an even
+    # share of what is left, so a large hour is copied over several passes and no shard
+    # waits for another's backlog (docs/architecture/content-shards.md#term-statistics).
+    knowledge_content_term_stats_pass_seconds: int = Field(default=1800, ge=60, le=86_400)
+    # Seconds before the next term statistics refresh pass when a pass ran out of time with
+    # hours left to copy (docs/architecture/content-shards.md#term-statistics).
+    knowledge_content_term_stats_behind_interval_seconds: int = Field(default=60, ge=10)
     # Seconds between passes of the recount that corrects the term counts of each content
     # namespace marked after a retried or lost count write
     # (docs/architecture/content-shards.md#the-daily-recount).

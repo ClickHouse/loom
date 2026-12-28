@@ -1614,7 +1614,10 @@ async def _erasures(
 
 async def _leave_held_back(journal: JournalRun) -> int:
     """The restored ledger row of each erasure the run held back that would still run
-    written as waiting for a reconcile, by its org and id (`ledger.leave_to_reconcile`).
+    written as waiting for a reconcile, by its org and id (`ledger.leave_to_reconcile`),
+    then a row that waits written from the entry of each user or namespace erasure held
+    back that the ledger holds no row of (`erasure_replay.leave_waiting`), one entry a
+    call, so an entry that raises is printed and the others get their rows.
     Nothing is written to Postgres: the erasure is still owed. While it waits, the policy
     read of the memory write path refuses the intake it may reach where it lists a ledger
     row of the erasure with no terminal state, its ClickHouse row with no Postgres
@@ -1622,11 +1625,19 @@ async def _leave_held_back(journal: JournalRun) -> int:
     the hold is placed again replays or requeues the erasure and it completes, or a later
     erasure of the same scope completes and ends its wait (`saga._end_waits`). An erasure
     with no such row refuses none: one the Postgres ledger records as completed or
-    abandoned, or with no Postgres authority one the restored ledger holds no such row of.
-    1 when the write failed, and the run is run again."""
+    abandoned, or with no Postgres authority one whose restored row reads completed or
+    abandoned, one with no restored row requested before the hours a reconcile leaves an
+    erasure to the recovery worker, and a speaker erasure.
+    1 when a write failed, and the run is run again: it writes no second row for an
+    erasure the ledger holds one of."""
+    from server.erasure.app import replay as erasure_replay
     from server.erasure.store import ledger as erasure_ledger
 
-    if await _run_entry(erasure_ledger.leave_to_reconcile(list(journal.held))) != "failed":
+    failed = await _run_entry(erasure_ledger.leave_to_reconcile(list(journal.held))) == "failed"
+    for entry in journal.held.values():
+        waiting = erasure_replay.leave_waiting([entry], started_at=journal.report.started_at)
+        failed |= await _run_entry(waiting) == "failed"
+    if not failed:
         return 0
     print(
         "loom reconcile: the ledger rows of the erasures held back for a legal hold were "

@@ -7,7 +7,8 @@ decision purge delete heads and scrub the jobs' copies under the record lock, wa
 a send in flight but not a job its writer ended; the record locks go in one order
 whatever the order given; the residue census counts heads and field rows; and a finding's
 record read judges each head by its writer's memory row at the key and serves no head past
-its end, a kind's excepted."""
+its end, a kind's excepted, to a links read or a confirmation, while its record write's read
+finds an ended one."""
 
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ import pytest
 from server.core import ch, jobs, label_scope, pg
 from server.core.label_scope import LabelScope
 from server.erasure.store import steps_pg
+from server.knowledge.app import findings
+from server.knowledge.domain.findings import FindingRef, finding_address
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import pg_records
 from server.memory.workers import pg_delivery
@@ -616,3 +619,37 @@ async def test_a_finding_s_record_read_serves_no_head_past_its_end_but_a_kind_s(
 
     assert sorted(h["rid"] for h in served) == sorted([held, kind])
     assert sorted(h["rid"] for h in written) == sorted([held, ended, kind])
+
+
+async def test_a_links_read_and_a_confirmation_find_no_finding_past_its_end(
+    stores: str,
+) -> None:
+    """The finding plane's reads of a record on Postgres, through
+    `records.scoped_record_rows`: a links read (`resolve_records`) resolves no finding whose
+    record's `valid_to` has passed and the confirmation's read finds none, so it answers as
+    for a missing one, while the read a finding's record write links by still finds it.
+    Fails when `scoped_record_rows` serves an ended head to a read, or none to a write."""
+    org = unique_org("records")
+    held = await _head(org, "k-held", schema_name="finding")
+    ended = await _head(org, "k-ended", schema_name="finding")
+    await pg.execute(
+        "UPDATE loom.records SET valid_to = now() - interval '1 day' "
+        "WHERE org = $1 AND memory_key = 'k-ended'",
+        org,
+    )
+    live, gone = FindingRef(NS, "finding", "k-held"), FindingRef(NS, "finding", "k-ended")
+    addresses = [finding_address(*live), finding_address(*gone)]
+
+    resolved = await findings.resolve_records(org, [NS], addresses)
+    confirmed = await findings._head(org, live)
+    written = await findings._head(org, gone, for_write=True)
+
+    # No schema is registered: the node is titled `<schema>/<key>`, and a head that stores
+    # no class is served as copied text.
+    assert resolved == {
+        addresses[0]: findings.RecordNode(NS, "finding/k-held", "imported"),
+        addresses[1]: None,
+    }
+    assert confirmed is not None and confirmed.record_id == held
+    assert await findings._head(org, gone) is None
+    assert written is not None and written.record_id == ended

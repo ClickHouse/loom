@@ -21,10 +21,13 @@ from loom import (
     file_action_details,
     file_aggregate_errors,
     file_cached_filters,
+    file_checked_arguments,
     file_class_choices,
+    file_class_operands,
     file_field_writes,
     file_java_conditions,
     file_paired_inputs,
+    file_path_builders,
     file_rust_conditions,
     file_rust_reports,
     file_scoped_pairs,
@@ -60,7 +63,7 @@ from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallbacks
 from loom.file_filters import filter_request
-from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
+from loom.file_handoffs import Calls, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
 from loom.file_intent import (
@@ -807,6 +810,8 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         return bool(_locations(query, paths[:1])) and can_emit(query)
     if needs_copy(query, catalog):
         return bool(_locations(query, paths[:1])) and can_copy(query, catalog)
+    if (building := file_path_builders.paths(catalog, query)) is not None:
+        return bool(building)
     if (sequence := sequence_paths(catalog, query)) is not None:
         return bool(sequence)
     return bool(_locations(query, paths[:1])) and (
@@ -840,6 +845,8 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if (checked := file_checked_arguments.paths(catalog, query)) is not None:
+        return bool(checked)
     if file_java_conditions.needs_condition(catalog, query):
         return bool(file_java_conditions.request(query, cold=True) and _locations(query, paths[:1]))
     if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:
@@ -864,6 +871,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             and (
                 file_subjects.can_locate(catalog, query, _subject_terms)
                 or file_aggregate_errors.can_locate(catalog, query)
+                or file_class_operands.request(catalog, query) is not None
             )
         )
         or (
@@ -1176,6 +1184,7 @@ def source_catalog(
     owners = MappingProxyType({k: frozenset(paths) for k, paths in declarations.items()})
     python_files = verified if python_only else {}
     validators, trees = validator_checks(catalog, python_files)
+    hooks = hook_sites(catalog, python_files, trees)
     go = go_loader(catalog, scripts)
     library = file_rust_reports.library_root(catalog, verified)
     rust = rust_loader(catalog, verified, library)
@@ -1201,9 +1210,12 @@ def source_catalog(
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _class_choices=file_class_choices.sites(catalog, python_files, trees),
-        _hooks=MappingProxyType(hook_sites(catalog, python_files, trees)),
+        _hooks=MappingProxyType(hooks),
+        _class_operands=file_class_operands.sites(catalog, python_files, trees, hooks),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
+        _checked_arguments=file_checked_arguments.sites(catalog, python_files, trees),
+        _path_builders=MappingProxyType(file_path_builders.sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
         _sequence_orders=file_sequence_order.sites(catalog, python_files, trees, _terms),
@@ -1693,7 +1705,7 @@ class DeferredSources:
         query = query.strip()
         if not query or len(query) > 256:
             return ()
-        paths = self._catalog.shortlist(query, expected_commit=expected_commit)
+        paths = self._catalog._before_source(query)
         if paths or not _can_use_local(
             source_command(query, self._catalog._owners), self._paths, self._catalog
         ):
@@ -1735,8 +1747,11 @@ class SourceCatalog:
     _sequences: Mapping[str, str] = field(repr=False)
     _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
+    _class_operands: frozenset[tuple[str, bytes]] = field(repr=False)
     _lookups: Mapping[Lookup, str] = field(repr=False)
     _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
+    _checked_arguments: tuple[file_checked_arguments.Site, ...] = field(repr=False)
+    _path_builders: Mapping[Link, bytes] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: BranchIndex = field(repr=False)
     _class_choices: frozenset[tuple[_Declaration, file_class_choices.Choice]] = field(repr=False)
@@ -1769,7 +1784,7 @@ class SourceCatalog:
     _sequence_orders: tuple[file_sequence_order.Site, ...] = field(repr=False)
     _subjects: tuple[file_subjects.Site, ...] = field(repr=False)
     _aggregates: tuple[file_aggregate_errors.Site, ...] = field(repr=False)
-    _handoffs: tuple[Handoff, ...] = field(repr=False)
+    _handoffs: Calls = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
     _conditions: Mapping[bytes, str | None] = field(repr=False)
@@ -2144,11 +2159,13 @@ class SourceCatalog:
         return paths
 
     def _class_paths(self, query: str) -> tuple[str, ...] | None:
-        """An empty match vetoes further search for a recognized sequence request."""
+        """An empty result stops a recognized sequence or class operand request."""
         if (
             ordered := file_sequence_order.paths(self.catalog, query, _terms, self._sequence_orders)
         ) is not None:
             return ordered
+        if request := file_class_operands.request(self.catalog, query):
+            return request.paths if request.actions <= self._class_operands else ()
         if self._aggregates and (pair := file_aggregate_errors.paths(query, self._aggregates)):
             return pair
         if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
@@ -2185,6 +2202,10 @@ class SourceCatalog:
         """A recognized condition, writer flag or string request requires source evidence."""
         if cached := file_cached_filters.request(query, _terms):
             return _locations(query, cached.paths(self._cached_filters))
+        if (
+            checked := file_checked_arguments.paths(self.catalog, query, self._checked_arguments)
+        ) is not None:
+            return checked
         if file_java_conditions.needs_condition(self.catalog, query):
             condition = file_java_conditions.request(query)
             return (
@@ -2208,14 +2229,14 @@ class SourceCatalog:
         if rust_key := file_rust_conditions.request(self.catalog, query):
             chosen = self._conditions.get(_digest(rust_key))
             return _locations(query, (chosen,)) if chosen else ()
-        return None
+        return file_path_builders.paths(self.catalog, query, self._path_builders)
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Check declarations, then source evidence for one path or a linked pair."""
         if type(query) is not str or expected_commit != self.catalog.commit:
             return ()
         query = query.strip()
-        paths = self.catalog.shortlist(query, expected_commit=expected_commit)
+        paths = self.catalog._before_source(query)
         if paths:
             return paths
         query = source_command(query, self.catalog._owners)

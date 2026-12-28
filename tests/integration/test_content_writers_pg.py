@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import secrets
 import time
 from collections.abc import AsyncIterator
 from datetime import datetime
@@ -59,9 +58,6 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
         # A process takes writer leases only with a listener address; a test that forwards
         # starts a listener of its own.
         monkeypatch.setattr(cw, "_writers", cw._Writers(pod_address="127.0.0.1:1"))
-        # The batch logs are on the cell's ClickHouse, which every test's own Postgres
-        # shares: org ids of this test's own keep its rows apart.
-        await pg.fetchval("SELECT setval('loom.content_org_ids', $1)", _first_org_id())
         cell = ch.get_client()
         await cell.connect()
         try:
@@ -69,10 +65,6 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
         finally:
             await cw.shut_down()
             await cell.disconnect()
-
-
-def _first_org_id() -> int:
-    return secrets.randbelow(1 << 40) + 1
 
 
 async def _namespace(shards: Shards, label: str) -> content_directory.Entry:

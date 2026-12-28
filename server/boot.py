@@ -1093,11 +1093,12 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
-    # These three before the task copy, which reads from their heads the spellings of the
-    # users of unfinished erasures: the registry, every single sign-on link, unlinked ones
-    # too, and every person's email alias, removed ones too. An open erasure deletes its
-    # person's aliases from the head when it resumes (pg_person_aliases.delete). The links'
-    # and the aliases' ClickHouse rows stay.
+    # These three before the task copy, which reads the spellings of the users of
+    # unfinished erasures from the heads of the first two, in a read that requires the
+    # third's copy: the registry, every single sign-on link, unlinked ones too, and every
+    # person's email alias, removed ones too. An open erasure deletes its person's aliases
+    # from the head when it resumes (pg_person_aliases.delete). The links' and the aliases'
+    # ClickHouse rows stay.
     COPY_NAMESPACES: _copy_namespaces,
     "table_copied:sso_links": _copy_sso_links,
     "table_copied:person_aliases": _copy_person_aliases,

@@ -348,7 +348,6 @@ server/knowledge/app/revocation_purge.py::_clean_released::2                    
 server/knowledge/app/revocation_purge.py::_walk_queue::1                               logged_only_nonanswer  # the revocation leg: one entry's failure is noted on the governance pass and the entry stays pending
 server/knowledge/app/revocation_purge.py::is_rolling::1                                fail_closed  # an unread mode is no proof the source is not rolling: queue writes the entry and the leg keeps it pending, deleting nothing
 server/knowledge/app/revocation_purge.py::run_leg::1                                   logged_only_nonanswer  # the revocation leg: one entry's finish failing is noted on the governance pass and the entry stays pending
-server/knowledge/app/rolling_release.py::rolling_expired::1                            logged_only_nonanswer  # the release leg's rolling evaluator: unread heads keep the records deferred for the next pass
 server/knowledge/app/rolling_sweep.py::run_once::1                                     logged_only_nonanswer  # the governance worker's rolling leg; one source's failure is noted on the pass
 server/knowledge/app/scheduled_probes.py::_probe_one::1                                logged_only_nonanswer  # the probe pass's probe of one source: noted on the pass and listed in its errors, and nothing is written for the source
 server/knowledge/app/screening.py::HeldWrite.undo::1                                   write  # taking back the held rows of a write whose document row did not land; the write answers with its own error

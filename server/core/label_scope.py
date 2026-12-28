@@ -2721,6 +2721,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             (
                 "loom.chunk_term_freq",
                 "loom.chunk_terms",
+                "loom.content_term_stats",
                 "loom.conversation_states",
                 "loom.decision_proposals",
                 "loom.discussion_turns",
@@ -2882,7 +2883,12 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _CONTENT_THROUGH_HEAD,
         ),
         **dict.fromkeys(
-            ("content.term_df", "content.vector_centres", "content.access_principal_groups"),
+            (
+                "content.term_df",
+                "content.term_changes",
+                "content.vector_centres",
+                "content.access_principal_groups",
+            ),
             _CONTENT_NO_DOCUMENT,
         ),
     }
