@@ -818,7 +818,8 @@ async def _index_quality(
             "A dependents step of the previous version found the repair queue full, so new "
             "commits wait for it to run again. A worker of this version completes the step, "
             "as a lap that re-derives every file's links when its lookups do not fit, and "
-            "the wait then ends."
+            "the warning ends with the first pass that lands a commit of the entry, finds "
+            "none left to land, or serves it in full."
         )
     if rederiving := _rederiving(state):
         warnings.append(rederiving)

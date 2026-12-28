@@ -16,7 +16,8 @@ synthesize once more with the turns as source evidence. The turn's date is the d
 was said; a relative phrase inside it resolves against that day. The same second reading
 runs for any question; a when-question keeps its own note. While the ask holds unattested
 `external` rows out of its pool, the recall reads no turn whose evidence row stores
-`external`, and a kept turn copied from outside Loom is fenced as a memory's text is.
+`external`, and every kept turn is fenced as a memory's text is, whatever class its row
+stores.
 """
 
 from __future__ import annotations
@@ -102,14 +103,12 @@ class DatedTurn:
     day: str  # YYYY-MM-DD or "" when the turn carries no date
     role: str
     content: str
-    # The copied class `memory.recall` names for the turn: `imported`, also for a row
-    # that stores no class Loom knows, or `external`; '' for a turn written in Loom.
-    source_class: str = ""
 
 
 def render_turns(turns: list[DatedTurn], *, max_chars: int = 320) -> str:
-    """One line a turn, dated with the day it was said. A turn copied from outside Loom
-    (`source_class`) is fenced as a memory's text is in the window (`prompt_fence.fence`),
+    """One entry a turn, dated with the day it was said. A turn is words a conversation's
+    speaker chose, whatever class its row stores, so every turn is fenced as a memory's
+    text is in the window (`prompt_fence.fence`), cut to `max_chars` before it is fenced,
     the nonce drawn from the turns so the same turns render the same text. The role stands
     outside the fence and is named from a closed set (`prompt_fence.turn_role`), `user`
     for a turn that stores none."""
@@ -119,10 +118,10 @@ def render_turns(turns: list[DatedTurn], *, max_chars: int = 320) -> str:
         body = " ".join((t.content or "").split())
         if len(body) > max_chars:
             body = body[: max_chars - 1] + "…"
-        if t.source_class:
-            body = fence("turn", body, nonce)
         stamp = t.day or "date unknown"
-        lines.append(f"[turn @ {stamp}] {turn_role(t.role or 'user')}: {body}")
+        lines.append(
+            f"[turn @ {stamp}] {turn_role(t.role or 'user')}: {fence('turn', body, nonce)}"
+        )
     return "\n".join(lines)
 
 
@@ -251,7 +250,6 @@ async def _recall_turns(kwargs: dict[str, Any], *, held_out: bool) -> list[Dated
                 day=observed[:10],
                 role=str(getattr(t, "role", "") or ""),
                 content=content,
-                source_class=str(getattr(t, "source_class", "") or ""),
             )
         )
     # A turn that reads as high never reaches the synthesis prompt. A turn can be

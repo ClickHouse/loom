@@ -1781,8 +1781,11 @@ def _counted(
     count, since a zero would read as "searched, nothing found": the coverage summary
     the text starts with names it. Nor does a section read partly of which a `page`
     serves no hit and the reply budget cut none (`left_out`): the page may only restate
-    the leg of the answer it continues, having searched nothing there, and the summary
-    names the leg."""
+    the leg of the answer it continues, having searched nothing there, and a page whose
+    own search of the section found nothing answers the leg in the same state, so it
+    gets no zero either. The summary names the leg, unless the section was read partly
+    for the request's audience, which no summary names (`summary_sentence`): such a
+    page prints neither a count nor the leg."""
     legs = (payload.get("coverage") or {}).get("legs") or ()
     served = {leg.get("leg") for leg in legs if leg.get("state") in SERVED_STATES}
     restated = {leg.get("leg") for leg in legs if page and leg.get("state") == "partial"}

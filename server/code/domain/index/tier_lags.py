@@ -7,13 +7,14 @@ while that row's tip is the entry's `clone_head`, the `clone_head` row (rewritte
 every fetch) is recent, and the watermark is still the one counted from; a watermark
 that moved since (a compiler tier between ingest passes) is advancing, so it reads 0
 until the next pass counts it again. Pure: the ingest pass writes the row, and the
-`code_tier_failing` problem and the fleet tier gauges read it.
+`code_tier_failing` problem, the `code_tier_far_behind` snapshot
+(`tier_health.passing_lags`) and the fleet tier gauges read it.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -32,6 +33,8 @@ CLONE_HEAD_KEY = "clone_head"
 # shares clang's watermark; fetch has none).
 LAG_TIERS: tuple[str, ...] = ("ingest", *COMPILER_TIERS)
 WATERMARK_KEYS: tuple[str, ...] = tuple(WATERMARK_FOR_TIER[t] for t in LAG_TIERS)
+# The state rows an entry's lags are counted from.
+LAG_STATE_KEYS: tuple[str, ...] = (*WATERMARK_KEYS, KEY, CLONE_HEAD_KEY)
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,16 @@ def runs_tier(state: IndexState, tier: str) -> bool:
     return tier == "ingest" or bool(_value(state, f"{STATE_PREFIX}{tier}"))
 
 
+def entry_lags(
+    state: IndexState, *, tiers: Collection[str], now: datetime, max_age_s: float
+) -> Iterator[tuple[str, int]]:
+    """Each tier of `tiers` the entry runs, with the commits its watermark trails the
+    fetched tip by (`known_lag`, -1 when unknown)."""
+    for tier in LAG_TIERS:
+        if tier in tiers and runs_tier(state, tier):
+            yield tier, known_lag(state, WATERMARK_FOR_TIER[tier], now, max_age_s)
+
+
 def lag_counts(
     states: dict[tuple[str, str], IndexState],
     *,
@@ -119,13 +132,10 @@ def lag_counts(
     behind_orgs: dict[str, set[str]] = {}
     unmeasured_orgs: dict[str, set[str]] = {}
     for (org, _ns), state in states.items():
-        for tier in LAG_TIERS:
-            if tier not in tiers or not runs_tier(state, tier):
-                continue
+        for tier, lag in entry_lags(state, tiers=tiers, now=now, max_age_s=max_age_s):
             counts = out.setdefault(tier, {"behind": 0, "measured": 0, "unmeasured": 0})
             if tenant_failing(state, tier):
                 continue
-            lag = known_lag(state, WATERMARK_FOR_TIER[tier], now, max_age_s)
             if lag < 0:
                 counts["unmeasured"] += 1
                 unmeasured_orgs.setdefault(tier, set()).add(org)

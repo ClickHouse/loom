@@ -353,6 +353,19 @@ MECHANISMS: tuple[Mechanism, ...] = (
         reason="it writes only usage counts, which it counts again each hour",
     ),
     Mechanism(
+        name="content term statistics refresh",
+        protects="the lexical leg's term statistics on the cell",
+        code=(),
+        tests=(),
+        cases={},
+        shard_tables=("term_changes",),
+        workers=("content_term_stats",),
+        reason=(
+            "it rewrites only counts from the shards' term_df and drops an hour's changes"
+            " after its rows land, so a refresh killed midway reads the hour again"
+        ),
+    ),
+    Mechanism(
         name="content retired-version purge",
         protects="the retention of imported and deleted versions",
         code=(),

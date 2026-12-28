@@ -357,12 +357,12 @@ audience (`LiveReach.admits`): a call in a namespace the caller reads and the au
 does not answers `skipped` with reason `audience`, names no source, reads no registration
 and runs nothing, so its coverage leg tells the asker that the audience withheld live
 evidence, as the other reads' coverage does. `LiveReach.cut_for_audience` asks the whole
-gate for the caller alone, the namespace's default label included, so the caller reads
-such a namespace and the skip tells it nothing it could not read. A call in a namespace
-the caller cannot read answers `not_found`, as an operation that does not exist does. So
-does an operation its spec keeps to a role or a subject (`LiveReach.audience_admits`): the
-audience reads as a viewer and is no subject, whatever the caller holds. A live source's
-rows carry no user, so a token pinned to one user is refused `live.query`, while
+gate for the caller alone, the namespace's default label included, so a call is skipped
+only where the caller reads the namespace, and the skip tells it nothing it could not read.
+A call in a namespace the caller cannot read answers `not_found`, as an operation that does
+not exist does. So does an operation its spec keeps to a role or a subject
+(`LiveReach.audience_admits`): the audience reads as a viewer and is no subject, whatever
+the caller holds. A live source's rows carry no user, so a token pinned to one user is refused `live.query`, while
 a read for an audience, which serves the rows of no one user, is served
 (`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
 `memory.record.history`, whose records are keyed without a user: for an audience they

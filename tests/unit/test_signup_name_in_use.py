@@ -361,6 +361,8 @@ def test_every_table_the_lookup_reads_is_ordered_by_org_and_namespace() -> None:
         "loom.code_run_links": "org, repo_id",
         # a row per state of each request a person of the org opened to publish a kept row
         "loom.publication_requests": "org, request_id",
+        # a row per person who presents their account to an observed source of the org
+        "loom.knowledge_source_presenters": "org, source_id",
     }
     projected = {
         "loom.sso_links": "org, namespace",

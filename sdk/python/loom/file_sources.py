@@ -21,9 +21,11 @@ from loom import (
     file_action_details,
     file_aggregate_errors,
     file_cached_filters,
+    file_checked_arguments,
     file_class_choices,
     file_class_operands,
     file_field_writes,
+    file_generators,
     file_java_conditions,
     file_paired_inputs,
     file_path_builders,
@@ -801,6 +803,11 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes], bytes | Non
 
 
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if (forward := file_generators.request(query, _terms)) and all(
+        p.endswith(".py") for p in paths
+    ):
+        if any(forward.candidate(link) for link in catalog._links):
+            return True
     if file_cached_filters.request(query, _terms):
         return all(p.endswith(".py") for p in paths) and bool(_locations(query, paths[:1]))
     if (part := string_request(catalog, query)) is not None:
@@ -844,6 +851,8 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if (checked := file_checked_arguments.paths(catalog, query)) is not None:
+        return bool(checked)
     if file_java_conditions.needs_condition(catalog, query):
         return bool(file_java_conditions.request(query, cold=True) and _locations(query, paths[:1]))
     if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:
@@ -1207,10 +1216,12 @@ def source_catalog(
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _class_choices=file_class_choices.sites(catalog, python_files, trees),
+        _generators=file_generators.sites(catalog, python_files, trees, _terms),
         _hooks=MappingProxyType(hooks),
         _class_operands=file_class_operands.sites(catalog, python_files, trees, hooks),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
+        _checked_arguments=file_checked_arguments.sites(catalog, python_files, trees),
         _path_builders=MappingProxyType(file_path_builders.sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
@@ -1742,10 +1753,12 @@ class SourceCatalog:
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _sequences: Mapping[str, str] = field(repr=False)
     _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
+    _generators: tuple[file_generators.Site, ...] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
     _class_operands: frozenset[tuple[str, bytes]] = field(repr=False)
     _lookups: Mapping[Lookup, str] = field(repr=False)
     _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
+    _checked_arguments: tuple[file_checked_arguments.Site, ...] = field(repr=False)
     _path_builders: Mapping[Link, bytes] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: BranchIndex = field(repr=False)
@@ -2195,8 +2208,15 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
+        if self._generators and (forward := file_generators.request(query, _terms)):
+            if (paths := forward.paths(self._generators)) is not None:
+                return _locations(query, paths)
         if cached := file_cached_filters.request(query, _terms):
             return _locations(query, cached.paths(self._cached_filters))
+        if (
+            checked := file_checked_arguments.paths(self.catalog, query, self._checked_arguments)
+        ) is not None:
+            return checked
         if file_java_conditions.needs_condition(self.catalog, query):
             condition = file_java_conditions.request(query)
             return (

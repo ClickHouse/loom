@@ -2317,8 +2317,8 @@ Present your own connected account to an observed source, or stop presenting.
 | `source_id` | `UUID` | required | The observed source's id, as knowledge.source.list with presentable answers it. |
 | `present` | `bool` | required | true presents your connected account of the source's kind to it; false stops presenting. |
 | `notice_version` | `int \| None` | `None` | With present true, required: the version of the notice you were shown, as knowledge.source.list with presentable names it; another version is refused with preview_changed. |
-| `single_presenter_opt_in` | `bool` | `False` | With present true: store the items only you can open in this source, readable by you only; default false. |
-| `opt_in_spaces` | `list[str]` | *(computed)* | With present true: the upstream spaces whose items only you can open are stored, readable by you only, when single_presenter_opt_in is false; default none. |
+| `single_presenter_opt_in` | `bool` | `False` | With present true: store the items no other presenter can open in this source, readable by you only; default false. |
+| `opt_in_spaces` | `list[str]` | *(computed)* | With present true: the upstream spaces whose items no other presenter can open are stored, readable by you only, when single_presenter_opt_in is false; default none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

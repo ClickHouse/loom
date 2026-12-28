@@ -131,11 +131,20 @@ def pass_outcome(result: CodeIngestResult) -> dict[str, Any]:
     }
 
 
-def _ingest_served(cfg: Any, result: CodeIngestResult) -> None:
+async def _ingest_served(repo: Any, cfg: Any, result: CodeIngestResult) -> None:
     """The parser tier is ok on an entry the pass served in full: no budget cut or held
-    model call stopped it (its record otherwise stays as it was)."""
-    if (cfg.org, cfg.namespace) not in result.unserved:
-        result.tier_ok(cfg, "ingest")
+    model call stopped it. Any other entry keeps its record, except that one whose commits
+    did not wait (`unblocked`) clears a `dependents_backlog` record, which says its next
+    commit waits."""
+    from server.code.app.index import tier_health
+
+    entry = (cfg.org, cfg.namespace)
+    if entry in result.unserved:
+        if entry not in result.unblocked:
+            return
+        if await tier_health.failing_kind(repo, *entry, "ingest") != "dependents_backlog":
+            return
+    result.tier_ok(cfg, "ingest")
 
 
 async def _record_tier_health(outcomes: Mapping[tuple[str, str, str], str]) -> None:
@@ -381,7 +390,7 @@ async def _finish(
     pass_context.set_namespace(plan.cfg.namespace)
     with entry_fenced(plan.cfg.org, plan.cfg.namespace):
         await _post_steps(plan, result)
-    _ingest_served(plan.cfg, result)
+    await _ingest_served(plan.repo, plan.cfg, result)
     await _give_up(plan.cfg.org, plan.cfg.namespace, result, held)
 
 
@@ -721,6 +730,7 @@ async def _run_repo(
         result.note = "no git_head watermark — run `loom code backfill` first"
         return None
     if watermark == head:
+        result.unblocked.add((org, ns))  # no commit waits
         return plan  # nothing new; the walk is still owed
 
     commits = await gitrepo.commits_between(

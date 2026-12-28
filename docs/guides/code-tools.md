@@ -400,6 +400,15 @@ and call in the checkout. Each action must match a method name, a call or
 a check. The same method must use identifiers from that part of the
 question. Verify the behavior in the suggested files before relying on it.
 
+With `include_links=True`, “Where does the packer pass records through
+when the format is unset?” can point to the Python generator alone.
+The client checks that a flag controls the call and that the caller
+returns the result. The generator must use `yield from` on the records
+when the format is `None` and otherwise pack each record.
+For a streamed download, the client also looks for a read in the nested
+generator. It can follow simple local switches. Check the actual values
+and runtime paths before relying on the suggestion.
+
 With `include_links=True`, a Python question can also follow parsed
 records into a lookup table. For example, “A ticket row contains several
 entries. Where are the codes and fields split and where does the counter
@@ -518,11 +527,33 @@ restores it. A fast path can read the same stream’s size from a file
 descriptor. The caller must add that result to the length of the rendered
 value. Read both files to check the stream behavior at runtime.
 
+Two spellings of a version can identify a Python generator. For example,
+“Our release includes blue9 alongside blue_4_7. Where is the legacy
+alias emitted and where are the resulting names included in the local
+bundle sequence?” The client checks the version key, the two yields and
+a linked `yield from` call on the imported module. This can distinguish
+generators with the same name. Inspect the caller to verify the inputs.
+
 For a byte order question, include the encoding and endianness.
 A report with no encoding set and no byte order mark can match a
 detector that checks a byte prefix and returns an explicit UTF-16 or
 UTF-32 codec. The caller must pass that result to the same buffer’s
 decode method. Check the runtime bytes before assuming which branch ran.
+
+For a Python validation question, name the check and what the caller
+does with its result. You can start with a report about the rejected
+input or a callback you replaced. With `include_links=True`, the catalog
+lists the helper first in both examples.
+
+- “The reader accepts a list but rejects an iterator without reading a single item.
+  How does the code tell whether a value counts as a sequence, and where
+  does the reader rely on that check to flag a bulk type error?” The
+  reader must check the input before iterating over it and record the
+  error if the check fails.
+- “The input column failed during binding after I replaced the record method
+  with a number. How does the helper check whether a property is callable,
+  and how does the column save that verified method for decoding?” The
+  helper must return the same callable the column saves and invokes.
 
 For Go output formats, name the format and the field. For example,
 “In XML output, where are custom fields nested under a separate key

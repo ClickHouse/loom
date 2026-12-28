@@ -88,6 +88,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "retention_tables": ("builder", "test_retention_restamp.py"),
     "org_retention": ("builder", "test_retention_restamp.py"),
     "content_screen_terms": ("builder", "test_outbound_screen.py"),
+    "content_term_stats": ("builder", "test_content_term_stats.py"),
     "frontend_assets": ("builder", "test_shared_state_writers.py"),
     "embedder_calibration": ("builder", "test_shared_state_writers.py"),
     "usage_acted_credits": ("builder", "test_shared_state_writers.py"),
